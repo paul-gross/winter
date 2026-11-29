@@ -109,7 +109,7 @@ pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
-pub use ref_tokens::RefTokenError;
+pub use ref_tokens::{RefTokenError, expand};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
