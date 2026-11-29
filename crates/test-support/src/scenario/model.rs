@@ -144,7 +144,8 @@ pub struct Scenario {
     pub deviation: Option<Deviation>,
 }
 
-/// The state a scenario starts from, built in this order: remotes, checkouts, worktrees, raw git calls.
+/// The state a scenario starts from, built in this order: remotes, checkouts, worktrees, raw git calls, and
+/// the directories made read-only.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fixture {
     pub workspace_git: bool,
@@ -153,6 +154,8 @@ pub struct Fixture {
     pub checkouts: Vec<Checkout>,
     pub worktrees: Vec<Worktree>,
     pub git: Vec<GitCall>,
+    /// Directories of the workspace directory that are made read-only once everything else is built.
+    pub read_only: Vec<String>,
 }
 
 /// A bare repository of the fixture.
@@ -737,6 +740,7 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
             "checkout",
             "worktree",
             "git",
+            "read_only",
         ],
     )? {
         Some(section) => parse_fixture(&section)?,
@@ -868,6 +872,11 @@ fn parse_fixture(section: &Section<'_>) -> Result<Fixture, InvalidKey> {
         })
         .collect::<Result<_, _>>()?;
 
+    let read_only = section.strs("read_only")?;
+    for path in &read_only {
+        section.confined("read_only", path)?;
+    }
+
     Ok(Fixture {
         workspace_git: section.bool("workspace_git")?.unwrap_or(false),
         gitignore: section.str("gitignore")?.map(str::to_owned),
@@ -875,6 +884,7 @@ fn parse_fixture(section: &Section<'_>) -> Result<Fixture, InvalidKey> {
         checkouts,
         worktrees,
         git,
+        read_only,
     })
 }
 

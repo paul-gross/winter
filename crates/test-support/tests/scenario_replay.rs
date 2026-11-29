@@ -690,6 +690,31 @@ fn a_failed_scenario_whose_tree_cannot_be_removed_keeps_its_differences() {
 }
 
 #[test]
+fn a_replay_of_a_scenario_with_a_read_only_directory_removes_its_tree_whether_it_passes_or_not() {
+    let root = Root::new();
+    root.describe("a-cmd/one", "[fixture]\nread_only = [\"locked\"]\n", "");
+    root.file("a-cmd/one/files/locked/held", "held\n");
+    root.record("a-cmd/one");
+
+    let (report, output) = root.replay();
+
+    assert_eq!(report.passed, ["a-cmd/one"], "{output}");
+
+    root.differ("a-cmd/one");
+
+    let (report, output) = root.replay();
+
+    // A tree that could not be removed would be a difference of the fixture.
+    let differences = failed(&report, "a-cmd/one");
+    assert!(
+        differences
+            .iter()
+            .all(|found| found.dimension != Dimension::Fixture),
+        "{output}"
+    );
+}
+
+#[test]
 fn a_replay_where_trees_are_kept_keeps_the_tree_of_a_failed_scenario_alone() {
     let root = Root::new();
     root.recorded(&["a-cmd/one", "a-cmd/two"]);

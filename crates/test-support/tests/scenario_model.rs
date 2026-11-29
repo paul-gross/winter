@@ -23,6 +23,7 @@ needs = ["pty", "clock"]
 [fixture]
 workspace_git = true
 gitignore = "target/\n"
+read_only = ["feature-one/alpha"]
 
 [[fixture.remote]]
 name = "alpha"
@@ -191,6 +192,7 @@ fn a_description_with_every_key_parses_to_its_values() {
     };
     assert_eq!(call.cwd, "feature-one/alpha");
     assert_eq!(call.args, ["commit", "--allow-empty", "-m", "local"]);
+    assert_eq!(fixture.read_only, ["feature-one/alpha"]);
 
     let [step] = &scenario.steps[..] else {
         panic!("one step: {:?}", scenario.steps)
@@ -241,6 +243,7 @@ fn a_minimal_description_parses_to_the_defaults() {
     assert!(!scenario.fixture.workspace_git);
     assert_eq!(scenario.fixture.gitignore, None);
     assert!(scenario.fixture.remotes.is_empty());
+    assert!(scenario.fixture.read_only.is_empty());
     let [step] = &scenario.steps[..] else {
         panic!("one step: {:?}", scenario.steps)
     };
@@ -445,6 +448,16 @@ fn a_checkout_path_that_leaves_the_workspace_directory_is_malformed() {
         &fixture_with("[[fixture.checkout]]\nremote = \"alpha\"\npath = \"../outside\""),
         "path",
     );
+}
+
+#[test]
+fn a_read_only_value_that_is_no_list_of_paths_in_the_workspace_directory_is_malformed() {
+    for value in ["\"locked\"", "[1]", "[\"../outside\"]", "[\"/tmp/x\"]"] {
+        assert_malformed(
+            &fixture_with(&format!("[fixture]\nread_only = {value}")),
+            "read_only",
+        );
+    }
 }
 
 #[test]
