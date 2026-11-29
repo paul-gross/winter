@@ -2,8 +2,9 @@
 //! autostash, what a refused call means, and the abort of a conflict.
 //!
 //! It fetches nothing, and runs no merge or rebase in a checkout that already has an operation in progress. A non-zero exit of git is an outcome, except where a lock another process holds stops a
-//! merge or a rebase: that is a repo error, after what the call had started is undone. A call git refused
-//! because another process moved the checkout under it says nothing about the checkout, and is tried again.
+//! merge or a rebase: that is a repo error, after what the call had started is undone. Git's refusal to write a
+//! ref another process moved counts as such a lock. Any other refusal during which the `HEAD` or the index of
+//! the checkout changed says nothing about the checkout, and is tried again.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -22,8 +23,14 @@ const ORIGIN: &str = "integration";
 /// What git writes when a lock file another process holds is in its way.
 const HELD_LOCK: &str = ".lock': File exists";
 
+/// What git writes when the lock of an index is the one in its way.
+const HELD_INDEX_LOCK: &str = "index.lock': File exists";
+
+/// What git writes on the line of a lock that is of a ref, which a branch named `index` shares a file name with.
+const REF_LOCK: &str = "cannot lock ref";
+
 /// What git writes, both of them, when another process moved a ref between git's read of it and its write.
-const MOVED_REF: [&str; 2] = ["cannot lock ref", "but expected"];
+const MOVED_REF: [&str; 2] = [REF_LOCK, "but expected"];
 
 /// How many times an integration is tried when another process moves the checkout under it.
 const ATTEMPTS: usize = 3;
@@ -136,8 +143,9 @@ impl Ran {
 /// Where a merge, a rebase, a cherry-pick, or a revert is already in progress, no merge or rebase runs and the
 /// answer is [`Integrated::DirtyBlocked`]: git can end such an operation, or leave a new one beside it.
 ///
-/// A call git refused while the `HEAD` or the index of the checkout changed under it is the work of another
-/// process on the same checkout: the integration is tried again, from its start, against what is there now.
+/// A call git refused, for no lock and no moved ref, while the `HEAD` or the index of the checkout changed under
+/// it is the work of another process on the same checkout: the integration is tried again, from its start,
+/// against what is there now.
 ///
 /// No merge or rebase this call started is left in progress, save one whose abort failed. With `autostash`, saved changes a call left neither in the checkout nor in the
 /// stash are put back; changes of this call that stay in the stash are [`Integrated::AutostashFailed`] with
@@ -145,8 +153,10 @@ impl Ran {
 ///
 /// A count git cannot give is a warning through `diagnostics`, and reads as 0.
 ///
-/// Fails when git cannot be started, and when a lock another process holds stops a merge or a rebase. What git
-/// had begun is undone first; where that fails, the answer is [`Integrated::AbortFailed`]. A held lock on
+/// Fails when git cannot be started, when a lock another process holds stops a merge or a rebase, and when git
+/// cannot write a ref because another process moved it, which is not tried again. What git had begun is undone
+/// first; where that fails, the answer is [`Integrated::AbortFailed`]. Where the lock of the index stopped git,
+/// the index and the files are left as they are: they are the work of the lock's holder. A held lock on
 /// `AUTO_MERGE` fails the call before a merge commit or a rebase is tried.
 pub fn integrate(
     ports: &Ports<'_>,
@@ -253,8 +263,9 @@ impl Flow<'_> {
     }
 
     /// Whether a refused run left nothing of its own behind while the `HEAD` or the index of the checkout
-    /// changed: another process moved the checkout, and the refusal was of a state that is gone. A held lock is
-    /// not asked about here, nor is a run that saved changes, which moves the index itself.
+    /// changed: another process moved the checkout, and the refusal was of a state that is gone. A run stopped by
+    /// a held lock or a moved ref is never such a run, nor is one that saved changes, which moves the index
+    /// itself.
     fn overtaken(&self, ran: &Ran) -> Result<bool, GitFailure> {
         if locked(&ran.call.finished) || ran.saved().is_some() || self.in_progress()? {
             return Ok(false);
@@ -432,7 +443,10 @@ impl Flow<'_> {
                 return Ok(Integrated::AbortFailed { error });
             }
         }
-        if let Some(error) = self.restore_tree(ran)? {
+        // Git that could not take the index moved nothing in it, so a difference there is another process's.
+        if !index_locked(&ran.call.finished)
+            && let Some(error) = self.restore_tree(ran)?
+        {
             return Ok(Integrated::AbortFailed { error });
         }
         if self.put_back_autostash(diagnostics, ran)? {
@@ -597,6 +611,13 @@ fn locked(finished: &Finished) -> bool {
     let stderr = String::from_utf8_lossy(&finished.stderr);
     finished.exit != Exit::Code(0)
         && (stderr.contains(HELD_LOCK) || MOVED_REF.iter().all(|text| stderr.contains(text)))
+}
+
+/// Whether git was refused the lock of the index.
+fn index_locked(finished: &Finished) -> bool {
+    String::from_utf8_lossy(&finished.stderr)
+        .lines()
+        .any(|line| line.contains(HELD_INDEX_LOCK) && !line.contains(REF_LOCK))
 }
 
 fn warn(diagnostics: &mut Diagnostics<'_>, message: &str) {

@@ -38,6 +38,10 @@ enum Fault {
     NoCount(&'static str),
     /// Every call whose arguments start with these exits non-zero without running.
     Fail(&'static [&'static str]),
+    /// The effect happens before the first call with exactly these arguments runs.
+    Before(&'static [&'static str], Box<dyn Fn() + Send>),
+    /// As [`Fault::Instead`], at every such call.
+    Always(&'static [&'static str], &'static str, Box<dyn Fn() + Send>),
     /// The effect happens once the call with exactly these arguments has returned.
     After(&'static [&'static str], Box<dyn Fn() + Send>),
     /// The first call with exactly these arguments does not run: the effect happens in its place, and it exits
@@ -75,6 +79,18 @@ impl RunPrograms for Faulty {
             let finished = refusal(stderr);
             *fault = Fault::None;
             return Ok(finished);
+        }
+        if let Fault::Always(wanted, stderr, effect) = &*fault
+            && args == *wanted
+        {
+            effect();
+            return Ok(refusal(stderr));
+        }
+        if let Fault::Before(wanted, effect) = &*fault
+            && args == *wanted
+        {
+            effect();
+            *fault = Fault::None;
         }
         if let Fault::NoCount(start) = *fault
             && let ["rev-list", "--count", range] = args[..]
@@ -645,6 +661,169 @@ fn a_call_refused_in_a_checkout_that_did_not_move_is_not_tried_again() {
     f.fault(Fault::Instead(FAST_FORWARD, IN_THE_WAY, Box::new(|| {})));
 
     assert_eq!(f.integrate(Fallback::None, false), Integrated::DirtyBlocked);
+}
+
+const INDEX_LOCKED: &str = "fatal: Unable to create '/repo/.git/index.lock': File exists.\n";
+
+#[test]
+fn a_lock_taken_just_before_the_call_is_a_repo_error_and_nothing_is_restored() {
+    for fallback in [Fallback::None, Fallback::NoFf] {
+        let f = fixture();
+        f.commit(TARGET, "b.txt", "b\n");
+        let before = f.head();
+        let lock = f.repo.join(".git/index.lock");
+        let step = if fallback == Fallback::NoFf {
+            &["merge", "--no-autostash", "--no-ff", TARGET]
+        } else {
+            FAST_FORWARD
+        };
+        f.fault(Fault::Before(
+            step,
+            Box::new(move || fs::write(&lock, "").expect("a lock")),
+        ));
+
+        let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, false);
+
+        let Err(GitFailure::Repo(error)) = answer else {
+            panic!("{fallback:?}: {answer:?}");
+        };
+        let cause = error.stderr.expect("git's cause");
+        assert!(cause.contains("index.lock': File exists"), "{cause}");
+        assert_eq!(f.head(), before);
+        assert!(!f.span_names().contains(&"git read-tree".to_owned()));
+    }
+}
+
+#[test]
+fn the_checkout_of_the_index_locks_holder_is_not_taken_back() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    let git = f.effect_git();
+    // The other process has written its index and released the lock, and has not moved `HEAD` yet.
+    f.fault(Fault::Instead(
+        FAST_FORWARD,
+        INDEX_LOCKED,
+        Box::new(move || {
+            git(&["read-tree", "-m", "-u", "HEAD", TARGET]);
+        }),
+    ));
+
+    let (answer, _) = f.integrate_at(&f.repo, TARGET, Fallback::None, false);
+
+    assert!(matches!(answer, Err(GitFailure::Repo(_))), "{answer:?}");
+    assert_eq!(f.read("b.txt"), "b\n");
+    assert_eq!(
+        f.git(&["write-tree"]),
+        f.git(&["rev-parse", "target^{tree}"])
+    );
+}
+
+/// Stages a file of a new name at each call, which changes the index and leaves `HEAD`.
+fn stages(f: &Fixture) -> Box<dyn Fn() + Send> {
+    let git = f.effect_git();
+    let repo = f.repo.clone();
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    Box::new(move || {
+        let name = format!(
+            "staged-{}",
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        fs::write(repo.join(&name), "staged\n").expect("a file");
+        git(&["add", &name]);
+    })
+}
+
+#[test]
+fn a_change_of_the_index_alone_has_the_call_tried_again() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    f.fault(Fault::Instead(FAST_FORWARD, IN_THE_WAY, stages(&f)));
+
+    assert_eq!(
+        f.integrate(Fallback::None, false),
+        Integrated::FastForwarded { commits: 1 }
+    );
+}
+
+#[test]
+fn a_checkout_that_keeps_moving_is_tried_three_times() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    f.fault(Fault::Always(FAST_FORWARD, IN_THE_WAY, stages(&f)));
+
+    assert_eq!(f.integrate(Fallback::None, false), Integrated::DirtyBlocked);
+    let names = f.span_names();
+    // The refused call is the test's own, so each attempt shows as the check of the target.
+    let counts = names.iter().filter(|name| *name == "git rev-list").count();
+    assert_eq!(counts, 3, "{names:?}");
+}
+
+#[test]
+fn an_overtaken_merge_or_rebase_is_tried_again() {
+    for (fallback, step, expected) in [
+        (
+            Fallback::Merge,
+            &["merge", "--no-autostash", TARGET],
+            Integrated::Merged { commits: 1 },
+        ),
+        (
+            Fallback::Rebase,
+            &["rebase", "--no-autostash", TARGET],
+            Integrated::Rebased { commits: 1 },
+        ),
+    ] {
+        let f = fixture();
+        f.diverge();
+        let git = f.effect_git();
+        f.fault(Fault::Instead(
+            step,
+            IN_THE_WAY,
+            Box::new(move || {
+                git(&["commit", "--quiet", "--allow-empty", "-m", "theirs"]);
+            }),
+        ));
+
+        assert_eq!(f.integrate(fallback, false), expected);
+    }
+}
+
+#[test]
+fn a_refused_call_that_saved_changes_is_not_tried_again() {
+    let f = behind_and_dirty(false);
+    f.fault(Fault::Instead(
+        &["merge", "--autostash", "--ff-only", TARGET],
+        "Created autostash: 0000000\n",
+        stages(&f),
+    ));
+
+    let answer = f.integrate(Fallback::None, true);
+
+    assert!(
+        matches!(
+            answer,
+            Integrated::AutostashFailed {
+                step: AutostashStep::Save,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_refused_call_with_a_merge_in_progress_is_not_tried_again() {
+    let f = fixture();
+    f.diverge();
+    let git = f.effect_git();
+    f.fault(Fault::Instead(
+        &["merge", "--no-autostash", TARGET],
+        IN_THE_WAY,
+        Box::new(move || {
+            git(&["merge", "--quiet", "--no-commit", TARGET]);
+        }),
+    ));
+
+    assert_eq!(f.integrate(Fallback::Merge, false), diverged(1, 1));
 }
 
 #[test]

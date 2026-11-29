@@ -8,7 +8,6 @@ use crate::diagnostics::{self, Diagnostics};
 use crate::output;
 use crate::pattern_match;
 use crate::pins::freeze;
-use crate::pins::outcome::PinResult;
 use crate::pins::repin::{self, PinEvent, RunEnd};
 use crate::pins::{PinError, Ports};
 use crate::registry::Registration;
@@ -209,16 +208,15 @@ fn row(event: &PinEvent) -> Row {
     match event {
         PinEvent::Started => Row::Out("→ pulling".to_owned()),
         PinEvent::Synced(outcome) => {
-            let prefix = format!("[standalone/{}]", outcome.repo);
-            let detail = &outcome.pin_ref;
-            match outcome.result {
-                PinResult::UpToDate => Row::Out(format!("{prefix} up to date")),
-                PinResult::RePinned => Row::Out(format!("{prefix} re-pinned → {detail}")),
-                PinResult::HeldPin => Row::Out(format!("{prefix} held @ {detail}")),
-                PinResult::Pinned => Row::Out(format!("{prefix} pinned → {detail}")),
-                PinResult::AlreadyPinned => Row::Out(format!("{prefix} already pinned @ {detail}")),
-                PinResult::Refused => Row::Err(format!("{prefix} refused: {detail}")),
-                PinResult::PinError => Row::Err(format!("{prefix} pin error: {detail}")),
+            let line = format!(
+                "[standalone/{}] {}",
+                outcome.repo,
+                outcome.result.line(&outcome.pin_ref)
+            );
+            if outcome.result.failed() {
+                Row::Err(line)
+            } else {
+                Row::Out(line)
             }
         }
         PinEvent::Completed { success: true } => Row::Out("\n✓ pull complete".to_owned()),
@@ -234,7 +232,7 @@ fn nothing_to_update(terminal: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pins::outcome::PinOutcome;
+    use crate::pins::outcome::{PinOutcome, PinResult};
     use crate::termination::SelectionError;
 
     fn parsed(arguments: &[&str]) -> Result<ArgMatches, clap::Error> {

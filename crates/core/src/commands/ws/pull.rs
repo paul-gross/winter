@@ -8,7 +8,7 @@ use crate::arguments;
 use crate::context::Context;
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
-use crate::pins::outcome::{PinResult, rendered};
+use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::refresh::{
@@ -252,7 +252,6 @@ fn row(event: &PullEvent) -> Option<Row> {
 /// The line of one target.
 fn synced_row(synced: &Synced) -> Row {
     let prefix = format!("[{}/{}]", synced.scope, synced.repo);
-    let detail = &synced.pin_ref;
     let failed = |what: &str| Row::Err(format!("{prefix} {what}"));
     match synced.result {
         SyncResult::UpToDate
@@ -266,15 +265,8 @@ fn synced_row(synced: &Synced) -> Row {
         SyncResult::Diverged => failed(&format!("diverged: +{}/-{}", synced.ahead, synced.behind)),
         SyncResult::NoUpstream if synced.label == Label::Standalone => failed("no upstream"),
         SyncResult::NoUpstream => Row::Out(format!("{prefix} no upstream")),
-        SyncResult::Pin(pin) => match pin {
-            PinResult::HeldPin => Row::Out(format!("{prefix} held @ {detail}")),
-            PinResult::RePinned => Row::Out(format!("{prefix} re-pinned → {detail}")),
-            PinResult::PinError => failed(&format!("pin error: {detail}")),
-            PinResult::Refused => failed(&format!("refused: {detail}")),
-            PinResult::UpToDate => Row::Out(format!("{prefix} up to date")),
-            PinResult::Pinned => Row::Out(format!("{prefix} pinned → {detail}")),
-            PinResult::AlreadyPinned => Row::Out(format!("{prefix} already pinned @ {detail}")),
-        },
+        SyncResult::Pin(pin) if pin.failed() => failed(&pin.line(&synced.pin_ref)),
+        SyncResult::Pin(pin) => Row::Out(format!("{prefix} {}", pin.line(&synced.pin_ref))),
         SyncResult::MissingRef => failed("missing ref: the upstream names no commit"),
         SyncResult::DirtyBlocked => failed("blocked by local changes or an operation in progress"),
         SyncResult::AutostashFailed(step) => failed(autostash_failure(step)),
@@ -307,6 +299,7 @@ fn autostash_failure(step: AutostashStep) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pins::outcome::PinResult;
     use crate::refresh::ScopeError;
     use crate::targets::Missing;
     use crate::termination::{GitOperation, RepoError, RepoMessage, SelectionError};
