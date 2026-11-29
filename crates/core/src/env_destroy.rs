@@ -1,6 +1,7 @@
 //! The teardown of one environment, in a fixed order: the directory and its confinement, the inventory of what
 //! it holds, the refusal of uncommitted work, the removal of the worktrees and of an emptied directory, the
-//! exclude block, and the index.
+//! exclude block, and the index. A dry run meets the same refusals, then reports what would become of the
+//! worktrees, the directory, and the exclude block, and writes nothing.
 //!
 //! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
 //! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
@@ -19,7 +20,7 @@ use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::state_registry;
 use crate::termination::{RepoMessage, Termination, UnsafeReason};
-use crate::workspace_exclude::{self, RemoveBlockError};
+use crate::workspace_exclude::{self, BlockError};
 use crate::workspace_files::PROJECTS_DIR;
 
 /// What the caller of [`destroy`] approved.
@@ -27,6 +28,8 @@ use crate::workspace_files::PROJECTS_DIR;
 pub struct Options {
     /// Dirty worktrees do not refuse the target, and git is given its own `--force`.
     pub force: bool,
+    /// What the teardown would do is reported instead of done: nothing is removed, stripped, or released.
+    pub dry_run: bool,
 }
 
 /// What the environment directory holds that teardown may remove, read once before any effect.
@@ -93,7 +96,7 @@ impl Target<'_, '_, '_> {
 
     fn tear_down(&mut self, options: Options) -> Result<(), Termination> {
         if !self.ports.files.is_dir(&self.directory) {
-            return self.release_missing();
+            return self.release_missing(options.dry_run);
         }
         let files = self.ports.files;
         let confined = files.resolve(&self.workspace.root).join(self.name);
@@ -111,6 +114,9 @@ impl Target<'_, '_, '_> {
         if !options.force && !self.all_clean(&inventory)? {
             return Ok(());
         }
+        if options.dry_run {
+            return self.preview(&inventory);
+        }
         if !self.remove_worktrees(&inventory, options.force)? {
             return Ok(());
         }
@@ -120,7 +126,7 @@ impl Target<'_, '_, '_> {
     }
 
     /// The target whose directory is already gone: what the workspace records of it is dropped.
-    fn release_missing(&mut self) -> Result<(), Termination> {
+    fn release_missing(&mut self, dry_run: bool) -> Result<(), Termination> {
         let registry = state_registry::read(self.ports.files, &self.workspace.root);
         let index = match registry {
             Ok(registry) => registry.get(self.name).copied(),
@@ -133,12 +139,63 @@ impl Target<'_, '_, '_> {
             };
             return self.env_error(message.to_string());
         };
+        if dry_run {
+            let detail = format!("index {index} would be released");
+            return self.env_action(Action::EnvMissing, detail);
+        }
         self.strip_exclude()?;
         if self.release()? {
             let detail = format!("index {index} released");
             self.env_action(Action::EnvMissing, detail)?;
         }
         Ok(())
+    }
+
+    /// Reports what the removal of `inventory`, of the directory, and of the exclude block would do.
+    fn preview(&mut self, inventory: &Inventory) -> Result<(), Termination> {
+        for (project, location) in &inventory.declared {
+            let name = &project.common.name;
+            self.action(name, location, Action::WouldRemoveWorktree, String::new())?;
+        }
+        self.preview_directory(inventory)?;
+        self.preview_exclude()
+    }
+
+    /// Whether the directory would be empty once the worktrees of `inventory` are gone, or what would keep it.
+    fn preview_directory(&mut self, inventory: &Inventory) -> Result<(), Termination> {
+        let mut names = match self.ports.files.entries(&self.directory) {
+            Ok(names) => names,
+            Err(cause) => {
+                let message = RepoMessage::InventoryUnreadable {
+                    env: self.name.to_owned(),
+                    path: self.directory.clone(),
+                    cause: cause.to_string(),
+                };
+                return self.env_error(message.to_string());
+            }
+        };
+        names.retain(|entry| {
+            !inventory
+                .declared
+                .iter()
+                .any(|(project, _)| entry.as_os_str() == project.common.name.as_str())
+        });
+        if names.is_empty() {
+            return self.env_action(Action::WouldRemoveEnv, String::new());
+        }
+        self.env_action(Action::WouldKeepEnv, listed(names))
+    }
+
+    fn preview_exclude(&mut self) -> Result<(), Termination> {
+        let name = self.name;
+        match workspace_exclude::find_block(self.ports, &self.workspace.root, &self.block()) {
+            Ok(None) => Ok(()),
+            Ok(Some(file)) => {
+                let detail = format!("/{name}/");
+                self.action(name, &file, Action::WouldRemoveWorkspaceExclude, detail)
+            }
+            Err(error) => self.exclude_error(error),
+        }
     }
 
     /// What the environment directory holds; `None` when it, or a source checkout, cannot be read.
@@ -299,14 +356,12 @@ impl Target<'_, '_, '_> {
     /// Removes the environment directory when it holds nothing, and reports what keeps it otherwise.
     fn remove_directory(&mut self) -> Result<(), Termination> {
         let failure = |cause| format!("removing env directory — {cause}");
-        let mut names: Vec<OsString> = match self.ports.files.entries(&self.directory) {
+        let names: Vec<OsString> = match self.ports.files.entries(&self.directory) {
             Ok(names) => names,
             Err(cause) => return self.env_error(failure(cause)),
         };
         if !names.is_empty() {
-            names.sort();
-            let names: Vec<_> = names.iter().map(|name| name.to_string_lossy()).collect();
-            return self.env_action(Action::EnvKept, names.join(", "));
+            return self.env_action(Action::EnvKept, listed(names));
         }
         match self.ports.writer.remove_empty_dir(&self.directory) {
             Ok(()) => self.env_action(Action::EnvRemoved, String::new()),
@@ -314,21 +369,30 @@ impl Target<'_, '_, '_> {
         }
     }
 
+    /// The name of the block of the environment in the workspace exclude file.
+    fn block(&self) -> String {
+        format!("winter-dir/{}", self.name)
+    }
+
     /// Drops the block of the environment from the workspace exclude file, where there is one.
     fn strip_exclude(&mut self) -> Result<(), Termination> {
         let name = self.name;
-        let block = format!("winter-dir/{name}");
-        match workspace_exclude::remove_block(self.ports, &self.workspace.root, &block) {
+        match workspace_exclude::remove_block(self.ports, &self.workspace.root, &self.block()) {
             Ok(None) => Ok(()),
             Ok(Some(file)) => {
                 let detail = format!("removed /{name}/");
                 self.action(name, &file, Action::WorkspaceExcludesUpdated, detail)
             }
-            Err(RemoveBlockError::Locate(cause)) => {
-                self.env_error(format!("workspace exclude — {}", git_text(cause)))
-            }
-            Err(error) => self.env_error(error.to_string()),
+            Err(error) => self.exclude_error(error),
         }
+    }
+
+    fn exclude_error(&mut self, error: BlockError) -> Result<(), Termination> {
+        let message = match error {
+            BlockError::Locate(cause) => format!("workspace exclude — {}", git_text(cause)),
+            error => error.to_string(),
+        };
+        self.env_error(message)
     }
 
     /// Releases the index of the environment, and answers whether the registry could be written.
@@ -382,4 +446,11 @@ impl Target<'_, '_, '_> {
         let (name, directory) = (self.name, self.directory.clone());
         self.action(name, &directory, action, detail)
     }
+}
+
+/// The entry names of an environment directory as an event gives them: sorted and joined by `, `.
+fn listed(mut names: Vec<OsString>) -> String {
+    names.sort();
+    let names: Vec<_> = names.iter().map(|name| name.to_string_lossy()).collect();
+    names.join(", ")
 }
