@@ -412,10 +412,11 @@ fn status_failed(root: &Path, finished: &Finished) -> Box<RepoError> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use super::*;
     use crate::files::{MemoryFiles, OsFiles, ReadFiles};
-    use crate::programs::{Call, OsPrograms, Program, Stdin};
+    use crate::programs::{Call, Exit, Finished, OsPrograms, Program, RunPrograms, Stdin};
     use crate::trace::{NoTrace, TraceLog};
 
     /// A tracer whose child context is the one given.
@@ -462,6 +463,78 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What a start of the child was given: its arguments, working directory, stdin, and timeout.
+    type Started = (Vec<OsString>, PathBuf, Stdin, Option<Duration>);
+
+    /// A program port that starts nothing: it notes each call, and answers a status read of `/child`.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<Started>>);
+
+    impl Recording {
+        fn note(&self, call: &Call<'_>) {
+            assert_eq!(call.program, Program::Winter);
+            self.0.lock().expect("the calls").push((
+                call.args.iter().map(|&arg| arg.to_owned()).collect(),
+                call.cwd.to_owned(),
+                call.stdin,
+                call.timeout,
+            ));
+        }
+    }
+
+    impl RunPrograms for Recording {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            self.note(call);
+            let document = br#"{"schema_version": 1, "workspace": {"root_path": "/child"},
+                "environments": [], "projects": [], "standalones": []}"#;
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: document.to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+            self.note(call);
+            Ok(Exit::Code(0))
+        }
+    }
+
+    #[test]
+    fn every_nested_call_inherits_stdin_and_has_no_timeout() {
+        let files = MemoryFiles::default().with("/child/.winter/config.toml", b"");
+        let snapshot = env(&[]);
+        let programs = Recording::default();
+        // A nested call writes nothing, so the writer is never called.
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &programs,
+            tracer: &NoTrace,
+        };
+        let args = ["ws", "init"].map(OsStr::new);
+
+        let code = Nesting::new(&ports, &snapshot, Path::new("/own")).run(
+            Path::new("/child"),
+            &args,
+            &mut |_| {},
+        );
+
+        assert_eq!(code, Ok(0));
+        let started = |args: &[&str]| -> Started {
+            (
+                args.iter().map(OsString::from).collect(),
+                "/child".into(),
+                Stdin::Inherit,
+                None,
+            )
+        };
+        assert_eq!(
+            *programs.0.lock().expect("the calls"),
+            [started(&STATUS_ARGS), started(&["ws", "init"])]
+        );
     }
 
     /// What `binds_service` answers for the child at `/child` of `files`.

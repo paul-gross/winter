@@ -721,7 +721,13 @@ fn a_run_whose_child_cannot_be_started_names_the_command() {
     let error = fixture
         .nested(&env, |nesting| {
             nesting.ensure_verified(&fixture.child).expect("verified");
-            fs::remove_file(fixture.tree.root().join("bin/winter")).expect("no stand-in");
+            // The stand-in stays the file found on the PATH, so that the lookup never reaches a directory of
+            // the host; its interpreter is absent, so it cannot start.
+            let broken = format!("#!{}\n", fixture.tree.root().join("absent").display());
+            fixture
+                .tree
+                .executable(&fixture.tree.root().join("bin/winter"), &broken)
+                .expect("a stand-in that cannot start");
             let args = ["ws", "init"].map(OsStr::new);
             nesting.run(&fixture.child, &args, &mut |line| panic!("no line: {line}"))
         })
