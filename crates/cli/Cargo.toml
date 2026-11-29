@@ -19,6 +19,7 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 winter-workspace-core = { workspace = true }
 
 [dev-dependencies]
+serde_json = "1"
 winter-workspace-test-support = { workspace = true }
 
 [features]

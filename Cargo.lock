@@ -1993,6 +1993,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "serde_json",
  "winter-workspace-core",
  "winter-workspace-test-support",
 ]
