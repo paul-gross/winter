@@ -10,7 +10,7 @@ use crate::state_registry;
 use crate::termination::{ConfigError, InternalError, RepoMessage};
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 
-use super::{Nesting, config_unreadable, refusal};
+use super::{Nesting, config_unreadable, refusal, unreadable};
 
 /// The command of the child's reconciliation, as its events and its failure name it.
 const CHILD_INIT: &str = "winter ws init";
@@ -273,10 +273,10 @@ impl Overlay<'_> {
         current: &[u8],
         sink: &mut dyn FnMut(InitEvent),
     ) -> Result<Option<Vec<u8>>, checkout::Cause> {
-        let unreadable = |error: ConfigError| {
+        let not_loaded = |error: ConfigError| {
             checkout::Cause::Repo(config_unreadable(self.root, self.path, &error))
         };
-        let held = config_file::parse(self.path, current).map_err(unreadable)?;
+        let held = config_file::parse(self.path, current).map_err(not_loaded)?;
         // Bytes that parsed are UTF-8.
         let text = std::str::from_utf8(current).map_err(|error| {
             checkout::Cause::Internal(Box::new(InternalError::unexpected(error)))
@@ -284,7 +284,7 @@ impl Overlay<'_> {
         self.check_fit(&held)?;
 
         let edited = upsert_local_keys(text, self.values).map_err(|error| {
-            checkout::Cause::Repo(super::unreadable(self.root, self.path, error.to_string()))
+            checkout::Cause::Repo(unreadable(self.root, self.path, error.to_string()))
         })?;
         if let Some(edited) = &edited
             && !sets_local_keys(text, edited, self.values)
