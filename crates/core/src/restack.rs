@@ -20,7 +20,9 @@ use crate::termination::{ConfigError, GitOperation, InternalError, RepoError, Re
 const MERGE_BASE_SPAN: &str = "git merge-base";
 
 /// The id of the object `ref` names, which for an annotated tag is that of the tag and not of its commit.
-/// `None` when `ref` names no object, the worktree is missing, or `path` is no repository.
+/// `None` when `ref` names no object, the worktree is missing, or `path` is no repository. Git takes a full
+/// object id as it is written, without looking for the object, so such a `ref` is answered whether or not the
+/// repository holds it.
 ///
 /// A caller that means a branch passes its full name, so that a tag of the same name never stands in for it.
 pub fn tip(
