@@ -1,16 +1,25 @@
-//! The request of one command entry's lookup, the read of its output, and its failures. No failure carries a
-//! resolved value, a rendered command, or a line of the command's output.
+//! The request of one command entry's lookup, the run of its command, the read of its output, and its failures.
+//! No failure carries a resolved value, a rendered command, or a line of the command's output.
 
+use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Deserializer as _;
 use serde::de::{MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::config_model::{EnvCommand, EnvFormat, is_variable_name};
-use crate::programs::Exit;
+use crate::process::Interrupts;
+use crate::programs::{Call, Exit, Group, Program, RunPrograms, Stdin, is_timeout_ending};
+use crate::scope_env::MANAGED_NAMES;
+use crate::scope_env::resolve::{Substitute, render};
 use crate::termination::{call_details, repr};
+
+/// How long the command of an entry may run, whatever the entry declares.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One command entry to run.
 #[derive(Clone, Copy)]
@@ -67,7 +76,8 @@ impl LookupError {
 /// What went wrong with a lookup. It renders as what follows the command on the first line.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LookupFailure {
-    /// An unbalanced quote or a trailing backslash in the declared command.
+    /// The words of the declared command cannot be formed: an unbalanced quote or a trailing backslash, or a
+    /// reference that only the split assembled from quoted pieces and that does not render.
     #[error("could not be tokenized")]
     Tokenize,
     /// The command holds no word.
@@ -109,6 +119,174 @@ pub enum OutputFault {
     /// The value of `key` is an object or an array.
     #[error("output JSON key {} is not a flat scalar", repr(.key))]
     JsonNotScalar { key: String },
+}
+
+/// Runs the command of `request.entry` in `root` and answers the values of its output, as [`read_output`] reads
+/// and filters them.
+///
+/// With `shell = false` the declared command is split into words as Python's `shlex.split` does in POSIX mode
+/// without comments, the references of each word are then rendered, and the words are run as an argument vector,
+/// so a value is never split or read by a shell. With `shell = true` the declared command is rendered whole and
+/// given to the shell.
+///
+/// The child has the environment of the invocation without the managed names, with `request.visible` laid over
+/// it, and an empty stdin. It is killed after 30 s. It leads a group of its own, or shares that of this process
+/// when the process has a controlling terminal, so that what the command asks there can be answered. The stderr
+/// of a command that succeeds is dropped. An interrupt noted in `interrupts` ends the child, and the answer is
+/// then [`LookupFailure::Interrupted`], however the call ended.
+///
+/// Nothing is traced or logged: no tracer and no log is taken.
+///
+/// Precondition: the references of the declared command render over `request.visible`. The caller refuses one
+/// that does not, with its token, offset, or missing name, before it asks for the lookup.
+pub fn run_lookup(
+    programs: &dyn RunPrograms,
+    interrupts: &Interrupts,
+    root: &Path,
+    request: &LookupRequest<'_>,
+) -> Result<Vec<(String, String)>, LookupError> {
+    look_up(programs, interrupts, root, request).map_err(|failure| LookupError {
+        band: request.band.to_owned(),
+        key: request.key.to_owned(),
+        command: request.entry.command.as_str().into(),
+        cwd: root.into(),
+        failure,
+    })
+}
+
+/// [`run_lookup`], failing with what went wrong alone.
+fn look_up(
+    programs: &dyn RunPrograms,
+    interrupts: &Interrupts,
+    root: &Path,
+    request: &LookupRequest<'_>,
+) -> Result<Vec<(String, String)>, LookupFailure> {
+    let entry = request.entry;
+    let (program, args) = if entry.shell {
+        let line = rendered(&entry.command, request.visible)?;
+        (Program::Shell, vec![line])
+    } else {
+        let words = split_words(&entry.command).ok_or(LookupFailure::Tokenize)?;
+        if words.is_empty() {
+            return Err(LookupFailure::Empty);
+        }
+        let words = words
+            .iter()
+            .map(|word| rendered(word, request.visible))
+            .collect::<Result<_, _>>()?;
+        (Program::Argv, words)
+    };
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    let env: Vec<(&OsStr, &OsStr)> = request
+        .visible
+        .iter()
+        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+        .collect();
+    let remove = MANAGED_NAMES.map(OsStr::new);
+    let call = Call {
+        program,
+        args: &args,
+        cwd: root,
+        timeout: Some(TIMEOUT),
+        env: &env,
+        remove: &remove,
+        stdin: Stdin::Null,
+        group: if programs.has_controlling_terminal() {
+            Group::Shared
+        } else {
+            Group::Own
+        },
+        interrupts: Some(interrupts),
+    };
+    let ended = programs.run(&call);
+    if interrupts.pending() {
+        return Err(LookupFailure::Interrupted);
+    }
+    let finished = ended.map_err(|error| LookupFailure::Start {
+        cause: system_message(&error),
+    })?;
+    if is_timeout_ending(&call, &finished) {
+        return Err(LookupFailure::Timeout);
+    }
+    if finished.exit != Exit::Code(0) {
+        return Err(LookupFailure::Exit {
+            exit: finished.exit,
+            stderr: String::from_utf8_lossy(&finished.stderr).trim().to_owned(),
+        });
+    }
+    read_output(entry, request.key, &finished.stdout)
+}
+
+/// `template` with each reference replaced by its value in `visible`.
+fn rendered(template: &str, visible: &[(String, String)]) -> Result<String, LookupFailure> {
+    render(template, |name| {
+        visible
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, value)| Substitute::Text(value))
+    })
+    .map_err(|_| LookupFailure::Tokenize)
+}
+
+/// The words of `command`, as Python's `shlex.split` gives them in POSIX mode without comments, or `None` for a
+/// quote that is not closed and for a backslash that ends the command.
+///
+/// Words are separated by space, tab, carriage return, and newline, and by nothing else. Outside quotes a
+/// backslash makes the next character literal, a newline included. Inside `'…'` nothing is an escape. Inside
+/// `"…"` only `\"` and `\\` are escapes, and any other backslash stays. `#` is an ordinary character.
+fn split_words(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    // `Some` once a word has begun, which an empty pair of quotes does.
+    let mut word: Option<String> = None;
+    let mut characters = command.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            ' ' | '\t' | '\r' | '\n' => words.extend(word.take()),
+            '\\' => word
+                .get_or_insert_with(String::new)
+                .push(characters.next()?),
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match characters.next()? {
+                        '\'' => break,
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match characters.next()? {
+                        '"' => break,
+                        '\\' => {
+                            let escaped = characters.next()?;
+                            if !matches!(escaped, '"' | '\\') {
+                                word.push('\\');
+                            }
+                            word.push(escaped);
+                        }
+                        quoted => word.push(quoted),
+                    }
+                }
+            }
+            plain => word.get_or_insert_with(String::new).push(plain),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
+/// The message of the operating system alone, without the number the standard library puts after it.
+fn system_message(error: &io::Error) -> String {
+    let mut message = error.to_string();
+    if let Some(code) = error.raw_os_error() {
+        let number = format!(" (os error {code})");
+        if message.ends_with(&number) {
+            message.truncate(message.len() - number.len());
+        }
+    }
+    message
 }
 
 /// The values a finished lookup's stdout holds: read in the entry's format, then filtered, in output order. It
@@ -247,9 +425,13 @@ fn place<V>(values: &mut Vec<(String, V)>, name: String, value: V) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::programs::Finished;
     use crate::scope_env::resolve::ResolutionError;
     use crate::termination::{EnvError, Termination};
+    use crate::trace::{CommandTracer, OperationSpan, TraceLog};
 
     const FIRST: &str = "env.feature.vars key 'TOKEN': command `vault read -f token` ";
 
@@ -604,6 +786,319 @@ mod tests {
                 diagnostic(LookupFailure::Output(fault)),
                 format!("error: {FIRST}{what}\n  cwd: /ws\n  exit 0")
             );
+        }
+    }
+
+    #[test]
+    fn a_command_is_split_into_the_words_python_splits_it_into() {
+        let cases: [(&str, &[&str]); 18] = [
+            ("", &[]),
+            (" \t\r\n ", &[]),
+            ("vault  read -f token", &["vault", "read", "-f", "token"]),
+            ("a\tb\rc\nd", &["a", "b", "c", "d"]),
+            ("a\u{b}b\u{c}c\u{a0}d", &["a\u{b}b\u{c}c\u{a0}d"]),
+            ("#x y", &["#x", "y"]),
+            ("''", &[""]),
+            (r#""""#, &[""]),
+            ("a '' b", &["a", "", "b"]),
+            (r#"a'b c'"d e"f"#, &["ab cd ef"]),
+            (r"'a\' b", &[r"a\", "b"]),
+            (r#""a\$b""#, &[r"a\$b"]),
+            (r#""a\`b""#, &[r"a\`b"]),
+            ("\"a\\\nb\"", &["a\\\nb"]),
+            (r#""a\"b""#, &[r#"a"b"#]),
+            (r#""a\\b""#, &[r"a\b"]),
+            (r"a\ b \' \#", &["a b", "'", "#"]),
+            ("a\\\nb", &["a\nb"]),
+        ];
+
+        for (command, words) in cases {
+            let words: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
+
+            assert_eq!(split_words(command), Some(words), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_quote_and_a_final_backslash_are_no_words() {
+        for command in ["'unbalanced", "a \"b", r"a\", r#""a\"#, r#""a\""#] {
+            assert_eq!(split_words(command), None, "{command:?}");
+        }
+    }
+
+    /// How a recording port ends every call.
+    #[derive(Clone, Copy)]
+    enum Ends {
+        Printing(&'static str),
+        TimingOut,
+        KillingItself,
+        Failing,
+        Interrupted,
+    }
+
+    /// What a recording port was handed.
+    #[derive(Debug, PartialEq)]
+    struct Recorded {
+        program: Program,
+        args: Vec<String>,
+        cwd: std::path::PathBuf,
+        timeout: Option<Duration>,
+        env: Vec<(String, String)>,
+        remove: Vec<String>,
+        stdin: Stdin,
+        group: Group,
+        /// The address of the interrupt state the call carries.
+        interrupts: Option<usize>,
+    }
+
+    struct Recording<'a> {
+        terminal: bool,
+        ends: Ends,
+        interrupts: &'a Interrupts,
+        calls: Mutex<Vec<Recorded>>,
+    }
+
+    impl<'a> Recording<'a> {
+        fn new(terminal: bool, ends: Ends, interrupts: &'a Interrupts) -> Self {
+            Self {
+                terminal,
+                ends,
+                interrupts,
+                calls: Mutex::default(),
+            }
+        }
+
+        fn calls(&self) -> std::sync::MutexGuard<'_, Vec<Recorded>> {
+            self.calls.lock().expect("the calls")
+        }
+    }
+
+    impl RunPrograms for Recording<'_> {
+        fn has_controlling_terminal(&self) -> bool {
+            self.terminal
+        }
+
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let text = |word: &OsStr| word.to_str().expect("text").to_owned();
+            self.calls().push(Recorded {
+                program: call.program,
+                args: call.args.iter().map(|arg| text(arg)).collect(),
+                cwd: call.cwd.to_owned(),
+                timeout: call.timeout,
+                env: call
+                    .env
+                    .iter()
+                    .map(|(name, value)| (text(name), text(value)))
+                    .collect(),
+                remove: call.remove.iter().map(|name| text(name)).collect(),
+                stdin: call.stdin,
+                group: call.group,
+                interrupts: call.interrupts.map(|held| std::ptr::from_ref(held).addr()),
+            });
+            let finished = |exit, stdout: &str, stderr: &str| {
+                Ok(Finished {
+                    exit,
+                    stdout: stdout.into(),
+                    stderr: stderr.into(),
+                })
+            };
+            match self.ends {
+                Ends::Printing(stdout) => finished(Exit::Code(0), stdout, "a warning"),
+                // The words of the line are those of the call the test makes.
+                Ends::TimingOut => finished(
+                    Exit::Signal(9),
+                    "",
+                    "Timeout: the command \"vault read\" did not complete in 30 secs.",
+                ),
+                Ends::KillingItself => finished(Exit::Signal(9), "", " killed \n"),
+                Ends::Failing => Err(io::Error::from_raw_os_error(2)),
+                Ends::Interrupted => {
+                    self.interrupts.note();
+                    finished(Exit::Code(0), "late", "")
+                }
+            }
+        }
+    }
+
+    fn command(command: &str, shell: bool) -> EnvCommand {
+        EnvCommand {
+            command: command.to_owned(),
+            format: EnvFormat::Raw,
+            shell,
+            exports: None,
+        }
+    }
+
+    fn run(
+        port: &Recording<'_>,
+        entry: &EnvCommand,
+        visible: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, LookupError> {
+        let request = LookupRequest {
+            band: "env.feature.vars",
+            key: "TOKEN",
+            entry,
+            visible,
+        };
+        run_lookup(port, port.interrupts, Path::new("/ws"), &request)
+    }
+
+    #[test]
+    fn every_call_has_the_fixed_shape_and_the_group_the_terminal_decides() {
+        let visible = pairs(&[("WINTER_ENV", "workspace"), ("A", "x y")]);
+
+        for (terminal, group) in [(false, Group::Own), (true, Group::Shared)] {
+            for shell in [false, true] {
+                let interrupts = Interrupts::new();
+                let port = Recording::new(terminal, Ends::Printing(" v\n"), &interrupts);
+                let entry = command("printf '%s' \"${A}\"", shell);
+
+                assert_eq!(run(&port, &entry, &visible), Ok(pairs(&[("TOKEN", "v")])));
+
+                let (program, args): (_, &[&str]) = if shell {
+                    (Program::Shell, &["printf '%s' \"x y\""])
+                } else {
+                    (Program::Argv, &["printf", "%s", "x y"])
+                };
+                assert_eq!(
+                    *port.calls(),
+                    [Recorded {
+                        program,
+                        args: args.iter().map(|&arg| arg.to_owned()).collect(),
+                        cwd: "/ws".into(),
+                        timeout: Some(Duration::from_secs(30)),
+                        env: visible.clone(),
+                        remove: MANAGED_NAMES.map(str::to_owned).to_vec(),
+                        stdin: Stdin::Null,
+                        group,
+                        interrupts: Some(std::ptr::from_ref(&interrupts).addr()),
+                    }],
+                    "{terminal} {shell}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_ending_of_the_call_is_its_failure_with_the_declared_command() {
+        let visible = pairs(&[("A", "read")]);
+        let cases = [
+            (Ends::TimingOut, LookupFailure::Timeout),
+            (
+                Ends::KillingItself,
+                LookupFailure::Exit {
+                    exit: Exit::Signal(9),
+                    stderr: "killed".to_owned(),
+                },
+            ),
+            (
+                Ends::Failing,
+                LookupFailure::Start {
+                    cause: "No such file or directory".to_owned(),
+                },
+            ),
+            (Ends::Interrupted, LookupFailure::Interrupted),
+        ];
+
+        for terminal in [false, true] {
+            for (ends, failure) in cases.clone() {
+                let interrupts = Interrupts::new();
+                let port = Recording::new(terminal, ends, &interrupts);
+
+                let error = run(&port, &command("vault ${A}", false), &visible)
+                    .expect_err("a failed lookup");
+
+                assert_eq!(
+                    error,
+                    LookupError {
+                        band: "env.feature.vars".to_owned(),
+                        key: "TOKEN".to_owned(),
+                        command: "vault ${A}".into(),
+                        cwd: Path::new("/ws").into(),
+                        failure,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_the_port_ends_as_its_timeout_shows_exit_minus_9_and_no_stderr() {
+        let interrupts = Interrupts::new();
+        let port = Recording::new(false, Ends::TimingOut, &interrupts);
+
+        let error = run(&port, &command("vault read", false), &[]).expect_err("a timeout");
+
+        assert_eq!(
+            error.detailed(),
+            "env.feature.vars key 'TOKEN': command `vault read` timed out after 30s\
+             \n  cwd: /ws\n  exit -9 (killed by signal 9)"
+        );
+    }
+
+    #[test]
+    fn a_command_that_forms_no_words_starts_nothing() {
+        let cases = [
+            ("'unbalanced", LookupFailure::Tokenize),
+            // The split assembles a reference that nothing is visible under.
+            ("echo '$'{GONE}", LookupFailure::Tokenize),
+            ("", LookupFailure::Empty),
+            ("  \n ", LookupFailure::Empty),
+        ];
+
+        for (declared, failure) in cases {
+            let interrupts = Interrupts::new();
+            let port = Recording::new(false, Ends::Printing(""), &interrupts);
+
+            let error = run(&port, &command(declared, false), &[]).expect_err("no words");
+
+            assert_eq!(error.failure, failure, "{declared:?}");
+            assert!(port.calls().is_empty(), "{declared:?}");
+        }
+    }
+
+    /// The names of the operation spans opened.
+    #[derive(Default)]
+    struct Spans(Mutex<Vec<&'static str>>);
+
+    struct Open;
+
+    impl OperationSpan for Open {
+        fn failed(&mut self, _: &'static str) {}
+    }
+
+    impl CommandTracer for Spans {
+        fn command_started(&self, _: &[String], _: TraceLog) {}
+
+        fn operation(
+            &self,
+            name: &'static str,
+            _: &[(&'static str, &str)],
+        ) -> Box<dyn OperationSpan + '_> {
+            self.0.lock().expect("the spans").push(name);
+            Box::new(Open)
+        }
+    }
+
+    /// The signature is what guarantees this: a lookup is handed no tracer and no log, so it has nothing to open
+    /// a span or write a record with. What it could leak through is the overlay of the call and its error.
+    #[test]
+    fn a_lookup_opens_no_span_and_its_error_holds_no_value_or_output() {
+        let tracer = Spans::default();
+        let interrupts = Interrupts::new();
+        let port = Recording::new(false, Ends::Printing("[\"printed-secret\"]"), &interrupts);
+        let visible = pairs(&[("A", "visible-secret")]);
+        let entry = EnvCommand {
+            format: EnvFormat::Json,
+            ..command("vault ${A}", false)
+        };
+
+        let error = run(&port, &entry, &visible).expect_err("not an object");
+
+        assert!(tracer.0.lock().expect("the spans").is_empty());
+        assert_eq!(port.calls()[0].env, visible);
+        for text in [error.to_string(), error.detailed(), format!("{error:?}")] {
+            assert!(!text.contains("secret"), "{text}");
         }
     }
 }

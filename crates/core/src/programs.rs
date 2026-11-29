@@ -721,6 +721,15 @@ fn wait_for_exit(
     }
 }
 
+/// Whether `finished` is how the port ends `call` once its timeout passes: SIGKILL, with the timeout line of the
+/// call as the whole stderr. A call with no timeout has no such ending.
+pub(crate) fn is_timeout_ending(call: &Call<'_>, finished: &Finished) -> bool {
+    call.timeout.is_some_and(|timeout| {
+        finished.exit == Exit::Signal(9)
+            && finished.stderr == timeout_line(call, timeout).as_bytes()
+    })
+}
+
 /// What a timed-out call answers as its stderr, as GitPython words it: the command and the whole seconds of the
 /// timeout. The command of [`Program::Argv`] is its arguments, the first of which names the program.
 fn timeout_line(call: &Call<'_>, timeout: Duration) -> String {
