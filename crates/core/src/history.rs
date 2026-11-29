@@ -17,6 +17,9 @@ pub(crate) mod reset;
 /// A rule of a history command that the invocation violates.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
+    /// `ws reset` was given more than one of its mode flags.
+    #[error("`ws reset` takes at most one of `--soft`, `--mixed`, and `--hard`")]
+    ResetModes,
     /// `ws clean --json` was given neither `--force` nor `--dry-run`, so it could not ask before removing.
     #[error("`ws clean --json` needs `--force` or `--dry-run`")]
     JsonNeedsForce,

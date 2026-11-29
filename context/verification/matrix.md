@@ -1386,6 +1386,69 @@ keep
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-reset`
+
+Exercises `ws reset` through the built binary: what it moves and leaves, its preview and prompt, its refusals, and its
+results. Use it when changing the selection it makes, the preflight, the reset, its results, or the command wiring.
+Component tests cover the same contract automatically; this exercise checks the built binary against disposable
+repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so and says what it makes; run it, and
+then this, in the same shell:
+
+```bash
+run connect ws connect 'alpha/*' main
+printf 'local\n' >"$ws/alpha/api/local" && g -C "$ws/alpha/api" add . && g -C "$ws/alpha/api" commit -qm local
+printf 'edited\n' >"$ws/alpha/web/README"
+printf 'staged\n' >"$ws/beta/api/README" && g -C "$ws/beta/api" add README
+g -C "$ws/projects/api" branch -q only-api origin/main
+tip() { g -C "$ws/$1" rev-parse HEAD; }
+state() {
+  local at
+  for at in alpha/api alpha/web alpha/docs beta/api beta/web; do
+    printf '%s %s\n' "$at" "$(tip "$at")"
+    g -C "$ws/$at" status --porcelain=v1 --branch
+    g -C "$ws/$at" diff HEAD
+    g -C "$ws/$at" config --get-regexp '^branch\.(alpha|beta)\.'
+  done
+}
+state >"$evidence/state.before"
+```
+
+`connect.exit` is 0.
+
+1. **Dry run.** `run dry ws reset 'alpha/*' 'origin/{main}' --dry-run </dev/null`. Expect exit 0, empty stderr, no
+   prompt, `alpha/api` and `alpha/web` as `reset` to `origin/main`, a `would reset` line, and a `state` equal to
+   `state.before`.
+2. **Declined.** `run declined ws reset 'alpha/*' 'origin/{main}' --hard < <(printf 'n\n')`. Expect exit 1, `aborted`
+   on stderr, a stdout of `This will hard-reset 2 worktree(s): alpha/api, alpha/web` and then `Continue? [y/N]: `, and a
+   `state` equal to `state.before`.
+3. **Refused.** `run refused ws reset 'alpha/*' 'origin/{main}' --hard < <(printf 'y\n')`. Expect exit 1, the prompt,
+   `alpha/api` as `refused-abandonment` and `alpha/web` as `refused-dirty` on stdout, a stderr that says nothing changed
+   and names `--force`, and a `state` equal to `state.before`.
+4. **Forced, JSON.** Note `tip alpha/api` and `tip alpha/web`, then
+   `run forced ws reset 'alpha/*' 'origin/{main}' --hard --force --json </dev/null`. Expect exit 0, empty stderr, and
+   every stdout line parsing with `jq -c .`: `reset_started`, one `repo_reset` for `api` and one for `web`, each `reset`
+   with `previous` the noted id, and `reset_completed` with `success` true; no line names `docs`. Both tips are
+   `origin/main`, `alpha/web/README` holds `fixture`, `alpha/api/local` is gone, and `get alpha/api branch.alpha.merge`
+   is `refs/heads/main`.
+5. **Mixed.** Note `tip beta/api`, then `run mixed ws reset beta/api 'HEAD~0' --mixed </dev/null`. Expect exit 0, no
+   prompt, `reset`, and the noted id as the previous commit. `g -C "$ws/beta/api" diff --cached --quiet` exits 0, and
+   `beta/api/README` still holds `staged`.
+6. **Ambiguous sha.** `state >"$evidence/state.kept"`, then `run sha ws reset 'beta/*' abc1234 </dev/null`. Expect exit
+   1, `refused-ambiguous-sha` for `beta/api` and `beta/web`, a stderr that says to target one worktree, and a `state`
+   equal to `state.kept`.
+7. **Refusals.** `run both ws reset beta HEAD --soft --hard` and `run one ws reset HEAD`. Each exits 1 with zero stdout
+   bytes, stderr names the fault, and a `state` equals `state.kept`.
+8. **Missing ref.** `run missing ws reset 'beta/*' only-api </dev/null`. Expect exit 1, `refused-missing-ref` for
+   `beta/web` alone, a stderr that says to fetch, and a `state` equal to `state.kept`.
+
+**Success.** Every step has the stated exit, streams, and state; and after step 8,
+`g -C "$tree/remote.git" show-ref | cmp - "$evidence/remote.before"` exits 0. Keep the evidence under
+`$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

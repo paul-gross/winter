@@ -36,6 +36,7 @@ const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
 const PUSH_SPAN: &str = "git push";
 const UPDATE_REF_SPAN: &str = "git update-ref";
+const RESET_SPAN: &str = "git reset";
 const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
@@ -762,6 +763,22 @@ fn checkout(
         &mut *span,
     )
     .map(drop)
+}
+
+/// Resets the checkout at `path`, the checkout of the repository `repo`, to the commit `rev` names: `git reset
+/// <mode> <rev> --`, `mode` being the flag that says what the reset rewrites. The `--` keeps a path of the name
+/// of a revision from making it ambiguous.
+pub(crate) fn reset(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    mode: &str,
+    rev: &str,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(RESET_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["reset", mode, rev, "--"];
+    succeeded(programs, repo, path, GitOperation::Reset, &args, &mut *span).map(drop)
 }
 
 /// Stashes the changes of the tracked files of the checkout at `path`. Untracked files are not stashed: a

@@ -122,7 +122,8 @@ refresh of the exclude blocks as `ws init` does, through `bootstrap::text`, or t
 
 Where the domain entry decides, because its contract has one call select, ask by rules of its own, and change, the
 command file hands it a closure that asks and makes that one call. The entry calls the closure after the selection and
-before it changes anything, and hands back its `Err` as the ending: `ws destroy` calls `env_destroy::run`. The closure
+before it changes anything, and hands back its `Err` as the ending: `ws destroy` calls `env_destroy::run`, and
+`ws reset` calls `history::reset::run`. The closure
 writes what is about to happen through `output::Results` and asks through `confirm::confirm`. It and the event sink both
 write stdout, so the command file holds the handle once and each borrows it only while it writes.
 
@@ -265,6 +266,12 @@ same way: a completed run that did not succeed becomes `Termination::Reported`.
 `Termination::Config`, `EnvName`, `Selection`, and `RefToken` become `Termination::Command`, and `Internal` becomes
 `Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `refresh::fetch`. A run that completes
 without having sent `Started` had nothing to merge.
+
+`history::reset::run` fails with `ResetError`, only before any effect: `Config` becomes `Termination::Config`,
+`EnvName`, `Selection`, and `RefToken` become `Termination::Command`, `Repo` becomes `Termination::Repo`, and
+`Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`:
+a refused run, and one git failed part way, complete without success. Its closure asks as that of `ws destroy` does,
+and its sink buffers the rows of the text table until the run completes.
 
 `diff::diff` fails with `DiffError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
 `Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it
