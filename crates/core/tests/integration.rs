@@ -676,6 +676,124 @@ fn a_lock_does_not_abort_a_rebase_that_was_already_in_progress() {
     assert!(f.repo.join(".git/rebase-merge").exists());
 }
 
+/// A checkout one commit behind a target that adds `theirs.txt`, and changes `a.txt` too when `overlapping`,
+/// with an uncommitted change to `a.txt`.
+fn behind_and_dirty(overlapping: bool) -> Fixture {
+    let f = fixture();
+    f.commit(TARGET, "theirs.txt", "theirs\n");
+    if overlapping {
+        f.commit(TARGET, "a.txt", "theirs\n");
+    }
+    f.write("a.txt", "mine\n");
+    f
+}
+
+impl Fixture {
+    fn assert_nothing_saved_is_pending(&self) {
+        assert!(!self.repo.join(".git/MERGE_AUTOSTASH").exists());
+    }
+}
+
+const REF_LOCKS: [&str; 2] = [".git/refs/heads/main.lock", ".git/HEAD.lock"];
+
+#[test]
+fn a_ref_lock_on_a_fast_forward_puts_the_autostashed_changes_back() {
+    for lock in REF_LOCKS {
+        for fallback in [Fallback::None, Fallback::Merge, Fallback::Rebase] {
+            let f = behind_and_dirty(false);
+            let before = f.head();
+            f.write(lock, "");
+
+            let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, true);
+
+            let case = format!("{lock} {fallback:?}");
+            assert!(
+                matches!(answer, Err(GitFailure::Repo(_))),
+                "{case}: {answer:?}"
+            );
+            assert_eq!(f.read("a.txt"), "mine\n", "{case}");
+            assert_eq!(f.head(), before, "{case}");
+            assert_eq!(f.git(&["stash", "list"]), "", "{case}");
+            f.assert_nothing_saved_is_pending();
+
+            fs::remove_file(f.repo.join(lock)).expect("the lock");
+            f.ran.set(false);
+            let retried = f.integrate(fallback, true);
+            assert_eq!(retried, Integrated::FastForwarded { commits: 1 }, "{case}");
+            assert_eq!(f.read("a.txt"), "mine\n", "{case}");
+        }
+    }
+}
+
+#[test]
+fn autostashed_changes_that_cannot_be_put_back_after_a_ref_lock_are_kept_in_the_stash() {
+    for lock in REF_LOCKS {
+        let f = behind_and_dirty(true);
+        f.write(lock, "");
+
+        let answer = f.integrate(Fallback::None, true);
+
+        let Integrated::AutostashFailed { step, error } = answer else {
+            panic!("{lock}: {answer:?}");
+        };
+        assert_eq!(step, AutostashStep::Restore);
+        let cause = error.stderr.expect("git's cause");
+        assert!(cause.contains(".lock': File exists"), "{lock}: {cause}");
+        assert_eq!(f.git(&["show", "stash@{0}:a.txt"]), "mine", "{lock}");
+        f.assert_nothing_saved_is_pending();
+    }
+}
+
+#[test]
+fn a_lock_on_the_packed_refs_leaves_the_changes_stashed_and_nothing_pending() {
+    for conflicting in [false, true] {
+        let f = fixture();
+        f.commit("main", "kept.txt", "kept\n");
+        f.git(&["branch", "--force", TARGET]);
+        let fallback = if conflicting {
+            f.conflict();
+            Fallback::Merge
+        } else {
+            f.commit(TARGET, "theirs.txt", "theirs\n");
+            Fallback::None
+        };
+        f.write("kept.txt", "mine\n");
+        f.write(".git/packed-refs.lock", "");
+
+        let answer = f.integrate(fallback, true);
+
+        let Integrated::AutostashFailed { step, .. } = answer else {
+            panic!("conflicting {conflicting}: {answer:?}");
+        };
+        assert_eq!(step, AutostashStep::Restore);
+        assert_eq!(f.read("kept.txt"), "mine\n");
+        assert_eq!(f.git(&["show", "stash@{0}:kept.txt"]), "mine");
+        f.assert_nothing_saved_is_pending();
+        f.assert_nothing_in_progress(&f.repo);
+    }
+}
+
+#[test]
+fn changes_saved_before_the_call_are_left_as_they_were() {
+    let f = behind_and_dirty(false);
+    f.git(&["update-ref", "MERGE_AUTOSTASH", "HEAD"]);
+
+    let answer = f.integrate(Fallback::None, true);
+
+    assert!(
+        matches!(
+            answer,
+            Integrated::AutostashFailed {
+                step: AutostashStep::Save,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    assert_eq!(f.git(&["rev-parse", "MERGE_AUTOSTASH"]), f.head());
+    assert_eq!(f.read("a.txt"), "mine\n");
+}
+
 #[test]
 fn a_failed_commit_count_is_a_warning_and_counts_zero() {
     let f = fixture();
