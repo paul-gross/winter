@@ -206,7 +206,8 @@ impl CheckoutGit<'_> {
             .unwrap_or_default())
     }
 
-    /// Runs `step` onto `target`. Its span is marked failed when `failed` holds of the answer.
+    /// Runs `step` onto `target`. Git saves the changes around it when `autostash`, and otherwise never, whatever
+    /// `merge.autoStash` or `rebase.autoStash` says. Its span is marked failed when `failed` holds of the answer.
     pub(crate) fn run_move(
         &self,
         step: Move,
@@ -214,8 +215,12 @@ impl CheckoutGit<'_> {
         target: &str,
         failed: fn(&Finished) -> bool,
     ) -> Result<Observed, GitFailure> {
-        let mut args = vec![step.subcommand()];
-        args.extend(autostash.then_some("--autostash"));
+        let saving = if autostash {
+            "--autostash"
+        } else {
+            "--no-autostash"
+        };
+        let mut args = vec![step.subcommand(), saving];
         args.extend(step.flag());
         args.push(target);
         let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
@@ -270,11 +275,14 @@ impl CheckoutGit<'_> {
         Ok(refused.is_none())
     }
 
-    /// Deletes the ref `name`; whether git did.
-    pub(crate) fn delete_ref(&self, name: &str) -> Result<bool, GitFailure> {
+    /// Deletes the ref `name`; the repo error of `operation` when git refuses.
+    pub(crate) fn delete_ref(
+        &self,
+        name: &str,
+        operation: GitOperation,
+    ) -> Result<Option<Box<RepoError>>, GitFailure> {
         let args = ["update-ref", "-d", name].map(OsStr::new);
-        let refused = self.change(UPDATE_REF_SPAN, GitOperation::Abort, &args)?;
-        Ok(refused.is_none())
+        self.change(UPDATE_REF_SPAN, operation, &args)
     }
 }
 

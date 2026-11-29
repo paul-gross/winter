@@ -21,6 +21,9 @@ const ORIGIN: &str = "integration";
 /// What git writes when a lock file another process holds is in its way.
 const HELD_LOCK: &str = ".lock': File exists";
 
+/// The ref git names the tree of a merge by, which it writes after the files of that merge.
+const MERGE_RESULT: &str = "AUTO_MERGE";
+
 /// The ref git names the changes it saved for a merge by, until it has put them back or stashed them. While it
 /// exists, git refuses to save others.
 const SAVED_BY_MERGE: &str = "MERGE_AUTOSTASH";
@@ -121,7 +124,7 @@ impl Ran {
 
 /// Integrates `target` into the checkout at `path`, the checkout of the repository `repo`: a fast-forward, and
 /// where that is refused, `fallback`. With `autostash`, git saves the changes of the checkout around every merge
-/// and rebase.
+/// and rebase; without it, git saves none, whatever its configuration says.
 ///
 /// Where a merge, a rebase, a cherry-pick, or a revert is already in progress, no merge or rebase runs and the
 /// answer is [`Integrated::DirtyBlocked`]: git can end such an operation, or leave a new one beside it.
@@ -133,7 +136,8 @@ impl Ran {
 /// A count git cannot give is a warning through `diagnostics`, and reads as 0.
 ///
 /// Fails when git cannot be started, and when a lock another process holds stops a merge or a rebase. What git
-/// had begun is undone first; where that fails, the answer is [`Integrated::AbortFailed`].
+/// had begun is undone first; where that fails, the answer is [`Integrated::AbortFailed`]. A held lock on
+/// `AUTO_MERGE` fails the call before a merge commit or a rebase is tried.
 pub fn integrate(
     ports: &Ports<'_>,
     diagnostics: &mut Diagnostics<'_>,
@@ -252,6 +256,11 @@ impl Flow<'_> {
 
     /// Reads what the checkout holds, then runs `step` onto the target.
     fn run_move(&self, step: Move) -> Result<Ran, GitFailure> {
+        if step != Move::FastForward
+            && let Some(error) = self.locked_merge_result()?
+        {
+            return Err(GitFailure::Repo(error));
+        }
         let before = Before {
             head: self.git.head()?,
             branch: if step == Move::Rebase {
@@ -270,6 +279,17 @@ impl Flow<'_> {
             .git
             .run_move(step, self.autostash, self.target, locked)?;
         Ok(Ran { step, call, before })
+    }
+
+    /// The repo error of a lock another process holds on [`MERGE_RESULT`]. Git meets it only once it has written
+    /// the files of a merge, which it then leaves behind untracked or unstaged, so it is asked for beforehand.
+    fn locked_merge_result(&self) -> Result<Option<Box<RepoError>>, GitFailure> {
+        let lock = self.git.git_path(&format!("{MERGE_RESULT}.lock"))?;
+        if !lock.is_some_and(|lock| self.ports.files.is_file(&lock)) {
+            return Ok(None);
+        }
+        // Git rewrites this ref at every merge, and no operation is in progress that reads it.
+        self.git.delete_ref(MERGE_RESULT, GitOperation::Integrate)
     }
 
     /// Whether the checkout holds an operation that a merge or rebase of this call must not run beside.
@@ -502,7 +522,8 @@ impl Flow<'_> {
 
     /// Removes [`SAVED_BY_MERGE`], once what it names is safe elsewhere.
     fn forget_saved(&self, diagnostics: &mut Diagnostics<'_>) -> Result<(), GitFailure> {
-        if self.git.delete_ref(SAVED_BY_MERGE)? {
+        let refused = self.git.delete_ref(SAVED_BY_MERGE, GitOperation::Abort)?;
+        if refused.is_none() {
             return Ok(());
         }
         // Git needs the lock of the packed refs to delete any ref, this one included, which is a file of its own.
