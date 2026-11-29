@@ -18,6 +18,10 @@ use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 mod spans;
 use spans::Spans;
 
+#[path = "support/failures.rs"]
+mod failures;
+use failures::failed_operation;
+
 /// A tracer that records the span names that were marked failed.
 #[derive(Default)]
 struct Failures(Mutex<Vec<(String, String)>>);
@@ -202,17 +206,6 @@ fn pristine_leaves_the_index_as_it_is() {
     assert!(pristine(&f.programs, &Spans::default(), "api", &f.clone).expect("an answer"));
 
     assert!(std::fs::read(&index).expect("the index") == before);
-}
-
-/// What `answer` failed with: the operation of its repo error.
-fn failed_operation(answer: Result<bool, GitFailure>) -> GitOperation {
-    match answer {
-        Err(GitFailure::Repo(error)) => match error.message {
-            RepoMessage::GitFailure { operation, .. } => operation,
-            other => panic!("{other:?}"),
-        },
-        other => panic!("{other:?}"),
-    }
 }
 
 fn marked(failures: &Failures) -> Vec<String> {

@@ -35,11 +35,12 @@ const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
 const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
-pub(crate) const CONFIG_SPAN: &str = "git config";
+const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
 const LS_FILES_SPAN: &str = "git ls-files";
 const SHOW_REF_SPAN: &str = "git show-ref";
+const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 
@@ -574,6 +575,30 @@ pub fn common_dir(
     Ok(files.resolve(Path::new(&line(finished.stdout))))
 }
 
+/// The name, below `refs/heads/`, of the branch the `HEAD` of the checkout at `path` is on, with every byte
+/// kept; `None` when `HEAD` is detached.
+///
+/// The full ref is read: git's short form of it is `heads/<branch>` where a tag has the name of the branch.
+/// Exit 1 is how git says `HEAD` is detached. Any other non-zero exit is an error.
+pub(crate) fn symbolic_head(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Option<OsString>, GitFailure> {
+    let mut span = tracer.operation(SYMBOLIC_REF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["symbolic-ref", "--quiet", "HEAD"];
+    let finished = run(programs, path, &args)?;
+    if finished.exit == Exit::Code(1) {
+        return Ok(None);
+    }
+    let operation = GitOperation::Tracking;
+    let finished = ended(finished, repo, path, operation, &args, &mut *span)?;
+    let reference = line(finished.stdout).into_vec();
+    let name = reference.strip_prefix(b"refs/heads/").unwrap_or(&reference);
+    Ok(Some(OsString::from_vec(name.to_vec())))
+}
+
 /// What a git read answered, `None` when git had no answer, and the call that asked, for an error that rests
 /// on it. The message of `call` is that of a failure of the operation; a caller states its own.
 pub(crate) struct Probe<T> {
@@ -648,7 +673,7 @@ pub fn set_config(
     value: &str,
 ) -> Result<(), GitFailure> {
     let args = [key, value].map(OsStr::new);
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 const PUSH_DEFAULT: &str = "push.default";
@@ -661,7 +686,7 @@ pub fn push_default(
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
     let args = ["--get", PUSH_DEFAULT].map(OsStr::new);
-    let value = config_get(programs, tracer, repo, path, &args)?;
+    let value = config_get(programs, tracer, repo, path, GitOperation::Config, &args)?;
     Ok(value.map(|value| value.to_string_lossy().into_owned()))
 }
 
@@ -674,7 +699,7 @@ pub fn set_push_default_upstream(
     path: &Path,
 ) -> Result<(), GitFailure> {
     let args = ["--local", PUSH_DEFAULT, "upstream"].map(OsStr::new);
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// The git directory whose `info/exclude` the checkout at `path` reads, absolute, as git names it.
@@ -731,7 +756,7 @@ pub(crate) fn worktree_config_enabled(
     path: &Path,
 ) -> Result<bool, GitFailure> {
     let args = ["--local", "--type=bool", "--get", WORKTREE_CONFIG].map(OsStr::new);
-    let value = config_get(programs, tracer, repo, path, &args)?;
+    let value = config_get(programs, tracer, repo, path, GitOperation::Config, &args)?;
     Ok(value.is_some_and(|value| value == "true"))
 }
 
@@ -743,7 +768,7 @@ pub(crate) fn enable_worktree_config(
     path: &Path,
 ) -> Result<(), GitFailure> {
     let args = [WORKTREE_CONFIG, "true"].map(OsStr::new);
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// The value of `key` in the configuration file `file`, `None` when it is unset there.
@@ -761,7 +786,7 @@ pub(crate) fn file_setting(
         OsStr::new("--get"),
         OsStr::new(key),
     ];
-    config_get(programs, tracer, repo, path, &args)
+    config_get(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// Sets `key` to `value` in the configuration file `file`.
@@ -780,7 +805,7 @@ pub(crate) fn set_file_setting(
         OsStr::new(key),
         value,
     ];
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// Removes `key` from the configuration file `file`, which must hold it once.
@@ -798,7 +823,7 @@ pub(crate) fn unset_file_setting(
         OsStr::new("--unset"),
         OsStr::new(key),
     ];
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// The `core.excludesFile` the worktree at `path` has of its own, `None` when it has none. It is the text as
@@ -810,7 +835,7 @@ pub(crate) fn worktree_excludes_file(
     path: &Path,
 ) -> Result<Option<OsString>, GitFailure> {
     let args = ["--worktree", "--get", EXCLUDES_FILE].map(OsStr::new);
-    config_get(programs, tracer, repo, path, &args)
+    config_get(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// Sets the `core.excludesFile` of the worktree at `path` alone to `file`.
@@ -826,16 +851,17 @@ pub(crate) fn set_worktree_excludes_file(
         OsStr::new(EXCLUDES_FILE),
         file.as_os_str(),
     ];
-    config_write(programs, tracer, repo, path, &args)
+    config_write(programs, tracer, repo, path, GitOperation::Config, &args)
 }
 
 /// What `git config <args>`, a `--get`, reads in `path`: `None` on exit 1, which is how git says the key is
-/// unset. Any other non-zero exit is an error.
-fn config_get(
+/// unset. Any other non-zero exit is an error of `operation`.
+pub(crate) fn config_get(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
     path: &Path,
+    operation: GitOperation,
     args: &[&OsStr],
 ) -> Result<Option<OsString>, GitFailure> {
     let mut span = tracer.operation(CONFIG_SPAN, &[(REPO_ATTRIBUTE, repo)]);
@@ -844,36 +870,23 @@ fn config_get(
     if finished.exit == Exit::Code(1) {
         return Ok(None);
     }
-    let finished = ended(
-        finished,
-        repo,
-        path,
-        GitOperation::Config,
-        &args,
-        &mut *span,
-    )?;
+    let finished = ended(finished, repo, path, operation, &args, &mut *span)?;
     Ok(Some(line(finished.stdout)))
 }
 
-/// Runs `git config <args>`, a write of git configuration, in `path`.
-fn config_write(
+/// Runs `git config <args>`, a write of git configuration, in `path`; a non-zero exit is an error of
+/// `operation`.
+pub(crate) fn config_write(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
     path: &Path,
+    operation: GitOperation,
     args: &[&OsStr],
 ) -> Result<(), GitFailure> {
     let mut span = tracer.operation(CONFIG_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let args = config_arguments(args);
-    succeeded(
-        programs,
-        repo,
-        path,
-        GitOperation::Config,
-        &args,
-        &mut *span,
-    )
-    .map(drop)
+    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
 }
 
 fn config_arguments<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
@@ -883,7 +896,7 @@ fn config_arguments<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
 }
 
 /// The one line git wrote, without its line end, with every other byte kept.
-pub(crate) fn line(mut stdout: Vec<u8>) -> OsString {
+fn line(mut stdout: Vec<u8>) -> OsString {
     if stdout.last() == Some(&b'\n') {
         stdout.pop();
     }
@@ -891,7 +904,7 @@ pub(crate) fn line(mut stdout: Vec<u8>) -> OsString {
 }
 
 /// Runs git with `args` in `cwd`. A git that cannot be started is an internal failure.
-pub(crate) fn run<A: AsRef<OsStr>>(
+fn run<A: AsRef<OsStr>>(
     programs: &dyn RunPrograms,
     cwd: &Path,
     args: &[A],
@@ -937,7 +950,7 @@ fn succeeded<A: AsRef<OsStr>>(
 
 /// What a finished call answers for `operation`: itself on a zero exit, else the repo error of the call, which
 /// marks `span` failed.
-pub(crate) fn ended<A: AsRef<OsStr>>(
+fn ended<A: AsRef<OsStr>>(
     finished: Finished,
     repo: &str,
     cwd: &Path,

@@ -5,12 +5,10 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
-use crate::git::{self, CONFIG_SPAN, GitFailure, REPO_ATTRIBUTE};
-use crate::programs::{Exit, RunPrograms};
+use crate::git::{GitFailure, config_get, config_write, symbolic_head};
+use crate::programs::RunPrograms;
 use crate::termination::{GitOperation, RepoError, RepoMessage};
 use crate::trace::CommandTracer;
-
-const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 
 /// The branch the `HEAD` of the checkout at `path`, a checkout of the repository `repo`, is on; `None` when
 /// `HEAD` is detached.
@@ -20,7 +18,7 @@ pub fn head_branch(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    Ok(head_name(programs, tracer, repo, path)?.map(text))
+    Ok(symbolic_head(programs, tracer, repo, path)?.map(text))
 }
 
 /// The value of `key` in the git configuration the checkout at `path` reads, every scope merged; `None` when it
@@ -43,7 +41,7 @@ pub fn tracking(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    let Some(head) = head_name(programs, tracer, repo, path)? else {
+    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
         return Ok(None);
     };
     let read = |name| value(programs, tracer, repo, path, &branch_key(&head, name));
@@ -78,7 +76,7 @@ pub fn set_upstream(
             return Err(refusal(message, path));
         }
     };
-    let Some(head) = head_name(programs, tracer, repo, path)? else {
+    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
         let message = RepoMessage::HeadDetached {
             name: repo.to_owned(),
             path: path.to_path_buf(),
@@ -88,25 +86,12 @@ pub fn set_upstream(
     };
     let merge = format!("refs/heads/{branch}");
     for (name, value) in [("remote", remote), ("merge", merge.as_str())] {
-        let mut span = tracer.operation(CONFIG_SPAN, &[(REPO_ATTRIBUTE, repo)]);
         let key = branch_key(&head, name);
-        let args = [OsStr::new("config"), &key, OsStr::new(value)];
-        let finished = git::run(programs, path, &args)?;
+        let args = [key.as_os_str(), OsStr::new(value)];
         let operation = GitOperation::SetUpstream;
-        git::ended(finished, repo, path, operation, &args, &mut *span)?;
+        config_write(programs, tracer, repo, path, operation, &args)?;
     }
     Ok(())
-}
-
-/// [`head_branch`], with every byte of the name kept, as a configuration key of the branch needs it.
-fn head_name(
-    programs: &dyn RunPrograms,
-    tracer: &dyn CommandTracer,
-    repo: &str,
-    path: &Path,
-) -> Result<Option<OsString>, GitFailure> {
-    let args = ["symbolic-ref", "--quiet", "--short", "HEAD"].map(OsStr::new);
-    read(programs, tracer, repo, path, SYMBOLIC_REF_SPAN, &args)
 }
 
 /// [`setting`], with every byte of the key and of the value kept.
@@ -117,28 +102,8 @@ fn value(
     path: &Path,
     key: &OsStr,
 ) -> Result<Option<OsString>, GitFailure> {
-    let args = [OsStr::new("config"), OsStr::new("--get"), key];
-    read(programs, tracer, repo, path, CONFIG_SPAN, &args)
-}
-
-/// The line a read of the tracking answers; `None` on exit 1, which is how git says there is none. Any other
-/// non-zero exit is an error.
-fn read(
-    programs: &dyn RunPrograms,
-    tracer: &dyn CommandTracer,
-    repo: &str,
-    path: &Path,
-    span: &'static str,
-    args: &[&OsStr],
-) -> Result<Option<OsString>, GitFailure> {
-    let mut span = tracer.operation(span, &[(REPO_ATTRIBUTE, repo)]);
-    let finished = git::run(programs, path, args)?;
-    if finished.exit == Exit::Code(1) {
-        return Ok(None);
-    }
-    let operation = GitOperation::Tracking;
-    let finished = git::ended(finished, repo, path, operation, args, &mut *span)?;
-    Ok(Some(git::line(finished.stdout)))
+    let args = [OsStr::new("--get"), key];
+    config_get(programs, tracer, repo, path, GitOperation::Tracking, &args)
 }
 
 /// `branch.<head>.<name>`.
