@@ -34,6 +34,25 @@ impl PinResult {
             Self::PinError => "pin_error",
         }
     }
+
+    /// Whether the result is a failure: it fails its run, and its line belongs on stderr.
+    pub(crate) fn failed(self) -> bool {
+        matches!(self, Self::Refused | Self::PinError)
+    }
+
+    /// What the line of a standalone says of this result, after its `[standalone/<repo>]` prefix; `pin_ref` is
+    /// what the result carries.
+    pub(crate) fn line(self, pin_ref: &str) -> String {
+        match self {
+            Self::UpToDate => "up to date".to_owned(),
+            Self::RePinned => format!("re-pinned → {pin_ref}"),
+            Self::HeldPin => format!("held @ {pin_ref}"),
+            Self::Pinned => format!("pinned → {pin_ref}"),
+            Self::AlreadyPinned => format!("already pinned @ {pin_ref}"),
+            Self::Refused => format!("refused: {pin_ref}"),
+            Self::PinError => format!("pin error: {pin_ref}"),
+        }
+    }
 }
 
 /// One standalone's outcome: its name, what happened, and the text the result carries.
@@ -109,6 +128,21 @@ mod tests {
             (PinResult::PinError, "pin_error"),
         ] {
             assert_eq!(result.wire_name(), name, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn each_result_has_its_line_and_only_a_refusal_and_a_pin_error_failed() {
+        for (result, line, failed) in [
+            (PinResult::UpToDate, "up to date", false),
+            (PinResult::RePinned, "re-pinned → x", false),
+            (PinResult::HeldPin, "held @ x", false),
+            (PinResult::Pinned, "pinned → x", false),
+            (PinResult::AlreadyPinned, "already pinned @ x", false),
+            (PinResult::Refused, "refused: x", true),
+            (PinResult::PinError, "pin error: x", true),
+        ] {
+            assert_eq!((result.line("x").as_str(), result.failed()), (line, failed));
         }
     }
 

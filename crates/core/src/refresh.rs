@@ -582,7 +582,7 @@ impl SyncResult {
         match self {
             Self::UpToDate | Self::FastForwarded | Self::Merged | Self::Rebased => false,
             Self::NoUpstream => scope == Label::Standalone,
-            Self::Pin(pin) => matches!(pin, PinResult::PinError | PinResult::Refused),
+            Self::Pin(pin) => pin.failed(),
             Self::Diverged
             | Self::MissingRef
             | Self::DirtyBlocked

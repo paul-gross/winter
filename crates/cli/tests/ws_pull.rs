@@ -1,7 +1,7 @@
 //! `ws pull` through the built binary: two processes at once over one project, whose environments share one
 //! git store.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use winter_workspace_test_support::{
@@ -25,7 +25,7 @@ fn commit(message: &str) -> CommitSpec {
 }
 
 /// A workspace of the project `api`, with a worktree in `alpha` and `beta` that tracks `origin/main`.
-fn fixture() -> TempTree {
+fn fixture() -> (TempTree, PathBuf) {
     let tree = TempTree::new().expect("an isolated tree");
     let root = WorkspaceBuilder::new(&tree)
         .config(CONFIG)
@@ -41,7 +41,7 @@ fn fixture() -> TempTree {
         )
         .expect("an upstream");
     }
-    tree
+    (tree, root)
 }
 
 fn pull(tree: &TempTree) -> Observation {
@@ -53,8 +53,21 @@ fn pull(tree: &TempTree) -> Observation {
 /// What git says of a lock another process holds, or of a ref another process moved under it.
 const LOCK_CAUSES: [&str; 2] = [".lock': File exists", "cannot lock ref 'HEAD': is at "];
 
-/// Checks one process: each target ended integrated, or as an error that git's lock caused.
-fn check(observed: &Observation) {
+/// The part of `stderr` that tells of the call that failed in the checkout `worktree`: from the line of its
+/// working directory to the next error.
+fn cause_of<'s>(stderr: &'s str, worktree: &str) -> &'s str {
+    let start = stderr
+        .find(&format!("/{worktree}\n  exit "))
+        .unwrap_or_else(|| panic!("no cause of {worktree}: {stderr}"));
+    let cause = &stderr[start..];
+    cause
+        .find(" failed for api\n")
+        .map_or(cause, |end| &cause[..end])
+}
+
+/// Checks one process: each target ended integrated, or as an error that git's lock caused. Answers whether
+/// nothing failed.
+fn check(observed: &Observation) -> bool {
     let stderr = String::from_utf8_lossy(&observed.stderr);
     let stdout = String::from_utf8_lossy(&observed.stdout);
     let having = |field: &'static str| stdout.lines().filter(move |line| line.contains(field));
@@ -65,8 +78,14 @@ fn check(observed: &Observation) {
         let ended = |result: &str| target.contains(&format!(r#""result":"{result}""#));
         if ended("error") {
             failed = true;
+            let env = if target.contains(r#""scope":"alpha""#) {
+                "alpha"
+            } else {
+                "beta"
+            };
+            let told = cause_of(&stderr, &format!("{env}/api"));
             assert!(
-                LOCK_CAUSES.iter().any(|cause| stderr.contains(cause)),
+                LOCK_CAUSES.iter().any(|cause| told.contains(cause)),
                 "{observed:?}"
             );
         } else {
@@ -77,15 +96,17 @@ fn check(observed: &Observation) {
         }
     }
     assert_eq!(observed.exit, Exit::Code(i32::from(failed)), "{observed:?}");
+    !failed
 }
 
 #[test]
 fn two_pulls_at_once_end_each_target_integrated_or_failed_by_a_lock() {
-    let tree = fixture();
+    let (tree, root) = fixture();
     let git = Git::new(&tree).expect("git");
 
     for round in 0..ROUNDS {
-        git.push_to_remote("api", &commit(&format!("round-{round}")))
+        let pushed = git
+            .push_to_remote("api", &commit(&format!("round-{round}")))
             .expect("a commit");
 
         let observed = thread::scope(|scope| {
@@ -94,6 +115,14 @@ fn two_pulls_at_once_end_each_target_integrated_or_failed_by_a_lock() {
             [one, other.join().expect("a process")]
         });
 
-        observed.iter().for_each(check);
+        let clean = observed.iter().map(check).filter(|clean| *clean).count();
+        if clean == observed.len() {
+            for worktree in WORKTREES {
+                let head = git
+                    .run(&root.join(worktree), &["rev-parse", "HEAD"])
+                    .expect("a head");
+                assert_eq!(head.trim(), pushed, "{worktree}: {observed:?}");
+            }
+        }
     }
 }

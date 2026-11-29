@@ -101,8 +101,9 @@ or an environment was skipped. `--json` prints one document. Read `winter-worksp
 `ws pull [PATTERNS]...` refreshes each project as `ws fetch` does, then integrates each matched worktree onto the
 upstream its own branch tracks, and a worktree of a pinned project onto `origin/<main_branch>`. Only a fast-forward is
 tried unless `--merge` or `--rebase` is given, and `--autostash` carries uncommitted changes through. `--standalone` and
-`--all` reach the standalones, whose pins hold or advance. A failed fetch, or a checkout that is left behind, ends the
-command with exit code 1 and stops no other checkout. Read `winter-workspace context ws/pull`.
+`--all` reach the standalones, whose pins hold or advance. A failed refresh, or a checkout whose integration fails or is
+refused, ends the command with exit code 1 and stops no other checkout; a worktree that tracks nothing and a held pin do
+not. Read `winter-workspace context ws/pull`.
 
 `ws merge SOURCE_REF PATTERNS...` merges one local ref into each matched worktree, fetching nothing; `{main}` in the ref
 stands for the main branch of each repository. A worktree is only fast-forwarded unless `--merge` or `--no-ff` asks for a

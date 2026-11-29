@@ -281,7 +281,9 @@ fn two_worktrees_of_one_environment_each_integrate_their_own_upstream() {
 fn a_pinned_worktree_integrates_the_main_branch_of_origin() {
     let projects = PROJECTS.replace("name = \"web\"\n", "name = \"web\"\npinned = true\n");
     let fixture = Fixture::with(&projects, None);
-    fixture.git("alpha/web", &["branch", "--quiet", "--unset-upstream"]);
+    fixture.push_branch("web", "other");
+    fixture.git("projects/web", &["fetch", "--quiet", "origin"]);
+    fixture.track("alpha/web", "origin/other");
     let pushed = fixture.push("web", "more.txt");
 
     let (events, ended) = fixture.events(&["alpha/web"]);
@@ -484,36 +486,101 @@ fn a_held_lock_fails_its_worktree_alone_with_gits_cause() {
 }
 
 #[test]
-fn a_worktree_git_does_not_accept_is_an_error_and_the_enclosing_repository_is_left() {
-    let fixture = Fixture::new();
-    let git = fixture.git_support();
-    let scratch = fixture.tree.root().join("enclosing");
-    git.init(&scratch, "main").expect("a repository");
-    fs::rename(scratch.join(".git"), fixture.root.join(".git")).expect("a rename");
-    git.commit(&fixture.root, &commit("root", "root.txt"))
-        .expect("a commit");
-    let head = fixture.head(".");
-    fixture.write("alpha/api/.git", "gitdir: /nowhere\n");
-    fixture.record_git();
+fn a_checkout_git_does_not_accept_is_an_error_and_the_enclosing_repository_is_left() {
+    for (env, repo, checkout, args) in [
+        ("alpha", "api", "alpha/api", "alpha/api"),
+        ("standalone", "lib", "lib", "--standalone"),
+    ] {
+        // Git dies at a gitfile that leads nowhere, and searches the directories above a git directory
+        // with an empty HEAD.
+        for walks_up in [false, true] {
+            let fixture = Fixture::new();
+            let git = fixture.git_support();
+            let scratch = fixture.tree.root().join("enclosing");
+            git.init(&scratch, "main").expect("a repository");
+            fs::rename(scratch.join(".git"), fixture.root.join(".git")).expect("a rename");
+            git.commit(&fixture.root, &commit("root", "root.txt"))
+                .expect("a commit");
+            let head = fixture.head(".");
+            let dot_git = fixture.root.join(checkout).join(".git");
+            if walks_up {
+                if dot_git.is_dir() {
+                    fs::remove_dir_all(&dot_git).expect("a removal");
+                } else {
+                    fs::remove_file(&dot_git).expect("a removal");
+                }
+                for part in ["objects", "refs"] {
+                    fs::create_dir_all(dot_git.join(part)).expect("a directory");
+                }
+                // Git does not accept it, and the selection still takes it for a repository.
+                fs::write(dot_git.join("HEAD"), "").expect("a file");
+            } else {
+                if dot_git.is_dir() {
+                    fs::remove_dir_all(&dot_git).expect("a removal");
+                }
+                fs::write(&dot_git, "gitdir: /nowhere\n").expect("a file");
+            }
+            fixture.record_git();
 
-    let (events, ended) = fixture.events(&["alpha/api"]);
+            let (events, ended) = fixture.events(&[args]);
+
+            reported(&ended);
+            assert_eq!(
+                *target(&events, env, repo),
+                synced(env, repo, "error", 0),
+                "{walks_up}"
+            );
+            assert!(
+                ended.stderr.contains("is not a git repository"),
+                "{}",
+                ended.stderr
+            );
+            let calls = fixture.calls();
+            for moving in ["fetch", "merge"] {
+                assert!(!calls.contains(&format!("{checkout}|{moving}")), "{calls}");
+            }
+            assert_eq!(fixture.head("."), head);
+        }
+    }
+}
+
+#[test]
+fn a_standalone_is_rebased_and_autostashed_as_asked() {
+    let fixture = Fixture::new();
+    fixture.commit_locally("lib", "local.txt");
+    fixture.push("lib", "more.txt");
+    fixture.write("lib/README", "edited\n");
+
+    let (events, ended) = fixture.events(&["--standalone", "--rebase"]);
 
     reported(&ended);
     assert_eq!(
-        *target(&events, "alpha", "api"),
-        synced("alpha", "api", "error", 0)
+        target(&events, "standalone", "lib")["result"],
+        "dirty_blocked"
     );
-    assert!(
-        ended.stderr.contains("is not a git repository"),
-        "{}",
-        ended.stderr
-    );
-    assert!(
-        !fixture.calls().contains("alpha/api|merge"),
-        "{}",
-        fixture.calls()
-    );
-    assert_eq!(fixture.head("."), head);
+
+    let (events, ended) = fixture.events(&["--standalone", "--rebase", "--autostash"]);
+
+    succeeded(&ended);
+    assert_eq!(target(&events, "standalone", "lib")["result"], "rebased");
+    assert_eq!(fixture.git("lib", &["rev-list", "--merges", "HEAD"]), "");
+    assert_eq!(fixture.read("lib/README"), "edited\n");
+}
+
+#[test]
+fn a_branch_pin_is_rebased_and_autostashed_as_asked() {
+    let fixture = Fixture::pinned("main");
+    fixture.commit_locally("lib", "local.txt");
+    fixture.push("lib", "more.txt");
+    fixture.write("lib/README", "edited\n");
+
+    let (events, ended) = fixture.events(&["--standalone", "--rebase", "--autostash"]);
+
+    succeeded(&ended);
+    assert_eq!(target(&events, "standalone", "lib")["result"], "rebased");
+    assert_eq!(fixture.git("lib", &["rev-list", "--merges", "HEAD"]), "");
+    assert_eq!(fixture.read("lib/README"), "edited\n");
+    assert_eq!(fixture.git("lib", &["stash", "list"]), "");
 }
 
 #[test]
