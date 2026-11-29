@@ -84,7 +84,9 @@ pub use config_model::{
     VendorModel, Workspace, WorkspaceConfig,
 };
 pub use diagnostics::Diagnostics;
-pub use env_create::worktree::{head_branch, set_upstream, setting, tracking};
+pub use env_create::worktree::{
+    EnvWorktree, head_branch, run as reconcile_worktree, set_upstream, setting, tracking,
+};
 pub use env_index::{
     Allocation, EnvIndexError, RegistryFinding, Reserved as ReservedSlot,
     allocate as allocate_index, findings,

@@ -72,6 +72,14 @@ pub enum Action {
     /// `detail`: what the workspace's exclude block now holds.
     WorkspaceExcludesUpdated,
     AgentsMdUpdated,
+    WorktreeCreated,
+    /// `detail`: the upstream.
+    UpstreamInferred,
+    /// `detail`: the changes written, joined by `, `.
+    PinnedTrackingSet,
+    WorktreeDetached,
+    /// `detail`: the branch the worktree is on. The location is `<root>/<env>/<repo>`.
+    WorktreeParked,
 }
 
 impl Action {
@@ -84,6 +92,11 @@ impl Action {
             Self::Pinned => "pinned",
             Self::WorkspaceExcludesUpdated => "workspace_excludes_updated",
             Self::AgentsMdUpdated => "agents_md_updated",
+            Self::WorktreeCreated => "worktree_created",
+            Self::UpstreamInferred => "upstream_inferred",
+            Self::PinnedTrackingSet => "pinned_tracking_set",
+            Self::WorktreeDetached => "worktree_detached",
+            Self::WorktreeParked => "worktree_parked",
         }
     }
 }
@@ -144,15 +157,41 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
             action,
             detail,
         } => {
-            let row = match action {
-                Action::Cloned => format!("cloned to {location}"),
-                Action::Exists => format!("exists at {location}"),
-                Action::ExcludesUpdated => format!("excludes updated: {detail}"),
-                Action::Pinned => format!("pinned at {detail}"),
-                Action::WorkspaceExcludesUpdated => format!("workspace excludes updated: {detail}"),
-                Action::AgentsMdUpdated => format!("AGENTS.md safety rules updated at {location}"),
+            let (stream, row) = match action {
+                Action::Cloned => (Stdout, format!("cloned to {location}")),
+                Action::Exists => (Stdout, format!("exists at {location}")),
+                Action::ExcludesUpdated => (Stdout, format!("excludes updated: {detail}")),
+                Action::Pinned => (Stdout, format!("pinned at {detail}")),
+                Action::WorkspaceExcludesUpdated => {
+                    (Stdout, format!("workspace excludes updated: {detail}"))
+                }
+                Action::AgentsMdUpdated => (
+                    Stdout,
+                    format!("AGENTS.md safety rules updated at {location}"),
+                ),
+                Action::WorktreeCreated => (Stdout, format!("worktree created at {location}")),
+                Action::UpstreamInferred => (Stdout, format!("inferred upstream set: {detail}")),
+                Action::PinnedTrackingSet => (Stdout, format!("pinned tracking set: {detail}")),
+                Action::WorktreeDetached => (
+                    Stderr,
+                    format!("warning: HEAD is detached at {location}; not reattached"),
+                ),
+                Action::WorktreeParked => {
+                    // The event names no environment: it is the directory that holds the worktree.
+                    let env = Path::new(location)
+                        .parent()
+                        .and_then(Path::file_name)
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    (
+                        Stderr,
+                        format!(
+                            "warning: {location} is on {detail}, not {env}; tracking left as it is"
+                        ),
+                    )
+                }
             };
-            (Stdout, format!("[{repo}] {row}"))
+            (stream, format!("[{repo}] {row}"))
         }
     })
 }
@@ -612,6 +651,11 @@ mod tests {
                 "workspace_excludes_updated",
             ),
             (Action::AgentsMdUpdated, "agents_md_updated"),
+            (Action::WorktreeCreated, "worktree_created"),
+            (Action::UpstreamInferred, "upstream_inferred"),
+            (Action::PinnedTrackingSet, "pinned_tracking_set"),
+            (Action::WorktreeDetached, "worktree_detached"),
+            (Action::WorktreeParked, "worktree_parked"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -626,6 +670,11 @@ mod tests {
             Action::Pinned,
             Action::WorkspaceExcludesUpdated,
             Action::AgentsMdUpdated,
+            Action::WorktreeCreated,
+            Action::UpstreamInferred,
+            Action::PinnedTrackingSet,
+            Action::WorktreeDetached,
+            Action::WorktreeParked,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -639,6 +688,53 @@ mod tests {
                     "action": action.wire_name(), "detail": "",
                 })
             );
+        }
+    }
+
+    #[test]
+    fn every_action_has_its_row_on_its_stream() {
+        use TextStream::{Stderr, Stdout};
+
+        for (action, stream, row) in [
+            (Action::Cloned, Stdout, "cloned to /w/alpha/api"),
+            (Action::Exists, Stdout, "exists at /w/alpha/api"),
+            (Action::ExcludesUpdated, Stdout, "excludes updated: d"),
+            (Action::Pinned, Stdout, "pinned at d"),
+            (
+                Action::WorkspaceExcludesUpdated,
+                Stdout,
+                "workspace excludes updated: d",
+            ),
+            (
+                Action::AgentsMdUpdated,
+                Stdout,
+                "AGENTS.md safety rules updated at /w/alpha/api",
+            ),
+            (
+                Action::WorktreeCreated,
+                Stdout,
+                "worktree created at /w/alpha/api",
+            ),
+            (Action::UpstreamInferred, Stdout, "inferred upstream set: d"),
+            (Action::PinnedTrackingSet, Stdout, "pinned tracking set: d"),
+            (
+                Action::WorktreeDetached,
+                Stderr,
+                "warning: HEAD is detached at /w/alpha/api; not reattached",
+            ),
+            (
+                Action::WorktreeParked,
+                Stderr,
+                "warning: /w/alpha/api is on d, not alpha; tracking left as it is",
+            ),
+        ] {
+            let event = InitEvent::RepoAction {
+                repo: "api".into(),
+                location: "/w/alpha/api".into(),
+                action,
+                detail: "d".into(),
+            };
+            assert_eq!(text(&event), Some((stream, format!("[api] {row}"))));
         }
     }
 
