@@ -65,25 +65,29 @@ fn cause_of<'s>(stderr: &'s str, worktree: &str) -> &'s str {
         .map_or(cause, |end| &cause[..end])
 }
 
-/// Checks one process: each target ended integrated, or as an error that git's lock caused. Answers whether
-/// nothing failed.
-fn check(observed: &Observation) -> bool {
+/// Checks one process: each target ended integrated, or as an error that git's lock caused. Answers the
+/// worktrees it vouches for as holding what was pushed: those it did not end `error`, when its refresh fetched.
+fn check(observed: &Observation) -> Vec<&'static str> {
     let stderr = String::from_utf8_lossy(&observed.stderr);
     let stdout = String::from_utf8_lossy(&observed.stdout);
     let having = |field: &'static str| stdout.lines().filter(move |line| line.contains(field));
     let targets: Vec<&str> = having(r#""type":"repo_synced""#).collect();
     assert_eq!(targets.len(), WORKTREES.len(), "{observed:?}");
-    let mut failed = having(r#""type":"refresh_failed""#).next().is_some();
+    let fetched = having(r#""type":"refresh_failed""#).next().is_none();
+    let mut failed = !fetched;
+    let mut vouched = Vec::new();
     for target in targets {
         let ended = |result: &str| target.contains(&format!(r#""result":"{result}""#));
+        let worktree = WORKTREES
+            .into_iter()
+            .find(|worktree| {
+                let env = worktree.split('/').next().expect("an env");
+                target.contains(&format!(r#""scope":"{env}""#))
+            })
+            .expect("a worktree");
         if ended("error") {
             failed = true;
-            let env = if target.contains(r#""scope":"alpha""#) {
-                "alpha"
-            } else {
-                "beta"
-            };
-            let told = cause_of(&stderr, &format!("{env}/api"));
+            let told = cause_of(&stderr, worktree);
             assert!(
                 LOCK_CAUSES.iter().any(|cause| told.contains(cause)),
                 "{observed:?}"
@@ -93,10 +97,13 @@ fn check(observed: &Observation) -> bool {
                 ended("fast_forwarded") || ended("up_to_date"),
                 "{target}: {observed:?}"
             );
+            if fetched {
+                vouched.push(worktree);
+            }
         }
     }
     assert_eq!(observed.exit, Exit::Code(i32::from(failed)), "{observed:?}");
-    !failed
+    vouched
 }
 
 #[test]
@@ -104,6 +111,7 @@ fn two_pulls_at_once_end_each_target_integrated_or_failed_by_a_lock() {
     let (tree, root) = fixture();
     let git = Git::new(&tree).expect("git");
 
+    let mut compared = 0;
     for round in 0..ROUNDS {
         let pushed = git
             .push_to_remote("api", &commit(&format!("round-{round}")))
@@ -115,14 +123,16 @@ fn two_pulls_at_once_end_each_target_integrated_or_failed_by_a_lock() {
             [one, other.join().expect("a process")]
         });
 
-        let clean = observed.iter().map(check).filter(|clean| *clean).count();
-        if clean == observed.len() {
-            for worktree in WORKTREES {
-                let head = git
-                    .run(&root.join(worktree), &["rev-parse", "HEAD"])
-                    .expect("a head");
-                assert_eq!(head.trim(), pushed, "{worktree}: {observed:?}");
-            }
+        for worktree in observed.iter().flat_map(check) {
+            let head = git
+                .run(&root.join(worktree), &["rev-parse", "HEAD"])
+                .expect("a head");
+            assert_eq!(head.trim(), pushed, "{worktree}: {observed:?}");
+            compared += 1;
         }
     }
+    assert!(
+        compared > 0,
+        "no round compared a worktree with what was pushed"
+    );
 }
