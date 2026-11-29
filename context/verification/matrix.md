@@ -915,6 +915,7 @@ snapshot() {
 }
 for env in alpha beta gamma delta; do run "init-$env" ws init "$env" </dev/null; done
 rm -rf "$ws/delta"
+g -C "$tree/remote.git" show-ref >"$evidence/refs.before"
 snapshot >"$evidence/before"
 ```
 
@@ -943,7 +944,8 @@ rewrite them.
    `No environments matched: zz*` and a newline.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
-environment or in `projects/`; and `git show-ref` of `$tree/remote.git` is the same after step 8 as after the setup.
+environment or in `projects/`; and after step 8, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
+exits 0.
 Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
 ## Tools

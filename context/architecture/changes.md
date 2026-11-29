@@ -112,16 +112,19 @@ once the result is written, so that the command file still writes none: `ws conn
 `--json`, and answers whether the run stopped.
 
 A command that asks before it changes something calls `confirm::confirm` with `cx.out`, `cx.stdin`, and the question,
-before any mutation, returns its `Err` as the ending, and writes the prompt nowhere else. Such a command calls one
-domain entry before the question, which only reads, and one after it, which changes: `ws prune` calls `prune::survey`
-and then `prune::prune`. Its sink writes a refresh of the exclude blocks as `ws init` does, through `bootstrap::text`,
-or through `bootstrap::document` under `--json`.
+before any mutation, returns its `Err` as the ending, and writes the prompt nowhere else. It takes one of two shapes,
+by which side decides whether to ask.
 
-Where the question depends on what the one entry selects, the command file instead hands the entry a closure that asks,
-and makes that one call. The entry calls it after the selection and before it changes anything, and hands back its
-`Err` as the ending: `ws destroy` calls `env_destroy::run`. The closure writes what is about to happen through
-`output::Results` and asks through `confirm::confirm`. It and the event sink both write stdout, so the command file
-holds the handle once and each borrows it only while it writes.
+Where the command file decides, and shows what the answer is about, it calls one domain entry before the question, which
+only reads, and one after it, which changes: `ws prune` calls `prune::survey` and then `prune::prune`. Its sink writes a
+refresh of the exclude blocks as `ws init` does, through `bootstrap::text`, or through `bootstrap::document` under
+`--json`.
+
+Where the domain entry decides, because its contract has one call select, ask by rules of its own, and change, the
+command file hands it a closure that asks and makes that one call. The entry calls the closure after the selection and
+before it changes anything, and hands back its `Err` as the ending: `ws destroy` calls `env_destroy::run`. The closure
+writes what is about to happen through `output::Results` and asks through `confirm::confirm`. It and the event sink both
+write stdout, so the command file holds the handle once and each borrows it only while it writes.
 
 A command file does not spell its own command path as a string literal. The path follows from where the file is, and
 reaches `run` as `cx.invoked`, with the usage of the node.
