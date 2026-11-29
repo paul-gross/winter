@@ -1,0 +1,343 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    39ecb50658a675b9fd8e24f94a6294b9945b5ba5
+    refs/heads/main
+refs
+    refs/heads/lower 9837a41266987e498d9634e3d94b9bf605a43486  
+    refs/heads/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
+    refs/heads/upper 79017ef47c656ccc06b7a85f830c359575c9337d  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/lower
+    9837a41266987e498d9634e3d94b9bf605a43486 39ecb50658a675b9fd8e24f94a6294b9945b5ba5 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Lower api
+    39ecb50658a675b9fd8e24f94a6294b9945b5ba5  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Base api
+    refs/heads/main
+    39ecb50658a675b9fd8e24f94a6294b9945b5ba5  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Base api
+    refs/heads/upper
+    79017ef47c656ccc06b7a85f830c359575c9337d 9837a41266987e498d9634e3d94b9bf605a43486 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Upper api
+    9837a41266987e498d9634e3d94b9bf605a43486 39ecb50658a675b9fd8e24f94a6294b9945b5ba5 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Lower api
+    39ecb50658a675b9fd8e24f94a6294b9945b5ba5  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Base api
+
+repository
+    remotes/web.git
+    kind: bare
+head
+    6d9e375074e05ce818e17a1b784cca990a069a27
+    refs/heads/main
+refs
+    refs/heads/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
+    refs/heads/main 6d9e375074e05ce818e17a1b784cca990a069a27  
+    refs/heads/upper 2d73a97d8cf6948a3650b243268900e29504d5e0  
+worktrees
+    worktree <ROOT>/remotes/web.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/lower
+    fec725f6f9df8b1c9f93a1b41b9fd4977df684e9 6d9e375074e05ce818e17a1b784cca990a069a27 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Lower web
+    6d9e375074e05ce818e17a1b784cca990a069a27  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Base web
+    refs/heads/main
+    6d9e375074e05ce818e17a1b784cca990a069a27  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Base web
+    refs/heads/upper
+    2d73a97d8cf6948a3650b243268900e29504d5e0 fec725f6f9df8b1c9f93a1b41b9fd4977df684e9 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Upper web
+    fec725f6f9df8b1c9f93a1b41b9fd4977df684e9 6d9e375074e05ce818e17a1b784cca990a069a27 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Lower web
+    6d9e375074e05ce818e17a1b784cca990a069a27  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Base web
+
+repository
+    ws/lower/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+head
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa
+    refs/heads/lower
+refs
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
+    refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
+    refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
+    refs/remotes/origin/upper 79017ef47c656ccc06b7a85f830c359575c9337d  
+status
+    # branch.oid 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa
+    # branch.head lower
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/main
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/upper
+    0cbecb054eca0c5bb9ead31a2aa39e50870fa585 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 978307200 Upper api
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+
+repository
+    ws/lower/web
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/web/.git/worktrees/web
+head
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074
+    refs/heads/lower
+refs
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
+    refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
+    refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
+    refs/remotes/origin/upper 2d73a97d8cf6948a3650b243268900e29504d5e0  
+status
+    # branch.oid 8212b34c74749ca73274ac152a7dc9b3bd9ce074
+    # branch.head lower
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/web.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/main
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/upper
+    17bdef83536dec6ac3e93ef29f296bd250758177 8212b34c74749ca73274ac152a7dc9b3bd9ce074 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 978307200 Upper web
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+
+repository
+    ws/projects/api
+    kind: main
+dot-git
+    directory
+head
+    bd31c573d9091016835aab1a5cdd1a02c87913fd
+    refs/heads/main
+refs
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
+    refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
+    refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
+    refs/remotes/origin/upper 79017ef47c656ccc06b7a85f830c359575c9337d  
+worktrees
+    worktree <ROOT>/ws/projects/api
+    HEAD bd31c573d9091016835aab1a5cdd1a02c87913fd
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/lower/api
+    HEAD 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa
+    branch refs/heads/lower
+    
+    worktree <ROOT>/ws/upper/api
+    HEAD 0cbecb054eca0c5bb9ead31a2aa39e50870fa585
+    branch refs/heads/upper
+    
+status
+    # branch.oid bd31c573d9091016835aab1a5cdd1a02c87913fd
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +1 -1
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/main
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/upper
+    0cbecb054eca0c5bb9ead31a2aa39e50870fa585 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 978307200 Upper api
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+
+repository
+    ws/projects/web
+    kind: main
+dot-git
+    directory
+head
+    752d31f31e8f0b0986993fb661bb17821c543f3f
+    refs/heads/main
+refs
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
+    refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
+    refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
+    refs/remotes/origin/upper 2d73a97d8cf6948a3650b243268900e29504d5e0  
+worktrees
+    worktree <ROOT>/ws/projects/web
+    HEAD 752d31f31e8f0b0986993fb661bb17821c543f3f
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/lower/web
+    HEAD 8212b34c74749ca73274ac152a7dc9b3bd9ce074
+    branch refs/heads/lower
+    
+    worktree <ROOT>/ws/upper/web
+    HEAD 17bdef83536dec6ac3e93ef29f296bd250758177
+    branch refs/heads/upper
+    
+status
+    # branch.oid 752d31f31e8f0b0986993fb661bb17821c543f3f
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +1 -1
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/web.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/main
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/upper
+    17bdef83536dec6ac3e93ef29f296bd250758177 8212b34c74749ca73274ac152a7dc9b3bd9ce074 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 978307200 Upper web
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+
+repository
+    ws/upper/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api1
+head
+    0cbecb054eca0c5bb9ead31a2aa39e50870fa585
+    refs/heads/upper
+refs
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
+    refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
+    refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
+    refs/remotes/origin/upper 79017ef47c656ccc06b7a85f830c359575c9337d  
+status
+    # branch.oid 0cbecb054eca0c5bb9ead31a2aa39e50870fa585
+    # branch.head upper
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/main
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+    refs/heads/upper
+    0cbecb054eca0c5bb9ead31a2aa39e50870fa585 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 978307200 Upper api
+    7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa bd31c573d9091016835aab1a5cdd1a02c87913fd Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 978307200 Lower api
+    bd31c573d9091016835aab1a5cdd1a02c87913fd  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 978307200 Amended api
+
+repository
+    ws/upper/web
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/web/.git/worktrees/web1
+head
+    17bdef83536dec6ac3e93ef29f296bd250758177
+    refs/heads/upper
+refs
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
+    refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
+    refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
+    refs/remotes/origin/upper 2d73a97d8cf6948a3650b243268900e29504d5e0  
+status
+    # branch.oid 17bdef83536dec6ac3e93ef29f296bd250758177
+    # branch.head upper
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/web.git
+in-progress
+exclude
+log
+    refs/heads/lower
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/main
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web
+    refs/heads/upper
+    17bdef83536dec6ac3e93ef29f296bd250758177 8212b34c74749ca73274ac152a7dc9b3bd9ce074 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 978307200 Upper web
+    8212b34c74749ca73274ac152a7dc9b3bd9ce074 752d31f31e8f0b0986993fb661bb17821c543f3f Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 978307200 Lower web
+    752d31f31e8f0b0986993fb661bb17821c543f3f  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 978307200 Amended web

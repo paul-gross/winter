@@ -1,0 +1,8 @@
+main_branch = "main"
+env_aliases = ["lower", "upper"]
+
+[[project_repository]]
+name = "web"
+
+[[project_repository]]
+name = "api"

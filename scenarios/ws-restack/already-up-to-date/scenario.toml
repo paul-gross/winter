@@ -1,0 +1,29 @@
+summary = "An already stacked chain reports every repository up to date without moving tips or tracking."
+
+[fixture]
+remote = [
+  { name = "web", commit = [
+    { message = "Base web", files = { "base.txt" = "base\n" } },
+    { message = "Lower web", branch = "lower", files = { "lower.txt" = "lower\n" } },
+    { message = "Upper web", branch = "upper", files = { "upper.txt" = "upper\n" } },
+  ] },
+  { name = "api", commit = [
+    { message = "Base api", files = { "base.txt" = "base\n" } },
+    { message = "Lower api", branch = "lower", files = { "lower.txt" = "lower\n" } },
+    { message = "Upper api", branch = "upper", files = { "upper.txt" = "upper\n" } },
+  ] },
+]
+checkout = [
+  { remote = "web", path = "projects/web" },
+  { remote = "api", path = "projects/api" },
+]
+worktree = [
+  { checkout = "projects/web", path = "lower/web", branch = "lower", start = "origin/lower" },
+  { checkout = "projects/web", path = "upper/web", branch = "upper", start = "origin/upper" },
+  { checkout = "projects/api", path = "lower/api", branch = "lower", start = "origin/lower" },
+  { checkout = "projects/api", path = "upper/api", branch = "upper", start = "origin/upper" },
+]
+
+[[step]]
+args = ["ws", "restack", "upper", "lower", "main", "--json"]
+stdout = "json"
