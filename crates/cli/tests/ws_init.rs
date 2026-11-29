@@ -206,3 +206,56 @@ exec git "$@"
     );
     unique_state(&tree);
 }
+
+#[test]
+fn two_environments_initialized_at_once_record_different_indexes() {
+    let tree = TempTree::new().expect("isolated tree");
+    // Nothing here writes the source's shared git configuration, so the two runs contend on the allocation.
+    WorkspaceBuilder::new(&tree)
+        .config(
+            r#"
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+"#,
+        )
+        .remote(
+            "api",
+            vec![CommitSpec {
+                message: "seed".into(),
+                files: vec![("README".into(), b"fixture\n".to_vec())],
+                ..CommitSpec::default()
+            }],
+        )
+        .project("api")
+        .root_repository("")
+        .build()
+        .expect("workspace and seeded remote");
+    let environment = |name: &str| {
+        let mut invocation = invocation(&tree, name);
+        invocation.args.push(name.into());
+        invocation
+    };
+
+    let (alpha, beta) = thread::scope(|scope| {
+        let alpha = scope.spawn(|| invoke(environment("alpha")));
+        let beta = scope.spawn(|| invoke(environment("beta")));
+        (alpha.join(), beta.join())
+    });
+
+    success(&alpha.expect("alpha worker").expect("alpha invocation"));
+    success(&beta.expect("beta worker").expect("beta invocation"));
+    let state = fs::read_to_string(tree.workspace_dir().join(".winter/state.toml"))
+        .expect("the state file");
+    let index = |name: &str| {
+        let prefix = format!("{name} = ");
+        state
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("no index for {name}: {state}"))
+    };
+    assert_ne!(index("alpha"), index("beta"), "{state}");
+    for name in ["alpha", "beta"] {
+        assert!(tree.workspace_dir().join(name).join("api/README").is_file());
+    }
+}

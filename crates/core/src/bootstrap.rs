@@ -97,6 +97,9 @@ pub enum Action {
     EnvMissing,
     /// `detail`: the names, sorted and joined by `, `, of what the environment directory still holds.
     EnvKept,
+    /// `detail`: the old and the new index of the alias, `<from> -> <to>`. The `repo` is the environment, and
+    /// the location the state file.
+    IndexMoved,
 }
 
 impl Action {
@@ -122,17 +125,22 @@ impl Action {
             Self::WouldRemoveWorkspaceExclude => "would_remove_workspace_exclude",
             Self::EnvMissing => "env_missing",
             Self::EnvKept => "env_kept",
+            Self::IndexMoved => "index_moved",
         }
     }
 }
 
-/// A rule of workspace creation or pruning that the invocation violates.
+/// A rule of workspace creation, reconciliation, or pruning that the invocation violates.
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
     #[error("{} already exists; run `winter-workspace ws init` to reconcile it", .path.display())]
     AlreadyInitialized { path: PathBuf },
     #[error("`ws prune --json` needs `--force` or `--dry-run`")]
     JsonNeedsForce,
+    #[error(
+        "'workspace' is a reserved service scope and cannot be used as a feature environment name"
+    )]
+    WorkspaceTarget,
 }
 
 /// A failure before reconciliation can start.
@@ -197,6 +205,7 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::WorktreeCreated => (Stdout, format!("worktree created at {location}")),
                 Action::UpstreamInferred => (Stdout, format!("inferred upstream set: {detail}")),
                 Action::PinnedTrackingSet => (Stdout, format!("pinned tracking set: {detail}")),
+                Action::IndexMoved => (Stdout, format!("index moved: {detail}")),
                 Action::WorktreeDetached => (
                     Stderr,
                     format!("warning: HEAD is detached at {location}; not reattached"),
@@ -299,7 +308,7 @@ pub fn reconcile(
     })
 }
 
-type Emit<'a> = dyn FnMut(InitEvent) -> Result<(), Termination> + 'a;
+pub(crate) type Emit<'a> = dyn FnMut(InitEvent) -> Result<(), Termination> + 'a;
 
 fn error(emit: &mut Emit<'_>, repo: &str, error: String) -> Result<(), Termination> {
     emit(InitEvent::RepoError {
@@ -331,7 +340,9 @@ pub(crate) fn git_text(error: GitFailure) -> String {
     }
 }
 
-fn block(
+/// Writes the workspace exclude block `name`, emitting what changed or why it could not be written, and answers
+/// whether it holds its lines.
+pub(crate) fn block(
     ports: &Ports<'_>,
     root: &Path,
     name: &str,
@@ -618,12 +629,15 @@ fn fan_out(
 // Bound queued events independently of checkout count and command output volume.
 const EVENT_CAPACITY: usize = 32;
 
-enum Message {
+/// What a worker of [`schedule`] sends. Its own completion is sent for it.
+pub(crate) enum Message {
     Event(InitEvent),
     Done(bool),
 }
 
-fn schedule(
+/// Runs `count` repository tasks, at most four at once, delivering their events to `emit` on the calling thread,
+/// and answers whether every task succeeded. A refusal of `emit` stops admission and joins the active workers.
+pub(crate) fn schedule(
     count: usize,
     emit: &mut Emit<'_>,
     run: &(impl Fn(usize, &mpsc::SyncSender<Message>) -> bool + Sync),
@@ -713,6 +727,7 @@ mod tests {
             ),
             (Action::EnvMissing, "env_missing"),
             (Action::EnvKept, "env_kept"),
+            (Action::IndexMoved, "index_moved"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -740,6 +755,7 @@ mod tests {
             Action::WouldRemoveWorkspaceExclude,
             Action::EnvMissing,
             Action::EnvKept,
+            Action::IndexMoved,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -828,6 +844,7 @@ mod tests {
                 Stderr,
                 "warning: kept /w/alpha/api, which still holds: d",
             ),
+            (Action::IndexMoved, Stdout, "index moved: d"),
         ] {
             let event = InitEvent::RepoAction {
                 repo: "api".into(),
