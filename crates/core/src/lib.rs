@@ -78,7 +78,9 @@ pub use bootstrap::checkout::{
 pub use bootstrap::{
     Action, BootstrapError, InitError, InitEvent, InitSink, TextStream, reconcile, text,
 };
-pub use config_edit::{CatalogError, RepositoryKind, StandaloneOption, upsert_local_keys};
+pub use config_edit::{
+    CatalogError, RepositoryKind, StandaloneOption, sets_local_keys, upsert_local_keys,
+};
 pub use config_load::load as load_workspace;
 pub use config_lock::{LockEntry, LockEntryFault, LockError, RefKind, read_lock, upsert_lock};
 pub use config_model::{
