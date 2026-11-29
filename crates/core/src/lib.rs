@@ -113,6 +113,9 @@ pub use history::clean::CleanError;
 pub use history::reset::ResetError;
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
+pub use nested::state::{
+    NestedEnv, NestedMember, NestedState, ShapeFault, parse as parse_nested_state, reported_root,
+};
 pub use pins::advance::{Advanced, IntegrateCheckout, Integration, PullMode, advance};
 pub use pins::materialize::materialize;
 pub use pins::outcome::{PinOutcome, PinResult, rendered};
