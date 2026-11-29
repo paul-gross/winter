@@ -718,6 +718,28 @@ fn the_checkout_of_the_index_locks_holder_is_not_taken_back() {
     );
 }
 
+#[test]
+fn a_lock_on_the_ref_of_a_branch_named_like_the_index_is_no_index_lock() {
+    for autostash in [false, true] {
+        let f = behind_and_dirty(false);
+        f.git(&["checkout", "--quiet", "-b", "search-index"]);
+        let before = f.head();
+        let status = f.git(&["status", "--porcelain"]);
+        f.write(".git/refs/heads/search-index.lock", "");
+
+        let (answer, _) = f.integrate_at(&f.repo, TARGET, Fallback::None, autostash);
+
+        let Err(GitFailure::Repo(error)) = answer else {
+            panic!("{autostash}: {answer:?}");
+        };
+        let cause = error.stderr.expect("git's cause");
+        assert!(cause.contains("search-index.lock': File exists"), "{cause}");
+        assert_eq!(f.git(&["status", "--porcelain"]), status, "{autostash}");
+        assert!(!f.repo.join("theirs.txt").exists(), "{autostash}");
+        assert_eq!(f.head(), before);
+    }
+}
+
 /// Stages a file of a new name at each call, which changes the index and leaves `HEAD`.
 fn stages(f: &Fixture) -> Box<dyn Fn() + Send> {
     let git = f.effect_git();
