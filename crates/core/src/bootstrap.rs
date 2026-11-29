@@ -92,7 +92,8 @@ pub enum Action {
     WouldKeepEnv,
     /// `detail`: `/<env>/`, the pattern of the block. The location is the workspace exclude file.
     WouldRemoveWorkspaceExclude,
-    /// `detail`: what became of the index of an environment whose directory was already gone.
+    /// `detail`: what became of the index of an environment whose directory was already gone, or on a dry run
+    /// what would become of it.
     EnvMissing,
     /// `detail`: the names, sorted and joined by `, `, of what the environment directory still holds.
     EnvKept,
