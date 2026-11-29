@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use winter_workspace_core::{
-    AutostashStep, Call, Diagnostics, Exit, Fallback, Finished, GitFailure, GitOperation,
-    Integrated, Log, OsFiles, OsPrograms, PinPorts, RepoError, RepoMessage, RunPrograms, integrate,
+    AutostashStep, Call, CommandTracer, Diagnostics, Exit, Fallback, Finished, GitFailure,
+    GitOperation, Integrated, Log, OsFiles, OsPrograms, PinPorts, Program, RepoError, RepoMessage,
+    RunPrograms, Stdin, integrate,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
+#[path = "support/failed_spans.rs"]
+mod failed_spans;
+use failed_spans::Failures;
 #[path = "support/programs.rs"]
 mod programs;
 #[path = "support/spans.rs"]
@@ -32,6 +36,18 @@ enum Fault {
     NoAbort(PathBuf),
     /// `git rev-list --count` of a range that starts as given exits non-zero.
     NoCount(&'static str),
+    /// Every call whose arguments start with these exits non-zero without running.
+    Fail(&'static [&'static str]),
+    /// The effect happens once the call with exactly these arguments has returned.
+    After(&'static [&'static str], Box<dyn Fn() + Send>),
+}
+
+fn refusal(stderr: &str) -> Finished {
+    Finished {
+        exit: Exit::Code(128),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
 }
 
 /// The programs of the operating system under the pinned environment, with at most one fault.
@@ -53,17 +69,23 @@ impl RunPrograms for Faulty {
             && let ["rev-list", "--count", range] = args[..]
             && range.starts_with(start)
         {
-            return Ok(Finished {
-                exit: Exit::Code(128),
-                stdout: Vec::new(),
-                stderr: b"fatal: no count\n".to_vec(),
-            });
+            return Ok(refusal("fatal: no count\n"));
+        }
+        if let Fault::Fail(start) = *fault
+            && args.starts_with(start)
+        {
+            return Ok(refusal("fatal: refused by the test\n"));
         }
         let finished = self.programs.run(call)?;
         if let Fault::NoAbort(git_dir) = &*fault
             && matches!(args[..], ["merge" | "rebase", TARGET])
         {
             fs::set_permissions(git_dir, fs::Permissions::from_mode(0o555))?;
+        }
+        if let Fault::After(wanted, effect) = &*fault
+            && args == *wanted
+        {
+            effect();
         }
         Ok(finished)
     }
@@ -163,6 +185,27 @@ impl Fixture {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// Git in the checkout, for the effect of a [`Fault::After`], which outlives no borrow of the fixture.
+    fn effect_git(&self) -> impl Fn(&[&str]) -> String + Send + 'static {
+        let (programs, repo) = (programs::pinned(&self.tree), self.repo.clone());
+        move |args| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            let finished = programs
+                .run(&Call {
+                    program: Program::Git,
+                    args: &args,
+                    cwd: &repo,
+                    timeout: None,
+                    env: &[],
+                    remove: &[],
+                    stdin: Stdin::Null,
+                })
+                .expect("git");
+            assert_eq!(finished.exit, Exit::Code(0), "{args:?}");
+            String::from_utf8(finished.stdout).expect("UTF-8")
+        }
+    }
+
     fn fault(&self, fault: Fault) {
         *self.programs.fault.lock().expect("the fault") = fault;
     }
@@ -175,12 +218,24 @@ impl Fixture {
         fallback: Fallback,
         autostash: bool,
     ) -> (Result<Integrated, GitFailure>, String) {
+        self.integrate_through(&self.spans, path, target, fallback, autostash)
+    }
+
+    /// [`Fixture::integrate_at`] with a tracer of the test's own.
+    fn integrate_through(
+        &self,
+        tracer: &dyn CommandTracer,
+        path: &Path,
+        target: &str,
+        fallback: Fallback,
+        autostash: bool,
+    ) -> (Result<Integrated, GitFailure>, String) {
         assert!(!self.ran.replace(true), "one integration per fixture");
         let ports = PinPorts {
             files: &OsFiles,
             writer: &OsFiles,
             programs: &self.programs,
-            tracer: &self.spans,
+            tracer,
         };
         let mut err = Vec::new();
         let mut diagnostics = Diagnostics {
@@ -626,8 +681,13 @@ fn a_ref_lock_met_midway_leaves_nothing_in_progress_and_a_second_try_integrates(
         (".git/refs/heads/main.lock", Fallback::Rebase),
         (".git/HEAD.lock", Fallback::Merge),
         (".git/HEAD.lock", Fallback::NoFf),
+        (".git/HEAD.lock", Fallback::Rebase),
     ] {
         for autostash in [false, true] {
+            // That pair has a test of its own: git applies the saved changes to the tree it moved to.
+            if autostash && (lock, fallback) == (".git/HEAD.lock", Fallback::Rebase) {
+                continue;
+            }
             let f = fixture();
             f.diverge();
 
@@ -641,6 +701,44 @@ fn a_ref_lock_met_midway_leaves_nothing_in_progress_and_a_second_try_integrates(
             assert_eq!(retried, expected, "{lock} {fallback:?}");
             assert_eq!(f.read("theirs.txt"), "theirs\n");
         }
+    }
+}
+
+#[test]
+fn a_rebase_stopped_by_a_lock_on_head_leaves_the_checkout_as_it_was() {
+    // `a.txt` is in both trees and applies on either; `ours.txt` is of a commit of `main` alone, so saved
+    // changes to it conflict with the tree the rebase moved to, and git stashes them.
+    for (file, stashed) in [("a.txt", false), ("ours.txt", true)] {
+        let f = fixture();
+        f.diverge();
+        f.write(file, "mine\n");
+        let before = f.head();
+        let status = f.git(&["status", "--porcelain"]);
+        f.write(".git/HEAD.lock", "");
+
+        let (answer, _) = f.integrate_at(&f.repo, TARGET, Fallback::Rebase, true);
+
+        if stashed {
+            assert!(
+                matches!(
+                    answer,
+                    Ok(Integrated::AutostashFailed {
+                        step: AutostashStep::Restore,
+                        ..
+                    })
+                ),
+                "{answer:?}"
+            );
+            assert_eq!(f.git(&["show", &format!("stash@{{0}}:{file}")]), "mine");
+        } else {
+            assert!(matches!(answer, Err(GitFailure::Repo(_))), "{answer:?}");
+            assert_eq!(f.git(&["stash", "list"]), "");
+        }
+        assert_eq!(f.git(&["status", "--porcelain"]), status, "{file}");
+        assert_eq!(f.read(file), "mine\n");
+        assert_eq!(f.head(), before);
+        f.assert_nothing_saved_is_pending();
+        f.assert_nothing_in_progress(&f.repo);
     }
 }
 
@@ -697,51 +795,283 @@ impl Fixture {
 const REF_LOCKS: [&str; 2] = [".git/refs/heads/main.lock", ".git/HEAD.lock"];
 
 #[test]
-fn a_ref_lock_on_a_fast_forward_puts_the_autostashed_changes_back() {
+fn a_ref_lock_on_a_fast_forward_leaves_the_checkout_as_it_was() {
     for lock in REF_LOCKS {
         for fallback in [Fallback::None, Fallback::Merge, Fallback::Rebase] {
-            let f = behind_and_dirty(false);
-            let before = f.head();
-            f.write(lock, "");
+            for (autostash, overlapping) in [(true, false), (true, true), (false, false)] {
+                let f = behind_and_dirty(overlapping);
+                f.write("mine.txt", "staged\n");
+                f.git(&["add", "mine.txt"]);
+                let before = f.head();
+                let status = f.git(&["status", "--porcelain"]);
+                f.write(lock, "");
 
-            let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, true);
+                let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, autostash);
 
-            let case = format!("{lock} {fallback:?}");
-            assert!(
-                matches!(answer, Err(GitFailure::Repo(_))),
-                "{case}: {answer:?}"
-            );
-            assert_eq!(f.read("a.txt"), "mine\n", "{case}");
-            assert_eq!(f.head(), before, "{case}");
-            assert_eq!(f.git(&["stash", "list"]), "", "{case}");
-            f.assert_nothing_saved_is_pending();
-
-            fs::remove_file(f.repo.join(lock)).expect("the lock");
-            f.ran.set(false);
-            let retried = f.integrate(fallback, true);
-            assert_eq!(retried, Integrated::FastForwarded { commits: 1 }, "{case}");
-            assert_eq!(f.read("a.txt"), "mine\n", "{case}");
+                let case = format!("{lock} {fallback:?} {autostash} {overlapping}");
+                assert!(
+                    matches!(answer, Err(GitFailure::Repo(_))),
+                    "{case}: {answer:?}"
+                );
+                assert_eq!(f.git(&["status", "--porcelain"]), status, "{case}");
+                assert_eq!(f.read("a.txt"), "mine\n", "{case}");
+                assert_eq!(f.read("mine.txt"), "staged\n", "{case}");
+                assert!(!f.repo.join("theirs.txt").exists(), "{case}");
+                assert_eq!(f.head(), before, "{case}");
+                assert_eq!(f.git(&["stash", "list"]), "", "{case}");
+                f.assert_nothing_saved_is_pending();
+            }
         }
     }
 }
 
 #[test]
 fn autostashed_changes_that_cannot_be_put_back_after_a_ref_lock_are_kept_in_the_stash() {
-    for lock in REF_LOCKS {
-        let f = behind_and_dirty(true);
-        f.write(lock, "");
+    let f = behind_and_dirty(false);
+    f.write(".git/refs/heads/main.lock", "");
+    f.fault(Fault::Fail(&["stash", "apply"]));
 
-        let answer = f.integrate(Fallback::None, true);
+    let answer = f.integrate(Fallback::None, true);
 
-        let Integrated::AutostashFailed { step, error } = answer else {
-            panic!("{lock}: {answer:?}");
+    let Integrated::AutostashFailed { step, error } = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(step, AutostashStep::Restore);
+    let cause = error.stderr.expect("git's cause");
+    assert!(cause.contains(".lock': File exists"), "{cause}");
+    assert_eq!(f.git(&["show", "stash@{0}:a.txt"]), "mine");
+    f.assert_nothing_saved_is_pending();
+}
+
+#[test]
+fn a_tree_that_cannot_be_taken_back_after_a_lock_answers_the_error_of_that_step() {
+    let f = behind_and_dirty(false);
+    f.write(".git/refs/heads/main.lock", "");
+    f.fault(Fault::Fail(&["read-tree"]));
+
+    let answer = f.integrate(Fallback::None, false);
+
+    let Integrated::AbortFailed { error } = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(error.subcommand.as_deref(), Some("read-tree"));
+}
+
+#[test]
+fn an_abort_or_a_reattach_that_fails_after_a_lock_is_an_abort_failure() {
+    for (fallback, fail, subcommand) in [
+        (Fallback::Merge, &["merge", "--abort"][..], "merge"),
+        (Fallback::Rebase, &["rebase", "--abort"][..], "rebase"),
+        (
+            Fallback::Rebase,
+            &["symbolic-ref", "HEAD"][..],
+            "symbolic-ref",
+        ),
+    ] {
+        let f = fixture();
+        f.diverge();
+        f.write(".git/refs/heads/main.lock", "");
+        f.fault(Fault::Fail(fail));
+
+        let answer = f.integrate(fallback, false);
+
+        let Integrated::AbortFailed { error } = answer else {
+            panic!("{fail:?}: {answer:?}");
         };
-        assert_eq!(step, AutostashStep::Restore);
-        let cause = error.stderr.expect("git's cause");
-        assert!(cause.contains(".lock': File exists"), "{lock}: {cause}");
-        assert_eq!(f.git(&["show", "stash@{0}:a.txt"]), "mine", "{lock}");
-        f.assert_nothing_saved_is_pending();
+        assert_eq!(error.subcommand.as_deref(), Some(subcommand));
+        assert_eq!(
+            error.message,
+            RepoMessage::GitFailure {
+                operation: GitOperation::Abort,
+                repo: REPO.to_owned(),
+            }
+        );
     }
+}
+
+#[test]
+fn a_reattach_that_fails_after_a_conflict_is_an_abort_failure() {
+    let f = fixture();
+    f.conflict();
+    f.write(".git/refs/heads/main.lock", "");
+    f.fault(Fault::Fail(&["symbolic-ref", "HEAD"]));
+
+    let answer = f.integrate(Fallback::Rebase, false);
+
+    let Integrated::AbortFailed { error } = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(error.subcommand.as_deref(), Some("symbolic-ref"));
+}
+
+#[test]
+fn a_merge_already_in_progress_is_never_aborted() {
+    for (fallback, autostash) in [
+        (Fallback::None, false),
+        (Fallback::Merge, false),
+        (Fallback::Rebase, false),
+        (Fallback::NoFf, false),
+        (Fallback::Merge, true),
+    ] {
+        let f = fixture();
+        f.conflict();
+        let merge = Git::new(&f.tree)
+            .expect("git")
+            .run(&f.repo, &["merge", TARGET]);
+        assert!(merge.is_err(), "the merge conflicts");
+        f.write("a.txt", "resolved\n");
+        f.git(&["add", "a.txt"]);
+
+        let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, autostash);
+
+        let answer = answer.expect("an outcome");
+        assert!(
+            !matches!(answer, Integrated::AbortFailed { .. }),
+            "{fallback:?}: {answer:?}"
+        );
+        assert!(f.repo.join(".git/MERGE_HEAD").exists(), "{fallback:?}");
+        assert_eq!(f.read("a.txt"), "resolved\n", "{fallback:?}");
+    }
+}
+
+#[test]
+fn a_rebase_already_in_progress_is_never_aborted() {
+    for fallback in [Fallback::None, Fallback::Merge, Fallback::Rebase] {
+        let f = fixture();
+        f.conflict();
+        let rebase = Git::new(&f.tree)
+            .expect("git")
+            .run(&f.repo, &["rebase", TARGET]);
+        assert!(rebase.is_err(), "the rebase conflicts");
+
+        let (answer, _) = f.integrate_at(&f.repo, "main", fallback, false);
+
+        let answer = answer.expect("an outcome");
+        assert!(
+            !matches!(answer, Integrated::AbortFailed { .. }),
+            "{fallback:?}: {answer:?}"
+        );
+        assert!(f.repo.join(".git/rebase-merge").exists(), "{fallback:?}");
+        assert_ne!(f.git(&["ls-files", "-u"]), "", "{fallback:?}");
+    }
+}
+
+#[test]
+fn a_stash_another_worktree_makes_during_the_call_is_not_this_calls() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    f.write("a.txt", "elsewhere\n");
+    let foreign = f.git(&["stash", "create"]);
+    f.git(&["checkout", "--quiet", "--", "a.txt"]);
+    let git = f.effect_git();
+    f.fault(Fault::After(
+        &["merge", "--autostash", "--ff-only", TARGET],
+        Box::new(move || {
+            git(&["stash", "store", &foreign]);
+        }),
+    ));
+
+    let answer = f.integrate(Fallback::None, true);
+
+    assert_eq!(answer, Integrated::FastForwarded { commits: 1 });
+    assert_ne!(f.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn changes_a_refused_call_leaves_stashed_fail_at_restore() {
+    let f = fixture();
+    f.commit(TARGET, "new.txt", "theirs\n");
+    f.write("a.txt", "mine\n");
+    f.write("new.txt", "untracked\n");
+    // Git puts the changes back itself here; the test then stashes them as git does when it cannot.
+    let git = f.effect_git();
+    f.fault(Fault::After(
+        &["merge", "--autostash", "--ff-only", TARGET],
+        Box::new(move || {
+            for line in git(&["fsck", "--unreachable", "--no-reflogs"]).lines() {
+                if let Some(id) = line.strip_prefix("unreachable commit ")
+                    && git(&["log", "-1", "--format=%s", id]).starts_with("On main: autostash")
+                {
+                    git(&["stash", "store", id]);
+                }
+            }
+        }),
+    ));
+
+    let answer = f.integrate(Fallback::None, true);
+
+    assert!(
+        matches!(
+            answer,
+            Integrated::AutostashFailed {
+                step: AutostashStep::Restore,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_status_git_cannot_give_reads_as_not_dirty() {
+    let f = fixture();
+    f.commit(TARGET, "a.txt", "theirs\n");
+    f.write("a.txt", "mine\n");
+    f.fault(Fault::Fail(&["status"]));
+
+    assert_eq!(f.integrate(Fallback::None, false), diverged(0, 1));
+}
+
+#[test]
+fn saved_changes_that_cannot_be_forgotten_are_a_warning() {
+    let f = behind_and_dirty(false);
+    f.write(".git/packed-refs.lock", "");
+
+    f.fault(Fault::Fail(&["rev-parse", "--git-path", "MERGE_AUTOSTASH"]));
+
+    let (answer, err) = f.integrate_at(&f.repo, TARGET, Fallback::None, true);
+
+    assert!(
+        matches!(answer, Ok(Integrated::AutostashFailed { .. })),
+        "{answer:?}"
+    );
+    assert!(
+        err.contains(REPO) && err.contains("MERGE_AUTOSTASH"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_span_is_marked_failed_for_a_refusal_that_is_an_error_and_for_no_other() {
+    let marked = |f: &Fixture, fallback| {
+        let failures = Failures::default();
+        let (_, _) = f.integrate_through(&failures, &f.repo, TARGET, fallback, false);
+        failures.0.into_inner().expect("the failures")
+    };
+    let merge = ("git merge".to_owned(), "RepoError".to_owned());
+
+    for fallback in [Fallback::Merge, Fallback::Rebase] {
+        let f = fixture();
+        f.conflict();
+        assert_eq!(marked(&f, fallback), [], "{fallback:?}");
+    }
+
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    f.write(".git/index.lock", "");
+    assert_eq!(marked(&f, Fallback::None), std::slice::from_ref(&merge));
+
+    let f = fixture();
+    f.diverge();
+    f.write(".git/HEAD.lock", "");
+    assert_eq!(marked(&f, Fallback::NoFf).first(), Some(&merge));
+
+    let f = fixture();
+    f.conflict();
+    let git_dir = f.repo.join(".git");
+    f.fault(Fault::NoAbort(git_dir.clone()));
+    let _writable = Writable(git_dir);
+    assert_eq!(marked(&f, Fallback::Merge), [merge]);
 }
 
 #[test]
