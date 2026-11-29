@@ -1,10 +1,13 @@
-//! The env index registry of a workspace, read from its machine-local state file.
+//! The env index registry of a workspace, held in its machine-local state file.
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
 use std::path::Path;
 
-use crate::files::ReadFiles;
+use toml_edit::{DocumentMut, Item, Table, Value};
+
+use crate::env_index::{self, Allocation, EnvIndexError};
+use crate::files::{ReadFiles, WriteFiles};
 use crate::termination::{ConfigError, FileCause, TomlParseError};
 use crate::workspace_files::STATE_FILE;
 
@@ -36,26 +39,206 @@ pub(crate) fn read_in_order(
     root: &Path,
 ) -> Result<Vec<(String, i64)>, ConfigError> {
     let path = root.join(STATE_FILE);
-    let file_read = |cause: FileCause| ConfigError::FileRead {
+    let bytes = files.read(&path).map_err(|error| ConfigError::FileRead {
         path: path.clone(),
+        cause: FileCause::Io(error),
+    })?;
+    Ok(parse(&path, bytes)?.1)
+}
+
+/// Why no index is allocated in the state file.
+#[derive(Debug, thiserror::Error)]
+pub enum AllocateError {
+    /// The registry leaves no index for the name.
+    #[error(transparent)]
+    Index(#[from] EnvIndexError),
+    /// The state file cannot be read or replaced.
+    #[error(transparent)]
+    State(#[from] ConfigError),
+}
+
+/// Allocates the index of `name`, as [`env_index::allocate`] decides it, in the state file of the workspace at
+/// `root`, and answers the decision.
+///
+/// One [`WriteFiles::update`]: the registry is read, the index decided, and the file written under one lock. A
+/// recorded index leaves the file unwritten. For an alias that moves, `moved` is called with its old and new
+/// index before the file is written; it is called for no other answer, and the write may still fail after it.
+/// The file is edited in place: every other key, entry, and comment is kept, and an `env_index` that is an
+/// inline table, or no table, becomes a standard table. The comments inside the braces of an inline table are
+/// not kept.
+///
+/// A refusal of the decision is [`AllocateError::Index`]. A file that cannot be parsed, as [`read`] parses it,
+/// is [`ConfigError::FileRead`], and a failure of the update is [`ConfigError::FileWrite`]; neither changes the
+/// file.
+///
+/// Precondition, as for [`env_index::allocate`]: `envs_per_workspace >= aliases.len() + 2`.
+pub fn allocate(
+    files: &dyn WriteFiles,
+    root: &Path,
+    name: &str,
+    aliases: &[String],
+    envs_per_workspace: u32,
+    moved: &mut dyn FnMut(i64, i64),
+) -> Result<Allocation, AllocateError> {
+    update(files, root, |path, current| {
+        let (text, registry) = parse(path, current.map(<[u8]>::to_vec))?;
+        let allocation = env_index::allocate(name, aliases, envs_per_workspace, &registry)?;
+        let index = match allocation {
+            Allocation::Recorded { .. } => return Ok((allocation, None)),
+            Allocation::New { index } => index,
+            Allocation::Moved { from, to } => {
+                moved(from, to);
+                to
+            }
+        };
+        let replacement = edit(path, &text, |registry| record(registry, name, index))?;
+        Ok((allocation, Some(replacement)))
+    })
+}
+
+/// Removes `name` from the registry in the state file of the workspace at `root`, and answers the index it
+/// recorded, or `None`, leaving the file unwritten, when it records none for the name.
+///
+/// One [`WriteFiles::update`], which edits and refuses the file as [`allocate`] does. A registry left without
+/// entries stays an empty table.
+pub fn release(
+    files: &dyn WriteFiles,
+    root: &Path,
+    name: &str,
+) -> Result<Option<i64>, ConfigError> {
+    update(files, root, |path, current| {
+        let (text, registry) = parse(path, current.map(<[u8]>::to_vec))?;
+        let Some(&(_, index)) = registry.iter().find(|(other, _)| other == name) else {
+            return Ok((None, None));
+        };
+        let replacement = edit(path, &text, |registry| {
+            registry.remove(name);
+        })?;
+        Ok((Some(index), Some(replacement)))
+    })
+}
+
+/// One locked read-modify-write of the state file of the workspace at `root`. `decide` gets the path of the
+/// file and its current bytes, and answers what the caller is told and the new bytes, if the file is to change.
+/// A refusal of `decide` writes nothing.
+fn update<T, E: From<ConfigError>>(
+    files: &dyn WriteFiles,
+    root: &Path,
+    mut decide: impl FnMut(&Path, Option<&[u8]>) -> Result<(T, Option<Vec<u8>>), E>,
+) -> Result<T, E> {
+    let path = root.join(STATE_FILE);
+    let mut decided = None;
+    let updated = files.update(&path, &mut |current| match decide(&path, current) {
+        Ok((answer, replacement)) => {
+            decided = Some(Ok(answer));
+            replacement
+        }
+        Err(error) => {
+            decided = Some(Err(error));
+            None
+        }
+    });
+    let unwritten = |cause| {
+        E::from(ConfigError::FileWrite {
+            path: path.clone(),
+            cause,
+        })
+    };
+    updated.map_err(unwritten)?;
+    // The port runs the edit before it succeeds, so only a port that breaks that contract gets here without
+    // an answer.
+    decided.unwrap_or_else(|| Err(unwritten(Error::other("the file was not read"))))
+}
+
+/// The text of the state file `bytes`, `None` for a missing file, and its registry entries in file order.
+fn parse(path: &Path, bytes: Option<Vec<u8>>) -> Result<(String, Vec<(String, i64)>), ConfigError> {
+    let file_read = |cause: FileCause| ConfigError::FileRead {
+        path: path.to_path_buf(),
         cause,
     };
-    let bytes = match files.read(&path) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return Ok(Vec::new()),
-        Err(error) => return Err(file_read(FileCause::Io(error))),
-    };
-    let text = String::from_utf8(bytes)
+    let text = String::from_utf8(bytes.unwrap_or_default())
         .map_err(|error| file_read(FileCause::Io(Error::new(ErrorKind::InvalidData, error))))?;
     let document = toml::from_str::<toml::Table>(&text)
         .map_err(|error| file_read(FileCause::Toml(TomlParseError::from(error))))?;
     let Some(toml::Value::Table(recorded)) = document.get(TABLE) else {
-        return Ok(Vec::new());
+        return Ok((text, Vec::new()));
     };
-    Ok(recorded
+    let entries = recorded
         .iter()
         .filter_map(|(name, value)| Some((name.clone(), index_of(value)?)))
-        .collect())
+        .collect();
+    Ok((text, entries))
+}
+
+/// The state file `text` with `change` applied to its registry table, which is first made a standard table
+/// when it is missing, inline, or no table. A byte-order mark is kept.
+fn edit(path: &Path, text: &str, change: impl FnOnce(&mut Table)) -> Result<Vec<u8>, ConfigError> {
+    let (mark, text) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let mut document = text
+        .parse::<DocumentMut>()
+        .map_err(|error| ConfigError::FileRead {
+            path: path.to_path_buf(),
+            cause: FileCause::Io(Error::new(ErrorKind::InvalidData, error)),
+        })?;
+    let root = document.as_table_mut();
+    let item = root
+        .entry(TABLE)
+        .or_insert_with(|| Item::Table(Table::new()));
+    // The comments around a value that is replaced by a table move to the table's header.
+    let mut comments = None;
+    if !item.is_table() {
+        let (mut table, after) = match std::mem::take(item) {
+            Item::Value(value) => {
+                let after = value.decor().suffix().cloned();
+                match value {
+                    Value::InlineTable(inline) => (inline.into_table(), after),
+                    _ => (Table::new(), after),
+                }
+            }
+            _ => (Table::new(), None),
+        };
+        if let Some(after) = after {
+            table.decor_mut().set_suffix(after);
+        }
+        *item = Item::Table(table);
+        if let Some(mut key) = root.key_mut(TABLE) {
+            comments = key
+                .leaf_decor()
+                .prefix()
+                .filter(|prefix| prefix.as_str() != Some(""))
+                .cloned();
+            key.leaf_decor_mut().clear();
+        }
+    }
+    if let Some(table) = root.get_mut(TABLE).and_then(Item::as_table_mut) {
+        if let Some(comments) = comments {
+            table.decor_mut().set_prefix(comments);
+        }
+        change(table);
+        // An empty table that is implicit or dotted would not be written at all.
+        if table.is_empty() {
+            table.set_implicit(false);
+            table.set_dotted(false);
+        }
+    }
+    Ok(format!("{mark}{document}").into_bytes())
+}
+
+/// Records `index` for `name` in `registry`: in the place of its entry, with the entry's comments, or last.
+fn record(registry: &mut Table, name: &str, index: i64) {
+    let mut value = Value::from(index);
+    match registry.get_mut(name) {
+        Some(Item::Value(recorded)) => {
+            *value.decor_mut() = recorded.decor().clone();
+            *recorded = value;
+        }
+        _ => {
+            registry.insert(name, Item::Value(value));
+        }
+    }
 }
 
 /// The index a value of the registry table records, if it records one.
@@ -72,7 +255,7 @@ mod tests {
     use std::string::FromUtf8Error;
 
     use super::*;
-    use crate::files::MemoryFiles;
+    use crate::files::{Edit, MemoryFiles};
 
     const STATE: &str = "/ws/.winter/state.toml";
 
@@ -141,6 +324,47 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    /// A port over a missing state file whose every update fails after the edit.
+    struct Unwritable;
+
+    impl WriteFiles for Unwritable {
+        fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!("the registry only updates its file")
+        }
+
+        fn remove(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!("the registry only updates its file")
+        }
+
+        fn update(&self, _: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
+            edit(None);
+            Err(Error::from(ErrorKind::PermissionDenied))
+        }
+    }
+
+    #[test]
+    fn a_failed_update_is_a_file_write_error_naming_the_state_file() {
+        let write_failed = |error: &ConfigError| {
+            matches!(
+                error,
+                ConfigError::FileWrite { path, cause }
+                    if path == Path::new(STATE) && cause.kind() == ErrorKind::PermissionDenied
+            )
+        };
+
+        let allocated = allocate(&Unwritable, Path::new("/ws"), "x", &[], 8, &mut |_, _| {});
+        let released = release(&Unwritable, Path::new("/ws"), "x");
+
+        assert!(
+            matches!(&allocated, Err(AllocateError::State(error)) if write_failed(error)),
+            "{allocated:?}"
+        );
+        assert!(
+            matches!(&released, Err(error) if write_failed(error)),
+            "{released:?}"
+        );
     }
 
     #[test]
