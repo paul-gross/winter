@@ -6,7 +6,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use winter_workspace_core::{ConfigError, FileCause, ParseFault, Termination, Usage, UsageError};
+use winter_workspace_core::{
+    ConfigError, EnvVarFault, FileCause, ParseFault, Termination, Usage, UsageError,
+};
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
 #[path = "support/in_process.rs"]
@@ -545,6 +547,32 @@ fn a_slot_count_smaller_than_the_aliases_allow_is_refused() {
                 envs_per_workspace: 3,
                 aliases: 2
             }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_env_band_key_that_is_no_variable_name_is_refused() {
+    let tree = TempTree::new().expect("an isolated tree");
+    let workspace = WorkspaceBuilder::new(&tree)
+        .config("[env.feature.vars]\nA-B = \"1\"\n")
+        .build()
+        .expect("a workspace");
+
+    let ended = InProcess::new(&["ws", "index", "alpha"])
+        .cwd(&workspace.root)
+        .run();
+
+    let error = match ended.wrote_nothing(1, "ws index alpha") {
+        Termination::Config(error) => *error,
+        other => panic!("expected a configuration error, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            &error,
+            ConfigError::EnvVar { band, key, fault: EnvVarFault::InvalidKey }
+                if band == "feature" && key == "A-B"
         ),
         "{error:?}"
     );
