@@ -44,6 +44,7 @@ const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
 const DIFF_SPAN: &str = "git diff";
 const LS_FILES_SPAN: &str = "git ls-files";
+const LS_TREE_SPAN: &str = "git ls-tree";
 const SHOW_REF_SPAN: &str = "git show-ref";
 pub(crate) const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const BRANCH_SPAN: &str = "git branch";
@@ -779,6 +780,69 @@ pub(crate) fn reset(
     let mut span = tracer.operation(RESET_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let args = ["reset", mode, rev, "--"];
     succeeded(programs, repo, path, GitOperation::Reset, &args, &mut *span).map(drop)
+}
+
+/// Puts `HEAD` of the checkout at `path` on the local branch `branch`, created or moved to `rev`, and gives the
+/// branch no upstream: `git checkout -B <branch> --no-track <rev>`. Configuration the branch already has stays
+/// as it is.
+///
+/// Without `force`, git refuses to overwrite a changed tracked file or an untracked file in the way; with it,
+/// both are overwritten.
+pub(crate) fn checkout_reset(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    branch: &str,
+    rev: &str,
+    force: bool,
+) -> Result<(), GitFailure> {
+    let args: Vec<&str> = iter::once("checkout")
+        .chain(force.then_some("--force"))
+        .chain(["-B", branch, "--no-track", rev])
+        .collect();
+    checkout(programs, tracer, repo, path, &args)
+}
+
+/// The untracked files of the checkout at `path` that no exclude rule ignores, each as the bytes of its path
+/// from the top of the checkout, in git's order: `git ls-files --others --exclude-standard -z`. An untracked
+/// repository is one entry, its directory with a trailing `/`.
+pub(crate) fn untracked(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Vec<Vec<u8>>, GitFailure> {
+    let mut span = tracer.operation(LS_FILES_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let operation = GitOperation::UntrackedProbe;
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    Ok(nul_separated(&finished.stdout))
+}
+
+/// The path of every file the tree of `rev` holds, each as its bytes from the top of the tree, in git's order:
+/// `git ls-tree -r --name-only -z <rev>`, run in the checkout at `path`.
+pub(crate) fn tree_paths(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    rev: &str,
+) -> Result<Vec<Vec<u8>>, GitFailure> {
+    let mut span = tracer.operation(LS_TREE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["ls-tree", "-r", "--name-only", "-z", rev];
+    let operation = GitOperation::UntrackedProbe;
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    Ok(nul_separated(&finished.stdout))
+}
+
+/// The entries of a listing git wrote with `-z`, each ended by a NUL.
+fn nul_separated(stdout: &[u8]) -> Vec<Vec<u8>> {
+    stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// Stashes the changes of the tracked files of the checkout at `path`. Untracked files are not stashed: a
@@ -1622,6 +1686,15 @@ fn call_error<A: AsRef<OsStr>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_listing_written_with_nul_ends_is_its_entries_with_every_byte_kept() {
+        assert_eq!(
+            super::nul_separated(b"a b.txt\0dir/\0n\xff\n.rs\0"),
+            [&b"a b.txt"[..], b"dir/", b"n\xff\n.rs"]
+        );
+        assert!(super::nul_separated(b"").is_empty());
+    }
+
     #[test]
     fn a_numstat_counts_each_path_once_and_a_binary_file_adds_no_line_count() {
         let written =
