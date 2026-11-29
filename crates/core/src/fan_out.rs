@@ -22,6 +22,8 @@ pub const STATUS_PROBES: usize = 8;
 
 /// One unit of work. Tasks of one group run one after another on one worker; groups run at once up to the bound.
 pub struct Group<T> {
+    /// The name of the Git store the tasks of the group share. [`fan_out`] neither reads it nor merges groups by
+    /// it, and two groups of one key run at once: the caller puts every task that touches one store in one group.
     pub key: String,
     pub tasks: Vec<T>,
 }
@@ -224,7 +226,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsStr;
     use std::path::Path;
-    use std::sync::{Barrier, Condvar, Mutex};
+    use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
     use super::*;
@@ -232,6 +234,9 @@ mod tests {
 
     /// How long a wait lasts before the test fails rather than hangs.
     const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// How long a call is held for one past the bound to arrive.
+    const GRACE: Duration = Duration::from_millis(20);
 
     /// Marks that one thread raises and another waits for.
     #[derive(Default)]
@@ -278,7 +283,8 @@ mod tests {
         overlapped: bool,
     }
 
-    /// Programs that hold the first calls until `bound` of them are in flight together.
+    /// Programs that hold each call until `bound` of them have been in flight together, and then until one more
+    /// is or the grace has passed.
     struct Recording {
         bound: usize,
         flight: Mutex<Flight>,
@@ -293,12 +299,18 @@ mod tests {
             flight.overlapped |= !flight.groups.insert(group.clone());
             flight.most = flight.most.max(flight.groups.len());
             self.changed.notify_all();
-            let (mut flight, waited) = self
+            let (flight, waited) = self
                 .changed
                 .wait_timeout_while(flight, PATIENCE, |flight| flight.most < self.bound)
                 .expect("flight");
+            let reached = !waited.timed_out();
+            let (mut flight, _) = self
+                .changed
+                .wait_timeout_while(flight, GRACE, |flight| flight.most <= self.bound)
+                .expect("flight");
             flight.groups.remove(&group);
-            assert!(!waited.timed_out(), "the bound was never reached");
+            drop(flight);
+            assert!(reached, "the bound was never reached");
             Ok(Finished {
                 exit: Exit::Code(0),
                 stdout: Vec::new(),
@@ -309,7 +321,13 @@ mod tests {
 
     #[test]
     fn git_calls_stay_within_the_bound_and_the_tasks_of_one_group_never_overlap() {
-        for bound in [1, REMOTE_TASKS, STATUS_PROBES] {
+        // A bound of zero counts as one.
+        for (given, bound) in [
+            (0, 1),
+            (1, 1),
+            (REMOTE_TASKS, REMOTE_TASKS),
+            (STATUS_PROBES, STATUS_PROBES),
+        ] {
             let programs = Recording {
                 bound,
                 flight: Mutex::default(),
@@ -323,7 +341,7 @@ mod tests {
                 .collect();
 
             let results = fan_out(
-                bound,
+                given,
                 groups,
                 &|group: &String, _| {
                     let args = [OsStr::new(group)];
@@ -344,10 +362,10 @@ mod tests {
             .expect("a run");
 
             let flight = programs.flight.lock().expect("flight");
-            assert_eq!(results, [true; 60], "bound {bound}");
-            assert_eq!(flight.calls, 60, "bound {bound}");
-            assert_eq!(flight.most, bound, "bound {bound}");
-            assert!(!flight.overlapped, "bound {bound}");
+            assert_eq!(results, [true; 60], "bound {given}");
+            assert_eq!(flight.calls, 60, "bound {given}");
+            assert_eq!(flight.most, bound, "bound {given}");
+            assert!(!flight.overlapped, "bound {given}");
         }
     }
 
@@ -381,7 +399,7 @@ mod tests {
 
     #[test]
     fn a_line_arrives_whole_while_its_task_runs_and_before_its_done() {
-        let halves = Barrier::new(2);
+        let halves = Marks::default();
         let told = Marks::default();
         let mut seen = Vec::new();
 
@@ -390,7 +408,9 @@ mod tests {
             singles(2),
             &|&task, diagnostics| {
                 write!(diagnostics.err, "task {task} ").expect("a write");
-                halves.wait();
+                // Both first halves are written before either second half.
+                halves.raise(task);
+                halves.wait_for(1 - task);
                 write!(diagnostics.err, "says\nunfinished {task}").expect("a write");
                 // The caller is told of the complete line before the task ends.
                 told.wait_for(task);
@@ -509,5 +529,96 @@ mod tests {
             );
             assert_eq!(completed.all(), [1, 2, 3, 4, 5], "bound {bound}");
         }
+    }
+
+    #[test]
+    fn a_stopped_group_starts_no_further_task() {
+        let stop = AtomicBool::new(false);
+        let ran = Marks::default();
+        let (send, receive) = mpsc::channel();
+
+        run_group(
+            0,
+            &[0, 1, 2],
+            &|&task, _| {
+                ran.raise(task);
+                stop.store(true, Ordering::SeqCst);
+            },
+            &stop,
+            &send,
+        );
+        drop(send);
+
+        assert_eq!(ran.all(), [0]);
+        let events: Vec<_> = receive.iter().collect();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::Told(Message::Done(0, ())), Event::Ended]
+            ),
+            "{} events",
+            events.len()
+        );
+    }
+
+    #[test]
+    fn a_panic_skips_the_rest_of_its_own_group_alone() {
+        let completed = Marks::default();
+        let groups = vec![
+            Group {
+                key: "alpha".to_owned(),
+                tasks: vec![0, 1],
+            },
+            Group {
+                key: "beta".to_owned(),
+                tasks: vec![2, 3],
+            },
+        ];
+
+        let answer = fan_out(
+            1,
+            groups,
+            &|&task, _| {
+                assert!(task != 0, "task zero fails");
+                completed.raise(task);
+            },
+            &mut |_| Ok(()),
+        );
+
+        assert!(
+            matches!(answer, Err(Termination::Internal(_))),
+            "{answer:?}"
+        );
+        assert_eq!(completed.all(), [2, 3]);
+    }
+
+    #[test]
+    fn a_panic_is_the_answer_over_a_refusal() {
+        let started = Marks::default();
+        let refused = Marks::default();
+
+        let answer = fan_out(
+            2,
+            singles(2),
+            &|&task, _| {
+                started.raise(task);
+                // Task 1 is running when the refusal comes, and panics after it.
+                if task == 0 {
+                    started.wait_for(1);
+                } else {
+                    refused.wait_for(0);
+                    panic!("task one fails");
+                }
+            },
+            &mut |_| {
+                refused.raise(0);
+                Err(Termination::Aborted { interrupted: false })
+            },
+        );
+
+        assert!(
+            matches!(answer, Err(Termination::Internal(_))),
+            "{answer:?}"
+        );
     }
 }

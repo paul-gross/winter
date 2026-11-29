@@ -39,8 +39,10 @@ the stderr handle and the `Log` of the invocation. That function alone decides w
 which format. A line that is no log record, such as the warning that the declared projects and the directories under
 `projects/` have drifted, goes through `diagnostics::notice` in the same file, which writes it whatever the threshold
 and the format. No other module formats a log record or writes to the stderr handle itself. A domain entry that reports
-takes both the handle and the `Log` as the `Diagnostics` its command file built from its `Context`. This rule is checked
-in review: the scan for tokens does not see it.
+takes both the handle and the `Log` as the `Diagnostics` its command file built from its `Context`. A task of
+`crates/core/src/fan_out.rs` is the exception to the last: `fan_out` takes no log, so the `Diagnostics` it hands a task
+carries `Log::DEFAULT`, and a task that writes a record builds its own over the same handle with the `Log` of the
+invocation. This rule is checked in review: the scan for tokens does not see it.
 
 The library opens no socket, and names no tracing crate. What it knows of tracing is in
 `crates/core/src/trace.rs`: the settings, read from the environment snapshot at an instant the binary gives it, and the
@@ -74,11 +76,13 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   the binary's tracer are the exception, because tracing never changes how an invocation ends: one raised while
   `crates/cli/src/trace.rs` builds the exporter and opens the span is caught there and leaves tracing unavailable; one
   raised on the export thread, which ends and exports the span, is caught on that thread and is a failed export; and one
-  raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. A panic of a worker
-  of `crates/core/src/fan_out.rs` reaches that file as the result of joining the worker, and it answers the same
-  internal failure once every other worker has finished. No library code outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
+  raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. No library code
+  outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
   failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
   debug assertions.
+- A panic of a worker of `crates/core/src/fan_out.rs` is not one the hook stores. The hook installed before it writes
+  its report of the panic to stderr as it happens. `fan_out` joins the worker and, once every other worker has finished,
+  answers `InternalError::Panic` with the payload's text and no backtrace, so the error line names no location.
 
 The width of `Termination` is checked by its unit test, and the ending of a panic that reaches `conclude` by the unit
 tests of `crates/cli/src/main.rs`. The rest is checked in review, the absence of an unwind catch in library code outside
