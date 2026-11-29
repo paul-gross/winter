@@ -294,17 +294,10 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
         Box::new(Operation { span })
     }
 
-    /// The context of the command span as the W3C trace-context propagator injects it, when that span is open
-    /// and recording. An empty `tracestate`, which the propagator writes for a span without one, is `None`.
+    /// The context of the command span as [`injected`] gives it, when that span is open and recording.
     fn child_context(&self) -> Option<(String, Option<String>)> {
         let (_, context) = self.operation_parent()?;
-        let mut carrier = HashMap::<String, String>::new();
-        TraceContextPropagator::new().inject_context(&context, &mut carrier);
-        let traceparent = carrier.remove("traceparent")?;
-        let tracestate = carrier
-            .remove("tracestate")
-            .filter(|state| !state.is_empty());
-        Some((traceparent, tracestate))
+        injected(&context)
     }
 
     /// Builds the exporter and the provider and opens the command span, when tracing is on. A tracer that is
@@ -453,6 +446,18 @@ fn parent(traceparent: Option<&str>) -> Context {
     TraceContextPropagator::new().extract_with_context(&Context::new(), &carrier)
 }
 
+/// The `traceparent` and `tracestate` the W3C trace-context propagator injects for the span of `context`. An
+/// empty `tracestate`, which the propagator writes for a span without one, is `None`.
+fn injected(context: &Context) -> Option<(String, Option<String>)> {
+    let mut carrier = HashMap::<String, String>::new();
+    TraceContextPropagator::new().inject_context(context, &mut carrier);
+    let traceparent = carrier.remove("traceparent")?;
+    let tracestate = carrier
+        .remove("tracestate")
+        .filter(|state| !state.is_empty());
+    Some((traceparent, tracestate))
+}
+
 /// Builds the OTLP exporter of `config`: HTTP with protobuf, the configured headers, the export timeout, and
 /// no retry. The error is the text of what the exporter crate refused.
 ///
@@ -588,7 +593,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender};
     use std::thread::ThreadId;
 
-    use opentelemetry::trace::{SpanId, TraceId};
+    use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
     use opentelemetry_sdk::error::OTelSdkError;
     use winter_workspace_core::{Identity, Interrupts, Invocation, run, settings};
     use winter_workspace_test_support::{Answer, Collector, Exit, Observation, TempTree, invoke};
@@ -1136,6 +1141,25 @@ mod tests {
             ))
         );
         assert_eq!(probe.tracer.child_context(), None);
+    }
+
+    #[test]
+    fn the_trace_state_of_a_span_is_injected_beside_its_traceparent() {
+        let span = SpanContext::new(
+            TraceId::from_hex("0af7651916cd43dd8448eb211c80319c").expect("a trace id"),
+            SpanId::from_hex("b7ad6b7169203331").expect("a span id"),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::from_key_value([("vendor", "value")]).expect("a trace state"),
+        );
+
+        assert_eq!(
+            injected(&Context::new().with_remote_span_context(span)),
+            Some((
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+                Some("vendor=value".to_owned())
+            ))
+        );
     }
 
     #[test]

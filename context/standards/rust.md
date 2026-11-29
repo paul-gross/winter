@@ -44,12 +44,14 @@ takes both the handle and the `Log` as the `Diagnostics` its command file built 
 carries `Log::DEFAULT`, and a task that writes a record builds its own over the same handle with the `Log` of the
 invocation. This rule is checked in review: the scan for tokens does not see it.
 
-The library opens no socket, and names no tracing crate. What it knows of tracing is in
-`crates/core/src/trace.rs`: the settings, read from the environment snapshot at an instant the binary gives it, and the
-port `CommandTracer`, which `run` announces the command to and which opens an operation span, a child of the command
-span, for a command that wraps the calls of one operation. The binary implements that port in
-`crates/cli/src/trace.rs`, the one source file that names a tracing crate. No source of the library or of the binary
-names an asynchronous runtime or starts one: the HTTP client of the exporter runs its own. This is checked in review.
+The library opens no socket, and names no tracing crate. What it knows of tracing is in `crates/core/src/trace.rs`: the
+settings, read from the environment snapshot at an instant the binary gives it, and the port `CommandTracer`, which
+`run` announces the command to and which opens an operation span, a child of the command span, for a command that wraps
+the calls of one operation, and which answers the trace context a child process continues; `crates/core/src/nested.rs`
+lays that context, under the variable names `trace.rs` holds, over the environment of a nested CLI call. The binary
+implements that port in `crates/cli/src/trace.rs`, the one source file that names a tracing crate. No source of the
+library or of the binary names an asynchronous runtime or starts one: the HTTP client of the exporter runs its own. This
+is checked in review.
 
 ## Module files
 

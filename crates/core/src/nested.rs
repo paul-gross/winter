@@ -5,10 +5,11 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::process::ProcessEnv;
-use crate::trace::CommandTracer;
+use crate::trace::{CommandTracer, TRACEPARENT, TRACESTATE};
+use crate::workspace_files::without_dot_parts;
 
 pub(crate) mod delegate;
 pub(crate) mod state;
@@ -17,9 +18,6 @@ pub(crate) mod teardown;
 /// The variable that holds the workspace roots of the nested calls an invocation runs in, outermost first,
 /// joined with `:`.
 pub const CHAIN: &str = "WINTER_NESTED_CHAIN";
-
-const TRACEPARENT: &str = "TRACEPARENT";
-const TRACESTATE: &str = "TRACESTATE";
 
 /// How the environment of a child differs from that of the invocation: the names left out, and the values laid
 /// over it. The names are removed first.
@@ -45,11 +43,11 @@ pub(crate) fn scrubbed(snapshot: &ProcessEnv) -> Scrub {
     remove.push("VIRTUAL_ENV".into());
     let mut env = Vec::new();
     if let (Some(virtual_env), Some(path)) = (snapshot.get("VIRTUAL_ENV"), snapshot.get("PATH")) {
-        let dropped = normalise(&Path::new(virtual_env).join("bin"));
+        let dropped = without_dot_parts(&Path::new(virtual_env).join("bin"));
         let kept: Vec<&[u8]> = path
             .as_bytes()
             .split(|byte| *byte == b':')
-            .filter(|entry| normalise(Path::new(OsStr::from_bytes(entry))) != dropped)
+            .filter(|entry| without_dot_parts(Path::new(OsStr::from_bytes(entry))) != dropped)
             .collect();
         env.push(("PATH".into(), OsString::from_vec(kept.join(&b':'))));
     }
@@ -97,23 +95,6 @@ pub fn child_environment(
         }
     }
     scrub
-}
-
-/// `path` without `.`, with each `..` taken out together with the name before it, and without repeated or
-/// trailing `/`. It is lexical: no symbolic link is followed. A `..` at the root stays at the root, and one
-/// that no name precedes in a relative path is kept.
-fn normalise(path: &Path) -> PathBuf {
-    let mut kept: Vec<Component<'_>> = Vec::new();
-    for component in path.components() {
-        match (component, kept.last()) {
-            (Component::CurDir, _) | (Component::ParentDir, Some(Component::RootDir)) => {}
-            (Component::ParentDir, Some(Component::Normal(_))) => {
-                kept.pop();
-            }
-            _ => kept.push(component),
-        }
-    }
-    kept.iter().collect()
 }
 
 #[cfg(test)]
@@ -299,19 +280,6 @@ mod tests {
         let path = "/a/./x/::/venv/bin/sub:venv/bin:../venv/bin:/venv";
 
         assert_eq!(path_of("/venv", path), path);
-    }
-
-    #[test]
-    fn a_relative_path_keeps_the_parents_nothing_precedes() {
-        for (path, normal) in [
-            ("../bin", "../bin"),
-            ("../../a/../bin", "../../bin"),
-            ("a/../../bin", "../bin"),
-            ("./a/./b/", "a/b"),
-            ("/../a", "/a"),
-        ] {
-            assert_eq!(normalise(Path::new(path)).as_os_str(), normal, "{path}");
-        }
     }
 
     #[test]
