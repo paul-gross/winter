@@ -534,16 +534,23 @@ pub fn rebasing(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<bool, GitF
         return Ok(false);
     }
     for marker in ["rebase-merge", "rebase-apply"] {
-        let args = ["rev-parse", "--git-path", marker];
-        let finished = git::run(ports.programs, path, &args)?;
-        // Git names the marker absolutely, or relative to the worktree.
-        if finished.exit == Exit::Code(0)
-            && ports.files.exists(&path.join(git::line(finished.stdout)))
-        {
+        let finished = git::run(ports.programs, path, &git_path_args(marker))?;
+        if finished.exit == Exit::Code(0) && ports.files.exists(&git_path(path, finished.stdout)) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The arguments that ask git where `entry` of the git directory of a worktree is.
+fn git_path_args(entry: &str) -> [&str; 3] {
+    ["rev-parse", "--git-path", entry]
+}
+
+/// The path git answered [`git_path_args`] with in the worktree at `path`: git names the entry absolutely, or
+/// relative to the worktree.
+fn git_path(path: &Path, stdout: Vec<u8>) -> PathBuf {
+    path.join(git::line(stdout))
 }
 
 /// The branch `HEAD` is on, or `None` when it is detached.

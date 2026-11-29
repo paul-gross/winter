@@ -13,7 +13,7 @@ use crate::git::{
 use crate::pins::outcome::rendered;
 use crate::ports::Ports;
 use crate::programs::Exit;
-use crate::restack::{Link, LinkRepo, Source, ancestor, tip};
+use crate::restack::{Link, LinkRepo, Source, ancestor, git_path, git_path_args, tip};
 use crate::termination::{GitOperation, RepoMessage};
 
 const REBASE_SPAN: &str = "git rebase";
@@ -208,12 +208,10 @@ fn rebase(
 /// commit it stopped on, so that the rebase failed otherwise.
 fn conflict(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<Option<Halt>, Halt> {
     for marker in STOPPED_COMMIT_MARKERS {
-        let args = ["rev-parse", "--git-path", marker];
-        let located = read(ports, repo, path, REV_PARSE_SPAN, &args)?;
-        // Git names the marker absolutely, or relative to the worktree.
+        let located = read(ports, repo, path, REV_PARSE_SPAN, &git_path_args(marker))?;
         let content = ports
             .files
-            .read(&path.join(git::line(located)))
+            .read(&git_path(path, located))
             .map_err(|error| Halt::Failure(error.to_string()))?;
         let Some(content) = content else {
             continue;
