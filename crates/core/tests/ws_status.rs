@@ -1,9 +1,22 @@
-//! `ws status`: the documents it writes judged against a copy of the reference's v1 schema.
+//! `ws status`: source checkouts, worktrees, and a standalone cloned from fixture remotes, run through the host's
+//! git, with every document judged against a copy of the reference's v1 schema.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
+use winter_workspace_core::Termination;
+use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder};
 
+#[path = "support/in_process.rs"]
+mod in_process;
 #[path = "support/json_schema.rs"]
 mod json_schema;
+#[path = "support/stand_in_git.rs"]
+mod stand_in_git;
+
+use in_process::{Ended, InProcess};
 
 /// The reference's `schemas/ws-status-v1.json`, byte for byte.
 const SCHEMA: &str = include_str!("data/ws-status-v1.json");
@@ -104,4 +117,388 @@ fn the_validator_refuses_a_keyword_it_does_not_read() {
         &json!({"type": "object", "properties": {"a": {"pattern": "x"}}}),
         &json!({}),
     );
+}
+
+/// A workspace of the projects `api` and `web`, each with a worktree in `alpha` and `beta`, and of the
+/// standalone `lib`, every one cloned from a remote of its own on `main`. No worktree tracks anything.
+struct Fixture {
+    tree: TempTree,
+    root: PathBuf,
+}
+
+const CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"]\n\n\
+    [[project_repository]]\nname = \"api\"\n\n[[project_repository]]\nname = \"web\"\n\n\
+    [[standalone_repository]]\nname = \"lib\"\n";
+
+const WORKTREES: [&str; 4] = ["alpha/api", "alpha/web", "beta/api", "beta/web"];
+
+impl Fixture {
+    fn new() -> Self {
+        let tree = TempTree::new().expect("an isolated tree");
+        let envs = ["alpha", "beta"];
+        let seed = CommitSpec {
+            message: "seed".to_owned(),
+            files: vec![("README".to_owned(), b"seed\n".to_vec())],
+            ..CommitSpec::default()
+        };
+        let root = WorkspaceBuilder::new(&tree)
+            .config(CONFIG)
+            .seeded_project("api", &envs)
+            .seeded_project("web", &envs)
+            .remote("lib", vec![seed])
+            .build()
+            .expect("a workspace")
+            .root;
+        let fixture = Self { tree, root };
+        fixture.clone_remote("lib", "lib");
+        fixture
+    }
+
+    fn git_support(&self) -> Git<'_> {
+        Git::new(&self.tree).expect("git")
+    }
+
+    fn git(&self, repository: &str, args: &[&str]) {
+        self.git_support()
+            .run(&self.root.join(repository), args)
+            .expect("git output");
+    }
+
+    fn clone_remote(&self, name: &str, at: &str) {
+        self.git_support()
+            .clone_remote(name, &self.root.join(at))
+            .expect("a clone");
+    }
+
+    /// Makes every worktree track a branch of its remote that holds what it holds.
+    fn track_everything(&self) {
+        for worktree in WORKTREES {
+            let env = worktree.split('/').next().expect("an environment");
+            self.git(
+                worktree,
+                &["push", "--quiet", "--set-upstream", "origin", env],
+            );
+        }
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.root.join(file), text).expect("a file");
+    }
+
+    fn invocation(&self, args: &[&str]) -> InProcess {
+        InProcess::new(&[&["ws", "status"], args].concat())
+            .cwd(&self.root)
+            .pinned(&self.tree.env())
+    }
+
+    fn status(&self, args: &[&str]) -> Ended {
+        self.invocation(args).run()
+    }
+
+    /// The document of a `--json` run with `args`, which is its whole stdout, and its ending.
+    #[track_caller]
+    fn document(&self, args: &[&str]) -> (Value, Ended) {
+        let ended = self.status(&[&["--json"], args].concat());
+        let document = serde_json::from_str(&ended.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {:?}: {:?}", ended.stdout, ended.termination));
+        assert_valid(&document);
+        (document, ended)
+    }
+}
+
+/// The row of the worktree of `repo` in the environment `env`.
+fn row<'d>(document: &'d Value, env: &str, repo: &str) -> &'d Value {
+    document["environments"]
+        .as_array()
+        .expect("environments")
+        .iter()
+        .find(|found| found["name"] == env)
+        .and_then(|found| found["worktrees"].as_array())
+        .and_then(|rows| rows.iter().find(|row| row["repo"] == repo))
+        .expect("a row")
+}
+
+#[track_caller]
+fn assert_exit(ended: &Ended, code: u8) {
+    assert!(
+        matches!(
+            ended.termination,
+            Termination::Success | Termination::Reported
+        ),
+        "{:?}: {}",
+        ended.termination,
+        ended.stderr
+    );
+    assert_eq!(ended.termination.exit_code(), code, "{}", ended.stdout);
+}
+
+#[test]
+fn the_document_of_a_clean_workspace_validates() {
+    let fixture = Fixture::new();
+
+    let (document, ended) = fixture.document(&[]);
+
+    assert_exit(&ended, 0);
+    assert_eq!(ended.stderr, "");
+    assert_eq!(document["environments"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        ended.announced,
+        Some(vec!["ws".to_owned(), "status".to_owned()])
+    );
+}
+
+#[test]
+fn the_document_of_an_unborn_and_of_a_detached_worktree_validates() {
+    let fixture = Fixture::new();
+    fixture.git("beta/web", &["checkout", "--quiet", "--orphan", "fresh"]);
+    fixture.git("beta/web", &["rm", "--quiet", "-r", "--force", "."]);
+    fixture.git("alpha/api", &["checkout", "--quiet", "--detach"]);
+
+    let (document, _) = fixture.document(&[]);
+
+    let unborn = row(&document, "beta", "web");
+    assert_eq!(unborn["branch"], "fresh");
+    assert_eq!(
+        (&unborn["ahead"], &unborn["behind"]),
+        (&json!(0), &json!(0))
+    );
+    assert_eq!(unborn["last_commit_subject"], Value::Null);
+    assert_eq!(row(&document, "alpha", "api")["branch"], Value::Null);
+}
+
+#[test]
+fn the_document_of_a_dirty_worktree_an_orphan_and_a_pin_validates() {
+    let fixture = Fixture::new();
+    fixture.write(".winter/config.toml", &format!("{CONFIG}ref = \"main\"\n"));
+    fixture.write("alpha/api/new", "new\n");
+    fixture.clone_remote("api", "projects/ghost");
+
+    let (document, ended) = fixture.document(&[]);
+
+    assert_exit(&ended, 1);
+    assert_eq!(row(&document, "alpha", "api")["untracked"], 1);
+    let workspace = &document["workspace"];
+    assert_eq!(workspace["orphans"][0]["kind"], "project_clone");
+    assert_eq!(workspace["drift_undeclared"], json!(["ghost"]));
+    assert_eq!(workspace["standalone_pins"][0]["name"], "lib");
+}
+
+#[test]
+fn the_text_marks_a_detached_worktree() {
+    let fixture = Fixture::new();
+    fixture.git("alpha/api", &["checkout", "--quiet", "--detach"]);
+
+    let ended = fixture.status(&[]);
+
+    assert_exit(&ended, 0);
+    let alpha = ended
+        .stdout
+        .split("Env: beta")
+        .next()
+        .expect("the first section");
+    assert!(alpha.starts_with("Env: alpha\n"), "{}", ended.stdout);
+    assert!(
+        alpha
+            .lines()
+            .any(|line| line.starts_with("api ") && line.contains("(detached)")),
+        "{}",
+        ended.stdout
+    );
+}
+
+#[test]
+fn a_worktree_on_another_branch_than_its_environment_is_a_row_with_that_branch() {
+    let fixture = Fixture::new();
+    fixture.git("beta/api", &["checkout", "--quiet", "-b", "parked"]);
+
+    let (document, _) = fixture.document(&[]);
+
+    assert_eq!(row(&document, "beta", "api")["branch"], "parked");
+}
+
+#[test]
+fn a_clean_pushed_workspace_exits_zero_and_a_dirty_worktree_one() {
+    let fixture = Fixture::new();
+    fixture.track_everything();
+
+    let clean = fixture.status(&[]);
+    fixture.write("alpha/api/new", "new\n");
+    let dirty = fixture.status(&[]);
+
+    clean.assert_success("clean");
+    assert_exit(&dirty, 1);
+}
+
+#[test]
+fn an_environment_that_is_unknown_or_no_name_is_the_collection_error_with_and_without_a_fetch() {
+    let fixture = Fixture::new();
+    let cases: [(&[&str], &str); 5] = [
+        (&["nope"], "nope"),
+        (&["nope", "--fetch"], "nope"),
+        (&["nope", "--fetch", "--json"], "nope"),
+        (&["projects/x"], "projects"),
+        (&["projects/x", "--fetch"], "projects"),
+    ];
+
+    for (args, named) in cases {
+        let ended = fixture.status(args);
+
+        match &ended.termination {
+            Termination::StatusCollection(error) => {
+                assert!(error.to_string().contains(named), "{args:?}: {error}");
+            }
+            other => panic!("{args:?}: {other:?}"),
+        }
+        assert_eq!(ended.termination.exit_code(), 2, "{args:?}");
+        assert_eq!(ended.stdout, "", "{args:?}");
+    }
+}
+
+#[test]
+fn patterns_leave_the_source_checkouts_and_the_orphans_out_of_the_exit_code() {
+    let fixture = Fixture::new();
+    fixture.clone_remote("api", "projects/ghost");
+    fixture.write("projects/web/stray", "stray\n");
+
+    let scoped = fixture.status(&["beta"]);
+    let unscoped = fixture.status(&[]);
+
+    assert_exit(&scoped, 0);
+    assert_exit(&unscoped, 1);
+}
+
+/// Moves the remote of `api` away, so that a fetch of it fails.
+fn lose_api_remote(fixture: &Fixture) {
+    let remotes = fixture.tree.root().join("remotes");
+    fs::rename(remotes.join("api.git"), remotes.join("api.gone")).expect("a rename");
+}
+
+#[test]
+fn a_fetch_that_fails_is_reported_beside_the_status() {
+    let fixture = Fixture::new();
+    lose_api_remote(&fixture);
+
+    let ended = fixture.status(&["--fetch"]);
+
+    assert_exit(&ended, 1);
+    assert!(
+        ended.stderr.contains("[project/api] error:"),
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        ended.stderr.contains("✗ fetch had errors"),
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        ended
+            .stdout
+            .starts_with("→ fetching\n[project/web] up to date\nEnv: alpha\n"),
+        "{}",
+        ended.stdout
+    );
+}
+
+#[test]
+fn a_json_fetch_writes_its_events_and_then_the_document() {
+    let fixture = Fixture::new();
+    lose_api_remote(&fixture);
+
+    let ended = fixture.status(&["--fetch", "--json"]);
+
+    assert_exit(&ended, 1);
+    let mut lines: Vec<Value> = ended
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    let document = lines.pop().expect("a document");
+    assert_valid(&document);
+    let types: Vec<&str> = lines
+        .iter()
+        .filter_map(|event| event["type"].as_str())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "fetch_started",
+            "repo_fetched",
+            "repo_fetched",
+            "fetch_completed"
+        ]
+    );
+    let failed: Vec<&Value> = lines
+        .iter()
+        .filter(|event| event["success"] == false && event["type"] == "repo_fetched")
+        .map(|event| &event["repo"])
+        .collect();
+    assert_eq!(failed, [&json!("api")]);
+}
+
+#[test]
+fn nothing_is_fetched_without_the_option() {
+    let fixture = Fixture::new();
+    stand_in_git::record(&fixture.tree, "");
+    let fetches = || {
+        stand_in_git::calls(&fixture.tree, &fixture.root)
+            .into_iter()
+            .filter(|(_, args)| args.starts_with("fetch"))
+            .count()
+    };
+
+    assert_exit(&fixture.status(&[]), 0);
+    assert_exit(&fixture.status(&["--json"]), 0);
+    assert_eq!(fetches(), 0);
+    assert_exit(&fixture.status(&["--fetch"]), 0);
+    assert_eq!(fetches(), 2);
+}
+
+#[test]
+fn a_configuration_that_does_not_parse_is_the_configuration_error() {
+    let fixture = Fixture::new();
+    fixture.write(".winter/config.toml", "not toml [");
+
+    for args in [&[][..], &["--fetch"], &["--json"]] {
+        let ended = fixture.status(args);
+
+        assert!(
+            matches!(ended.termination, Termination::Config(_)),
+            "{args:?}: {:?}",
+            ended.termination
+        );
+        assert_eq!(ended.termination.exit_code(), 1, "{args:?}");
+        assert_eq!(ended.stdout, "", "{args:?}");
+    }
+}
+
+/// A stdout that refuses every write, counting the writes it is asked for.
+struct Refusing(usize);
+
+impl Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
+        Err(io::Error::other("the handle refuses the write"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_refused_event_ends_the_run_with_no_document() {
+    let fixture = Fixture::new();
+    let mut stdout = Refusing(0);
+
+    let ended = fixture
+        .invocation(&["--fetch", "--json"])
+        .run_with_stdout(&mut stdout);
+
+    assert!(
+        matches!(ended.termination, Termination::Internal(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(stdout.0, 1);
 }
