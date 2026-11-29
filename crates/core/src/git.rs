@@ -785,6 +785,28 @@ pub(crate) fn branch_key(head: &OsStr, name: &str) -> OsString {
     key
 }
 
+/// Writes `branch.<head>.remote` and then `branch.<head>.merge` for `upstream`, a remote and a branch of it,
+/// directly, so that a branch the remote does not have can be the upstream. A failed write is an error of
+/// `operation`.
+pub(crate) fn write_upstream(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    operation: GitOperation,
+    head: &OsStr,
+    upstream: (&str, &str),
+) -> Result<(), GitFailure> {
+    let (remote, branch) = upstream;
+    let merge = format!("refs/heads/{branch}");
+    for (name, value) in [("remote", remote), ("merge", merge.as_str())] {
+        let key = branch_key(head, name);
+        let args = [key.as_os_str(), OsStr::new(value)];
+        config_write(programs, tracer, repo, path, operation, &args)?;
+    }
+    Ok(())
+}
+
 /// The remote the branch `head` of the checkout at `path` has configured; `None` when it has none.
 pub(crate) fn upstream_remote(
     programs: &dyn RunPrograms,

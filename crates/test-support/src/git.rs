@@ -154,10 +154,18 @@ impl<'t> Git<'t> {
         self.run_under(self.tree.env(), cwd, args)
     }
 
-    /// The value of `key` in the configuration git reads in `repo`; empty when the key is unset.
-    pub fn setting(&self, repo: &Path, key: &str) -> Result<String, GitError> {
-        let written = self.run(repo, &["config", "--default", "", "--get", key])?;
-        Ok(written.trim_end_matches('\n').to_owned())
+    /// The value of `key` in the configuration git reads in `repo`, which may be empty; `None` when the key
+    /// is unset.
+    pub fn setting(&self, repo: &Path, key: &str) -> Result<Option<String>, GitError> {
+        match self.run(repo, &["config", "--get", key]) {
+            Ok(written) => Ok(Some(written.trim_end_matches('\n').to_owned())),
+            // Exit 1 is how git says the key is unset.
+            Err(GitError::Failed {
+                exit: Exit::Code(1),
+                ..
+            }) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Creates a repository at `path`, a path below the root of the tree, with `HEAD` on `branch`, SHA-1

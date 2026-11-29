@@ -841,9 +841,20 @@ g -C "$tree/remote.git" show-ref >"$evidence/remote.before"
 8. **Disconnect.** `run disconnect ws disconnect 'alpha/*'`: exit 0 and `✓ Disconnected 2 worktree(s)`;
    `branch.alpha.remote` is unset in `api` and `web`. Then `configs >"$evidence/configs.before"`,
    `run again ws disconnect 'alpha/*'`, and `configs` again: both are listed again and the files are equal.
-9. **Refusals.** Take `configs`, then run `ws connect feat/x`, `ws connect 'alpha/*' ''`,
-   `ws connect a/b/c feat/x`, and `ws connect nope/api feat/x`: each exits 1. Run `ws connect` and `ws disconnect`:
-   each exits 2. Every one writes zero stdout bytes, and `configs` is unchanged.
+9. **Refusals.** `configs >"$evidence/refusals.before"`, then:
+
+   ```bash
+   run one ws connect feat/x
+   run empty ws connect 'alpha/*' ''
+   run shape ws connect a/b/c feat/x
+   run unknown ws connect nope/api feat/x
+   run bare-connect ws connect
+   run bare-disconnect ws disconnect
+   configs | cmp - "$evidence/refusals.before"
+   ```
+
+   `one`, `empty`, `shape`, and `unknown` exit 1; `bare-connect` and `bare-disconnect` exit 2. Each writes zero stdout
+   bytes, and `cmp` exits 0.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.

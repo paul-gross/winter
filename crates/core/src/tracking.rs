@@ -4,7 +4,7 @@
 //! No network is reached and no branch is looked for: `origin` is the only remote, and a branch it does not
 //! have can be an upstream.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
@@ -14,6 +14,7 @@ use crate::diagnostics::{self, Diagnostics};
 use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::git::{self, GitFailure};
+use crate::output;
 use crate::pins::outcome::rendered;
 use crate::ports::Ports;
 use crate::state_registry;
@@ -98,7 +99,6 @@ pub(crate) fn connect(
     patterns: &[Pattern],
     feature_branch: &str,
 ) -> Result<TrackingRun, TrackingError> {
-    let merge = format!("refs/heads/{feature_branch}");
     each(
         ports,
         diagnostics,
@@ -116,19 +116,22 @@ pub(crate) fn connect(
                 diagnostics::notice(diagnostics.err, &line);
             }
             let (repo, path) = (worktree.repo.as_str(), worktree.path.as_path());
-            for (name, value) in [("remote", "origin"), ("merge", merge.as_str())] {
-                let key = git::branch_key(&head, name);
-                let args = [key.as_os_str(), OsStr::new(value)];
-                let operation = GitOperation::Config;
-                git::config_write(ports.programs, ports.tracer, repo, path, operation, &args)?;
-            }
+            git::write_upstream(
+                ports.programs,
+                ports.tracer,
+                repo,
+                path,
+                GitOperation::Config,
+                &head,
+                ("origin", feature_branch),
+            )?;
             git::set_push_default_upstream(ports.programs, ports.tracer, repo, path)
         },
     )
 }
 
-/// Removes the upstream of the branch of each worktree `patterns` select. A branch that has none is left as
-/// it is, and its worktree still counts as disconnected. The rules of [`each`] apply.
+/// Removes the upstream of the branch of each worktree `patterns` select. A branch with no remote configured is
+/// left as it is, and its worktree still counts as disconnected. The rules of [`each`] apply.
 pub(crate) fn disconnect(
     ports: &Ports<'_>,
     diagnostics: &mut Diagnostics<'_>,
@@ -246,11 +249,7 @@ pub(crate) fn document(
 pub(crate) fn text(run: &TrackingRun, patterns: &[String], header: &str, terminal: bool) -> String {
     if run.changed.is_empty() && run.failed.is_none() && run.skipped_pinned.is_empty() {
         let line = format!("No worktrees matched: {}", patterns.join(" "));
-        return if terminal {
-            format!("\x1b[2m{line}\x1b[0m\n")
-        } else {
-            format!("{line}\n")
-        };
+        return format!("{}\n", output::dim(&line, terminal));
     }
     let mut text = String::new();
     if !run.changed.is_empty() {
@@ -266,17 +265,30 @@ pub(crate) fn text(run: &TrackingRun, patterns: &[String], header: &str, termina
     text
 }
 
-/// The stderr rows of the text result of a run that stopped: the failure, then the worktrees not attempted.
-/// A run that did not stop has none.
-pub(crate) fn failure_rows(run: &TrackingRun) -> Vec<String> {
+/// Whether the run stopped at a failure; to be asked once the result is written. For a text result, writes
+/// the rows of the stop that belong on stderr: the failure, then the worktrees not attempted. Under `json` the
+/// document carries the failure, and nothing is written.
+pub(crate) fn report_stop(
+    diagnostics: &mut Diagnostics<'_>,
+    run: &TrackingRun,
+    json: bool,
+) -> bool {
     let Some(stopped) = &run.failed else {
-        return Vec::new();
+        return false;
     };
+    if !json {
+        for row in failure_rows(stopped, &run.unattempted) {
+            diagnostics::notice(diagnostics.err, &row);
+        }
+    }
+    true
+}
+
+fn failure_rows(stopped: &Stopped, unattempted: &[Changed]) -> Vec<String> {
     let Changed { env, repo } = &stopped.at;
     let mut rows = vec![format!("{env}/{repo}: {}", rendered(&stopped.error))];
-    if !run.unattempted.is_empty() {
-        let names: Vec<String> = run
-            .unattempted
+    if !unattempted.is_empty() {
+        let names: Vec<String> = unattempted
             .iter()
             .map(|at| format!("{}/{}", at.env, at.repo))
             .collect();

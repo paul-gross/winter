@@ -228,12 +228,7 @@ fn row(event: &PinEvent) -> Row {
 
 /// The line of a run that reached no standalone: dim on a terminal, plain otherwise.
 fn nothing_to_update(terminal: bool) -> String {
-    const LINE: &str = "Nothing to update";
-    if terminal {
-        format!("\x1b[2m{LINE}\x1b[0m")
-    } else {
-        LINE.to_owned()
-    }
+    output::dim("Nothing to update", terminal)
 }
 
 #[cfg(test)]

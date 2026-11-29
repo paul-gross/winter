@@ -90,8 +90,7 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   `cx.programs` as well when it starts a program, and `cx.tracer` when it opens an operation span. For a domain entry
   that reports on stderr, the file builds a `Diagnostics` from `cx.err` and `cx.log` and hands it to that call. The
   entry writes its notices and records through it, and the command file writes none, except through the event sink
-  described below, and except the rows of its own text result that belong on stderr, written after the result of a
-  command that prints one document, as `ws connect` and `ws disconnect` do for a failed worktree;
+  described below;
 - the mapping of that call's typed outcome to a `Termination`;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
@@ -106,6 +105,11 @@ completions, and the warnings of a detached or parked worktree are stderr rows; 
 `diagnostics::notice`, and stdout rows through `Results::line`. JSON events still go through `Results::event`, including successful command completions. Every other
 line on stderr of such a run is still written by the entry.
 An `Err` from the sink is the ending of the invocation, which the entry hands back for the command file to return.
+
+A command that takes no sink, and whose text result has rows that belong on stderr, has its domain module write them
+once the result is written, so that the command file still writes none: `ws connect` and `ws disconnect` call
+`tracking::report_stop`, which writes the failed and not attempted rows of a stopped text run, writes nothing under
+`--json`, and answers whether the run stopped.
 
 A command that asks before it changes something calls `confirm::confirm` with `cx.out`, `cx.stdin`, and the question,
 before any mutation, returns its `Err` as the ending, and writes the prompt nowhere else. Such a command calls one
@@ -172,7 +176,9 @@ command span in a topic other than `safety` that the parser does not accept as a
 `run` ends by writing its result through `crates/core/src/output.rs`, and returns what that call returns:
 `output::document` with the document under `--json`, and otherwise `output::line` with the human line, or `output::text`
 with a human result of several lines, each ended by its newline, and of no line at all. The command file builds the
-value and the text, and never writes to a handle itself or inspects a write error. The parser writes nothing:
+value and the text, and never writes to a handle itself or inspects a write error. Where the written result carries a
+failure, `run` returns `Termination::Reported` in place of the success of the write, as `ws connect` and
+`ws disconnect` do for a stopped run. The parser writes nothing:
 `crates/core/src/process.rs` writes the help and the version line the parser answers through the same module, with
 `output::text` and `output::line`.
 
@@ -229,6 +235,10 @@ original sink ending. Its orchestration and worker boundaries are owned by [stru
 `env_create::init_env`, which `ws init` calls instead when it is given a target, fails with `EnvInitError`: `Config`
 becomes `Termination::Config`, its error boxed already, and `EnvName` and `Refused`, a `BootstrapError` for the target
 `workspace`, become `Termination::Command`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`.
+
+`tracking::connect` and `tracking::disconnect` fail with `TrackingError`: `Config` becomes `Termination::Config`,
+`EnvName` and `Selection` become `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise they
+answer a `TrackingRun`: once its result is written, a stopped run becomes `Termination::Reported`.
 
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
