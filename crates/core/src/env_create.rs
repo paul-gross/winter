@@ -19,6 +19,7 @@ use crate::nested::Nesting;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
+use crate::scope_env::WORKSPACE_SCOPE;
 use crate::state_registry;
 use crate::termination::{
     ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, Termination,
@@ -83,7 +84,7 @@ pub(crate) fn init_env(
     name: &str,
     sink: &mut InitSink<'_>,
 ) -> Result<RunEnd, EnvInitError> {
-    if name == env_name::WORKSPACE_SCOPE {
+    if name == WORKSPACE_SCOPE {
         return Err(EnvInitError::Refused(BootstrapError::WorkspaceTarget));
     }
     let workspace = config_load::load(ports.files, start).map_err(config_error)?;
