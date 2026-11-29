@@ -98,6 +98,7 @@ mod tests {
             "HEAD@{1}",
             "@{u}",
             "main@{yesterday}",
+            "{a@{u}",
             "{main",
             "main}",
             "}{",
