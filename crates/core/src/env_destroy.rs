@@ -38,7 +38,8 @@ pub struct Inventory {
     pub declared: Vec<(ProjectRepository, PathBuf)>,
 }
 
-/// Tears down the environment `name` of `workspace`. The name is one the caller has already checked.
+/// Tears down the environment `name` of `workspace`, or under [`Options::dry_run`] only reports what that would
+/// do. The name is one the caller has already checked.
 ///
 /// What happens is handed to `sink` between the start and the completion of the target `name`; every fault is
 /// an event of the target, and a location that is skipped or kept is also warned of on stderr. Answers whether
@@ -125,7 +126,8 @@ impl Target<'_, '_, '_> {
         self.release().map(drop)
     }
 
-    /// The target whose directory is already gone: what the workspace records of it is dropped.
+    /// The target whose directory is already gone: what the workspace records of it is dropped, or on a dry run
+    /// the release of its index is reported and every record stays.
     fn release_missing(&mut self, dry_run: bool) -> Result<(), Termination> {
         let registry = state_registry::read(self.ports.files, &self.workspace.root);
         let index = match registry {

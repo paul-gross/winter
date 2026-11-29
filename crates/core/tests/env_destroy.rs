@@ -1256,6 +1256,58 @@ fn an_exclude_file_that_is_no_text_fails_the_preview_as_it_fails_the_teardown() 
             format!("{path} — the exclude file {path} is not UTF-8").as_str()
         )]
     );
+
+    let torn_down = f.destroy(false);
+
+    assert_ended(&torn_down, false);
+    assert_eq!(errors(&torn_down), errors(&ran));
+}
+
+#[test]
+fn the_preview_names_what_stands_at_a_project_location_and_is_no_worktree_as_kept() {
+    let f = fixture();
+    let location = f.path("alpha/web").display().to_string();
+    f.git(&f.path("projects/web"), &["worktree", "remove", &location]);
+    fs::create_dir(f.path("alpha/web")).expect("a directory");
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, true);
+    assert_eq!(
+        ran.events,
+        target(
+            true,
+            vec![
+                f.would_remove("api"),
+                f.action("alpha", "alpha", Action::WouldKeepEnv, "web"),
+                f.would_strip(),
+            ]
+        )
+    );
+}
+
+#[test]
+fn the_preview_names_the_strip_of_a_block_without_its_end_marker() {
+    let f = fixture();
+    fs::write(
+        f.path(".git/info/exclude"),
+        "user-line\n# >>> winter-dir/alpha (managed by winter)\n/alpha/\n",
+    )
+    .expect("the exclude file");
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, true);
+    assert!(ran.events.contains(&f.would_strip()), "{:?}", ran.events);
+
+    let torn_down = f.destroy(false);
+
+    assert_ended(&torn_down, true);
+    assert!(
+        torn_down.events.contains(&f.stripped()),
+        "{:?}",
+        torn_down.events
+    );
 }
 
 #[test]
