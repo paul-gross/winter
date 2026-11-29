@@ -6,6 +6,7 @@
 
 pub(crate) mod execute;
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::git::{
@@ -31,17 +32,14 @@ pub fn tip(
     path: &Path,
     r#ref: &str,
 ) -> Result<Option<Sha>, GitFailure> {
-    let _span = ports
-        .tracer
-        .operation(REV_PARSE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     // Git searches the directories above `path`, so it would answer for a repository that holds it.
     if !locations::is_repository(ports.files, path) {
+        let _span = ports
+            .tracer
+            .operation(REV_PARSE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
         return Ok(None);
     }
-    let args = ["rev-parse", "--verify", "--quiet", r#ref];
-    let finished = git::run(ports.programs, path, &args)?;
-    Ok((finished.exit == Exit::Code(0))
-        .then(|| String::from_utf8_lossy(&finished.stdout).trim().to_owned()))
+    git::quiet_verified(ports.programs, ports.tracer, repo, path, OsStr::new(r#ref))
 }
 
 /// Whether `a` is `b` or one of its ancestors. False when git cannot tell, the worktree is missing, or `path`
