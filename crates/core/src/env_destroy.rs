@@ -3,9 +3,12 @@
 //! Every pattern, name, and state refusal comes before the question, any git call, and any write.
 //!
 //! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
-//! it holds, the refusal of uncommitted work, the removal of the worktrees and of an emptied directory, the
-//! exclude block, and the index. A dry run meets the same refusals, then reports what would become of the
-//! worktrees, the directory, and the exclude block, and writes nothing.
+//! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the removal
+//! of the worktrees and of an emptied directory, the exclude block, and the index. A dry run meets the same
+//! refusals, then reports what would become of the worktrees, the directory, and the exclude block, and writes
+//! nothing.
+//!
+//! A nested workspace that cannot be read refuses its environment, `force` or not.
 //!
 //! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
 //! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
@@ -22,6 +25,8 @@ use crate::diagnostics::{self, Diagnostics};
 use crate::env_name::{self, Reserved};
 use crate::env_selection::{self, EnvRule, ReachError};
 use crate::git::{self, GitFailure};
+use crate::nested::Nesting;
+use crate::nested::teardown::{self, Audit, Child};
 use crate::pattern_match::{bare_name, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
@@ -176,7 +181,7 @@ fn check_patterns(workspace: &Workspace, patterns: &[String]) -> Result<(), Dest
 /// the target succeeded, or the ending of a sink that could not write.
 pub fn destroy(
     ports: &Ports<'_>,
-    _env: &ProcessEnv,
+    env: &ProcessEnv,
     diagnostics: &mut Diagnostics<'_>,
     workspace: &Workspace,
     name: &str,
@@ -184,8 +189,10 @@ pub fn destroy(
     sink: &mut InitSink<'_>,
 ) -> RunEnd {
     ports.in_own_repository(|ports| {
+        let nesting = Nesting::new(ports, env, &workspace.root);
         let mut target = Target {
             ports,
+            nesting: &nesting,
             workspace,
             name,
             directory: workspace.root.join(name),
@@ -205,6 +212,7 @@ pub fn destroy(
 /// One environment under teardown. An `Err` of a method is the ending of a sink that could not write.
 struct Target<'t, 'd, 's> {
     ports: &'t Ports<'t>,
+    nesting: &'t Nesting<'t>,
     workspace: &'t Workspace,
     name: &'t str,
     /// `<root>/<name>`.
@@ -242,7 +250,10 @@ impl Target<'_, '_, '_> {
         let Some(inventory) = self.inventory()? else {
             return Ok(());
         };
-        if !options.force && !self.all_clean(&inventory)? {
+        let Some(children) = self.audit(&inventory)? else {
+            return Ok(());
+        };
+        if !options.force && !self.nothing_lost(&inventory, &children)? {
             return Ok(());
         }
         if options.dry_run {
@@ -413,29 +424,74 @@ impl Target<'_, '_, '_> {
         )
     }
 
-    /// Whether no worktree holds uncommitted work. One that cannot be asked counts as holding some.
-    fn all_clean(&mut self, inventory: &Inventory) -> Result<bool, Termination> {
-        let mut entries = Vec::new();
+    /// Reads every nested workspace the worktrees of `inventory` hold; `None` when one cannot be read.
+    fn audit<'i>(
+        &mut self,
+        inventory: &'i Inventory,
+    ) -> Result<Option<Vec<Child<'i>>>, Termination> {
+        let nested: Vec<_> = inventory
+            .declared
+            .iter()
+            .filter(|(project, _)| project.nested.is_some())
+            .map(|(project, location)| (project, location.clone()))
+            .collect();
+        let mut events = Vec::new();
+        let audit = teardown::audit(self.nesting, &nested, &mut |event| events.push(event));
+        for event in events {
+            self.success &= !matches!(event, InitEvent::RepoError { .. });
+            self.emit(event)?;
+        }
+        match audit {
+            Audit::Read(children) => Ok(Some(children)),
+            Audit::Unreadable(repos) => {
+                let message = RepoMessage::NestedUnreadable {
+                    env: self.name.to_owned(),
+                    repos,
+                };
+                self.env_error(message.to_string())?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Whether removing the worktrees of `inventory` would lose no work: none holds uncommitted work, and no
+    /// nested workspace of `children` holds uncommitted or unpushed work. A worktree that cannot be asked counts
+    /// as holding some.
+    fn nothing_lost(
+        &mut self,
+        inventory: &Inventory,
+        children: &[Child<'_>],
+    ) -> Result<bool, Termination> {
+        let mut dirty = Vec::new();
         for (project, location) in &inventory.declared {
             let name = &project.common.name;
             match git::clean(self.ports.programs, self.ports.tracer, name, location) {
                 Ok(true) => {}
-                Ok(false) => entries.push(name.clone()),
+                Ok(false) => dirty.push(name.clone()),
                 Err(cause) => {
                     self.error(name, git_text(cause))?;
                     return Ok(false);
                 }
             }
         }
-        if entries.is_empty() {
-            return Ok(true);
+        let (nested_dirty, unpushed) = teardown::losses(children);
+        dirty.extend(nested_dirty);
+        let nothing = dirty.is_empty() && unpushed.is_empty();
+        if !dirty.is_empty() {
+            let message = RepoMessage::Dirty {
+                env: self.name.to_owned(),
+                entries: dirty,
+            };
+            self.env_error(message.to_string())?;
         }
-        let message = RepoMessage::Dirty {
-            env: self.name.to_owned(),
-            entries,
-        };
-        self.env_error(message.to_string())?;
-        Ok(false)
+        if !unpushed.is_empty() {
+            let message = RepoMessage::NestedUnpushed {
+                env: self.name.to_owned(),
+                entries: unpushed,
+            };
+            self.env_error(message.to_string())?;
+        }
+        Ok(nothing)
     }
 
     /// Removes each worktree of `inventory`, and answers whether every one went.
