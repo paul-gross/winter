@@ -1,0 +1,47 @@
+summary = "Status reports the error of a nested member whose worktree holds no workspace configuration, and exits 1."
+
+[[fixture.remote]]
+name = "lab"
+
+[[fixture.remote.commit]]
+message = "Initial lab"
+files = { "README.md" = "lab fixture\n" }
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "lab"
+path = "projects/lab"
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/lab"
+path = "alpha/lab"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.git]]
+cwd = "alpha/lab"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.git]]
+cwd = "alpha/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[step]]
+args = ["ws", "status", "--json"]
+stdout = "json"

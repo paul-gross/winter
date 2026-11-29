@@ -1,0 +1,5 @@
+{"target":"alpha","type":"target_started"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/ws/alpha/api","repo":"api","type":"repo_action"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/ws/alpha/lab","repo":"lab","type":"repo_action"}
+{"error":"this winter resolved workspace <ROOT>/ws, which an enclosing nested call already runs in; refusing to run the nested workspace at <ROOT>/ws/alpha/lab from it\n  cwd: <ROOT>/ws/alpha/lab","repo":"lab","type":"repo_error"}
+{"success":false,"target":"alpha","type":"target_completed"}

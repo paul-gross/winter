@@ -1,0 +1,3 @@
+[lab] ERROR: nested workspace state — nested workspace at <ROOT>/ws/alpha/lab has no .winter/config.toml; refusing to run winter there
+  cwd: <ROOT>/ws/alpha/lab
+✗ alpha failed

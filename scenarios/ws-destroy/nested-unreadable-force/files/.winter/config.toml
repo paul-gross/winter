@@ -1,0 +1,6 @@
+[[project_repository]]
+name = "lab"
+nested = true
+
+[[project_repository]]
+name = "api"

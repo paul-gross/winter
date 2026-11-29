@@ -1,0 +1,34 @@
+summary = "A nested repository whose env worktree holds no workspace configuration fails, and the other repositories are still created."
+
+[[fixture.remote]]
+name = "lab"
+
+[[fixture.remote.commit]]
+message = "Initial lab"
+files = { "README.md" = "lab fixture\n" }
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "lab"
+path = "projects/lab"
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[compare]
+message_text = ["/error"]
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "alpha", "--json"]
+stdout = "json-lines"

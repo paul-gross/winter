@@ -1,0 +1,38 @@
+summary = "An environment whose nested workspace cannot be read is refused and left as it was."
+
+[[fixture.remote]]
+name = "lab"
+
+[[fixture.remote.commit]]
+message = "Initial lab"
+files = { "README.md" = "lab fixture\n" }
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "lab"
+path = "projects/lab"
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/lab"
+path = "alpha/lab"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["ws", "destroy", "alpha"]
