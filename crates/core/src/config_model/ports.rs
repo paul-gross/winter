@@ -1,5 +1,5 @@
 //! The port layout and the env index layout: `base_port`, `ports_per_env`, `env_aliases`, and
-//! `envs_per_workspace`, coerced, defaulted, and checked against each other.
+//! `envs_per_workspace`, coerced, defaulted, and checked against each other; and the port base of an index.
 
 use toml::Table;
 
@@ -42,6 +42,15 @@ pub(super) fn ports(merged: &Table) -> Result<Ports, ConfigError> {
     })
 }
 
+impl Ports {
+    /// `base_port + index * ports_per_env`, or `None` when it does not fit in 64 bits.
+    pub(crate) fn port_base(&self, index: i64) -> Option<i64> {
+        index
+            .checked_mul(self.ports_per_env)?
+            .checked_add(self.base_port)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::table;
@@ -69,6 +78,19 @@ mod tests {
                 envs_per_workspace: 48,
             }
         );
+    }
+
+    #[test]
+    fn a_port_base_is_the_base_port_and_the_ports_of_the_indexes_below() {
+        let ports = ports_of("base_port = 5000\nports_per_env = 7\n");
+
+        assert_eq!(ports.port_base(0), Some(5000));
+        assert_eq!(ports.port_base(3), Some(5021));
+        assert_eq!(ports.port_base(-1), Some(4993));
+        // The product does not fit, and then the sum alone.
+        assert_eq!(ports.port_base(i64::MAX), None);
+        let high = ports_of(&format!("base_port = {}\nports_per_env = 1\n", i64::MAX));
+        assert_eq!(high.port_base(1), None);
     }
 
     #[test]

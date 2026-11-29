@@ -8,11 +8,9 @@ use std::path::{Component, Path};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::config_model::WorkspaceConfig;
+use crate::scope_env::WORKSPACE_SCOPE;
 use crate::termination::{BranchFault, EnvNameError, ReservedLocation};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
-
-/// The name of the workspace service scope.
-pub(crate) const WORKSPACE_SCOPE: &str = "workspace";
 
 /// The standalone locations whose first component no environment may take. `workspace` and `projects` are
 /// reserved whatever this holds.

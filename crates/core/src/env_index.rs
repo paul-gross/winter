@@ -248,7 +248,7 @@ pub fn findings(
     let last = i64::from(envs_per_workspace);
     let out_of_range = registry
         .iter()
-        .filter(|&&(_, index)| index <= 0 || index > last)
+        .filter(|&&(_, index)| index == 0 || !within_layout(index, last))
         .map(|(name, index)| RegistryFinding::OutOfRange {
             name: name.clone(),
             index: *index,
@@ -297,9 +297,20 @@ fn alias_position(name: &str, aliases: &[String]) -> Option<i64> {
         .map(|position| count(position) + 1)
 }
 
+/// The slot after the positions of `aliases`, which is never assigned.
+pub(crate) fn buffer_slot(aliases: &[String]) -> i64 {
+    count(aliases.len()).saturating_add(1)
+}
+
+/// Whether `index` is a slot of a layout of `envs_per_workspace`: the workspace's 0, an alias position, the
+/// buffer slot, or a slot of the hash band.
+pub(crate) fn within_layout(index: i64, envs_per_workspace: i64) -> bool {
+    (0..=envs_per_workspace).contains(&index)
+}
+
 /// The reserved slot at `index`, if `index` is an alias position or the buffer slot.
 fn reserved_slot(index: i64, aliases: &[String]) -> Option<Reserved> {
-    if index == count(aliases.len()) + 1 {
+    if index == buffer_slot(aliases) {
         return Some(Reserved::Buffer);
     }
     let position = usize::try_from(index).ok()?.checked_sub(1)?;
@@ -317,7 +328,7 @@ struct HashBand {
 
 impl HashBand {
     fn new(aliases: &[String], envs_per_workspace: u32) -> Self {
-        let first = count(aliases.len()) + 2;
+        let first = buffer_slot(aliases).saturating_add(1);
         Self {
             first,
             size: i64::from(envs_per_workspace) - first + 1,

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::config_model::{Ports, Workspace};
+use crate::env_index;
 use crate::termination::{ConfigError, EnvError};
 
 pub(crate) mod lookup;
@@ -43,7 +44,7 @@ pub enum IndexFault {
     /// The slot after the aliases, which is never assigned.
     #[error("it is the buffer slot, which is never assigned")]
     Buffer,
-    /// Below 0, or above `envs_per_workspace`.
+    /// Below 0, or above `envs_per_workspace`; or any index whose port base does not fit in 64 bits.
     #[error("it is outside the index layout")]
     OutsideLayout,
 }
@@ -70,7 +71,7 @@ pub fn identity(
                 scope: scope.to_owned(),
             });
         };
-        let port_base = port_base(ports, index);
+        let port_base = ports.port_base(index);
         // A port base that does not fit puts the index outside the layout, whatever slot it names.
         let fault = match port_base {
             Some(_) => index_fault(ports, index),
@@ -89,23 +90,13 @@ pub fn identity(
     })
 }
 
-/// `base_port + index * ports_per_env`, or `None` when it does not fit.
-fn port_base(ports: &Ports, index: i64) -> Option<i64> {
-    index
-        .checked_mul(ports.ports_per_env)?
-        .checked_add(ports.base_port)
-}
-
 /// How the recorded `index` of a feature falls outside the index layout, if it does.
 fn index_fault(ports: &Ports, index: i64) -> Option<IndexFault> {
-    let buffer = i64::try_from(ports.env_aliases.len())
-        .unwrap_or(i64::MAX)
-        .saturating_add(1);
     if index == 0 {
         Some(IndexFault::Reserved)
-    } else if index == buffer {
+    } else if index == env_index::buffer_slot(&ports.env_aliases) {
         Some(IndexFault::Buffer)
-    } else if index < 0 || index > ports.envs_per_workspace {
+    } else if !env_index::within_layout(index, ports.envs_per_workspace) {
         Some(IndexFault::OutsideLayout)
     } else {
         None
@@ -230,6 +221,16 @@ mod tests {
                 index_fault: None,
             }
         );
+    }
+
+    #[test]
+    fn an_alias_recorded_off_its_position_answers_the_recorded_index() {
+        // `beta` is the second alias.
+        let answer = identity_in(CONFIG, "[env_index]\nbeta = 6\n", "beta").expect("an identity");
+
+        assert_eq!(answer.index, 6);
+        assert_eq!(answer.port_base, Some(5060));
+        assert_eq!(answer.index_fault, None);
     }
 
     #[test]
