@@ -373,10 +373,11 @@ mod tests {
 
     #[test]
     fn dotenv_lines_are_names_and_values_with_one_pair_of_quotes_removed() {
-        let cases: [(&str, &[(&str, &str)]); 10] = [
+        let cases: [(&str, &[(&str, &str)]); 11] = [
             ("\n  \n# A=0\n  # B=0\nA = 1\n", &[("A", "1")]),
             ("A=\"x y\"", &[("A", "x y")]),
             ("A='x'", &[("A", "x")]),
+            ("A= \" x \" \nB=' y\t'", &[("A", " x "), ("B", " y\t")]),
             ("A=\"x'", &[("A", "\"x'")]),
             ("A=\"", &[("A", "\"")]),
             ("A=''x''", &[("A", "'x'")]),
@@ -560,6 +561,10 @@ mod tests {
         assert_eq!(
             read_output(&entry(EnvFormat::Raw, Some(exports)), "TOKEN", b"0"),
             Ok(Vec::new())
+        );
+        assert_eq!(
+            read_output(&entry(EnvFormat::Raw, Some(exports)), "A", b"0"),
+            Ok(pairs(&[("A", "0")]))
         );
     }
 
