@@ -152,7 +152,7 @@ pub enum UsageRule {
     AutostashWithFreeze,
 }
 
-/// A repository selection pattern a command refuses.
+/// A selection pattern a command refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum SelectionError {
     #[error("empty pattern is not allowed")]
@@ -162,6 +162,67 @@ pub enum SelectionError {
         repr(.pattern)
     )]
     NotBareName { pattern: String },
+    /// A literal environment name that names no environment; `path` is the directory it would be.
+    #[error(
+        "no environment named {}: none is registered and {} is not a directory",
+        repr(.env),
+        .path.display()
+    )]
+    UnknownEnv { env: String, path: PathBuf },
+}
+
+/// Why a name cannot address a feature environment.
+#[derive(Debug, thiserror::Error)]
+pub enum EnvNameError {
+    #[error("environment name is empty")]
+    Empty,
+    #[error(
+        "environment name {name:?} holds a '/': an environment is one directory under the workspace root"
+    )]
+    NotOneComponent { name: String },
+    #[error("environment name {name:?} starts with '.'")]
+    LeadingDot { name: String },
+    #[error("environment name {name:?} is not a valid branch name: {fault}")]
+    NotABranchName { name: String, fault: BranchFault },
+    #[error("environment name {name:?} is reserved: {location}")]
+    Reserved {
+        name: String,
+        location: ReservedLocation,
+    },
+}
+
+/// What git refuses in a branch name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BranchFault {
+    #[error("it holds '..'")]
+    DoubleDot,
+    /// A control character, a space, or one of `~ ^ : ? * [ \`.
+    #[error("it holds the forbidden character {c:?}")]
+    Forbidden { c: char },
+    #[error("it holds '@{{'")]
+    AtBrace,
+    #[error("it is '@'")]
+    LoneAt,
+    #[error("it ends with '.'")]
+    TrailingDot,
+    #[error("it ends with '.lock'")]
+    LockSuffix,
+    #[error("it starts with '-'")]
+    LeadingDash,
+    #[error("it is 'HEAD'")]
+    Head,
+}
+
+/// The location under the workspace root, or the scope, that a reserved name would collide with.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReservedLocation {
+    #[error("'workspace' names the workspace service scope")]
+    Workspace,
+    #[error("'projects' holds the source checkouts")]
+    Projects,
+    /// `path` is the location of the standalone, whose first component the name would be.
+    #[error("the standalone repository {name} is at {path}")]
+    Standalone { name: String, path: String },
 }
 
 /// The value as Python's `repr` writes a string: in single quotes, or in double quotes when it holds a
@@ -255,6 +316,8 @@ pub enum CommandError {
     Context(#[from] ContextError),
     #[error(transparent)]
     Bootstrap(#[from] BootstrapError),
+    #[error(transparent)]
+    EnvName(#[from] EnvNameError),
 }
 
 /// A failure to locate, read, write, or accept the workspace configuration.
@@ -865,6 +928,46 @@ pub enum RepoMessage {
         path: PathBuf,
         reason: UnsafeReason,
     },
+    /// `path` is where the source checkout of the project `name` would be.
+    #[error("source checkout missing at {}. Run `winter ws init` first.", .path.display())]
+    SourceCheckoutMissing { name: String, path: PathBuf },
+    /// `path` exists and is not a worktree of the source checkout of the project `name`.
+    #[error("{} is not a worktree of the source checkout of {name}", .path.display())]
+    NotAWorktreeOf { name: String, path: PathBuf },
+    #[error("set-upstream-to {upstream} failed at {}: HEAD is detached", .path.display())]
+    HeadDetached {
+        name: String,
+        path: PathBuf,
+        upstream: String,
+    },
+    #[error("expected '<remote>/<branch>', got {upstream}")]
+    BadUpstream { name: String, upstream: String },
+    #[error("env directory not found at {}", .path.display())]
+    EnvDirectoryMissing { name: String, path: PathBuf },
+    /// `entries` name what holds the uncommitted work.
+    #[error(
+        "refusing to destroy — dirty worktrees: {}. Re-run with --force to bypass.",
+        listed(.entries)
+    )]
+    Dirty { env: String, entries: Vec<String> },
+    /// `path` is the env directory; `cause` is the text of the error that kept it from being listed.
+    #[error("cannot list the env directory {}: {cause}", .path.display())]
+    InventoryUnreadable {
+        env: String,
+        path: PathBuf,
+        cause: String,
+    },
+    /// `path` is the env directory; `failed` name the worktrees that could not be removed.
+    #[error(
+        "keeping {} and its index: {} could not be removed",
+        .path.display(),
+        listed(.failed)
+    )]
+    WorktreesKept {
+        env: String,
+        path: PathBuf,
+        failed: Vec<String>,
+    },
 }
 
 /// What a checkout's `remote.origin.url` is, as the end of an origin mismatch.
@@ -922,6 +1025,20 @@ pub enum GitOperation {
     LocalOnly,
     /// The read of the stashes of a repository.
     StashList,
+    /// The read of whether a local branch exists.
+    BranchExists,
+    /// The addition of a worktree.
+    WorktreeAdd,
+    /// The read of the worktrees of a repository.
+    WorktreeList,
+    /// The read of the git directory the worktrees of a repository share.
+    CommonDir,
+    /// The read of the branch of a worktree and of what it tracks.
+    Tracking,
+    /// The write of what a branch tracks.
+    SetUpstream,
+    /// The removal of a worktree.
+    WorktreeRemove,
 }
 
 impl fmt::Display for GitOperation {
@@ -943,6 +1060,13 @@ impl fmt::Display for GitOperation {
             Self::OriginUrl => "origin URL read",
             Self::LocalOnly => "local-only commit probe",
             Self::StashList => "stash list",
+            Self::BranchExists => "local branch probe",
+            Self::WorktreeAdd => "worktree add",
+            Self::WorktreeList => "worktree list",
+            Self::CommonDir => "common git directory read",
+            Self::Tracking => "tracking read",
+            Self::SetUpstream => "upstream write",
+            Self::WorktreeRemove => "worktree removal",
         })
     }
 }
@@ -2274,6 +2398,199 @@ mod tests {
             .to_string(),
             "invalid pattern 'a/b': this command takes bare names, not '<segment>/<segment>' (no '/')"
         );
+    }
+
+    #[test]
+    fn each_env_name_error_names_the_name_and_its_fault() {
+        let name = || "a-name".to_owned();
+        let not_a_branch = |fault| EnvNameError::NotABranchName {
+            name: name(),
+            fault,
+        };
+        let reserved = |location| EnvNameError::Reserved {
+            name: name(),
+            location,
+        };
+        let branch = "environment name \"a-name\" is not a valid branch name:";
+        let taken = "environment name \"a-name\" is reserved:";
+        let cases = [
+            (EnvNameError::Empty, "environment name is empty".to_owned()),
+            (
+                EnvNameError::NotOneComponent { name: name() },
+                "environment name \"a-name\" holds a '/': an environment is one directory under the workspace root"
+                    .to_owned(),
+            ),
+            (
+                EnvNameError::LeadingDot { name: name() },
+                "environment name \"a-name\" starts with '.'".to_owned(),
+            ),
+            (
+                not_a_branch(BranchFault::DoubleDot),
+                format!("{branch} it holds '..'"),
+            ),
+            (
+                not_a_branch(BranchFault::Forbidden { c: '\u{7f}' }),
+                format!("{branch} it holds the forbidden character '\\u{{7f}}'"),
+            ),
+            (
+                not_a_branch(BranchFault::AtBrace),
+                format!("{branch} it holds '@{{'"),
+            ),
+            (
+                not_a_branch(BranchFault::LoneAt),
+                format!("{branch} it is '@'"),
+            ),
+            (
+                not_a_branch(BranchFault::TrailingDot),
+                format!("{branch} it ends with '.'"),
+            ),
+            (
+                not_a_branch(BranchFault::LockSuffix),
+                format!("{branch} it ends with '.lock'"),
+            ),
+            (
+                not_a_branch(BranchFault::LeadingDash),
+                format!("{branch} it starts with '-'"),
+            ),
+            (
+                not_a_branch(BranchFault::Head),
+                format!("{branch} it is 'HEAD'"),
+            ),
+            (
+                reserved(ReservedLocation::Workspace),
+                format!("{taken} 'workspace' names the workspace service scope"),
+            ),
+            (
+                reserved(ReservedLocation::Projects),
+                format!("{taken} 'projects' holds the source checkouts"),
+            ),
+            (
+                reserved(ReservedLocation::Standalone {
+                    name: "docs".into(),
+                    path: "ext/docs".into(),
+                }),
+                format!("{taken} the standalone repository docs is at ext/docs"),
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn an_unknown_env_names_the_env_and_the_path_it_carries() {
+        let error = SelectionError::UnknownEnv {
+            env: "beta".into(),
+            path: PathBuf::from("/ws/beta"),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "no environment named 'beta': none is registered and /ws/beta is not a directory"
+        );
+    }
+
+    #[test]
+    fn an_env_name_refusal_and_an_unknown_env_end_as_command_failures() {
+        for error in [
+            CommandError::EnvName(EnvNameError::Empty),
+            CommandError::Selection(SelectionError::UnknownEnv {
+                env: "beta".into(),
+                path: PathBuf::from("/ws/beta"),
+            }),
+        ] {
+            let text = format!("error: {error}");
+            let ending = Termination::Command(Box::new(error));
+
+            assert_eq!(ending.exit_code(), 1);
+            assert_eq!(ending.error_type(), Some("Command"));
+            assert_eq!(ending.diagnostic(), Some(text));
+        }
+    }
+
+    #[test]
+    fn each_env_lifecycle_repo_message_renders_its_wording() {
+        let path = || PathBuf::from("/ws/alpha/api");
+        let cases = [
+            (
+                RepoMessage::SourceCheckoutMissing {
+                    name: "api".into(),
+                    path: PathBuf::from("/ws/projects/api"),
+                },
+                "source checkout missing at /ws/projects/api. Run `winter ws init` first.",
+            ),
+            (
+                RepoMessage::NotAWorktreeOf {
+                    name: "api".into(),
+                    path: path(),
+                },
+                "/ws/alpha/api is not a worktree of the source checkout of api",
+            ),
+            (
+                RepoMessage::HeadDetached {
+                    name: "api".into(),
+                    path: path(),
+                    upstream: "origin/master".into(),
+                },
+                "set-upstream-to origin/master failed at /ws/alpha/api: HEAD is detached",
+            ),
+            (
+                RepoMessage::BadUpstream {
+                    name: "api".into(),
+                    upstream: "origin".into(),
+                },
+                "expected '<remote>/<branch>', got origin",
+            ),
+            (
+                RepoMessage::EnvDirectoryMissing {
+                    name: "alpha".into(),
+                    path: PathBuf::from("/ws/alpha"),
+                },
+                "env directory not found at /ws/alpha",
+            ),
+            (
+                RepoMessage::Dirty {
+                    env: "alpha".into(),
+                    entries: vec!["api".into(), "web".into()],
+                },
+                "refusing to destroy — dirty worktrees: api, web. Re-run with --force to bypass.",
+            ),
+            (
+                RepoMessage::InventoryUnreadable {
+                    env: "alpha".into(),
+                    path: PathBuf::from("/ws/alpha"),
+                    cause: "permission denied".into(),
+                },
+                "cannot list the env directory /ws/alpha: permission denied",
+            ),
+            (
+                RepoMessage::WorktreesKept {
+                    env: "alpha".into(),
+                    path: PathBuf::from("/ws/alpha"),
+                    failed: vec!["api".into(), "web".into()],
+                },
+                "keeping /ws/alpha and its index: api, web could not be removed",
+            ),
+        ];
+        for (message, text) in cases {
+            assert_eq!(message.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn each_env_lifecycle_git_operation_renders_its_name() {
+        let cases = [
+            (GitOperation::BranchExists, "local branch probe"),
+            (GitOperation::WorktreeAdd, "worktree add"),
+            (GitOperation::WorktreeList, "worktree list"),
+            (GitOperation::CommonDir, "common git directory read"),
+            (GitOperation::Tracking, "tracking read"),
+            (GitOperation::SetUpstream, "upstream write"),
+            (GitOperation::WorktreeRemove, "worktree removal"),
+        ];
+        for (operation, text) in cases {
+            assert_eq!(operation.to_string(), text);
+        }
     }
 
     #[test]

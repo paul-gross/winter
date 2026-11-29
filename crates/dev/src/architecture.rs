@@ -74,7 +74,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 27] = [
+const COMMAND_FILE_NAMES: [&str; 29] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -98,6 +98,8 @@ const COMMAND_FILE_NAMES: [&str; 27] = [
     "workspace_exclude",
     "git::",
     "checkout::",
+    "env_selection",
+    "worktree::",
     // The file formats.
     "toml::",
     "toml_edit",
@@ -1478,7 +1480,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_twenty_seven() {
+    fn the_names_no_command_file_may_hold_are_these_twenty_nine() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1502,6 +1504,8 @@ mod tests {
                 "workspace_exclude",
                 "git::",
                 "checkout::",
+                "env_selection",
+                "worktree::",
                 "toml::",
                 "toml_edit",
                 "writeln!",
@@ -1535,6 +1539,28 @@ mod tests {
                 )]
             );
         }
+    }
+
+    #[test]
+    fn a_command_file_that_names_environment_selection_or_a_worktree_item_is_reported() {
+        let source = "\
+use crate::env_selection::reach;
+fn run() {
+    worktree::run();
+}
+";
+
+        assert_eq!(
+            rendered(&command_file_names(COMMAND_FILE, source)),
+            [
+                format!(
+                    "{COMMAND_FILE}:1: `env_selection` is not named in a command file; it belongs to a domain module"
+                ),
+                format!(
+                    "{COMMAND_FILE}:3: `worktree::` is not named in a command file; it belongs to a domain module"
+                ),
+            ]
+        );
     }
 
     #[test]

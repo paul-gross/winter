@@ -20,7 +20,12 @@ mod diagnostics;
 #[path = "../build/discover.rs"]
 mod discover;
 mod drift;
+mod env_create;
+mod env_destroy;
 mod env_index;
+mod env_list;
+mod env_name;
+mod env_selection;
 mod environments;
 mod files;
 mod fingerprint;
@@ -67,6 +72,7 @@ pub use config_model::{
     VendorModel, Workspace, WorkspaceConfig,
 };
 pub use diagnostics::Diagnostics;
+pub use env_list::EnvListError;
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
     GitFailure, Sha, checkout_branch, checkout_detached, clean, clone, dirty, fetch, head,
@@ -85,11 +91,12 @@ pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
 pub use termination::{
-    AgentOverrideFault, ChoiceKey, CommandError, ConfigError, ConfigFileName, ConfigValue,
-    EntryIdent, EnvVarFault, FileCause, GitOperation, InternalError, MergedTable, ModelTierFault,
-    NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, RemovedKey, RepoError, RepoKind,
-    RepoMessage, RepoRef, RepositoryFault, SelectionError, Termination, TomlParseError, TypedKey,
-    UnsafeReason, Usage, UsageError, UsageRule, ValueType,
+    AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
+    ConfigValue, EntryIdent, EnvNameError, EnvVarFault, FileCause, GitOperation, InternalError,
+    MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField,
+    RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault, ReservedLocation,
+    SelectionError, Termination, TomlParseError, TypedKey, UnsafeReason, Usage, UsageError,
+    UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
