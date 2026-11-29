@@ -174,6 +174,7 @@ fn each_mode_moves_the_pointer_and_what_it_names_and_leaves_tracking_attachment_
         fixture.write("alpha/web/untracked", "kept\n");
         let tracking = fixture.tracking("api");
         let old = fixture.head("alpha/api");
+        let old_web = fixture.head("alpha/web");
         let target = fixture.git("alpha/api", &["rev-parse", "HEAD~1"]);
 
         // `--force`, since two worktrees would ask under `--hard`.
@@ -193,18 +194,11 @@ fn each_mode_moves_the_pointer_and_what_it_names_and_leaves_tracking_attachment_
             [
                 started("HEAD~1", mode, false),
                 row("alpha", "api", "reset", "HEAD~1", Some(&old)),
-                row(
-                    "alpha",
-                    "web",
-                    "reset",
-                    "HEAD~1",
-                    events[2]["previous"].as_str()
-                ),
+                row("alpha", "web", "reset", "HEAD~1", Some(&old_web)),
                 completed(true),
             ],
             "{mode}"
         );
-        assert!(events[2]["previous"].is_string(), "{mode}");
         assert_eq!(fixture.head("alpha/api"), target, "{mode}");
         for worktree in ["alpha/api", "alpha/web"] {
             assert_eq!(fixture.changed(worktree, &["--cached"]), cached, "{mode}");
@@ -347,6 +341,87 @@ fn a_ref_missing_in_one_worktree_moves_neither_also_under_force() {
             heads
         );
     }
+}
+
+#[test]
+fn a_missing_ref_is_reported_ahead_of_lost_work_and_its_worktree_is_checked_no_further() {
+    let fixture = Fixture::new();
+    fixture.git("projects/api", &["branch", "only-api", "origin/main~1"]);
+    // `api` comes first among the targets; `web` lacks the ref and is dirty too.
+    fixture.write("alpha/api/README", "edited\n");
+    fixture.write("alpha/web/README", "edited\n");
+
+    let events = fixture
+        .answering(
+            &[
+                "alpha/api",
+                "alpha/web",
+                "only-api",
+                "--hard",
+                "--dry-run",
+                "--json",
+            ],
+            "",
+        )
+        .events(1, "both kinds of refusal");
+
+    assert_eq!(
+        events[1..],
+        [
+            row("alpha", "web", "refused-missing-ref", "", None),
+            row("alpha", "api", "refused-dirty", "", None),
+            completed(false),
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_runs_the_checks_and_reports_their_refusals() {
+    let fixture = Fixture::new();
+    fixture.write("alpha/api/README", "edited\n");
+
+    for (r#ref, result) in [("HEAD", "refused-dirty"), ("nosuch", "refused-missing-ref")] {
+        let events = fixture
+            .reset(&["alpha/api", r#ref, "--hard", "--dry-run", "--json"])
+            .events(1, result);
+
+        assert_eq!(
+            events[1..],
+            [row("alpha", "api", result, "", None), completed(false)]
+        );
+    }
+}
+
+#[test]
+fn a_probe_git_fails_ends_the_run_with_its_repo_error_before_any_effect() {
+    let fixture = Fixture::new();
+    // With no upstream and no `origin/main`, the commits of `web` cannot be counted.
+    fixture.git(
+        "projects/web",
+        &["update-ref", "-d", "refs/remotes/origin/main"],
+    );
+    let heads = [fixture.head("alpha/api"), fixture.head("alpha/web")];
+
+    let ended = fixture.answering(
+        &["alpha/api", "alpha/web", "HEAD~1", "--hard", "--json"],
+        "y\n",
+    );
+
+    assert!(
+        matches!(ended.termination, Termination::Repo(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.termination.exit_code(), 1);
+    assert!(
+        ended.stdout.ends_with("Continue? [y/N]: "),
+        "an event was written: {}",
+        ended.stdout
+    );
+    assert_eq!(
+        [fixture.head("alpha/api"), fixture.head("alpha/web")],
+        heads
+    );
 }
 
 #[test]
@@ -590,6 +665,40 @@ fn a_stdout_that_cannot_be_written_stops_the_run_before_anything_moves() {
         ended.termination
     );
     assert_eq!(fixture.head("alpha/api"), head);
+}
+
+/// A stdout that takes every line until the first that reports a worktree.
+struct GoneAtTheFirstRow;
+
+impl Write for GoneAtTheFirstRow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if String::from_utf8_lossy(bytes).contains("repo_reset") {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_stdout_lost_after_a_reset_stops_the_run_before_the_next() {
+    let fixture = Fixture::new();
+    let heads = [fixture.head("alpha/api"), fixture.head("alpha/web")];
+
+    let ended = fixture
+        .invocation(&["alpha/api", "alpha/web", "HEAD~1", "--json"])
+        .run_with_stdout(&mut GoneAtTheFirstRow);
+
+    assert!(
+        matches!(ended.termination, Termination::BrokenPipe),
+        "{:?}",
+        ended.termination
+    );
+    assert_ne!(fixture.head("alpha/api"), heads[0]);
+    assert_eq!(fixture.head("alpha/web"), heads[1]);
 }
 
 #[test]

@@ -113,15 +113,17 @@ pinned to a tag or commit, and `--all` does both. `--exclude-pinned` and `--only
 `--autostash` carries local changes across, and a repository that fails does not stop the others: the command ends with
 exit code 1. Read `winter-workspace context ws/merge`.
 
-`ws reset PATTERNS... REF` runs `git reset` to `REF` in each matched worktree, all-or-nothing: it checks every one first,
-and one that cannot be reset keeps all of them where they are. The mode is `--mixed` unless `--soft` or `--hard` is
-given. `--hard` discards uncommitted changes of tracked files and overwrites an untracked file in the way; it refuses a
-worktree with such changes or with commits its upstream lacks, and over more than one worktree it asks first. `--force`
-does not ask and does not make those two checks, and `--dry-run` only reports. `{main}` in `REF` stands for each
-repository's main branch. Tracking and a detached `HEAD` are kept, pinned worktrees are never moved, and each moved
-worktree's previous commit is reported. When git fails on one, the ones already moved stay moved and the rest are not
-attempted. It exits 1 on a refusal or a failure. Like the other mutating commands, it must only be exercised in the
-scratch locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/reset`.
+`ws reset PATTERNS... REF` runs `git reset` to `REF` in each matched worktree, all-or-nothing: it checks every one
+first, and one that cannot be reset keeps all of them where they are. The mode is `--mixed` unless `--soft` or `--hard`
+is given. `--hard` discards uncommitted changes of tracked files, and removes or overwrites anything untracked or
+ignored that stands where `REF` has a file or directory, an untracked directory with everything in it. It refuses a
+worktree with changes to tracked files or with commits its upstream lacks, but nothing refuses the loss of what is
+untracked. Over more than one worktree it asks first. `--force` does not ask and does not make those two checks, and
+`--dry-run` only reports. `{main}` in `REF` stands for each repository's main branch. Tracking and a detached `HEAD` are
+kept, pinned worktrees are never moved, and each moved worktree's previous commit is reported. When git fails on one,
+the ones already moved stay moved and the rest are not attempted. It exits 1 on a refusal or a failure. Like the other
+mutating commands, it must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read
+`winter-workspace context ws/reset`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left
