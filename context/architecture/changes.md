@@ -244,9 +244,12 @@ to `Termination::Config` or `Termination::Internal`. Otherwise it returns `RunEn
 `Termination::Success`, a completion with reported failures to `Termination::Reported`, and a stopped run to the
 original sink ending. Its orchestration and worker boundaries are owned by [structure.md](./structure.md#modules).
 
-`env_create::init_env`, which `ws init` calls instead when it is given a target, fails with `EnvInitError`: `Config`
-becomes `Termination::Config`, its error boxed already, and `EnvName` and `Refused`, a `BootstrapError` for the target
-`workspace`, become `Termination::Command`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`.
+`env_create::init_env`, which `ws init` calls instead when it is given a target, and `env_create::init_all`, which it
+calls for `--all`, fail with `EnvInitError`: `Config`, `Repo`, and `Internal` become `Termination::Config`,
+`Termination::Repo`, and `Termination::Internal`, their errors boxed already, and `EnvName` and `Refused`, a
+`BootstrapError` for the target `workspace`, become `Termination::Command`. Otherwise they answer a `RunEnd`, mapped as
+that of `bootstrap::reconcile`. A target given with `--all` is a command error the command file answers itself, before
+any call.
 
 `tracking::connect` and `tracking::disconnect` fail with `TrackingError`: `Config` becomes `Termination::Config`,
 `EnvName` and `Selection` become `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise they

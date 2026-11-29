@@ -5,20 +5,17 @@ use std::path::{Path, PathBuf};
 
 use crate::config_load;
 use crate::config_model::{ProjectRepository, Workspace};
-use crate::diagnostics::{self, Diagnostics, Record};
+use crate::diagnostics::{self, Diagnostics};
 use crate::drift;
+use crate::env_create::warn_findings;
 use crate::env_create::worktree::{head_branch, setting};
 use crate::env_index;
 use crate::environments;
 use crate::git::GitFailure;
-use crate::logging::Level;
 use crate::ports::Ports;
 use crate::state_registry;
 use crate::termination::{ConfigError, InternalError, RepoError};
 use crate::workspace_files::location;
-
-/// The origin of the records of the registry findings.
-const FINDINGS_ORIGIN: &str = "env_index";
 
 /// One environment present.
 #[derive(Debug, PartialEq, Eq)]
@@ -95,18 +92,7 @@ pub(crate) fn list(
     let registry = state_registry::read_in_order(ports.files, root)?;
     let aliases = &config.ports.env_aliases;
     let slots = env_index::saturating_u32(config.ports.envs_per_workspace);
-    for finding in env_index::findings(aliases, slots, &registry) {
-        diagnostics::record(
-            diagnostics.err,
-            diagnostics.log,
-            &Record {
-                level: Level::Warning,
-                origin: FINDINGS_ORIGIN,
-                message: &finding.to_string(),
-                only_when_switched: false,
-            },
-        );
-    }
+    warn_findings(diagnostics, config, &registry);
 
     let present = environments::present(ports.files, root, config, &registry)?;
     let recorded: BTreeMap<String, i64> = registry.into_iter().collect();

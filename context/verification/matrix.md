@@ -308,9 +308,9 @@ this exercise runs against the real workspace.
 
 ### `workspace:manual-ws-init`
 
-Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, and the creation of a
-feature environment. Use it when changing bootstrap orchestration, `ws init`, `ws init <env>`, `env_create`, or its
-served guidance. This is a Linux/Bash exercise using `setsid`, `ps`, and `jq` for manual supervision and JSON
+Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a
+feature environment, and the reconciliation of every environment. Use it when changing bootstrap orchestration,
+`ws init`, `ws init <env>`, `ws init --all`, `env_create`, or its served guidance. This is a Linux/Bash exercise using `setsid`, `ps`, and `jq` for manual supervision and JSON
 inspection. No service is needed. Never install the binary, run it in the development workspace, or use real remotes.
 Automated coverage remains in the unit, component, and executable tiers; this method is not new recorded-reference
 parity.
@@ -588,17 +588,17 @@ both checkout HEADs, no duplicate blocks or lock entries, and the successful com
 ```bash
 run help ws init --help
 snapshot >"$evidence/refusal.before"
-run all-refused ws init --all
+run all-refused ws init alpha --all
 snapshot >"$evidence/refusal.after"
 cmp "$evidence/refusal.before" "$evidence/refusal.after"
 run context-ws context ws
 run context-init context ws/init
 ```
 
-Help and context exit 0; the unsupported form exits 2 with a usage diagnostic and no reconciliation events or state
-changes. `context ws` points to `ws/init`; that topic describes targets, ordered repository steps, repeat commands,
-failure exits, refresh ownership, and the work reconciliation leaves out. It names no unsupported command form as
-implemented. Run `workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's
+Help and context exit 0; `all-refused`, a target given with `--all`, exits 1 with the refusal on stderr and no
+reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`,
+ordered repository steps, repeat commands, failure exits, refresh ownership, and the work reconciliation leaves out.
+It names no unsupported command form as implemented. Run `workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's
 evidence too. Broken-output termination and stopped admission/joining are checked by the executable and component
 methods, not by sending more signals here.
 
@@ -620,7 +620,7 @@ ls -A "$ws" >"$evidence/env-ls.before"
 run env-workspace ws init workspace
 run env-hidden ws init .hidden
 run env-slash ws init a/b
-run env-all ws init --all
+run env-all ws init alpha --all
 cmp "$evidence/env-state.before" "$ws/.winter/state.toml"
 ls -A "$ws" | cmp "$evidence/env-ls.before" -
 fixture env-missing
@@ -637,10 +637,27 @@ cp "$ws/.winter/state.toml" "$evidence/env-missing.state"
   the exclude file unchanged.
 - `env-json` exits 0, and `env-json.events` holds, in order, `["target_started",null]`, `["repo_action","exists"]`,
   `["cmd_started",null]`, `["cmd_output_line",null]`, `["cmd_completed",null]`, and `["target_completed",null]`.
-- `env-workspace`, `env-hidden`, and `env-slash` exit 1 and `env-all` exits 2, each with its message on stderr and an
-  empty stdout; both `cmp` calls show the state file and the listing unchanged.
+- `env-workspace`, `env-hidden`, `env-slash`, and `env-all` exit 1, each with its message on stderr and an empty
+  stdout; both `cmp` calls show the state file and the listing unchanged.
 - `env-missing`, in a workspace with no bare `ws init`, exits 1, stderr holds ``source checkout missing at
   …/projects/api. Run `winter ws init` first.``, and `env-missing.state` records `beta`.
+
+**All environments.** After every case of **Feature environment**, back in its first fixture:
+
+```bash
+ws=$tree/env/workspace
+run env-second ws init beta
+run all-json ws init --all --json
+jq -r 'select(.type == "target_started") | .target' "$evidence/all-json.stdout" >"$evidence/all-json.targets"
+test "$ws" = "$tree/env/workspace" && rm -rf "$ws/beta"
+run all-gone ws init --all
+test ! -e "$ws/beta"
+```
+
+- `env-second` and `all-json` exit 0, `all-json` with an empty stderr; `all-json.targets` holds, in order, `projects/`,
+  `standalone/`, `alpha`, and `beta`.
+- `all-gone` exits 0, its stdout has `→ alpha` and no `→ beta`, and its stderr holds `worktree registration …/beta/api
+  names env beta, whose directory is gone: not recreated`. `beta` is still absent afterwards.
 
 **Nested `cmd` environment.** A project with `nested` declared gets no virtual environment, however `PATH` spells its
 `bin` directory; a project without `nested` gets the invocation's environment.

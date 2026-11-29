@@ -5,8 +5,8 @@ title: Feature environment and workspace commands
 
 The `ws` commands act on feature environments and on the workspace that holds them.
 
-- Read `winter-workspace context ws/init` to reconcile source checkouts and standalones, or to create a feature
-  environment.
+- Read `winter-workspace context ws/init` to reconcile source checkouts and standalones, to create a feature
+  environment, or with `--all` to reconcile the workspace and every environment.
 - Read `winter-workspace context ws/destroy` to tear down feature environments.
 - Read `winter-workspace context ws/prune` to remove checkouts, links, and agent copies that no configuration declares.
 - Read `winter-workspace context ws/list` to list the feature environments present and the branch each follows.

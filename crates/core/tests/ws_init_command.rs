@@ -456,9 +456,14 @@ fn projects_only_and_adoption_disabled_keep_config_without_extension_actions() {
 fn unsupported_arguments_have_no_reconciliation_effects() {
     let tree = fixture(BOTH, true, false);
     let before = snapshot(&tree.workspace_dir());
-    let ended = invocation(&tree, &["ws", "init", "--all"]).run();
-    assert_eq!(ended.termination.exit_code(), 2);
+    let ended = invocation(&tree, &["ws", "init", "alpha", "--all"]).run();
+    assert_eq!(ended.termination.exit_code(), 1);
     assert_eq!(ended.stdout, "");
+    let diagnostic = ended.termination.diagnostic().expect("a diagnostic");
+    assert!(
+        diagnostic.contains("TARGET") && diagnostic.contains("--all"),
+        "{diagnostic}"
+    );
     assert_eq!(snapshot(&tree.workspace_dir()), before);
 }
 
