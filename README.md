@@ -26,6 +26,7 @@ it does with agent files that are already there.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
 `ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
 there.
+`ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws pull` does that too, and moves the branches of its worktrees and standalones, may stash their changes, and writes
 its lock.
@@ -111,6 +112,16 @@ merge commit, and a merge that conflicts is aborted. `--standalone` merges into 
 pinned to a tag or commit, and `--all` does both. `--exclude-pinned` and `--only-pinned` choose among pinned worktrees,
 `--autostash` carries local changes across, and a repository that fails does not stop the others: the command ends with
 exit code 1. Read `winter-workspace context ws/merge`.
+
+`ws reset PATTERNS... REF` runs `git reset` to `REF` in each matched worktree, all-or-nothing: it checks every one first,
+and one that cannot be reset keeps all of them where they are. The mode is `--mixed` unless `--soft` or `--hard` is
+given. `--hard` discards uncommitted changes of tracked files and overwrites an untracked file in the way; it refuses a
+worktree with such changes or with commits its upstream lacks, and over more than one worktree it asks first. `--force`
+does not ask and does not make those two checks, and `--dry-run` only reports. `{main}` in `REF` stands for each
+repository's main branch. Tracking and a detached `HEAD` are kept, pinned worktrees are never moved, and each moved
+worktree's previous commit is reported. When git fails on one, the ones already moved stay moved and the rest are not
+attempted. It exits 1 on a refusal or a failure. Like the other mutating commands, it must only be exercised in the
+scratch locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/reset`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left
