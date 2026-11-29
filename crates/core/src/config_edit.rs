@@ -1,14 +1,17 @@
-//! Addition and removal of one repository block in the text of a configuration file.
+//! Edits of the text of a configuration file: addition and removal of one repository block, a standalone
+//! `ref`, and the upsert of top-level keys.
 //!
-//! A removal locates the block in the parsed document and removes it as ranges of whole lines of the original
-//! text, so every byte outside those ranges is kept. An addition appends the block to the parsed document and
+//! A removal, a `ref`, and an upsert locate what they change in the parsed document and edit the original text
+//! there, so every byte outside the edit is kept. An addition appends the block to the parsed document and
 //! serialises it, and the layout is `toml_edit`'s. No file is read or written here.
 
 use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use toml_edit::{Array, ArrayOfTables, Document, DocumentMut, Item, Table, Value};
+use toml_edit::{
+    Array, ArrayOfTables, Document, DocumentMut, InlineTable, Item, Table, TomlError, Value,
+};
 
 /// The array a repository block belongs to, named as a `TARGET` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +361,276 @@ pub(crate) fn adds_one_ref(original: &str, edited: &str, index: usize, commit: &
     same_table(&before, &after)
 }
 
+/// `document` with each key of `values` set as a top-level key, or `None` when that leaves the text as it is.
+/// `document` is the empty text for a file that does not exist. Fails when `document` is not TOML.
+///
+/// A key that holds its value already, in whatever form, is left alone. A value written in the form the new
+/// one takes, a `key = value` line or a table header, is edited where it stands: the value of a line alone is
+/// replaced, and a table is replaced whole, with the comments inside it. Any other entry of the key is removed,
+/// and the key is placed as a new one: a line after the last key above the first header, or above that header
+/// and its comment when no key stands there, and a table at the end. Every byte outside the edit is kept, and
+/// an added line takes the terminator of the line before it.
+///
+/// A result that does not parse to the values of `document` with `values` set over them is an error too, so
+/// that it is never written.
+pub fn upsert_local_keys(
+    document: &str,
+    values: &[(String, toml::Value)],
+) -> Result<Option<String>, TomlError> {
+    Document::parse(document)?;
+    let mut text = document.to_owned();
+    for (key, value) in values {
+        text = upsert_key(&text, key, value)?;
+    }
+    if text == document {
+        Ok(None)
+    } else if sets_keys(document, &text, values) {
+        Ok(Some(text))
+    } else {
+        // The error type is the TOML library's, which has no constructor: parsing this line makes one that
+        // shows it.
+        "the edit does not hold the values it sets"
+            .parse::<DocumentMut>()
+            .map(|_| None)
+    }
+}
+
+/// Whether `edited` holds what `original` holds with each of `values` set over it, and nothing else.
+fn sets_keys(original: &str, edited: &str, values: &[(String, toml::Value)]) -> bool {
+    let (Ok(mut expected), Ok(after)) = (
+        toml::from_str::<toml::Table>(original),
+        toml::from_str::<toml::Table>(edited),
+    ) else {
+        return false;
+    };
+    for (key, value) in values {
+        expected.insert(key.clone(), value.clone());
+    }
+    same_table(&expected, &after)
+}
+
+/// `document` with the one key set.
+fn upsert_key(document: &str, key: &str, value: &toml::Value) -> Result<String, TomlError> {
+    let parsed = Document::parse(document)?;
+    let held = toml::from_str::<toml::Table>(document)
+        .is_ok_and(|table| table.get(key).is_some_and(|held| same_value(held, value)));
+    if held {
+        return Ok(document.to_owned());
+    }
+    let mut new = item(value);
+    let mut whole = Layout::default();
+    whole.collect(parsed.as_table());
+    whole.headers.sort_unstable();
+    let lines = Lines::of(document, &whole.values);
+    let Some(old) = parsed.as_table().get(key) else {
+        return Ok(insert(document, &lines, &whole, key, new, "\n"));
+    };
+    let mut own = Layout::default();
+    own.collect_item(old);
+    own.headers.sort_unstable();
+
+    match (old, &mut new) {
+        (Item::Value(old), Item::Value(new)) => {
+            if let Some(span) = old.span() {
+                return Ok(splice(document, span, &new.to_string()));
+            }
+        }
+        (Item::Table(table), Item::Table(_) | Item::ArrayOfTables(_))
+            if !table.is_dotted() && !table.is_implicit() && whole.adjoin(&own.headers) =>
+        {
+            if let Item::Table(new) = &mut new {
+                // The comment on the header line stays on it.
+                if let Some(suffix) = table.decor().suffix().and_then(|raw| raw.span()) {
+                    new.decor_mut()
+                        .set_suffix(document.get(suffix).unwrap_or_default());
+                }
+            }
+            return Ok(replace_sections(document, &lines, &whole, &own, key, new));
+        }
+        (Item::ArrayOfTables(_), Item::Table(_) | Item::ArrayOfTables(_))
+            if whole.adjoin(&own.headers) =>
+        {
+            return Ok(replace_sections(document, &lines, &whole, &own, key, new));
+        }
+        _ => {}
+    }
+
+    // Removed from the end, so that the offsets of what is still to be removed hold.
+    let first_header = whole.headers.first().copied().unwrap_or(document.len());
+    let mut removed: Vec<Range<usize>> = own
+        .values
+        .iter()
+        .filter(|value| value.start < first_header)
+        .map(|value| lines.line_start(value.start)..lines.line_end(value.end))
+        .chain(
+            own.headers
+                .iter()
+                .map(|header| lines.section(&whole, *header)),
+        )
+        .collect();
+    removed.sort_unstable_by_key(|range| range.start);
+    let mut rest = document.to_owned();
+    for range in removed.into_iter().rev() {
+        rest = splice(&rest, range, "");
+    }
+    // What is left may hold no line terminator to follow, so the text before the removal gives it.
+    let terminator = lines.terminator_at(document.len());
+    let parsed = Document::parse(rest.as_str())?;
+    let mut whole = Layout::default();
+    whole.collect(parsed.as_table());
+    whole.headers.sort_unstable();
+    let lines = Lines::of(&rest, &whole.values);
+    Ok(insert(&rest, &lines, &whole, key, new, terminator))
+}
+
+/// `document` with the adjoining sections of the headers of `own` replaced by the table or tables of `new`.
+fn replace_sections(
+    document: &str,
+    lines: &Lines<'_>,
+    whole: &Layout,
+    own: &Layout,
+    key: &str,
+    new: Item,
+) -> String {
+    let (Some(first), Some(last)) = (own.headers.first(), own.headers.last()) else {
+        return document.to_owned();
+    };
+    let range = lines.line_start(*first)..lines.section(whole, *last).end;
+    let terminator = lines.terminator_at(lines.line_end(*first));
+    let mut text = rendered(key, new, terminator);
+    if !document
+        .get(range.clone())
+        .is_some_and(|old| old.ends_with('\n'))
+    {
+        text.truncate(text.trim_end_matches(['\r', '\n']).len());
+    }
+    splice(document, range, &text)
+}
+
+/// `document`, which holds no `key`, with it added: a table at the end, and any other value above the first
+/// header. An added line ends with `otherwise` when `document` has no terminated line.
+fn insert(
+    document: &str,
+    lines: &Lines<'_>,
+    whole: &Layout,
+    key: &str,
+    new: Item,
+    otherwise: &'static str,
+) -> String {
+    let first_header = whole.headers.first().copied();
+    let last_value = whole
+        .values
+        .iter()
+        .filter(|value| first_header.is_none_or(|header| value.start < header))
+        .map(|value| value.end)
+        .max();
+    let is_line = new.is_value();
+    let (at, above_header) = match (first_header, last_value) {
+        (Some(_), Some(end)) if is_line => (lines.line_end(end), false),
+        (Some(header), None) if is_line => (lines.own_comment_start(header), true),
+        _ => (document.len(), false),
+    };
+    let terminator = if document.contains('\n') {
+        lines.terminator_at(at)
+    } else {
+        otherwise
+    };
+    let before = document.get(..at).unwrap_or(document);
+    let content = before.strip_prefix('\u{feff}').unwrap_or(before);
+
+    let mut text = String::new();
+    if !content.is_empty() {
+        if !content.ends_with('\n') {
+            text.push_str(terminator);
+        }
+        // A blank line parts a new table from what stands above it.
+        let blank_above = content
+            .strip_suffix('\n')
+            .map(|rest| rest.strip_suffix('\r').unwrap_or(rest))
+            .is_some_and(|rest| rest.ends_with('\n'));
+        if !is_line && !blank_above {
+            text.push_str(terminator);
+        }
+    }
+    text.push_str(&rendered(key, new, terminator));
+    if above_header {
+        text.push_str(terminator);
+    }
+    splice(document, at..at, &text)
+}
+
+/// `text` with `range` replaced by `with`.
+fn splice(text: &str, range: Range<usize>, with: &str) -> String {
+    let mut spliced = text.to_owned();
+    spliced.replace_range(range, with);
+    spliced
+}
+
+/// The lines that declare `key`, each ended by `terminator`. A newline inside a value stays as it is.
+fn rendered(key: &str, new: Item, terminator: &str) -> String {
+    let mut document = DocumentMut::new();
+    document.insert(key, new);
+    let text = document.to_string();
+    let mut layout = Layout::default();
+    if let Ok(parsed) = Document::parse(text.as_str()) {
+        layout.collect(parsed.as_table());
+    }
+    let mut ended = String::with_capacity(text.len());
+    for (offset, character) in text.char_indices() {
+        if character == '\n' && !layout.values.iter().any(|value| value.contains(&offset)) {
+            ended.push_str(terminator);
+        } else {
+            ended.push(character);
+        }
+    }
+    ended
+}
+
+/// The item a value is written as: a table under a header, a non-empty array of tables under a header each,
+/// and any other value on the line of its key.
+fn item(value: &toml::Value) -> Item {
+    match value {
+        toml::Value::Table(table) => Item::Table(header_table(table)),
+        toml::Value::Array(array)
+            if !array.is_empty() && array.iter().all(toml::Value::is_table) =>
+        {
+            let mut tables = ArrayOfTables::new();
+            for table in array.iter().filter_map(toml::Value::as_table) {
+                tables.push(header_table(table));
+            }
+            Item::ArrayOfTables(tables)
+        }
+        other => Item::Value(inline_value(other)),
+    }
+}
+
+fn header_table(table: &toml::Table) -> Table {
+    let mut written = Table::new();
+    for (key, value) in table {
+        written.insert(key, item(value));
+    }
+    written
+}
+
+/// A value as it stands after a `=`.
+fn inline_value(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::String(string) => string.as_str().into(),
+        toml::Value::Integer(integer) => (*integer).into(),
+        toml::Value::Float(float) => (*float).into(),
+        toml::Value::Boolean(boolean) => (*boolean).into(),
+        toml::Value::Datetime(datetime) => (*datetime).into(),
+        toml::Value::Array(array) => Value::Array(array.iter().map(inline_value).collect()),
+        toml::Value::Table(table) => {
+            let mut written = InlineTable::new();
+            for (key, value) in table {
+                written.insert(key, inline_value(value));
+            }
+            Value::InlineTable(written)
+        }
+    }
+}
+
 /// Whether two tables hold the same keys with the same values.
 fn same_table(left: &toml::Table, right: &toml::Table) -> bool {
     left.len() == right.len()
@@ -427,17 +700,33 @@ impl Layout {
     /// Adds what `table` holds, not the header of `table` itself.
     fn collect(&mut self, table: &Table) {
         for (_, item) in table.iter() {
-            match item {
-                Item::Value(value) => self.values.extend(value.span()),
-                Item::Table(child) => self.collect_table(child),
-                Item::ArrayOfTables(children) => {
-                    for child in children.iter() {
-                        self.collect_table(child);
-                    }
-                }
-                Item::None => {}
-            }
+            self.collect_item(item);
         }
+    }
+
+    /// Adds what the item of a key holds, its own headers included.
+    fn collect_item(&mut self, item: &Item) {
+        match item {
+            Item::Value(value) => self.values.extend(value.span()),
+            Item::Table(child) => self.collect_table(child),
+            Item::ArrayOfTables(children) => {
+                for child in children.iter() {
+                    self.collect_table(child);
+                }
+            }
+            Item::None => {}
+        }
+    }
+
+    /// Whether `headers`, in order and some of these, which are in order too, follow one another with no other
+    /// header between them.
+    fn adjoin(&self, headers: &[usize]) -> bool {
+        headers.first().is_some_and(|first| {
+            let from = self.headers.partition_point(|header| header < first);
+            self.headers
+                .get(from..from + headers.len())
+                .is_some_and(|run| run == headers)
+        })
     }
 
     /// Adds `table` and what it holds. A table that dotted keys make, or that only the header of a table
@@ -496,6 +785,44 @@ impl<'a> Lines<'a> {
             .get(line.saturating_sub(1))
             .copied()
             .unwrap_or(offset)
+    }
+
+    /// The offset after the terminator of the line that holds `offset`, or the end of the text.
+    fn line_end(&self, offset: usize) -> usize {
+        self.text
+            .get(offset..)
+            .and_then(|rest| rest.find('\n'))
+            .map_or(self.text.len(), |newline| offset + newline + 1)
+    }
+
+    /// The lines from the header at `header` through the last value before the next header.
+    fn section(&self, whole: &Layout, header: usize) -> Range<usize> {
+        let next = whole
+            .headers
+            .iter()
+            .copied()
+            .filter(|other| *other > header)
+            .min()
+            .unwrap_or(self.text.len());
+        let last = whole
+            .values
+            .iter()
+            .filter(|value| value.start > header && value.start < next)
+            .map(|value| value.end)
+            .max()
+            .unwrap_or(header);
+        self.line_start(header)..self.line_end(last)
+    }
+
+    /// The terminator a line added at `offset` takes: that of the line before it, or without one that of the
+    /// first line that has one, or a newline.
+    fn terminator_at(&self, offset: usize) -> &'static str {
+        let before = self.text.get(..offset).unwrap_or(self.text);
+        let newline = before.rfind('\n').or_else(|| self.text.find('\n'));
+        match newline.and_then(|newline| self.text.get(..newline)) {
+            Some(line) if line.ends_with('\r') => "\r\n",
+            _ => "\n",
+        }
     }
 
     /// The offset at which the own comment of the header at `header` starts: the start of the first line of
@@ -1631,5 +1958,245 @@ mod set_ref_tests {
         let edited = format!("{original}{}\n", line());
 
         assert!(!adds_one_ref(original, &edited, 0, SHA));
+    }
+}
+
+#[cfg(test)]
+mod upsert_tests {
+    use super::*;
+
+    /// The pairs of a TOML text, in its order.
+    fn pairs(text: &str) -> Vec<(String, toml::Value)> {
+        toml::from_str::<toml::Table>(text)
+            .expect("values")
+            .into_iter()
+            .collect()
+    }
+
+    /// The edited text, or `None` for no change, checked to hold the values of `document` with those of
+    /// `values` set over them.
+    fn upsert(document: &str, values: &str) -> Option<String> {
+        let values = pairs(values);
+        let edited = upsert_local_keys(document, &values).expect("a document");
+        let after = edited.as_deref().unwrap_or(document);
+        assert!(sets_keys(document, after, &values), "{after:?}");
+        edited
+    }
+
+    #[track_caller]
+    fn assert_edit(document: &str, values: &str, expected: &str) {
+        assert_eq!(upsert(document, values).as_deref(), Some(expected));
+    }
+
+    const LOCAL: &str = "\
+# machine local
+base_port = 4000 # allotted
+service_prefix = 'x'
+
+# who commits
+[git.user]
+name = \"a\"
+";
+
+    #[test]
+    fn an_integer_is_edited_where_it_stands_with_its_comment_and_all_else_kept() {
+        assert_edit(LOCAL, "base_port = 5000", &LOCAL.replace("4000", "5000"));
+    }
+
+    #[test]
+    fn a_new_scalar_goes_after_the_last_key_above_the_first_table() {
+        assert_edit(
+            "# top\nx = 1\n\n# t\n[t]\ny = 2\n",
+            "base_port = 5000",
+            "# top\nx = 1\nbase_port = 5000\n\n# t\n[t]\ny = 2\n",
+        );
+    }
+
+    #[test]
+    fn a_new_scalar_with_no_key_above_goes_before_the_first_table_and_its_comment() {
+        for header in ["[t]", "[[t]]", "[t.u]"] {
+            assert_edit(
+                &format!("# file\n\n# t\n{header}\ny = 2\n"),
+                "base_port = 5000",
+                &format!("# file\n\nbase_port = 5000\n\n# t\n{header}\ny = 2\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_scalar_in_a_file_without_tables_goes_at_the_end() {
+        assert_edit("x = 1", "y = 2", "x = 1\ny = 2\n");
+        assert_edit("x = 1\n# end\n", "y = 2", "x = 1\n# end\ny = 2\n");
+    }
+
+    #[test]
+    fn a_new_table_goes_at_the_end_after_one_blank_line() {
+        let expected = "x = 1\n\n[git]\nname = \"n\"\n";
+        for document in ["x = 1", "x = 1\n", "x = 1\n\n"] {
+            assert_edit(document, "[git]\nname = 'n'", expected);
+        }
+    }
+
+    #[test]
+    fn a_nested_table_and_an_array_of_tables_are_written_under_headers() {
+        assert_edit(
+            "",
+            "[git.user]\nname = 'n'\n[[mirror]]\nurl = 'u'",
+            "[git]\n\n[git.user]\nname = \"n\"\n\n[[mirror]]\nurl = \"u\"\n",
+        );
+    }
+
+    #[test]
+    fn an_inline_table_replaced_by_a_table_is_removed_and_placed_at_the_end() {
+        assert_edit(
+            "# c\ngit = { name = \"a\" } # g\nx = 1\n\n[t]\ny = 2\n",
+            "[git]\nname = 'b'",
+            "# c\nx = 1\n\n[t]\ny = 2\n\n[git]\nname = \"b\"\n",
+        );
+    }
+
+    #[test]
+    fn a_table_replaced_by_a_scalar_is_removed_and_placed_above_the_first_table() {
+        assert_edit(
+            "x = 1\n[k]\na = 1\n# kept\n[t]\ny = 2\n",
+            "k = 3",
+            "x = 1\nk = 3\n# kept\n[t]\ny = 2\n",
+        );
+    }
+
+    #[test]
+    fn a_table_is_replaced_where_it_stands_with_its_header_comment() {
+        assert_edit(
+            "# above\n[git] # mine\n# inside\nname = \"a\"\n\n# next\n[t]\ny = 2\n",
+            "[git]\nname = 'b'",
+            "# above\n[git] # mine\nname = \"b\"\n\n# next\n[t]\ny = 2\n",
+        );
+    }
+
+    #[test]
+    fn a_table_is_replaced_with_the_sub_tables_that_adjoin_it() {
+        assert_edit(
+            "[git]\na = 1\n[git.user]\nname = \"a\"\n[t]\ny = 2\n",
+            "[git]\na = 2",
+            "[git]\na = 2\n[t]\ny = 2\n",
+        );
+    }
+
+    #[test]
+    fn an_array_of_tables_is_replaced_where_it_stands() {
+        assert_edit(
+            "[[m]]\nu = 1\n[[m]]\nu = 2\n[t]\ny = 2\n",
+            "[[m]]\nu = 3",
+            "[[m]]\nu = 3\n[t]\ny = 2\n",
+        );
+    }
+
+    #[test]
+    fn dotted_keys_a_super_table_and_a_split_table_are_removed_and_placed_at_the_end() {
+        let written = "[git]\nn = 2\n";
+        for (document, kept) in [
+            ("git.n = 1\nx = 1\ngit.e = 1\n", "x = 1\n\n"),
+            ("[git.user]\nn = 1\n[t]\ny = 2\n", "[t]\ny = 2\n\n"),
+            (
+                "[git]\nn = 1\n[t]\ny = 2\n[git.user]\ne = 1\n",
+                "[t]\ny = 2\n\n",
+            ),
+        ] {
+            assert_edit(document, "[git]\nn = 2", &format!("{kept}{written}"));
+        }
+    }
+
+    #[test]
+    fn values_already_held_answer_no_document() {
+        let values = "base_port = 4000\nservice_prefix = 'x'\n[git.user]\nname = 'a'";
+
+        assert_eq!(upsert(LOCAL, values), None);
+        assert_eq!(upsert("git = { n = 1 }\n", "[git]\nn = 1"), None);
+        assert_eq!(upsert("", ""), None);
+    }
+
+    #[test]
+    fn a_value_of_another_type_is_another_value() {
+        assert_edit("x = 1\n", "x = 1.0", "x = 1.0\n");
+    }
+
+    #[test]
+    fn carriage_return_line_feed_ends_every_line_held_and_added() {
+        assert_edit(
+            "x = 1\r\n[t]\r\ny = 2\r\n",
+            "x = 3\nb = 4\n[git]\nn = 'n'",
+            "x = 3\r\nb = 4\r\n[t]\r\ny = 2\r\n\r\n[git]\r\nn = \"n\"\r\n",
+        );
+        assert_edit(
+            "[git]\r\nn = 1\r\n[t]\r\n",
+            "[git]\nn = 2",
+            "[git]\r\nn = 2\r\n[t]\r\n",
+        );
+    }
+
+    #[test]
+    fn a_key_placed_again_keeps_the_terminator_of_a_file_it_was_all_of() {
+        assert_edit("[k]\r\na = 1\r\n", "k = 2", "k = 2\r\n");
+    }
+
+    #[test]
+    fn mixed_line_endings_are_each_kept() {
+        assert_edit(
+            "a = 1\r\nb = 2\nc = 3\r\n",
+            "b = 4",
+            "a = 1\r\nb = 4\nc = 3\r\n",
+        );
+    }
+
+    #[test]
+    fn a_newline_inside_a_new_value_is_not_a_line_terminator() {
+        let edited = upsert("x = 1\r\n", "s = \"a\\nb\"").expect("edited");
+
+        assert!(edited.contains("a\nb"), "{edited:?}");
+        assert!(edited.ends_with("\r\n"), "{edited:?}");
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_kept() {
+        assert_edit("\u{feff}x = 1\n", "x = 2", "\u{feff}x = 2\n");
+        assert_edit("\u{feff}[t]\n", "x = 2", "\u{feff}x = 2\n\n[t]\n");
+        assert_edit("\u{feff}", "[git]\nn = 1", "\u{feff}[git]\nn = 1\n");
+        assert_edit("\u{feff}k = 1\n", "[k]", "\u{feff}[k]\n");
+    }
+
+    #[test]
+    fn an_empty_document_gains_the_keys_scalars_first() {
+        let values = [
+            (
+                "git".to_owned(),
+                toml::Value::Table(pairs("n = 1").into_iter().collect()),
+            ),
+            ("base_port".to_owned(), toml::Value::Integer(5000)),
+            ("env_aliases".to_owned(), toml::Value::Array(Vec::new())),
+        ];
+
+        let edited = upsert_local_keys("", &values).expect("a document");
+
+        assert_eq!(
+            edited.as_deref(),
+            Some("base_port = 5000\nenv_aliases = []\n\n[git]\nn = 1\n")
+        );
+    }
+
+    #[test]
+    fn a_text_that_is_not_toml_is_an_error() {
+        assert!(upsert_local_keys("x = \n", &pairs("x = 1")).is_err());
+        assert!(upsert_local_keys("x = \n", &[]).is_err());
+    }
+
+    #[test]
+    fn the_guard_passes_the_keys_set_and_nothing_else() {
+        let values = pairs("x = 2");
+
+        assert!(sets_keys("x = 1\ny = 1\n", "x = 2\ny = 1\n", &values));
+        assert!(!sets_keys("x = 1\ny = 1\n", "x = 2\n", &values));
+        assert!(!sets_keys("x = 1\n", "x = 1\n", &values));
+        assert!(!sets_keys("x = 1\n", "x = 2\ny = 1\n", &values));
+        assert!(!sets_keys("x = 1\n", "= 2", &values));
     }
 }
