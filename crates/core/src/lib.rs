@@ -54,6 +54,7 @@ mod ref_tokens;
 mod refresh;
 mod registry;
 mod repository_catalog;
+mod restack;
 mod state_registry;
 mod status;
 mod targets;
@@ -123,6 +124,7 @@ pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunProgram
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::ScopeError;
 pub use refresh::tracking_operand;
+pub use restack::{ChainError, RestackError};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{Probed, WorktreeRow, probe};
 pub use targets::{
