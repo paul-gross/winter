@@ -38,6 +38,7 @@ const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
+const DIFF_SPAN: &str = "git diff";
 const LS_FILES_SPAN: &str = "git ls-files";
 const SHOW_REF_SPAN: &str = "git show-ref";
 const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
@@ -359,6 +360,46 @@ pub fn dirty(
         &mut *span,
     )?;
     Ok(!finished.stdout.is_empty())
+}
+
+/// What `git diff <args>` writes in the checkout at `path`, the checkout of the repository `repo`, with every
+/// byte kept.
+pub(crate) fn diff(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    args: &[&str],
+) -> Result<Vec<u8>, GitFailure> {
+    let mut span = tracer.operation(DIFF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = [&["diff"], args].concat();
+    let finished = succeeded(programs, repo, path, GitOperation::Diff, &args, &mut *span)?;
+    Ok(finished.stdout)
+}
+
+/// The commits the `HEAD` of the checkout at `path`, the checkout of the repository `repo`, is ahead of the
+/// branch `main` of its remote `origin`: 0 when the count fails and `origin/<main>` does not resolve.
+pub(crate) fn ahead_of_main(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    main: &str,
+) -> Result<u64, GitFailure> {
+    let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let main_ref = format!("origin/{main}");
+    let range = format!("{main_ref}..HEAD");
+    let args = ["rev-list", "--count", range.as_str()];
+    let finished = run(programs, path, &args)?;
+    if finished.exit != Exit::Code(0) && !verify(programs, path, &main_ref)? {
+        return Ok(0);
+    }
+    let operation = GitOperation::BranchAheadProbe;
+    let finished = ended(finished, repo, path, operation, &args, &mut *span)?;
+    String::from_utf8_lossy(&finished.stdout)
+        .trim()
+        .parse()
+        .map_err(|error| GitFailure::Internal(Box::new(InternalError::unexpected(error))))
 }
 
 /// Whether `rev` names an object in the repository at `path`. A non-zero exit is no match, not an error.

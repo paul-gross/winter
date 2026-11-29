@@ -259,6 +259,10 @@ for `bootstrap::reconcile`.
 becomes `Termination::Success` or, when a repository failed, `Termination::Reported`, and a stopped run the ending it
 holds. A run that completes without having sent `Started` had nothing to fetch.
 
+`diff::diff` fails with `DiffError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
+`Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it
+answers `Diffs`, which is written whole.
+
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.

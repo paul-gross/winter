@@ -84,6 +84,11 @@ whose source checkout is missing or is no git repository fails; it is not skippe
 fast-forward that fails, does not stop the other repositories, and the command ends with exit code 1. `--json` prints one
 event per line as it happens. Read `winter-workspace context ws/fetch`.
 
+`ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
+given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left
+`origin/<main>`. With `--no-headers` the diffs of one environment apply with `git apply` from a copy of the environment
+directory. It only reads. Read `winter-workspace context ws/diff`.
+
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace
 root, and none for a standalone. It runs the `git` found on `PATH`, searching `/bin` and then `/usr/bin` when `PATH` is
