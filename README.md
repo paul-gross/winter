@@ -34,6 +34,8 @@ its lock.
 `ws push` pushes worktrees and standalones to their remotes and fast-forwards the local copies of the branches pushed,
 in the source checkouts and in any clean worktree that has one checked out.
 `ws merge` merges into the worktrees and standalones of that workspace.
+`ws checkout` moves the environment branch and `HEAD` of the worktrees of one environment and writes their git
+configuration; with `--force` it discards changes and overwrites untracked files there.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
@@ -132,6 +134,15 @@ unless `--fetch` is given, which runs the project fetch of `ws fetch` first. `--
 `schema_version` 1. It exits 0 when there is nothing to report; 1 when there is, and when a pattern is of the wrong shape
 or the configuration does not load; and 2 when the state cannot otherwise be gathered. Read
 `winter-workspace context ws/status`.
+
+`ws checkout ENV FEATURE_BRANCH` puts every worktree of one environment that is not pinned on that branch of `origin`
+and connects it, fetching nothing; a repository without the branch starts from its main branch. Every worktree is
+checked first, and one refusal moves none: a branch no repository has, a repository with neither ref, changed tracked
+files, unpushed commits, or untracked files in the way. `--new` starts a branch no repository has, and `--force`
+bypasses the last three, discarding that work. Worktrees are moved one at a time, and the first failure stops the run,
+keeping what already moved. It exits 1 when a worktree was refused, failed, or was not attempted. `--json` prints one
+document. Like the other mutating commands, it must only be exercised in the scratch locations permitted by
+[AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/checkout`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left
