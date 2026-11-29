@@ -137,6 +137,9 @@ pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::tracking_operand;
 pub use refresh::{PullModeError, ScopeError};
+pub use restack::execute::{
+    Completed, Conflict as RestackConflict, Failure, Outcome, Report, Stop, execute,
+};
 pub use restack::{
     Chain, ChainError, Link, LinkRepo, Plan, PlanRefusal, Refusal, RestackError, Source, ancestor,
     branch, chain as restack_chain, fork, plan, rebasing, tip,
