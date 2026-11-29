@@ -19,7 +19,7 @@ use crate::pins::outcome::rendered;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::programs::{Call, Exit, Program, Stdin};
-use crate::termination::{InternalError, RepoError, RepoMessage, UnsafeReason};
+use crate::termination::{ConfigError, InternalError, RepoError, RepoMessage, UnsafeReason};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
 
 /// One repository to reconcile.
@@ -91,6 +91,9 @@ pub enum Cause {
     Io(#[source] io::Error),
     #[error("{}", pin_text(.0))]
     Pin(#[source] PinError),
+    /// A configuration or state file that could not be read or replaced.
+    #[error("{0}")]
+    Config(#[source] Box<ConfigError>),
 }
 
 fn pin_text(error: &PinError) -> String {
@@ -615,6 +618,19 @@ mod tests {
             pins,
         }
         .to_string()
+    }
+
+    #[test]
+    fn a_failed_file_reads_as_its_config_error_with_the_path() {
+        let cause = Cause::Config(Box::new(ConfigError::FileWrite {
+            path: "/ws/alpha/child/.winter/config.local.toml".into(),
+            cause: io::Error::other("read-only"),
+        }));
+
+        assert_eq!(
+            cause.to_string(),
+            "cannot write /ws/alpha/child/.winter/config.local.toml: read-only"
+        );
     }
 
     #[test]

@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
-    Action, EnvWorktree, InitEvent, OsFiles, OsPrograms, PinPorts, ProcessEnv, load_workspace,
-    reconcile_worktree,
+    Action, EnvWorktree, InitEvent, Nesting, OsFiles, OsPrograms, PinPorts, ProcessEnv,
+    load_workspace, reconcile_worktree,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot};
 
@@ -94,11 +94,18 @@ impl Fixture {
             env: "alpha",
             inferred,
         };
+        let nesting = Nesting::new(&ports, &self.env, &self.root);
         let mut events = Vec::new();
-        let succeeded =
-            reconcile_worktree(&ports, &self.env, &workspace, &worktree, &mut |event| {
+        let succeeded = reconcile_worktree(
+            &ports,
+            &self.env,
+            &workspace,
+            &worktree,
+            &nesting,
+            &mut |event| {
                 events.push(event);
-            });
+            },
+        );
         (events, succeeded)
     }
 

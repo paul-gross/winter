@@ -49,6 +49,8 @@ Then, under one target named for the environment:
 5. For each project, at most four at once: add its worktree on the branch `<env>` (an existing local branch is reused, a
    new one starts at the main branch), or verify that the existing location is a worktree of the source checkout; apply
    the git identity and excludes; set what the branch tracks; run each `cmd` in the worktree.
+6. For a project that declares `nested`, once its `cmd` succeeded, [delegate to the nested
+   workspace](#a-nested-project) and reconcile it.
 
 A pinned project's worktree tracks `origin/<main branch>`. Any other gets the inferred upstream when its branch is new
 or tracks nothing. A worktree on a detached `HEAD` or on another branch is reported and never switched. One project's
@@ -56,6 +58,28 @@ failure does not stop another's, and no step is rolled back.
 
 Success means each step above succeeded. It claims nothing about the environment's dependencies, resources, data, or
 services being ready beyond what the configured commands did.
+
+### A nested project
+
+The worktree of a project that declares `nested` is a workspace of its own. For it, in order:
+
+1. Verify it: `winter ws status --json`, run there, must report that directory as its workspace root.
+2. Write its `.winter/config.local.toml` in one locked update:
+   - `base_port`: the environment's port band is split into equal slices, one for the parent and one for each nested
+     project in configuration order, and this is the start of the project's own.
+   - `service_prefix`: `<service_prefix>-<env>-<project>`.
+   - With `envs` set on the entry, `env_aliases = []` and `envs_per_workspace` of one more than `envs`.
+   - Each key that `inherit_local` names (`git` when unset) of the parent's `.winter/config.local.toml`; a delegated
+     key of the same name wins.
+
+   Every other key and comment is kept, and a key no longer delegated or inherited stays. A `base_port` that changes,
+   as when nested projects are added or reordered, is reported before the file is written.
+3. Run `winter ws init` there, without a target, streaming its output. It creates no environment of the nested
+   workspace.
+
+Nothing is written and `ws init` is not run when the verification fails, a configuration file is not TOML, the nested
+workspace needs more ports than its slice holds (`(envs_per_workspace + 1) x ports_per_env`), or a value is outside the
+range of an integer. A failure fails that project, and the others go on.
 
 ## Every environment
 
@@ -91,7 +115,7 @@ managed-content, or output failures exit 1; unsupported arguments exit 2. Human 
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
 No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extensions or skills,
-runs extension hooks, or reconciles nested workspaces. Bare reconciliation does not reconcile feature
-environments, and maintains the workspace skill exclude block, not the projected skills themselves.
+or runs extension hooks. Bare reconciliation does not reconcile feature environments or nested workspaces, and
+maintains the workspace skill exclude block, not the projected skills themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.

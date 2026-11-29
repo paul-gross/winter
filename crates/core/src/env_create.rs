@@ -15,6 +15,7 @@ use crate::env_index;
 use crate::env_name::{self, Reserved};
 use crate::git::{self, GitFailure};
 use crate::logging::Level;
+use crate::nested::Nesting;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -323,8 +324,11 @@ fn steps(
         }
     }
 
+    // One value for the target, so that a root verified once is not read again.
+    let nesting = Nesting::new(ports, env, root);
     success &= bootstrap::schedule(ready.len(), emit, &|index, send| {
-        worktree::run(ports, env, workspace, &ready[index], &mut |event| {
+        let w = &ready[index];
+        worktree::run(ports, env, workspace, w, &nesting, &mut |event| {
             // A refused send means the receiver stopped: the run ends with the sink's own failure.
             let _ = send.send(Message::Event(event));
         })

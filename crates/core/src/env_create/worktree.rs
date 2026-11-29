@@ -1,8 +1,8 @@
 //! One project's worktree in one environment: its steps in order, and the reads and write of its tracking, which
 //! are the branch it is on, what that branch tracks, and the write of it.
 //!
-//! The steps are location, identity, excludes, tracking, and `cmd`. Each runs only after the one before it
-//! succeeded, except that `cmd` also runs after a tracking failure.
+//! The steps are location, identity, excludes, tracking, `cmd`, and, for a nested project, the nested step.
+//! Each runs only after the one before it succeeded, except that `cmd` also runs after a tracking failure.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use crate::git::{
     set_push_default_upstream, symbolic_head, toplevel, worktree_add, worktree_add_new,
     write_upstream,
 };
+use crate::nested::{Nesting, delegate};
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::programs::RunPrograms;
@@ -99,7 +100,9 @@ fn outcome(failed: Step, nested: bool) -> String {
 }
 
 /// Reconciles one project's worktree: makes it exist on the environment's branch or verifies the one that is
-/// there, writes the git identity, appends the excludes, sets what its branch tracks, and runs its commands.
+/// there, writes the git identity, appends the excludes, sets what its branch tracks, and runs its commands. For
+/// a project that declares `nested` it then delegates to the child workspace and reconciles it, through
+/// `nesting`, the nested calls of the invocation in this workspace.
 ///
 /// What was done is handed to `sink` as it happens, and so is one [`InitEvent::RepoError`] for each step that
 /// failed. Answers whether none did. The environment directory is the caller's to create.
@@ -108,6 +111,7 @@ pub fn run(
     env: &ProcessEnv,
     workspace: &Workspace,
     w: &EnvWorktree<'_>,
+    nesting: &Nesting<'_>,
     sink: &mut dyn FnMut(InitEvent),
 ) -> bool {
     let config = &workspace.config;
@@ -168,6 +172,11 @@ pub fn run(
     }
     if let Err(cause) = checkout::commands(ports, env, &c, sink) {
         failed(sink, Step::Cmd, cause);
+        return false;
+    }
+    let delegated = delegate::reconcile(nesting, workspace, w.project, &w.location, w.env, sink);
+    if let Err(cause) = delegated {
+        failed(sink, Step::Nested, cause);
         succeeded = false;
     }
     succeeded
