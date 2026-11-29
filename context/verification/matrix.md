@@ -308,12 +308,12 @@ this exercise runs against the real workspace.
 
 ### `workspace:manual-ws-init`
 
-Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a
-feature environment, and the reconciliation of every environment. Use it when changing bootstrap orchestration,
-`ws init`, `ws init <env>`, `ws init --all`, `env_create`, or its served guidance. This is a Linux/Bash exercise using `setsid`, `ps`, and `jq` for manual supervision and JSON
-inspection. No service is needed. Never install the binary, run it in the development workspace, or use real remotes.
-Automated coverage remains in the unit, component, and executable tiers; this method is not new recorded-reference
-parity.
+Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
+environment, and the reconciliation of every environment. Use it when changing bootstrap orchestration, `ws init`,
+`ws init <env>`, `ws init --all`, `env_create`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
+`ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
+development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
+this method is not new recorded-reference parity.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run;
@@ -596,11 +596,11 @@ run context-init context ws/init
 ```
 
 Help and context exit 0; `all-refused`, a target given with `--all`, exits 1 with the refusal on stderr and no
-reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`,
-ordered repository steps, repeat commands, failure exits, refresh ownership, and the work reconciliation leaves out.
-It names no unsupported command form as implemented. Run `workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's
-evidence too. Broken-output termination and stopped admission/joining are checked by the executable and component
-methods, not by sending more signals here.
+reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`, ordered
+repository steps, repeat commands, failure exits, refresh ownership, and the work reconciliation leaves out. It names no
+unsupported command form as implemented. Run `workspace:manual-registration` separately in its own disposable scratch
+checkout; retain that method's evidence too. Broken-output termination and stopped admission/joining are checked by the
+executable and component methods, not by sending more signals here.
 
 **Feature environment.** After **Setup**, in a fixture of its own:
 

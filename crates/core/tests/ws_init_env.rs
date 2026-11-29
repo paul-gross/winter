@@ -1,12 +1,15 @@
 //! `ws init <env>` through its public command, with isolated repositories and pinned children.
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use winter_workspace_core::Termination;
-use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot};
+use winter_workspace_test_support::{
+    Git, TempTree, read_workspace_file as read, rooted_workspace as fixture, snapshot,
+    stand_in_git, workspace_git as git, workspace_path as path,
+};
 
 #[path = "support/in_process.rs"]
 mod in_process;
@@ -29,33 +32,8 @@ fn setup(name: &str) -> String {
     )
 }
 
-/// A workspace that is a repository, whose configuration is `config`, with the source checkout of each of
-/// `sources`.
-fn fixture(config: &str, sources: &[&str]) -> TempTree {
-    let tree = TempTree::new().expect("isolated tree");
-    let mut builder = WorkspaceBuilder::new(&tree)
-        .config(config)
-        .root_repository("");
-    for name in sources {
-        let seed = CommitSpec {
-            message: "seed".into(),
-            files: vec![("README".into(), b"fixture\n".to_vec())],
-            ..CommitSpec::default()
-        };
-        builder = builder.remote(name, vec![seed]).project(name);
-    }
-    builder.build().expect("workspace");
-    tree
-}
-
-fn invocation(tree: &TempTree, args: &[&str]) -> InProcess {
-    InProcess::new(args)
-        .cwd(&tree.workspace_dir())
-        .pinned(&tree.env())
-}
-
 fn init(tree: &TempTree, name: &str) -> Ended {
-    invocation(tree, &["ws", "init", name, "--json"]).run()
+    InProcess::in_tree(tree, &["ws", "init", name, "--json"]).run()
 }
 
 fn of<'a>(events: &'a [Value], repo: &str) -> Vec<&'a Value> {
@@ -96,25 +74,8 @@ fn completed(events: &[Value], target: &str, success: bool) {
     );
 }
 
-fn path(tree: &TempTree, relative: &str) -> PathBuf {
-    tree.workspace_dir().join(relative)
-}
-
-fn read(tree: &TempTree, relative: &str) -> String {
-    fs::read_to_string(path(tree, relative)).expect("fixture file")
-}
-
 fn state(tree: &TempTree, content: &str) {
     fs::write(path(tree, STATE), content).expect("a state file");
-}
-
-fn git(tree: &TempTree, relative: &str, args: &[&str]) -> String {
-    Git::new(tree)
-        .expect("git")
-        .run(&path(tree, relative), args)
-        .expect("fixture git")
-        .trim()
-        .to_owned()
 }
 
 /// The worktree of `name` in `alpha`, on the new branch `alpha`, made without the library.
@@ -136,14 +97,6 @@ fn track(tree: &TempTree, name: &str, branch: &str) {
     git(tree, &source, &["config", "branch.alpha.remote", "origin"]);
     let merge = format!("refs/heads/{branch}");
     git(tree, &source, &["config", "branch.alpha.merge", &merge]);
-}
-
-/// Puts `script` before the host's git on the pinned `PATH`; `$PATH` in it no longer holds the stand-in.
-fn stand_in_git(tree: &TempTree, script: &str) {
-    let stub = tree.root().join("bin/git");
-    let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
-    fs::write(&stub, text).expect("a stand-in git");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
 }
 
 #[test]
@@ -213,7 +166,7 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
 fn text_rows_name_the_target_and_each_step() {
     let tree = fixture(&setup("api"), &["api"]);
 
-    let ended = invocation(&tree, &["ws", "init", "alpha"]).run();
+    let ended = InProcess::in_tree(&tree, &["ws", "init", "alpha"]).run();
 
     assert!(matches!(ended.termination, Termination::Success));
     assert_eq!(ended.stderr, "");
@@ -332,8 +285,8 @@ fn a_moved_alias_is_reported_before_the_state_file_changes() {
             written: Vec::new(),
         };
 
-        let mut ended =
-            invocation(&tree, &["ws", "init", "alpha", "--json"]).run_with_stdout(&mut output);
+        let mut ended = InProcess::in_tree(&tree, &["ws", "init", "alpha", "--json"])
+            .run_with_stdout(&mut output);
 
         assert_eq!(output.seen.as_deref(), Some(OFF), "refuse = {refuse}");
         assert_eq!(read(&tree, STATE), "[env_index]\nalpha = 1\n");

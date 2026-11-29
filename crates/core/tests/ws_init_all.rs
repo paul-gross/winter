@@ -1,11 +1,13 @@
 //! `ws init --all` through its public command, with isolated repositories and pinned children.
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
 
 use serde_json::Value;
 use winter_workspace_core::Termination;
-use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder};
+use winter_workspace_test_support::{
+    Git, TempTree, read_workspace_file as read, rooted_workspace as fixture, snapshot,
+    stand_in_git, workspace_git as git, workspace_path as path,
+};
 
 #[path = "support/in_process.rs"]
 mod in_process;
@@ -26,39 +28,14 @@ fn unclonable(kind: &str, name: &str) -> String {
     format!("[[{kind}_repository]]\nname = '{name}'\nurl = '/nonexistent/{name}.git'\n")
 }
 
-/// A workspace that is a repository, whose configuration is `config`, with the source checkout of each of
-/// `sources`.
-fn fixture(config: &str, sources: &[&str]) -> TempTree {
-    let tree = TempTree::new().expect("isolated tree");
-    let mut builder = WorkspaceBuilder::new(&tree)
-        .config(config)
-        .root_repository("");
-    for name in sources {
-        let seed = CommitSpec {
-            message: "seed".into(),
-            files: vec![("README".into(), b"fixture\n".to_vec())],
-            ..CommitSpec::default()
-        };
-        builder = builder.remote(name, vec![seed]).project(name);
-    }
-    builder.build().expect("workspace");
-    tree
-}
-
-fn invocation(tree: &TempTree, args: &[&str]) -> InProcess {
-    InProcess::new(args)
-        .cwd(&tree.workspace_dir())
-        .pinned(&tree.env())
-}
-
 fn create(tree: &TempTree, env: &str) {
-    invocation(tree, &["ws", "init", env, "--json"])
+    InProcess::in_tree(tree, &["ws", "init", env, "--json"])
         .run()
         .events(0, "ws init <env>");
 }
 
 fn all(tree: &TempTree) -> Ended {
-    invocation(tree, &["ws", "init", "--all", "--json"]).run()
+    InProcess::in_tree(tree, &["ws", "init", "--all", "--json"]).run()
 }
 
 /// The events on the stdout of a run that may also have written warnings.
@@ -85,23 +62,6 @@ fn succeeded(events: &[Value], target: &str) -> bool {
         .find(|event| event["type"] == "target_completed" && event["target"] == target)
         .and_then(|event| event["success"].as_bool())
         .unwrap_or_else(|| panic!("{target} did not complete: {events:?}"))
-}
-
-fn path(tree: &TempTree, relative: &str) -> PathBuf {
-    tree.workspace_dir().join(relative)
-}
-
-fn read(tree: &TempTree, relative: &str) -> String {
-    fs::read_to_string(path(tree, relative)).expect("fixture file")
-}
-
-fn git(tree: &TempTree, relative: &str, args: &[&str]) -> String {
-    Git::new(tree)
-        .expect("git")
-        .run(&path(tree, relative), args)
-        .expect("fixture git")
-        .trim()
-        .to_owned()
 }
 
 /// A worktree of `projects/api` at `relative`, on the new branch `branch`, made without the library.
@@ -204,7 +164,12 @@ fn without_the_first_source_checkout_nothing_is_found_and_the_workspace_part_sti
 
     let ended = all(&tree);
 
-    assert_eq!(ended.termination.exit_code(), 1);
+    // A listing of the absent checkout would end the run otherwise, with the same exit code.
+    assert!(
+        matches!(ended.termination, Termination::Reported),
+        "{:?}",
+        ended.termination
+    );
     let rows = events(&ended);
     assert_eq!(targets(&rows), ["projects/"]);
     assert!(!succeeded(&rows, "projects/"));
@@ -228,7 +193,7 @@ fn each_registry_finding_is_warned_once_before_the_first_environment() {
     )
     .expect("a state file");
 
-    let ended = invocation(&tree, &["ws", "init", "--all"]).run();
+    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all"]).run();
 
     assert!(
         matches!(ended.termination, Termination::Success),
@@ -308,6 +273,87 @@ fn an_unrecorded_environment_is_recorded_and_nothing_of_it_is_removed() {
     );
 }
 
+#[test]
+fn a_state_file_that_does_not_parse_ends_the_run_before_the_workspace_part() {
+    let tree = fixture(&seeded("api"), &["api"]);
+    fs::write(path(&tree, STATE), "[env_index\n").expect("a state file");
+    let before = snapshot(&tree.workspace_dir());
+
+    let ended = all(&tree);
+
+    assert!(
+        matches!(ended.termination, Termination::Config(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.stdout, "");
+    assert_eq!(snapshot(&tree.workspace_dir()), before);
+}
+
+#[test]
+fn a_registration_that_is_not_two_levels_below_the_root_is_skipped_in_silence() {
+    let tree = fixture(&seeded("api"), &["api"]);
+    add_worktree(&tree, "shallow", "shallow");
+    add_worktree(&tree, "deep/er/api", "deep");
+    Git::new(&tree)
+        .expect("git")
+        .add_worktree(
+            &path(&tree, "projects/api"),
+            &tree.root().join("outside/api"),
+            "outside",
+            "main",
+        )
+        .expect("a worktree outside the workspace");
+
+    let ended = all(&tree);
+
+    assert!(
+        matches!(ended.termination, Termination::Success),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.stderr, "");
+    assert_eq!(targets(&events(&ended)), ["projects/"]);
+}
+
+#[test]
+fn an_environment_with_two_registrations_is_reconciled_once() {
+    let tree = fixture(&seeded("api"), &["api"]);
+    add_worktree(&tree, "alpha/api", "alpha");
+    add_worktree(&tree, "alpha/second", "second");
+
+    let ended = all(&tree);
+
+    assert!(
+        matches!(ended.termination, Termination::Success),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(targets(&events(&ended)), ["projects/", "alpha"]);
+}
+
+#[test]
+fn a_failed_listing_of_the_worktrees_is_a_repo_error_after_the_workspace_part() {
+    let tree = fixture(&seeded("api"), &["api"]);
+    create(&tree, "alpha");
+    stand_in_git(
+        &tree,
+        "test \"$1 $2\" != 'worktree list' || exit 128\nexec git \"$@\"",
+    );
+
+    let ended = all(&tree);
+
+    assert!(
+        matches!(ended.termination, Termination::Repo(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.termination.exit_code(), 1);
+    let rows = events(&ended);
+    assert_eq!(targets(&rows), ["projects/"]);
+    assert!(succeeded(&rows, "projects/"));
+}
+
 /// A stdout that refuses the event that begins `alpha`, and every write after it.
 #[derive(Default)]
 struct ClosesAtAlpha(Vec<u8>);
@@ -332,7 +378,7 @@ fn a_refused_event_ends_the_run_and_no_later_environment_is_attempted() {
     create(&tree, "alpha");
     create(&tree, "beta");
 
-    let ended = invocation(&tree, &["ws", "init", "--all", "--json"])
+    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"])
         .run_with_stdout(&mut ClosesAtAlpha::default());
 
     assert!(

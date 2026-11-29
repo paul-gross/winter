@@ -63,12 +63,15 @@ services being ready beyond what the configured commands did.
 reads `.winter/state.toml` before changing anything, then:
 
 1. Reconciles the workspace, as [Order and effects](#order-and-effects) describes.
-2. Warns on stderr of each fault in the environment index registry: an index out of range or on an alias's slot, an
-   alias off its position, an index two environments share. A fault changes no exit code.
+2. Warns on stderr of each fault in the environment index registry: an index out of range; a name that is no alias on
+   a reserved slot, which is an alias's or the buffer slot after them; an alias off its position; an index two
+   environments share. A fault changes no exit code.
 3. Finds the environments from the worktrees registered in the source checkout of the first declared project, each at
    `<root>/<env>/<dir>`. Without that project or checkout it finds none, and an environment that holds no worktree of it
-   is not found. A registration whose directory is gone is warned about and not recreated. One whose name no environment
-   can have is warned about and skipped.
+   is not found. A registration whose environment directory `<root>/<env>` is gone is warned about and not recreated.
+   One whose name no environment can have is warned about and skipped. Where `<root>/<env>` is there and a worktree
+   directory in it is gone, there is no such warning: the environment is reconciled, and git refuses to add the
+   worktree again while the old registration stands.
 4. Reconciles each environment found, in name order, as [One feature environment](#one-feature-environment) describes,
    recording an index for one that has none.
 
