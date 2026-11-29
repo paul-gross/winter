@@ -145,7 +145,7 @@ pub use restack::{
     Chain, ChainError, Link, LinkRepo, Plan, PlanRefusal, Refusal, RestackError, Source, ancestor,
     branch, chain as restack_chain, fork, plan, rebasing, tip,
 };
-pub use scope_env::lookup::{LookupError, LookupFailure, LookupRequest, OutputFault};
+pub use scope_env::lookup::{LookupError, LookupFailure, LookupRequest, OutputFault, read_output};
 pub use scope_env::resolve::{ResolutionError, Unclaimed, Unresolved, UnresolvedCause};
 pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{

@@ -7,6 +7,7 @@ mod ports;
 mod repositories;
 mod settings;
 
+pub(crate) use env_bands::is_variable_name;
 pub(crate) use repositories::standalone_checkouts;
 pub(crate) use settings::capabilities;
 

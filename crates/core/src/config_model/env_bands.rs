@@ -109,7 +109,7 @@ fn env_value(key: &str, value: &Value) -> Result<EnvValue, EnvVarFault> {
 }
 
 /// Whether `key` matches `^[A-Za-z_][A-Za-z0-9_]*$`.
-fn is_variable_name(key: &str) -> bool {
+pub(crate) fn is_variable_name(key: &str) -> bool {
     key.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
         && key
             .chars()
