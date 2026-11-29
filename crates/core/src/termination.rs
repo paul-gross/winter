@@ -3,7 +3,7 @@
 use std::backtrace::Backtrace;
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::arguments::SplitError;
 use crate::bootstrap::BootstrapError;
@@ -15,6 +15,8 @@ use crate::push::PinnedScopeError;
 use crate::ref_tokens::RefTokenError;
 use crate::refresh::{PullModeError, ScopeError};
 use crate::restack::ChainError;
+use crate::scope_env::IndexFault;
+use crate::scope_env::resolve::ResolutionError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 
@@ -38,6 +40,8 @@ pub enum Termination {
     Config(Box<ConfigError>),
     /// A program run on a repository failed; the diagnostic is the message and the details of the call.
     Repo(Box<RepoError>),
+    /// The variables of a scope could not be computed.
+    Env(Box<EnvError>),
     /// A confirmation was declined or could not be answered; `interrupted` tells an interrupt from an answer.
     Aborted {
         interrupted: bool,
@@ -56,6 +60,7 @@ impl Termination {
             | Self::Command(_)
             | Self::Config(_)
             | Self::Repo(_)
+            | Self::Env(_)
             | Self::Aborted { .. }
             | Self::BrokenPipe
             | Self::Internal(_) => 1,
@@ -67,7 +72,7 @@ impl Termination {
     ///
     /// A bare group's text is its help, and an aborted run's is the aborted notice. Every other text opens with a
     /// line that starts with the error marker and carries the message; a usage error adds its usage line and the command that prints its help, and a
-    /// repo error one line for each detail of the failed call that is present.
+    /// repo error or the env error of a failed lookup one line for each detail of the failed call that is present.
     pub fn diagnostic(&self) -> Option<String> {
         match self {
             Self::Success | Self::Reported | Self::BrokenPipe => None,
@@ -77,6 +82,7 @@ impl Termination {
             Self::StatusCollection(error) => Some(format!("{ERROR_MARKER}{error}")),
             Self::Config(error) => Some(format!("{ERROR_MARKER}{error}")),
             Self::Repo(error) => Some(format!("{ERROR_MARKER}{}", error.detailed())),
+            Self::Env(error) => Some(format!("{ERROR_MARKER}{}", error.detailed())),
             Self::Aborted { .. } => Some(ABORTED_NOTICE.to_owned()),
             Self::Internal(error) => Some(format!("{ERROR_MARKER}{error}")),
         }
@@ -98,6 +104,7 @@ impl Termination {
             Self::StatusCollection(_) => Some("StatusCollection"),
             Self::Config(_) => Some("Config"),
             Self::Repo(_) => Some("Repo"),
+            Self::Env(_) => Some("Env"),
             Self::Aborted { .. } => Some("Aborted"),
             Self::BrokenPipe => Some("BrokenPipe"),
             Self::Internal(_) => Some("Internal"),
@@ -742,6 +749,9 @@ pub enum EnvVarFault {
     UnsupportedType { found: ValueType },
     #[error("unknown fields in the command entry: {}", listed(.fields))]
     UnknownFields { fields: Vec<String> },
+    /// A key that is no variable name.
+    #[error("the key must be a variable name, matching ^[A-Za-z_][A-Za-z0-9_]*$")]
+    InvalidKey,
     /// A command entry under a key that starts with `WINTER_`.
     #[error("a command entry cannot be declared under a WINTER_ key")]
     ManagedName,
@@ -896,21 +906,66 @@ impl RepoError {
         if self.program.is_some() || self.subcommand.is_some() {
             lines.push(format!("  $ {}", command.join(" ")));
         }
-        if let Some(cwd) = &self.cwd {
-            lines.push(format!("  cwd: {}", cwd.display()));
-        }
-        match self.exit {
-            Some(exit) if exit < 0 => lines.push(format!(
-                "  exit {exit} (killed by signal {})",
-                exit.unsigned_abs()
-            )),
-            Some(exit) => lines.push(format!("  exit {exit}")),
-            None => {}
-        }
-        if let Some(stderr) = &self.stderr {
-            lines.push(format!("  stderr: {stderr}"));
-        }
+        lines.extend(call_details(
+            self.cwd.as_deref(),
+            self.exit,
+            self.stderr.as_deref(),
+        ));
         lines.join("\n")
+    }
+}
+
+/// One indented line for each detail of a failed call that is present: the working directory, the exit, which
+/// tells the signal that ended the program from an exit code, and the stderr.
+pub(crate) fn call_details(
+    cwd: Option<&Path>,
+    exit: Option<i32>,
+    stderr: Option<&str>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(cwd) = cwd {
+        lines.push(format!("  cwd: {}", cwd.display()));
+    }
+    match exit {
+        Some(exit) if exit < 0 => lines.push(format!(
+            "  exit {exit} (killed by signal {})",
+            exit.unsigned_abs()
+        )),
+        Some(exit) => lines.push(format!("  exit {exit}")),
+        None => {}
+    }
+    if let Some(stderr) = stderr {
+        lines.push(format!("  stderr: {stderr}"));
+    }
+    lines
+}
+
+/// Why the variables of a scope could not be computed. No variant carries a resolved value or a rendered
+/// command.
+#[derive(Debug, thiserror::Error)]
+pub enum EnvError {
+    #[error("unknown scope {}: no env by that name is registered", repr(.scope))]
+    UnknownScope { scope: String },
+    #[error("scope {} has the recorded index {index}: {fault}", repr(.scope))]
+    RecordedIndex {
+        scope: String,
+        index: i64,
+        fault: IndexFault,
+    },
+    #[error(transparent)]
+    Resolution(#[from] ResolutionError),
+    /// A lookup was interrupted. This is not [`Termination::Env`]: the invocation ends as aborted.
+    #[error("interrupted")]
+    Interrupted,
+}
+
+impl EnvError {
+    /// The message, and for a failed lookup one line for each detail of its call that is present.
+    fn detailed(&self) -> String {
+        match self {
+            Self::Resolution(ResolutionError::Lookup(error)) => error.detailed(),
+            _ => self.to_string(),
+        }
     }
 }
 
@@ -1409,6 +1464,12 @@ mod tests {
         }
     }
 
+    fn unknown_scope() -> EnvError {
+        EnvError::UnknownScope {
+            scope: "alpha".to_owned(),
+        }
+    }
+
     fn panic() -> InternalError {
         InternalError::Panic {
             message: "index out of range".to_owned(),
@@ -1476,6 +1537,7 @@ mod tests {
             Termination::StatusCollection(Box::new(status_collection())),
             Termination::Config(Box::new(root_not_found())),
             Termination::Repo(Box::new(failed_status())),
+            Termination::Env(Box::new(unknown_scope())),
             Termination::Aborted { interrupted: false },
             Termination::BrokenPipe,
             Termination::Internal(Box::new(panic())),
@@ -1502,6 +1564,7 @@ mod tests {
                 "StatusCollection",
                 "Config",
                 "Repo",
+                "Env",
                 "Aborted",
                 "BrokenPipe",
                 "Internal"
@@ -1516,6 +1579,52 @@ mod tests {
                 Termination::Usage(Box::new(usage_with(fault))).error_type(),
                 Some("Usage")
             );
+        }
+    }
+
+    #[test]
+    fn an_env_ending_exits_1_with_its_own_error_type() {
+        let ending = Termination::Env(Box::new(unknown_scope()));
+
+        assert_eq!(ending.exit_code(), 1);
+        assert_eq!(ending.error_type(), Some("Env"));
+    }
+
+    #[test]
+    fn an_unknown_scope_says_no_env_by_that_name_is_registered() {
+        assert_eq!(
+            Termination::Env(Box::new(unknown_scope()))
+                .diagnostic()
+                .as_deref(),
+            Some("error: unknown scope 'alpha': no env by that name is registered")
+        );
+    }
+
+    #[test]
+    fn a_recorded_index_error_names_the_scope_the_index_and_the_fault() {
+        let cases = [
+            (IndexFault::Reserved, "reserved for the workspace scope"),
+            (
+                IndexFault::Buffer,
+                "the buffer slot, which is never assigned",
+            ),
+            (IndexFault::OutsideLayout, "outside the index layout"),
+        ];
+
+        for (fault, expected) in cases {
+            let error = EnvError::RecordedIndex {
+                scope: "alpha".to_owned(),
+                index: 41,
+                fault,
+            };
+
+            let text = error.to_string();
+
+            assert!(
+                text.starts_with("scope 'alpha' has the recorded index 41: "),
+                "{text}"
+            );
+            assert!(text.contains(expected), "{text}");
         }
     }
 
@@ -2047,6 +2156,10 @@ mod tests {
                 vec!["feature", "API_TOKEN", "cwd", "timeout"],
             ),
             (
+                env_var(EnvVarFault::InvalidKey),
+                vec!["feature", "API_TOKEN", "variable name"],
+            ),
+            (
                 env_var(EnvVarFault::ManagedName),
                 vec!["feature", "API_TOKEN", "WINTER_"],
             ),
@@ -2234,6 +2347,10 @@ mod tests {
                     fields: strings(&["cwd", "timeout"]),
                 },
                 "env.feature.vars.API_TOKEN: unknown fields in the command entry: cwd, timeout",
+            ),
+            (
+                EnvVarFault::InvalidKey,
+                "env.feature.vars.API_TOKEN: the key must be a variable name, matching ^[A-Za-z_][A-Za-z0-9_]*$",
             ),
             (
                 EnvVarFault::ManagedName,
