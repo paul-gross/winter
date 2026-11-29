@@ -30,6 +30,7 @@ there.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws pull` does that too, and moves the branches of its worktrees and standalones, may stash their changes, and writes
 its lock.
+`ws status --fetch` fetches into its source checkouts and fast-forwards them.
 `ws push` pushes worktrees and standalones to their remotes and fast-forwards the local copies of the branches pushed,
 in the source checkouts and in any clean worktree that has one checked out.
 `ws merge` merges into the worktrees and standalones of that workspace.
@@ -124,6 +125,12 @@ kept, pinned worktrees are never moved, and each moved worktree's previous commi
 the ones already moved stay moved and the rest are not attempted. It exits 1 on a refusal or a failure. Like the other
 mutating commands, it must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read
 `winter-workspace context ws/reset`.
+
+`ws status [PATTERNS]...` shows the git state of every matched worktree, every worktree when no pattern is given, and
+of the source checkouts, standalones, drift, and orphans of the whole workspace. It changes nothing and fetches nothing
+unless `--fetch` is given, which runs the project fetch of `ws fetch` first. `--json` prints one document of
+`schema_version` 1. It exits 0 when there is nothing to report, 1 when there is, and 2 when the state cannot be
+gathered. Read `winter-workspace context ws/status`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left

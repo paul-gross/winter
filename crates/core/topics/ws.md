@@ -10,6 +10,7 @@ The `ws` commands act on feature environments and on the workspace that holds th
 - Read `winter-workspace context ws/destroy` to tear down feature environments.
 - Read `winter-workspace context ws/prune` to remove checkouts, links, and agent copies that no configuration declares.
 - Read `winter-workspace context ws/list` to list the feature environments present and the branch each follows.
+- Read `winter-workspace context ws/status` to show the git state of every worktree, source checkout, and standalone.
 - Read `winter-workspace context ws/index` to look up the port-offset index of a feature environment name.
 - Read `winter-workspace context ws/worktrees` to list the checkouts that exist and their git counts.
 - Read `winter-workspace context ws/connect` to make worktrees follow a feature branch of `origin`.

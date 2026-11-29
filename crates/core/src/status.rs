@@ -1,13 +1,18 @@
 //! The state of a workspace's checkouts: the probe of one worktree, the snapshot of every environment, source
-//! checkout, and standalone with the drift of the workspace, and the exit code of that snapshot.
+//! checkout, and standalone with the drift of the workspace, the exit code of that snapshot, its `--json` document
+//! and its text, and the entry `ws status` calls.
 //!
-//! Nothing is fetched, and nothing is written to a repository or a file.
+//! Nothing is written to a repository or a file here, and nothing is fetched unless the entry is asked to, which
+//! it does through the refresh of `ws fetch`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
+
 use crate::config_load;
+use crate::config_lock::RefKind;
 use crate::config_model::{DashboardLayout, ProjectRepository, Workspace};
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::drift::{self, Drift};
@@ -18,12 +23,15 @@ use crate::fan_out::{Group, Message, STATUS_PROBES, fan_out};
 use crate::git::{self, GitFailure, REPO_ATTRIBUTE, REPO_ERROR_TYPE, STATUS_SPAN};
 use crate::locations;
 use crate::logging::Level;
+use crate::output;
 use crate::pins::outcome::rendered;
+use crate::pins::repin::RunEnd;
 use crate::pins::snapshot::{PinSnapshot, snapshot};
 use crate::ports::Ports;
+use crate::process::ProcessEnv;
 use crate::programs::RunPrograms;
 use crate::prune::{self, Orphan};
-use crate::refresh;
+use crate::refresh::{self, FetchEvent, FetchSink, RefreshError, Scope};
 use crate::state_registry;
 use crate::targets::{self, Pattern, Selection};
 use crate::termination::{
@@ -39,6 +47,15 @@ const MISSING_DRIFT: &str = "missing from projects/";
 
 /// What the drift of a directory no project declares reads.
 const UNDECLARED_DRIFT: &str = "undeclared in config";
+
+/// The version of the document of a snapshot.
+const SCHEMA_VERSION: u32 = 1;
+
+/// What the text shows for a worktree that tracks nothing.
+const NO_UPSTREAM: &str = "\u{2014}";
+
+/// What the text shows for the branch of a source checkout or standalone that has none.
+const NO_BRANCH: &str = "-";
 
 /// The state of one worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,6 +376,333 @@ pub fn exit_code(snapshot: &Snapshot, scoped: bool) -> u8 {
             || !workspace.drift_undeclared.is_empty()
     };
     u8::from(matched || (!scoped && rest()))
+}
+
+/// What the entry of `ws status` came to.
+#[derive(Debug)]
+pub(crate) enum StatusEnd {
+    /// The snapshot was taken.
+    Collected {
+        /// The `--json` document of the snapshot.
+        document: Value,
+        /// The text of the snapshot, every line ended by its newline.
+        text: String,
+        /// The exit code of the snapshot.
+        code: u8,
+    },
+    /// The sink ended the fetch, and nothing was collected.
+    Stopped(Termination),
+}
+
+/// Takes the snapshot of the workspace of `start` that `patterns` filter, as [`collect`] does, and renders it.
+///
+/// With `fetch`, the refresh of `ws fetch` for the projects of the same patterns runs first, each of its events
+/// handed to `sink`, and the repositories it failed on count against the exit code. Without it `sink` is not
+/// called. An `Err` of the sink ends the fetch, and nothing is collected.
+///
+/// A workspace that is not found or does not load is [`StatusError::Config`], whether the fetch or the collection
+/// meets it. Any other failure of the fetch is [`StatusError::Collection`].
+pub(crate) fn run(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    patterns: &[Pattern],
+    fetch: bool,
+    sink: &mut FetchSink<'_>,
+) -> Result<StatusEnd, StatusError> {
+    let mut failed_refreshes = 0;
+    if fetch {
+        let mut counting = |event: &FetchEvent, diagnostics: &mut Diagnostics<'_>| {
+            if matches!(event, FetchEvent::Fetched { result: Err(_), .. }) {
+                failed_refreshes += 1;
+            }
+            sink(event, diagnostics)
+        };
+        let ended = refresh::fetch(
+            ports,
+            env,
+            diagnostics,
+            start,
+            patterns,
+            Scope::Project,
+            &mut counting,
+        );
+        match ended {
+            Ok(RunEnd::Completed { .. }) => {}
+            Ok(RunEnd::Stopped(termination)) => return Ok(StatusEnd::Stopped(termination)),
+            Err(RefreshError::Config(error)) => return Err(StatusError::Config(error)),
+            Err(error) => {
+                return Err(StatusError::Collection(Box::new(StatusCollectionError {
+                    source: Box::new(error),
+                })));
+            }
+        }
+    }
+    let snapshot = collect(ports, diagnostics, start, patterns, failed_refreshes)?;
+    Ok(StatusEnd::Collected {
+        document: document(&snapshot),
+        text: text(&snapshot),
+        code: exit_code(&snapshot, !patterns.is_empty()),
+    })
+}
+
+/// The version 1 `--json` document of `snapshot`. [`Snapshot::unseen`] is no part of it.
+pub(crate) fn document(snapshot: &Snapshot) -> Value {
+    let workspace = &snapshot.workspace;
+    let (configured, resolved) = snapshot.dashboard;
+    let environments: Vec<Value> = snapshot.environments.iter().map(env_document).collect();
+    let projects: Vec<Value> = snapshot
+        .projects
+        .iter()
+        .map(|project| {
+            let mut document = checkout_document(&project.checkout);
+            document["drift"] = json!(project.drift);
+            document
+        })
+        .collect();
+    let standalones: Vec<Value> = snapshot.standalones.iter().map(checkout_document).collect();
+    let orphans: Vec<Value> = workspace.orphans.iter().map(orphan_document).collect();
+    let pins: Vec<Value> = workspace.standalone_pins.iter().map(pin_document).collect();
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "environments": environments,
+        "projects": projects,
+        "standalones": standalones,
+        "workspace": {
+            "root_path": workspace.root_path.to_string_lossy(),
+            "extensions": workspace.extensions,
+            "orphans": orphans,
+            "drift_missing": workspace.drift_missing,
+            "drift_undeclared": workspace.drift_undeclared,
+            "standalone_pins": pins,
+        },
+        "dashboard": {
+            "configured_layout": configured.as_str(),
+            "resolved_layout": resolved.as_str(),
+        },
+    })
+}
+
+fn env_document(env: &EnvRow) -> Value {
+    let worktrees: Vec<Value> = env
+        .worktrees
+        .iter()
+        .map(|worktree| worktree_document(&worktree.row))
+        .collect();
+    json!({
+        "name": env.name,
+        "index": env.index,
+        "port_base": env.port_base,
+        "feature_branch": env.feature_branch,
+        "worktrees": worktrees,
+        "extensions": {},
+    })
+}
+
+fn worktree_document(row: &WorktreeRow) -> Value {
+    json!({
+        "repo": row.repo,
+        "branch": row.branch,
+        "upstream": row.upstream,
+        "ahead": row.ahead,
+        "behind": row.behind,
+        "tracking_ahead": row.tracking_ahead,
+        "tracking_behind": row.tracking_behind,
+        "tracking_ref_present": row.tracking_ref_present,
+        "staged": row.staged,
+        "unstaged": row.unstaged,
+        "untracked": row.untracked,
+        "dirty": row.dirty,
+        "last_commit_subject": row.last_commit_subject,
+        "pinned": row.pinned,
+        "main_branch": row.main_branch,
+    })
+}
+
+fn checkout_document(row: &CheckoutRow) -> Value {
+    json!({
+        "repo": row.repo,
+        "branch": row.branch,
+        "behind_origin": row.behind_origin,
+        "ahead_origin": row.ahead_origin,
+        "dirty": row.dirty,
+        "local_only_commits": row.local_only_commits,
+        "stashes": row.stashes,
+    })
+}
+
+fn orphan_document(orphan: &Orphan) -> Value {
+    json!({
+        "kind": orphan.kind.wire_name(),
+        "path": orphan.path.to_string_lossy(),
+        "safe_to_remove": orphan.retained.is_none(),
+        "notes": orphan.retained.map_or("", |retained| retained.notes()),
+    })
+}
+
+fn pin_document(pin: &PinSnapshot) -> Value {
+    json!({
+        "name": pin.name,
+        "ref": pin.r#ref,
+        "kind": pin.kind.map(RefKind::as_str),
+        "locked_commit": pin.locked_commit,
+        "config_ref_drift": pin.config_ref_drift,
+        "head_drift": pin.head_drift,
+        "head_commit": pin.head_commit,
+    })
+}
+
+/// The human text of `snapshot`: a section per environment, then the source checkouts, the standalones, and the
+/// drift and orphans of the workspace, each left out when it has nothing to show. Each line ends in a newline, and
+/// a blank line follows each section.
+pub(crate) fn text(snapshot: &Snapshot) -> String {
+    let mut lines = Vec::new();
+    for env in &snapshot.environments {
+        env_text(&mut lines, env);
+    }
+    if !snapshot.projects.is_empty() {
+        let rows = snapshot
+            .projects
+            .iter()
+            .map(|project| checkout_cells(&project.checkout, project.drift.join("; ")));
+        section(&mut lines, "Projects:", "DRIFT", rows);
+    }
+    if !snapshot.standalones.is_empty() {
+        let rows = snapshot
+            .standalones
+            .iter()
+            .map(|checkout| checkout_cells(checkout, files(checkout.dirty)));
+        section(&mut lines, "Standalones:", "DIRTY", rows);
+    }
+    workspace_text(&mut lines, &snapshot.workspace);
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+fn env_text(lines: &mut Vec<String>, env: &EnvRow) {
+    lines.push(format!("Env: {}", env.name));
+    if let Some(branch) = &env.feature_branch {
+        lines.push(format!("Branch:   {branch}"));
+    }
+    lines.push(String::new());
+    if env.worktrees.is_empty() {
+        lines.push("  No repos".to_owned());
+    } else {
+        let header = ["REPO", "BRANCH", "UPSTREAM", "SYNC", "DIRTY"].map(str::to_owned);
+        let mut rows = vec![header.to_vec()];
+        rows.extend(env.worktrees.iter().map(worktree_cells));
+        table(lines, &rows);
+    }
+    lines.push(String::new());
+}
+
+fn worktree_cells(worktree: &Probed) -> Vec<String> {
+    let row = &worktree.row;
+    let branch = match &row.branch {
+        None => "(detached)".to_owned(),
+        Some(branch) if worktree.unborn => format!("{branch} (unborn)"),
+        Some(branch) => branch.clone(),
+    };
+    let upstream = match &row.upstream {
+        None => NO_UPSTREAM.to_owned(),
+        Some(upstream) if !row.tracking_ref_present => format!("{upstream} (not fetched)"),
+        Some(upstream) => upstream.clone(),
+    };
+    vec![
+        row.repo.clone(),
+        branch,
+        upstream,
+        diverged_parts(row.ahead, row.behind).join(", "),
+        files(row.dirty),
+    ]
+}
+
+/// The cells of a source checkout or standalone, `last` among them.
+fn checkout_cells(row: &CheckoutRow, last: String) -> Vec<String> {
+    let mut sync = diverged_parts(row.ahead_origin, row.behind_origin);
+    if row.local_only_commits > 0 {
+        sync.push(format!("{} local-only", row.local_only_commits));
+    }
+    match row.stashes {
+        0 => {}
+        1 => sync.push("1 stash".to_owned()),
+        stashes => sync.push(format!("{stashes} stashes")),
+    }
+    vec![
+        row.repo.clone(),
+        row.branch.clone().unwrap_or_else(|| NO_BRANCH.to_owned()),
+        sync.join(", "),
+        last,
+    ]
+}
+
+/// `+<ahead>` and `-<behind>`, each only when it is not 0.
+fn diverged_parts(ahead: u64, behind: u64) -> Vec<String> {
+    [('+', ahead), ('-', behind)]
+        .into_iter()
+        .filter(|&(_, count)| count > 0)
+        .map(|(sign, count)| format!("{sign}{count}"))
+        .collect()
+}
+
+/// The DIRTY cell of `dirty` paths; empty for none.
+fn files(dirty: u64) -> String {
+    match dirty {
+        0 => String::new(),
+        1 => "1 file".to_owned(),
+        dirty => format!("{dirty} files"),
+    }
+}
+
+/// A titled table of checkouts, whose last column is `last`.
+fn section(
+    lines: &mut Vec<String>,
+    title: &str,
+    last: &str,
+    checkouts: impl Iterator<Item = Vec<String>>,
+) {
+    lines.push(title.to_owned());
+    let header = ["REPO", "BRANCH", "SYNC", last].map(str::to_owned);
+    let mut rows = vec![header.to_vec()];
+    rows.extend(checkouts);
+    table(lines, &rows);
+    lines.push(String::new());
+}
+
+fn table(lines: &mut Vec<String>, rows: &[Vec<String>]) {
+    lines.extend(output::table(rows).lines().map(str::to_owned));
+}
+
+fn workspace_text(lines: &mut Vec<String>, workspace: &WorkspaceLevel) {
+    let WorkspaceLevel {
+        drift_missing,
+        drift_undeclared,
+        orphans,
+        ..
+    } = workspace;
+    if drift_missing.is_empty() && drift_undeclared.is_empty() && orphans.is_empty() {
+        return;
+    }
+    lines.push("Workspace:".to_owned());
+    if !drift_missing.is_empty() {
+        lines.push(format!("  missing: {}", drift_missing.join(", ")));
+    }
+    if !drift_undeclared.is_empty() {
+        lines.push(format!("  undeclared: {}", drift_undeclared.join(", ")));
+    }
+    if !orphans.is_empty() {
+        lines.push(format!("  orphans: {}", orphans.len()));
+        lines.extend(orphans.iter().map(|orphan| {
+            let marker = if orphan.retained.is_none() {
+                "  "
+            } else {
+                "! "
+            };
+            let kind = orphan.kind.wire_name();
+            format!("    {marker}{kind}  {}", orphan.path.display())
+        }));
+    }
+    lines.push(String::new());
 }
 
 /// Everything of the snapshot of `workspace`, once it has loaded.
@@ -810,6 +1154,93 @@ mod tests {
         for (position, change) in changes.into_iter().enumerate() {
             assert_eq!(codes(change), (1, 0), "change {position}");
         }
+    }
+
+    /// A snapshot of one worktree in each state the text marks, with drift of every kind a document carries.
+    fn marked() -> Snapshot {
+        let mut snapshot = clean();
+        let mut detached = worktree("api", None, false);
+        detached.row.branch = None;
+        let mut unborn = worktree("web", None, false);
+        unborn.unborn = true;
+        unborn.row.branch = Some("main".to_owned());
+        let mut unfetched = worktree("cli", Some("origin/x"), false);
+        (
+            unfetched.row.ahead,
+            unfetched.row.behind,
+            unfetched.row.dirty,
+        ) = (2, 1, 1);
+        snapshot.environments[0].worktrees = vec![detached, unborn, unfetched];
+        snapshot.workspace.drift_missing = vec!["gone".to_owned()];
+        snapshot.workspace.standalone_pins = vec![PinSnapshot {
+            name: "lib".to_owned(),
+            r#ref: "main".to_owned(),
+            kind: Some(RefKind::Branch),
+            locked_commit: None,
+            config_ref_drift: true,
+            head_drift: false,
+            head_commit: None,
+        }];
+        snapshot
+    }
+
+    #[test]
+    fn the_text_marks_what_a_branch_and_an_upstream_cannot_say() {
+        let text = text(&marked());
+        let cells = |repo: &str| -> String {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(repo))
+                .expect("a row");
+            line.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+
+        assert!(text.starts_with("Env: alpha\n\nREPO "), "{text}");
+        assert_eq!(cells("api "), "api (detached) \u{2014}");
+        assert_eq!(cells("web "), "web main (unborn) \u{2014}");
+        assert_eq!(
+            cells("cli "),
+            "cli alpha origin/x (not fetched) +2, -1 1 file"
+        );
+        assert!(text.contains("\nWorkspace:\n  missing: gone\n"), "{text}");
+        assert!(text.contains("1 local-only, 1 stash"), "{text}");
+    }
+
+    #[test]
+    fn the_text_shows_the_feature_branch_and_says_when_an_environment_has_no_row() {
+        let mut snapshot = clean();
+        snapshot.environments[0].feature_branch = Some("topic".to_owned());
+        snapshot.environments[0].worktrees.clear();
+        snapshot.projects.clear();
+        snapshot.standalones.clear();
+
+        assert_eq!(
+            text(&snapshot),
+            "Env: alpha\nBranch:   topic\n\n  No repos\n\n"
+        );
+    }
+
+    #[test]
+    fn the_document_holds_the_keys_the_command_file_never_names() {
+        let document = document(&marked());
+
+        assert_eq!(document["schema_version"], 1);
+        assert_eq!(document["environments"][0]["extensions"], json!({}));
+        assert_eq!(
+            document["environments"][0]["worktrees"][0]["branch"],
+            Value::Null
+        );
+        assert_eq!(document["projects"][0]["drift"], json!([]));
+        assert_eq!(document["workspace"]["drift_missing"], json!(["gone"]));
+        assert_eq!(document["workspace"]["drift_undeclared"], json!([]));
+        let pin = &document["workspace"]["standalone_pins"][0];
+        assert_eq!(pin["kind"], "branch");
+        assert_eq!(pin["config_ref_drift"], true);
+        assert_eq!(pin["head_drift"], false);
+        assert_eq!(
+            document["dashboard"],
+            json!({"configured_layout": "auto", "resolved_layout": "list"})
+        );
     }
 
     #[test]

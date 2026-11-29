@@ -91,6 +91,18 @@ pub(super) fn keybindings(merged: &Table) -> Keybindings {
     }
 }
 
+impl DashboardLayout {
+    /// The text that chooses the layout, which is also how a layout is named to the user.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ReposAsColumns => "repos-as-columns",
+            Self::ReposAsRows => "repos-as-rows",
+            Self::List => "list",
+        }
+    }
+}
+
 /// `tui.dashboard.layout`: `auto`, `repos-as-columns`, `repos-as-rows`, or `list`, and `auto` when the key
 /// is absent or `tui` or `tui.dashboard` is no table. Any other value is [`ConfigError::InvalidChoice`],
 /// which carries it.
@@ -538,6 +550,7 @@ mod tests {
                 layout,
                 "{choice}"
             );
+            assert_eq!(layout.as_str(), choice);
         }
     }
 
