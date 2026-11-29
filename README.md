@@ -25,7 +25,7 @@ it does with agent files that are already there.
 `ws prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
 `ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
-there.
+there, and runs `ws destroy` and `service down workspace` in its nested workspaces.
 `ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `ws clean` removes the untracked files and directories of the worktrees of that workspace.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
@@ -86,6 +86,8 @@ refuses an environment whose worktrees hold uncommitted work, or whose nested wo
 work, and with more than one pattern or any glob it asks first: `--force` does not ask and removes that work,
 `--dry-run` only reports, naming also the nested environments that would be destroyed and the nested workspaces whose
 services would be stopped, and `--json` prints one event per line. A nested workspace that cannot be read keeps its
+environment, with `--force` too. Before anything is removed, each nested workspace's environments are destroyed by its
+own `ws destroy`, and then its workspace services are stopped where it binds a service; a failure of either keeps the
 environment, with `--force` too.
 It exits 1 when any environment failed. Like the other mutating commands, it must only be exercised in the scratch
 locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/destroy`.

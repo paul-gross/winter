@@ -109,6 +109,10 @@ pub enum Action {
     /// `detail`: each delegated key with its value, then the names of what was inherited. The location is the
     /// nested workspace.
     NestedOverlayWritten,
+    /// `detail`: the child environment. The location is `<child root>/<env>`.
+    NestedEnvDestroyed,
+    /// The location is the nested workspace.
+    NestedServicesStopped,
 }
 
 impl Action {
@@ -139,6 +143,8 @@ impl Action {
             Self::IndexMoved => "index_moved",
             Self::NestedAllocationMoved => "nested_allocation_moved",
             Self::NestedOverlayWritten => "nested_overlay_written",
+            Self::NestedEnvDestroyed => "nested_env_destroyed",
+            Self::NestedServicesStopped => "nested_workspace_services_stopped",
         }
     }
 }
@@ -227,6 +233,14 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::NestedOverlayWritten => (
                     Stdout,
                     format!("nested config.local.toml updated: {detail}"),
+                ),
+                Action::NestedEnvDestroyed => (
+                    Stdout,
+                    format!("nested env {detail} destroyed at {location}"),
+                ),
+                Action::NestedServicesStopped => (
+                    Stdout,
+                    format!("nested workspace services stopped at {location}"),
                 ),
                 Action::WorktreeDetached => (
                     Stderr,
@@ -765,6 +779,11 @@ mod tests {
             (Action::IndexMoved, "index_moved"),
             (Action::NestedAllocationMoved, "nested_allocation_moved"),
             (Action::NestedOverlayWritten, "nested_overlay_written"),
+            (Action::NestedEnvDestroyed, "nested_env_destroyed"),
+            (
+                Action::NestedServicesStopped,
+                "nested_workspace_services_stopped",
+            ),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -797,6 +816,8 @@ mod tests {
             Action::IndexMoved,
             Action::NestedAllocationMoved,
             Action::NestedOverlayWritten,
+            Action::NestedEnvDestroyed,
+            Action::NestedServicesStopped,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -905,6 +926,16 @@ mod tests {
                 Action::NestedOverlayWritten,
                 Stdout,
                 "nested config.local.toml updated: d",
+            ),
+            (
+                Action::NestedEnvDestroyed,
+                Stdout,
+                "nested env d destroyed at /w/alpha/api",
+            ),
+            (
+                Action::NestedServicesStopped,
+                Stdout,
+                "nested workspace services stopped at /w/alpha/api",
             ),
         ] {
             let event = InitEvent::RepoAction {

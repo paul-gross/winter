@@ -3,12 +3,14 @@
 //! Every pattern, name, and state refusal comes before the question, any git call, and any write.
 //!
 //! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
-//! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the removal
-//! of the worktrees and of an emptied directory, the exclude block, and the index. A dry run meets the same
-//! refusals, then reports what would become of the nested workspaces, the worktrees, the directory, and the
-//! exclude block, runs nothing more in a nested workspace, and writes nothing.
+//! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the destroy
+//! of each environment of those workspaces and then the stop of their workspace services, the removal of the
+//! worktrees and of an emptied directory, the exclude block, and the index. A dry run meets the same refusals,
+//! then reports what would become of the nested workspaces, the worktrees, the directory, and the exclude
+//! block, runs nothing more in a nested workspace, and writes nothing.
 //!
-//! A nested workspace that cannot be read refuses its environment, `force` or not.
+//! A nested workspace that cannot be read, whose environment cannot be destroyed, or whose services cannot be
+//! stopped keeps its environment, `force` or not.
 //!
 //! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
 //! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
@@ -26,7 +28,7 @@ use crate::env_name::{self, Reserved};
 use crate::env_selection::{self, EnvRule, ReachError};
 use crate::git::{self, GitFailure};
 use crate::nested::Nesting;
-use crate::nested::teardown::{self, Audit, Child};
+use crate::nested::teardown::{self, Audit, Child, Forwarded};
 use crate::pattern_match::{bare_name, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
@@ -42,8 +44,9 @@ use crate::workspace_files::PROJECTS_DIR;
 /// What the caller of [`destroy`] approved.
 #[derive(Clone, Copy)]
 pub struct Options {
-    /// Dirty worktrees and the work of nested workspaces do not refuse the target, and git is given its own
-    /// `--force`. A nested workspace that cannot be read refuses it all the same.
+    /// Dirty worktrees and the work of nested workspaces do not refuse the target, git is given its own
+    /// `--force`, and so is the destroy of each nested environment. A nested workspace that cannot be read, or
+    /// that cannot be retired, keeps it all the same.
     pub force: bool,
     /// What the teardown would do is reported instead of done: nothing is removed, stripped, or released.
     pub dry_run: bool,
@@ -260,6 +263,9 @@ impl Target<'_, '_, '_> {
         if options.dry_run {
             self.preview_nested(&children)?;
             return self.preview(&inventory);
+        }
+        if !self.retire(&children, options)? {
+            return Ok(());
         }
         if !self.remove_worktrees(&inventory, options.force)? {
             return Ok(());
@@ -504,6 +510,47 @@ impl Target<'_, '_, '_> {
             self.env_error(message.to_string())?;
         }
         Ok(nothing)
+    }
+
+    /// Destroys the environments of each of `children`, then stops their workspace services, and answers
+    /// whether all of that succeeded. Nothing of `options` bypasses a failure.
+    fn retire(&mut self, children: &[Child<'_>], options: Options) -> Result<bool, Termination> {
+        let nesting = self.nesting;
+        // The options hold no `strict` and no `provision_teardown`: a child is destroyed as `ws destroy`
+        // without either flag does it.
+        let forwarded = Forwarded {
+            force: options.force,
+            strict: false,
+            provision_teardown: true,
+        };
+        if !self.streamed(|sink| teardown::retire_envs(nesting, children, forwarded, sink))? {
+            let env = self.name.to_owned();
+            let message = RepoMessage::NestedEnvNotDestroyed { env };
+            self.env_error(message.to_string())?;
+            return Ok(false);
+        }
+        if !self.streamed(|sink| teardown::stop_services(nesting, children, sink))? {
+            let env = self.name.to_owned();
+            let message = RepoMessage::NestedServicesNotStopped { env };
+            self.env_error(message.to_string())?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Runs `phase`, emitting each of its events as it happens, and answers what it does. The first ending of
+    /// the sink drops the events after it, and is answered once the phase returns.
+    fn streamed(
+        &mut self,
+        phase: impl FnOnce(&mut dyn FnMut(InitEvent)) -> bool,
+    ) -> Result<bool, Termination> {
+        let mut ending = None;
+        let done = phase(&mut |event| {
+            if ending.is_none() {
+                ending = self.emit(event).err();
+            }
+        });
+        ending.map_or(Ok(done), Err)
     }
 
     /// Removes each worktree of `inventory`, and answers whether every one went.
