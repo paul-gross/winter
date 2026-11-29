@@ -78,6 +78,7 @@ pub use env_index::{
     allocate as allocate_index, findings,
 };
 pub use env_list::EnvListError;
+pub use env_name::{Reserved, check};
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
     GitFailure, Sha, checkout_branch, checkout_detached, clean, clone, dirty, fetch, head,
