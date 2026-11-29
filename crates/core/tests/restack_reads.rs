@@ -107,6 +107,14 @@ impl Fixture {
         nested
     }
 
+    /// A repository by its `.git` file, which names a git directory that is not there.
+    fn broken(&self) -> PathBuf {
+        let broken = self.plain();
+        let gitdir = format!("gitdir: {}\n", self.missing().display());
+        std::fs::write(broken.join(".git"), gitdir).expect("a .git file");
+        broken
+    }
+
     fn missing(&self) -> PathBuf {
         self.tree.root().join("missing")
     }
@@ -262,6 +270,17 @@ fn rebasing_is_false_in_a_missing_worktree_and_a_directory_that_is_no_repository
 }
 
 #[test]
+fn rebasing_counts_a_marker_git_cannot_locate_as_absent() {
+    let f = fixture();
+    let broken = f.broken();
+    f.git()
+        .run(&broken, &["rev-parse", "--git-path", "rebase-merge"])
+        .expect_err("git cannot locate the marker");
+
+    assert!(!f.rebasing(&broken));
+}
+
+#[test]
 fn branch_is_the_name_on_a_branch_and_none_when_head_is_detached() {
     let f = fixture();
     f.out(&["switch", "-c", "feature/x"]);
@@ -274,21 +293,40 @@ fn branch_is_the_name_on_a_branch_and_none_when_head_is_detached() {
     assert_eq!(detached, None);
 }
 
+fn tracking_read_of_api() -> RepoMessage {
+    RepoMessage::GitFailure {
+        operation: GitOperation::TrackingRead,
+        repo: "api".to_owned(),
+    }
+}
+
 #[test]
-fn branch_in_a_directory_that_is_no_repository_is_a_tracking_read_error() {
+fn branch_in_a_missing_worktree_or_a_directory_that_is_no_repository_is_a_tracking_read_error() {
     let f = fixture();
 
-    let answer = branch(&f.ports(), "api", &f.plain());
+    for path in f.no_repositories() {
+        let answer = branch(&f.ports(), "api", &path);
+
+        let Err(GitFailure::Repo(error)) = answer else {
+            panic!("{path:?}: {answer:?}");
+        };
+        assert_eq!(error.message, tracking_read_of_api(), "{path:?}");
+        assert_eq!(error.cwd, Some(path), "no call of git to describe");
+        assert_eq!(error.program, None);
+    }
+}
+
+#[test]
+fn branch_git_cannot_answer_for_is_the_tracking_read_error_of_the_call() {
+    let f = fixture();
+    let broken = f.broken();
+
+    let answer = branch(&f.ports(), "api", &broken);
 
     let Err(GitFailure::Repo(error)) = answer else {
         panic!("{answer:?}");
     };
-    assert_eq!(
-        error.message,
-        RepoMessage::GitFailure {
-            operation: GitOperation::TrackingRead,
-            repo: "api".to_owned(),
-        }
-    );
+    assert_eq!(error.message, tracking_read_of_api());
     assert_eq!(error.subcommand.as_deref(), Some("symbolic-ref"));
+    assert_eq!(error.exit, Some(128));
 }
