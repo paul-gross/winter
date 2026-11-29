@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use winter_workspace_core::{
     CheckoutRow, DashboardLayout, Diagnostics, EnvRow, Log, NoTrace, OrphanKind, OsFiles, PinPorts,
-    Snapshot, StatusError, collect, exit_code, parse,
+    ProcessEnv, Snapshot, StatusError, collect, exit_code, parse,
 };
 use winter_workspace_test_support::{
     CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot as tree_snapshot,
@@ -141,6 +141,7 @@ impl Fixture {
         let mut err = Vec::new();
         let outcome = collect(
             &ports,
+            &ProcessEnv::from_vars([]),
             &mut Diagnostics {
                 err: &mut err,
                 log: Log::DEFAULT,

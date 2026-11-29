@@ -524,3 +524,209 @@ fn a_refused_event_ends_the_run_with_no_document() {
     );
     assert_eq!(stdout.0, 1);
 }
+
+/// A workspace of the environments given, with the projects `api`, declared nested, and `web`. Each
+/// worktree of `api` ignores `.winter/`, where its nested workspace keeps its configuration, and a stand-in
+/// `winter` notes each start and writes the document the test left for the directory it is started in.
+struct Nested {
+    tree: TempTree,
+    root: PathBuf,
+}
+
+const NESTED_CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"]\n\n\
+    [[project_repository]]\nname = \"api\"\nnested = true\n\n\
+    [[project_repository]]\nname = \"web\"\n";
+
+impl Nested {
+    fn new(envs: &[&str]) -> Self {
+        let tree = TempTree::new().expect("an isolated tree");
+        let root = WorkspaceBuilder::new(&tree)
+            .config(NESTED_CONFIG)
+            .seeded_project("api", envs)
+            .seeded_project("web", envs)
+            .build()
+            .expect("a workspace")
+            .root;
+        let info = root.join("projects/api/.git/info");
+        fs::create_dir_all(&info).expect("a directory");
+        fs::write(info.join("exclude"), ".winter/\n").expect("an exclude");
+        let script = format!(
+            "#!/bin/sh\npwd -P >>'{}'\ncat .winter/document\n",
+            tree.root().join("calls/winter").display()
+        );
+        tree.executable(&tree.root().join("bin/winter"), &script)
+            .expect("a stand-in winter");
+        Self { tree, root }
+    }
+
+    /// Makes the worktree of `api` in `env` a nested workspace whose status holds `environments`.
+    fn child(&self, env: &str, environments: Value) {
+        let child = self.root.join(env).join("api");
+        let document = json!({
+            "schema_version": 1,
+            "workspace": {"root_path": child},
+            "environments": environments,
+            "projects": [],
+            "standalones": [],
+        });
+        fs::create_dir_all(child.join(".winter")).expect("the child");
+        fs::write(child.join(".winter/config.toml"), "").expect("the child's config");
+        fs::write(child.join(".winter/document"), document.to_string()).expect("the document");
+    }
+
+    fn status(&self, args: &[&str]) -> Ended {
+        InProcess::new(&[&["ws", "status"], args].concat())
+            .cwd(&self.root)
+            .pinned(&self.tree.env())
+            .run()
+    }
+
+    /// The document of a `--json` run, once it is valid, and its ending.
+    #[track_caller]
+    fn document(&self) -> (Value, Ended) {
+        let ended = self.status(&["--json"]);
+        let document = serde_json::from_str(&ended.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {:?}: {:?}", ended.stdout, ended.termination));
+        assert_valid(&document);
+        (document, ended)
+    }
+
+    /// The directory of each start of the stand-in.
+    fn starts(&self) -> Vec<String> {
+        fs::read_to_string(self.tree.root().join("calls/winter"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn path(&self, relative: &str) -> String {
+        self.root.join(relative).display().to_string()
+    }
+}
+
+/// A worktree row of a child's document, changed by `changes`.
+fn child_row(changes: Value) -> Value {
+    let mut row =
+        json!({"repo": "app", "dirty": 0, "ahead": 0, "tracking_ahead": 0, "upstream": null});
+    for (name, value) in changes.as_object().expect("an object of changes") {
+        row[name] = value.clone();
+    }
+    row
+}
+
+/// The `<env>/<repo>` of each row of `document` that has the `nested` member.
+fn rows_with_nested(document: &Value) -> Vec<String> {
+    let environments = document["environments"].as_array().expect("environments");
+    environments
+        .iter()
+        .flat_map(|env| {
+            let rows = env["worktrees"].as_array().expect("worktrees");
+            rows.iter()
+                .filter(|row| row.get("nested").is_some())
+                .map(move |row| {
+                    format!(
+                        "{}/{}",
+                        env["name"].as_str().expect("a name"),
+                        row["repo"].as_str().expect("a repo")
+                    )
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn a_nested_worktree_has_what_its_workspace_holds_and_a_dirty_one_exits_one() {
+    let fixture = Nested::new(&["alpha"]);
+    fixture.child(
+        "alpha",
+        json!([
+            {"name": "one", "worktrees": [child_row(json!({"dirty": 1}))]},
+            {"name": "two", "worktrees": [child_row(json!({}))]},
+        ]),
+    );
+
+    let (document, ended) = fixture.document();
+
+    assert_eq!(
+        row(&document, "alpha", "api")["nested"],
+        json!({"env_count": 2, "dirty": true, "unpushed": false, "error": null})
+    );
+    assert_eq!(rows_with_nested(&document), ["alpha/api"]);
+    assert_exit(&ended, 1);
+    assert_eq!(fixture.starts(), [fixture.path("alpha/api")]);
+    let text = fixture.status(&[]);
+    assert!(
+        text.stdout
+            .lines()
+            .any(|line| line == "  api (nested): 2 envs, dirty"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn a_nested_workspace_without_a_config_is_unreadable_on_its_row_alone_and_exits_one() {
+    let fixture = Nested::new(&["alpha", "beta"]);
+    fixture.child("beta", json!([]));
+    let child = fixture.path("alpha/api");
+    let message = format!(
+        "nested workspace at {child} has no .winter/config.toml; refusing to run winter there"
+    );
+
+    let (document, ended) = fixture.document();
+
+    assert_eq!(
+        row(&document, "alpha", "api")["nested"],
+        json!({
+            "env_count": null, "dirty": false, "unpushed": false,
+            "error": format!("{message}\n  cwd: {child}"),
+        })
+    );
+    assert_eq!(
+        row(&document, "beta", "api")["nested"],
+        json!({"env_count": 0, "dirty": false, "unpushed": false, "error": null})
+    );
+    row(&document, "alpha", "web");
+    row(&document, "beta", "web");
+    assert_exit(&ended, 1);
+    let text = fixture.status(&["alpha/api"]);
+    assert_exit(&text, 1);
+    let line = format!("  api (nested): unreadable \u{2014} {message}");
+    assert!(
+        text.stdout.lines().any(|found| found == line),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn unpushed_work_in_a_nested_workspace_is_told_and_exits_zero() {
+    let fixture = Nested::new(&["alpha"]);
+    fixture.child(
+        "alpha",
+        json!([{"name": "one", "worktrees": [child_row(json!({"ahead": 1}))]}]),
+    );
+
+    let (document, ended) = fixture.document();
+
+    assert_eq!(
+        row(&document, "alpha", "api")["nested"],
+        json!({"env_count": 1, "dirty": false, "unpushed": true, "error": null})
+    );
+    assert_exit(&ended, 0);
+}
+
+#[test]
+fn a_nested_project_whose_worktree_is_absent_is_not_read() {
+    let fixture = Nested::new(&["alpha"]);
+    fs::remove_dir_all(fixture.root.join("alpha/api")).expect("the worktree removed");
+
+    let ended = fixture.status(&["--json"]);
+
+    let document: Value = serde_json::from_str(&ended.stdout).expect("a document");
+    assert_valid(&document);
+    row(&document, "alpha", "web");
+    assert_eq!(rows_with_nested(&document), Vec::<String>::new());
+    assert_eq!(fixture.starts(), Vec::<String>::new());
+}

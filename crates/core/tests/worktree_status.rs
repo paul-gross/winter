@@ -139,6 +139,7 @@ fn a_clean_worktree_at_its_main_branch_has_zeros_and_no_subject() {
                 last_commit_subject: None,
                 pinned: false,
                 main_branch: "main".to_owned(),
+                nested: None,
             },
         }
     );
