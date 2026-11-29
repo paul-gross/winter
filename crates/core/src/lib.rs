@@ -133,7 +133,10 @@ pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::tracking_operand;
 pub use refresh::{PullModeError, ScopeError};
-pub use restack::{ChainError, RestackError, ancestor, branch, fork, rebasing, tip};
+pub use restack::{
+    Chain, ChainError, Link, LinkRepo, Plan, PlanRefusal, Refusal, RestackError, Source, ancestor,
+    branch, chain as restack_chain, fork, plan, rebasing, tip,
+};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
