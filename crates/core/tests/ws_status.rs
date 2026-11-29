@@ -55,10 +55,13 @@ fn the_validator_passes_a_document_the_schema_admits() {
     assert_valid(&minimal());
 }
 
+/// A change of a document.
+type Change = fn(&mut Value);
+
 #[test]
 fn the_validator_finds_each_way_a_document_breaks_the_schema() {
     let row = "/environments/0/worktrees/0";
-    let breaks: [(&str, fn(&mut Value)); 6] = [
+    let breaks: [(&str, Change); 6] = [
         ("lacks \"repo\"", |d| {
             d["environments"][0]["worktrees"][0]
                 .as_object_mut()

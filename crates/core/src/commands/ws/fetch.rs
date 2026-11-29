@@ -1,19 +1,17 @@
 //! `ws fetch`: refreshes each selected project once through its source checkout, and the standalones.
 
 use clap::{Arg, ArgAction, ArgMatches};
-use serde_json::{Value, json};
 
 use crate::arguments;
 use crate::context::Context;
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
-use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::refresh::{self, FetchEvent, Label, RefreshError, Scope, SourceSync};
+use crate::refresh::{self, EventRow, FetchEvent, RefreshError, Scope};
 use crate::registry::Registration;
 use crate::targets::{self, Pattern};
-use crate::termination::{CommandError, RepoError, Termination};
+use crate::termination::{CommandError, Termination};
 
 pub(crate) const REGISTRATION: Registration = Registration::Command {
     args,
@@ -97,14 +95,14 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let mut sink = |event: &FetchEvent, diagnostics: &mut Diagnostics<'_>| {
         started |= matches!(event, FetchEvent::Started);
         if json {
-            for document in documents(event) {
+            for document in refresh::event_documents(event) {
                 results.event(&document)?;
             }
             return Ok(());
         }
-        match row(event) {
-            Some(Row::Out(line)) => results.line(&line),
-            Some(Row::Err(line)) => {
+        match refresh::event_row(event) {
+            Some(EventRow::Out(line)) => results.line(&line),
+            Some(EventRow::Err(line)) => {
                 diagnostics::notice(diagnostics.err, &line);
                 Ok(())
             }
@@ -145,73 +143,6 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     }
 }
 
-/// The `--json` lines of one event.
-fn documents(event: &FetchEvent) -> Vec<Value> {
-    match event {
-        FetchEvent::TargetsMissing {
-            worktrees,
-            standalones,
-        } => targets::target_missing_events(worktrees, standalones),
-        FetchEvent::Started => vec![json!({"type": "fetch_started"})],
-        FetchEvent::Fetched {
-            scope,
-            repo,
-            result,
-        } => {
-            let synced = result.as_ref().ok();
-            vec![json!({
-                "type": "repo_fetched",
-                "scope": scope.name(),
-                "repo": repo,
-                "success": result.is_ok(),
-                "commits": synced.map_or(0, |synced| synced.commits),
-                "error": result.as_ref().err().map(|error| rendered(error)),
-                "warning": synced.and_then(|synced| synced.warning.as_deref()),
-            })]
-        }
-        FetchEvent::Completed { success } => {
-            vec![json!({"type": "fetch_completed", "success": success})]
-        }
-    }
-}
-
-/// One human line of an event, and the stream it belongs on. Neither holds its last newline.
-#[derive(Debug, PartialEq, Eq)]
-enum Row {
-    Out(String),
-    Err(String),
-}
-
-/// The human line of one event; the missing targets have none, since each was already warned. The line of a
-/// completion starts with a newline, which gives the blank line before it.
-fn row(event: &FetchEvent) -> Option<Row> {
-    Some(match event {
-        FetchEvent::TargetsMissing { .. } => return None,
-        FetchEvent::Started => Row::Out("→ fetching".to_owned()),
-        FetchEvent::Fetched {
-            scope,
-            repo,
-            result,
-        } => fetched_row(*scope, repo, result),
-        FetchEvent::Completed { success: true } => Row::Out("\n✓ fetch complete".to_owned()),
-        FetchEvent::Completed { success: false } => Row::Err("\n✗ fetch had errors".to_owned()),
-    })
-}
-
-/// The line of one repository: its failure, else its warning, else the commits its main branch moved, else that
-/// it is up to date.
-fn fetched_row(scope: Label, repo: &str, result: &Result<SourceSync, Box<RepoError>>) -> Row {
-    let prefix = format!("[{}/{repo}]", scope.name());
-    match result {
-        Err(error) => Row::Err(format!("{prefix} error: {}", rendered(error))),
-        Ok(synced) => match &synced.warning {
-            Some(warning) => Row::Err(format!("{prefix} warning: {warning}")),
-            None if synced.commits > 0 => Row::Out(format!("{prefix} ok (+{})", synced.commits)),
-            None => Row::Out(format!("{prefix} up to date")),
-        },
-    }
-}
-
 /// The line of a run that had no repository to fetch: dim on a terminal, plain otherwise.
 fn nothing_to_fetch(terminal: bool) -> String {
     output::dim("Nothing to fetch", terminal)
@@ -221,8 +152,7 @@ fn nothing_to_fetch(terminal: bool) -> String {
 mod tests {
     use super::*;
     use crate::refresh::ScopeError;
-    use crate::targets::Missing;
-    use crate::termination::{GitOperation, RepoMessage, SelectionError};
+    use crate::termination::SelectionError;
 
     fn parsed(arguments: &[&str]) -> Result<ArgMatches, clap::Error> {
         args(clap::Command::new("fetch").no_binary_name(true)).try_get_matches_from(arguments)
@@ -236,36 +166,6 @@ mod tests {
         match read(arguments) {
             Err(Termination::Command(error)) => *error,
             other => panic!("{arguments:?}: {other:?}"),
-        }
-    }
-
-    fn synced(commits: u64, warning: Option<&str>) -> FetchEvent {
-        FetchEvent::Fetched {
-            scope: Label::Project,
-            repo: "api".to_owned(),
-            result: Ok(SourceSync {
-                commits,
-                warning: warning.map(str::to_owned),
-            }),
-        }
-    }
-
-    fn failed() -> FetchEvent {
-        FetchEvent::Fetched {
-            scope: Label::Standalone,
-            repo: "lib".to_owned(),
-            result: Err(Box::new(RepoError {
-                message: RepoMessage::GitFailure {
-                    operation: GitOperation::Fetch,
-                    repo: "lib".to_owned(),
-                },
-                program: None,
-                subcommand: None,
-                args: Vec::new(),
-                cwd: None,
-                exit: None,
-                stderr: None,
-            })),
         }
     }
 
@@ -305,74 +205,6 @@ mod tests {
             refused(&["--all", "a/b/c"]),
             CommandError::Selection(SelectionError::NotEnvRepo { .. })
         ));
-    }
-
-    #[test]
-    fn each_event_has_its_json_lines() {
-        let missing = FetchEvent::TargetsMissing {
-            worktrees: Vec::new(),
-            standalones: vec![("lib".to_owned(), Missing::Absent)],
-        };
-
-        assert_eq!(
-            documents(&missing),
-            [
-                json!({"type": "target_missing", "env": "standalone", "repo": "lib", "reason": "absent"})
-            ]
-        );
-        assert_eq!(
-            documents(&FetchEvent::Started),
-            [json!({"type": "fetch_started"})]
-        );
-        assert_eq!(
-            documents(&synced(2, Some("off main"))),
-            [json!({
-                "type": "repo_fetched", "scope": "project", "repo": "api", "success": true,
-                "commits": 2, "error": null, "warning": "off main",
-            })]
-        );
-        assert_eq!(
-            documents(&failed()),
-            [json!({
-                "type": "repo_fetched", "scope": "standalone", "repo": "lib", "success": false,
-                "commits": 0, "error": "fetch failed for lib", "warning": null,
-            })]
-        );
-        assert_eq!(
-            documents(&FetchEvent::Completed { success: false }),
-            [json!({"type": "fetch_completed", "success": false})]
-        );
-    }
-
-    #[test]
-    fn each_event_has_its_row_on_its_stream() {
-        let out = |line: &str| Some(Row::Out(line.to_owned()));
-        let err = |line: &str| Some(Row::Err(line.to_owned()));
-
-        assert_eq!(row(&FetchEvent::Started), out("→ fetching"));
-        assert_eq!(row(&synced(3, None)), out("[project/api] ok (+3)"));
-        assert_eq!(row(&synced(0, None)), out("[project/api] up to date"));
-        assert_eq!(
-            row(&synced(0, Some("off main"))),
-            err("[project/api] warning: off main")
-        );
-        assert_eq!(
-            row(&failed()),
-            err("[standalone/lib] error: fetch failed for lib")
-        );
-        assert_eq!(
-            row(&FetchEvent::Completed { success: true }),
-            out("\n✓ fetch complete")
-        );
-        assert_eq!(
-            row(&FetchEvent::Completed { success: false }),
-            err("\n✗ fetch had errors")
-        );
-        let missing = FetchEvent::TargetsMissing {
-            worktrees: Vec::new(),
-            standalones: Vec::new(),
-        };
-        assert_eq!(row(&missing), None);
     }
 
     #[test]

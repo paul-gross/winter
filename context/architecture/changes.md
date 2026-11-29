@@ -259,8 +259,9 @@ for `bootstrap::reconcile`.
 `refresh::fetch` fails with `RefreshError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
 `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`: a completed run
 becomes `Termination::Success` or, when a repository failed, `Termination::Reported`, and a stopped run the ending it
-holds. A run that completes without having sent `Started` had nothing to fetch. `refresh::pull` fails and answers the
-same way: a completed run that did not succeed becomes `Termination::Reported`.
+holds. A run that completes without having sent `Started` had nothing to fetch. `refresh::event_documents` and
+`refresh::event_row` are the renderers of its events: the `--json` lines of one, and its human row with the stream the row
+belongs on. `refresh::pull` fails and answers the same way as `refresh::fetch`: a completed run that did not succeed becomes `Termination::Reported`.
 
 `merge::merge` fails with `MergeError`, only before any repository is merged except for `Internal`: `Config` becomes
 `Termination::Config`, `EnvName`, `Selection`, and `RefToken` become `Termination::Command`, and `Internal` becomes
