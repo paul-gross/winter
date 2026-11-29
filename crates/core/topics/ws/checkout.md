@@ -46,11 +46,18 @@ Worktrees are moved one at a time. The first failure stops the run with exit cod
 those after it are `unattempted` and untouched, and nothing is rolled back. The result tells what the failed worktree
 kept, and the commit every moved worktree was on before, so that each can be put back by hand.
 
-Fix the cause first. When the failed worktree has no `previous`, it did not move: run the command again. When it has
-one, it moved but may still track what it tracked before, and running the command again can then answer
-`refused-abandonment` for it. Connect that worktree first with
-`winter-workspace ws connect ENV/REPO FEATURE_BRANCH`, naming the branch itself where you typed `{main}`, and then run
-the command again. Do not use `--force` to get past that refusal: it drops the checks of every worktree.
+Fix the cause first, a failing `post-checkout` hook included: git runs it after it has moved the worktree. Then look at
+the failed worktree with `git status`.
+
+- It has no `previous`: its `HEAD`, branch, and tracking are as they were. git may still have updated its files; changes
+  you did not make are those of the target, and `git reset --hard` there discards them. Then run the command again.
+- It has `previous`: a pointer moved. If it is not on the branch `ENV`, or shows changes you did not make, put it there
+  with `git checkout --force ENV`, which discards them. It may still track what it tracked before, and running the
+  command again can then answer `refused-abandonment` for it. Connect it first with
+  `winter-workspace ws connect ENV/REPO FEATURE_BRANCH`, naming the branch itself where you typed `{main}`, and then
+  run the command again.
+
+Do not use `--force` of `ws checkout` to get past a refusal of a stopped run: it drops the checks of every worktree.
 
 ## Results
 

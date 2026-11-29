@@ -219,7 +219,7 @@ fn text(report: &CheckoutReport, terminal: bool) -> String {
             line(&format!("  {written}"));
         }
         if let Some(stop) = &failed.stop {
-            let kept = retained(&failed.repo_name, stop, &report.feature_branch);
+            let kept = retained(&report.env, &failed.repo_name, stop, &report.feature_branch);
             line(&format!("  {kept}"));
         }
         for (label, result) in [
@@ -282,12 +282,17 @@ fn hint(report: &CheckoutReport, terminal: bool) -> String {
 }
 
 /// What the failed worktree `repo` of a stopped run was left with, by the step it stopped at.
-fn retained(repo: &str, stop: &Stop, feature_branch: &str) -> String {
+fn retained(env: &str, repo: &str, stop: &Stop, feature_branch: &str) -> String {
     let target = &stop.target_rev;
     match stop.step {
-        Step::Move => {
-            format!("{repo} is unchanged: its HEAD, branch, and tracking are as they were.")
-        }
+        Step::Move => format!(
+            "{repo} did not move: its HEAD, branch, and tracking are as they were. git may have updated its \
+             files: check git status there."
+        ),
+        Step::PartialMove => format!(
+            "{repo} moved before git failed: its HEAD, its branch {env}, or both are on {target}, with its old \
+             tracking. Check git status there."
+        ),
         Step::Tracking => format!("{repo} is on {target} with its old tracking."),
         Step::PushDefault => format!(
             "{repo} is on {target} tracking {feature_branch}, without push.default=upstream."
@@ -565,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stopped_at_its_first_move_tells_that_the_worktree_is_unchanged() {
+    fn a_run_stopped_at_a_move_tells_whether_the_worktree_moved() {
         let first = report(
             false,
             vec![
@@ -582,8 +587,20 @@ mod tests {
              \n✗ alpha stopped at api — nothing was rolled back.\n\
              \x20 git failed\n\
              \x20   exit 255\n\
-             \x20 api is unchanged: its HEAD, branch, and tracking are as they were.\n\
+             \x20 api did not move: its HEAD, branch, and tracking are as they were. git may have updated its \
+             files: check git status there.\n\
              \x20 Not attempted: web\n"
+        );
+        let partly = text(
+            &report(false, vec![stopped("api", Step::PartialMove, true)]),
+            false,
+        );
+        assert!(
+            partly.ends_with(
+                "\n  api moved before git failed: its HEAD, its branch alpha, or both are on origin/feat/x, \
+                 with its old tracking. Check git status there.\n"
+            ),
+            "{partly}"
         );
     }
 

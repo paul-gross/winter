@@ -2,6 +2,7 @@
 //! the host's git, asserting the rows, where each worktree is and what it tracks, and the git calls made.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -842,8 +843,8 @@ fn a_move_that_fails_stops_the_run_with_no_previous_and_the_worktree_as_it_was()
     human.assert_reported("ws checkout");
     assert!(
         human.stdout.ends_with(
-            "\n  api is unchanged: its HEAD, branch, and tracking are as they were.\n  Not attempted: \
-             web, lib\n"
+            "\n  api did not move: its HEAD, branch, and tracking are as they were. git may have updated its \
+             files: check git status there.\n  Not attempted: web, lib\n"
         ),
         "{}",
         human.stdout
@@ -999,4 +1000,89 @@ fn a_feature_branch_that_is_no_branch_name_is_refused_before_any_git_call() {
     }
     assert_eq!(fixture.calls(), []);
     assert_eq!(snapshot(&fixture.root), before);
+}
+
+/// Gives the repository of `project` a `post-checkout` hook that fails, which git runs once it has moved.
+fn failing_hook(fixture: &Fixture, project: &str) {
+    let hook = format!("projects/{project}/.git/hooks/post-checkout");
+    fixture.write(&hook, "#!/bin/sh\nexit 1\n");
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(fixture.root.join(hook), executable).expect("an executable hook");
+}
+
+#[test]
+fn a_checkout_that_fails_after_it_moved_reports_where_the_worktree_was() {
+    let fixture = Fixture::new();
+    let feature = fixture.feature(&TARGETS);
+    let local = fixture.commit_in("alpha/web", "local.txt");
+    let before = fixture.states("alpha");
+    failing_hook(&fixture, "web");
+
+    let stopped = fixture.reported(&["alpha", "feat/x", "--force"]);
+
+    assert_eq!(stopped["repos"][1]["result"], "failed");
+    assert_eq!(
+        stopped["repos"][1]["previous"],
+        json!({"head": local, "branch": local})
+    );
+    assert_eq!(stopped["repos"][2], row("lib", "unattempted"));
+    assert_eq!(
+        fixture.state("alpha/web"),
+        State {
+            head: feature[1].clone(),
+            on: Some("alpha".to_owned()),
+            branch: feature[1].clone(),
+            tracking: before[1].tracking.clone(),
+        }
+    );
+
+    failing_hook(&fixture, "api");
+    let human = fixture.checkout(&["beta", "feat/x"]);
+
+    human.assert_reported("ws checkout");
+    assert!(
+        human.stdout.contains("\nPrevious commits:\n  api: HEAD was at ")
+            && human.stdout.contains(
+                "\n  api moved before git failed: its HEAD, its branch beta, or both are on origin/feat/x, \
+                 with its old tracking. Check git status there.\n"
+            ),
+        "{}",
+        human.stdout
+    );
+}
+
+#[test]
+fn a_branch_moved_by_a_checkout_that_could_not_move_head_is_reported_as_moved() {
+    let fixture = Fixture::new();
+    let feature = fixture.feature(&TARGETS);
+    fixture.git("alpha/api", &["checkout", "--quiet", "--detach"]);
+    let before = fixture.state("alpha/api");
+    let git_dir = fixture.git("alpha/api", &["rev-parse", "--absolute-git-dir"]);
+    fs::write(PathBuf::from(git_dir).join("HEAD.lock"), "").expect("a held lock");
+
+    let stopped = fixture.reported(&["alpha", "feat/x"]);
+
+    assert_eq!(stopped["repos"][0]["result"], "failed");
+    assert_eq!(
+        stopped["repos"][0]["previous"],
+        json!({"head": before.head, "branch": before.branch})
+    );
+    let after = fixture.state("alpha/api");
+    assert_eq!((after.head, after.on), (before.head, None));
+    assert_eq!(after.branch, feature[0]);
+}
+
+#[test]
+fn a_checkout_that_could_not_write_the_branch_has_no_previous_though_it_updated_the_files() {
+    let fixture = Fixture::new();
+    fixture.feature(&TARGETS);
+    let before = fixture.states("alpha");
+    fixture.write("projects/api/.git/refs/heads/alpha.lock", "");
+
+    let stopped = fixture.reported(&["alpha", "feat/x"]);
+
+    assert_eq!(stopped["repos"][0]["result"], "failed");
+    assert_eq!(stopped["repos"][0]["previous"], Value::Null);
+    assert_eq!(fixture.states("alpha"), before);
+    assert_eq!(fixture.read("alpha/api/added.txt"), "feat/x\n");
 }
