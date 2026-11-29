@@ -83,8 +83,11 @@ pub(crate) struct Previous {
 /// The step of the move of one worktree, in the order they run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// The move of the environment's branch and of `HEAD`. Until it succeeds the worktree is as it was.
+    /// The move of the environment's branch and of `HEAD`, which failed with both where they were. git may have
+    /// updated the files before it failed.
     Move,
+    /// The same move, which failed after it had moved the branch or `HEAD`, or left them unreadable.
+    PartialMove,
     /// The write of the branch's upstream. Until it succeeds the branch has its old tracking.
     Tracking,
     /// The write of `push.default`.
@@ -105,7 +108,7 @@ pub(crate) struct Stop {
 pub(crate) struct RepoCheckout {
     pub repo_name: String,
     pub result: CheckoutResult,
-    /// Present once the worktree's pointer moved.
+    /// Present once the worktree's pointer moved, also when the move then failed.
     pub previous: Option<Previous>,
     /// Of a failed worktree: the message of the error, with what git wrote.
     pub error: Option<String>,
@@ -481,8 +484,26 @@ fn result_of(have: bool) -> CheckoutResult {
     }
 }
 
+/// Where a worktree is: the branch `HEAD` is on, and the commits of `HEAD` and of the environment's branch.
+fn position(
+    ports: &Ports<'_>,
+    env: &str,
+    worktree: &Selected,
+) -> Result<(Option<String>, Previous), GitFailure> {
+    let attached = history::active_branch(ports, worktree)?;
+    let commits = Previous {
+        head: history::commit(ports, worktree, "HEAD")?,
+        branch: history::commit(ports, worktree, &format!("refs/heads/{env}"))?,
+    };
+    Ok((attached, commits))
+}
+
 /// The steps of one target: where it is read, its branch and `HEAD` moved, its upstream written, and
-/// `push.default` set. `previous` is filled once the pointer moved. A failure names the step it was in.
+/// `push.default` set. `previous` is filled once a pointer moved. A failure names the step it was in.
+///
+/// A failed `git checkout` may have moved a pointer: it runs the `post-checkout` hook after the move and exits
+/// with the hook's status, and it can write the branch and then fail to write `HEAD`. So the worktree is read
+/// again.
 fn adopt(
     ports: &Ports<'_>,
     env: &str,
@@ -495,12 +516,8 @@ fn adopt(
     let (repo, path) = (worktree.repo.as_str(), worktree.path.as_path());
     let at = |step| move |failure| (step, failure);
 
-    let was = Previous {
-        head: history::commit(ports, worktree, "HEAD").map_err(at(Step::Move))?,
-        branch: history::commit(ports, worktree, &format!("refs/heads/{env}"))
-            .map_err(at(Step::Move))?,
-    };
-    git::checkout_reset(
+    let before = position(ports, env, worktree).map_err(at(Step::Move))?;
+    let moved = git::checkout_reset(
         programs,
         tracer,
         repo,
@@ -508,9 +525,18 @@ fn adopt(
         env,
         target.target_rev(),
         force,
-    )
-    .map_err(at(Step::Move))?;
-    *previous = Some(was);
+    );
+    if let Err(failure) = moved {
+        // A git that could not be started moved nothing.
+        let stayed = matches!(failure, GitFailure::Internal(_))
+            || position(ports, env, worktree).is_ok_and(|now| now == before);
+        if stayed {
+            return Err((Step::Move, failure));
+        }
+        *previous = Some(before.1);
+        return Err((Step::PartialMove, failure));
+    }
+    *previous = Some(before.1);
 
     // Written directly, so that a branch `origin` does not have yet can be tracked.
     let feature = tracked_branch(&target.target.feature_ref);

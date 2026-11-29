@@ -1566,7 +1566,16 @@ heads() { local wt; for wt in {alpha,beta}/{api,web,docs}; do rev "$wt" HEAD; do
    `printf 'added.txt\n' >>"$ws/projects/api/.git/info/exclude"`, `run away ws checkout beta '{main}'`,
    `printf 'mine\n' >"$ws/beta/api/added.txt"`, and `run ignored ws checkout beta feat/x`: exit 0, and the file reads
    `added`.
-8. **Refusals.** `heads >"$evidence/heads.before"`, then:
+8. **Moved, then failed.** `g -C "$ws/alpha/api" commit -q --allow-empty -m local` and note `rev alpha/api HEAD`. Make
+   the hook `$ws/projects/api/.git/hooks/post-checkout` an executable `#!/bin/sh` script that runs `exit 1`, then
+   `run hook ws checkout alpha feat/x --force --json`: exit 1 and, with `jq`, `api` `failed` with `previous.head` the
+   noted commit, and `web` `unattempted`. `rev alpha/api HEAD` equals `rev alpha/api origin/feat/x`. Remove the hook,
+   then `run hook-connect ws connect alpha/api feat/x` and `run hook-again ws checkout alpha feat/x`: both exit 0.
+9. **Files alone.** `run level ws checkout alpha '{main}'`, `: >"$ws/projects/api/.git/refs/heads/alpha.lock"`, and
+   `run files ws checkout alpha feat/x --json`: exit 1, `api` `failed` with `previous` null, `rev alpha/api HEAD` equal
+   to `rev alpha/api origin/main`, and `added.txt` in `alpha/api`. Remove the lock, `g -C "$ws/alpha/api" reset -q --hard`,
+   and `run files-again ws checkout alpha feat/x`: exit 0.
+10. **Refusals.** `heads >"$evidence/heads.before"`, then:
 
    ```bash
    run glob ws checkout 'a*' feat/x
