@@ -1,6 +1,6 @@
 //! The state of a workspace's checkouts: the probe of one worktree, the snapshot of every environment, source
-//! checkout, and standalone with the drift of the workspace, the exit code of that snapshot, its `--json` document
-//! and its text, and the entry `ws status` calls.
+//! checkout, and standalone with the drift of the workspace and what each nested workspace in a worktree holds,
+//! the exit code of that snapshot, its `--json` document and its text, and the entry `ws status` calls.
 //!
 //! Nothing is written to a repository or a file here, and nothing is fetched unless the entry is asked to, which
 //! it does through the refresh of `ws fetch`.
@@ -23,6 +23,8 @@ use crate::fan_out::{Group, Message, STATUS_PROBES, fan_out};
 use crate::git::{self, GitFailure, REPO_ATTRIBUTE, REPO_ERROR_TYPE, STATUS_SPAN};
 use crate::locations;
 use crate::logging::Level;
+use crate::nested::Nesting;
+use crate::nested::state::{NestedMember, NestedState};
 use crate::output;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
@@ -90,6 +92,8 @@ pub struct WorktreeRow {
     pub pinned: bool,
     /// The main branch `ahead` and `behind` are counted against.
     pub main_branch: String,
+    /// What the nested workspace in the worktree holds; `None` for a project that declares none.
+    pub nested: Option<NestedMember>,
 }
 
 /// What one probe of a worktree read.
@@ -169,6 +173,7 @@ fn read(
             last_commit_subject,
             pinned,
             main_branch: main_branch.to_owned(),
+            nested: None,
         },
     })
 }
@@ -324,16 +329,21 @@ struct NoMatch {
 /// The snapshot of the workspace of `start`.
 ///
 /// Every worktree of every environment present is probed, at most [`STATUS_PROBES`] of one environment at once,
-/// and `patterns` filter the rows; with none, every worktree is matched. A worktree or standalone that is not
-/// there is warned through `diagnostics`, as is a standalone whose state cannot be read. [`Snapshot::unseen`]
-/// counts those standalones and the missing worktrees `patterns` match, not a missing worktree they leave out.
-/// `failed_refreshes` is carried into [`Unseen`] as given.
+/// and `patterns` filter the rows; with none, every worktree is matched. Once the environments are probed, each
+/// row of a project that declares `nested` is given what [`Nesting::state`] reads of its worktree, at most
+/// [`STATUS_PROBES`] reads at once across the environments, with `env` as the environment of this invocation. A
+/// nested workspace that cannot be read is told in its row and fails nothing else.
+///
+/// A worktree or standalone that is not there is warned through `diagnostics`, as is a standalone whose state
+/// cannot be read. [`Snapshot::unseen`] counts those standalones and the missing worktrees `patterns` match, not a
+/// missing worktree they leave out. `failed_refreshes` is carried into [`Unseen`] as given.
 ///
 /// A workspace that is not found or does not load is [`StatusError::Config`]. Every later failure, `patterns`
 /// that match no worktree among them, is [`StatusError::Collection`]; the first probe of a worktree to fail, by
 /// environment and then project, ends the collection once the other probes of its environment have run.
 pub fn collect(
     ports: &Ports<'_>,
+    env: &ProcessEnv,
     diagnostics: &mut Diagnostics<'_>,
     start: &Path,
     patterns: &[Pattern],
@@ -341,15 +351,23 @@ pub fn collect(
 ) -> Result<Snapshot, StatusError> {
     let workspace = config_load::load(ports.files, start)
         .map_err(|error| StatusError::Config(Box::new(error)))?;
-    gather(ports, diagnostics, &workspace, patterns, failed_refreshes)
-        .map_err(|source| StatusError::Collection(Box::new(StatusCollectionError { source })))
+    gather(
+        ports,
+        env,
+        diagnostics,
+        &workspace,
+        patterns,
+        failed_refreshes,
+    )
+    .map_err(|source| StatusError::Collection(Box::new(StatusCollectionError { source })))
 }
 
 /// The exit code of `snapshot`, where `scoped` tells whether patterns were given.
 ///
-/// 1 when a matched worktree is dirty or missing, or a refresh failed. Without patterns it is also 1 when a
-/// source checkout is behind, ahead, dirty, or drifted; a standalone is behind, ahead, dirty, missing, or
-/// unread; or the workspace has an orphan or drift. Otherwise 0.
+/// 1 when a matched worktree is dirty or missing, or a refresh failed. A worktree whose nested workspace is dirty
+/// or cannot be read counts as dirty. Without patterns it is also 1 when a source checkout is behind, ahead, dirty,
+/// or drifted; a standalone is behind, ahead, dirty, missing, or unread; or the workspace has an orphan or drift.
+/// Otherwise 0.
 pub fn exit_code(snapshot: &Snapshot, scoped: bool) -> u8 {
     let diverged = |checkout: &CheckoutRow| {
         checkout.behind_origin > 0 || checkout.ahead_origin > 0 || checkout.dirty > 0
@@ -362,7 +380,7 @@ pub fn exit_code(snapshot: &Snapshot, scoped: bool) -> u8 {
             .environments
             .iter()
             .flat_map(|env| &env.worktrees)
-            .any(|worktree| worktree.row.dirty > 0);
+            .any(|worktree| counts_as_dirty(&worktree.row));
     let rest = || {
         unseen.missing_standalones > 0
             || unseen.failed_standalones > 0
@@ -376,6 +394,15 @@ pub fn exit_code(snapshot: &Snapshot, scoped: bool) -> u8 {
             || !workspace.drift_undeclared.is_empty()
     };
     u8::from(matched || (!scoped && rest()))
+}
+
+/// Whether `row` has changes of its own, or a nested workspace that is dirty or cannot be read.
+fn counts_as_dirty(row: &WorktreeRow) -> bool {
+    row.dirty > 0
+        || row
+            .nested
+            .as_ref()
+            .is_some_and(|nested| nested.dirty || nested.error.is_some())
 }
 
 /// What the entry of `ws status` came to.
@@ -441,7 +468,7 @@ pub(crate) fn run(
             }
         }
     }
-    let snapshot = collect(ports, diagnostics, start, patterns, failed_refreshes)?;
+    let snapshot = collect(ports, env, diagnostics, start, patterns, failed_refreshes)?;
     Ok(StatusEnd::Collected {
         document: document(&snapshot),
         text: text(&snapshot),
@@ -510,7 +537,7 @@ fn env_document(env: &EnvRow) -> Value {
 }
 
 fn worktree_document(row: &WorktreeRow) -> Value {
-    json!({
+    let mut document = json!({
         "repo": row.repo,
         "branch": row.branch,
         "upstream": row.upstream,
@@ -526,7 +553,16 @@ fn worktree_document(row: &WorktreeRow) -> Value {
         "last_commit_subject": row.last_commit_subject,
         "pinned": row.pinned,
         "main_branch": row.main_branch,
-    })
+    });
+    if let Some(nested) = &row.nested {
+        document["nested"] = json!({
+            "env_count": nested.env_count,
+            "dirty": nested.dirty,
+            "unpushed": nested.unpushed,
+            "error": nested.error,
+        });
+    }
+    document
 }
 
 fn checkout_document(row: &CheckoutRow) -> Value {
@@ -593,7 +629,26 @@ fn env_text(lines: &mut Vec<String>, env: &EnvRow) {
         rows.extend(env.worktrees.iter().map(worktree_cells));
         table(lines, &rows);
     }
+    lines.extend(env.worktrees.iter().filter_map(|worktree| {
+        let nested = worktree.row.nested.as_ref()?;
+        Some(nested_line(&worktree.row.repo, nested))
+    }));
     lines.push(String::new());
+}
+
+/// The line of the nested workspace in the worktree of `repo`.
+fn nested_line(repo: &str, nested: &NestedMember) -> String {
+    if let Some(error) = &nested.error {
+        let first = error.lines().next().unwrap_or_default();
+        return format!("  {repo} (nested): unreadable \u{2014} {first}");
+    }
+    let envs = match nested.env_count.unwrap_or_default() {
+        1 => "1 env".to_owned(),
+        count => format!("{count} envs"),
+    };
+    let dirty = if nested.dirty { ", dirty" } else { "" };
+    let unpushed = if nested.unpushed { ", unpushed" } else { "" };
+    format!("  {repo} (nested): {envs}{dirty}{unpushed}")
 }
 
 fn worktree_cells(worktree: &Probed) -> Vec<String> {
@@ -708,6 +763,7 @@ fn workspace_text(lines: &mut Vec<String>, workspace: &WorkspaceLevel) {
 /// Everything of the snapshot of `workspace`, once it has loaded.
 fn gather(
     ports: &Ports<'_>,
+    env: &ProcessEnv,
     diagnostics: &mut Diagnostics<'_>,
     workspace: &Workspace,
     patterns: &[Pattern],
@@ -757,6 +813,14 @@ fn gather(
             worktrees,
         });
     }
+
+    let nested: BTreeSet<&str> = config
+        .project_repositories
+        .iter()
+        .filter(|project| project.nested.is_some())
+        .map(|project| project.common.name.as_str())
+        .collect();
+    read_nested(ports, env, diagnostics, root, &nested, &mut environments)?;
 
     let projects = projects(ports, root, &config.project_repositories, &drift)?;
 
@@ -815,6 +879,88 @@ struct WorktreeTask<'w> {
     matched: bool,
 }
 
+/// The results of `work` for each of `tasks`, in their order, at most [`STATUS_PROBES`] running at once. `path`
+/// names the worktree of a task.
+fn probe_each<T: Sync, R: Send>(
+    diagnostics: &mut Diagnostics<'_>,
+    tasks: Vec<T>,
+    path: impl Fn(&T) -> &Path,
+    work: &(dyn Fn(&T, &mut Diagnostics<'_>) -> R + Sync),
+) -> Result<Vec<R>, Cause> {
+    let groups = tasks
+        .into_iter()
+        .map(|task| Group {
+            key: path(&task).display().to_string(),
+            tasks: vec![task],
+        })
+        .collect();
+    fan_out(STATUS_PROBES, groups, work, &mut |message| {
+        if let Message::Line(_, line) = message {
+            diagnostics::notice(diagnostics.err, line);
+        }
+        Ok(())
+    })
+    .map_err(|ending| -> Cause {
+        match ending {
+            Termination::Internal(error) => error,
+            // Nothing here refuses a message, so a panic is the one ending there is.
+            other => Box::new(InternalError::unexpected(format!("{other:?}"))),
+        }
+    })
+}
+
+/// Gives each row of `environments` whose repository `nested` names the member read of its worktree, below the
+/// workspace `root`. A row is only of a worktree that is there, so no other worktree is read.
+fn read_nested(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    root: &Path,
+    nested: &BTreeSet<&str>,
+    environments: &mut [EnvRow],
+) -> Result<(), Cause> {
+    let (paths, members): (Vec<PathBuf>, Vec<&mut Option<NestedMember>>) = environments
+        .iter_mut()
+        .flat_map(|environment| {
+            let name = &environment.name;
+            environment
+                .worktrees
+                .iter_mut()
+                .filter(|worktree| nested.contains(worktree.row.repo.as_str()))
+                .map(move |worktree| {
+                    let path = location(root, &Path::new(name).join(&worktree.row.repo));
+                    (path, &mut worktree.row.nested)
+                })
+        })
+        .unzip();
+
+    let nesting = Nesting::new(ports, env, root);
+    let work = |path: &PathBuf, _: &mut Diagnostics<'_>| nested_member(nesting.state(path));
+    let read = probe_each(diagnostics, paths, |path| path, &work)?;
+    for (member, read) in members.into_iter().zip(read) {
+        *member = Some(read);
+    }
+    Ok(())
+}
+
+/// The member of a row whose nested workspace `read` is of.
+fn nested_member(read: Result<NestedState, Box<RepoError>>) -> NestedMember {
+    match read {
+        Ok(state) => NestedMember {
+            env_count: Some(state.env_count()),
+            dirty: state.dirty(),
+            unpushed: !state.unpushed().is_empty(),
+            error: None,
+        },
+        Err(error) => NestedMember {
+            env_count: None,
+            dirty: false,
+            unpushed: false,
+            error: Some(rendered(&error)),
+        },
+    }
+}
+
 /// The feature branch of the environment `name` and the rows of its matched worktrees. Every worktree of the
 /// environment is probed; one that is not there is warned, here when `selection` has not already done so.
 fn environment(
@@ -849,13 +995,6 @@ fn environment(
     }
 
     let matched: Vec<bool> = tasks.iter().map(|task| task.matched).collect();
-    let groups = tasks
-        .into_iter()
-        .map(|task| Group {
-            key: task.path.display().to_string(),
-            tasks: vec![task],
-        })
-        .collect();
     let work = |task: &WorktreeTask<'_>, _: &mut Diagnostics<'_>| {
         let common = &task.project.common;
         probe(
@@ -866,19 +1005,7 @@ fn environment(
             task.project.pinned,
         )
     };
-    let results = fan_out(STATUS_PROBES, groups, &work, &mut |message| {
-        if let Message::Line(_, line) = message {
-            diagnostics::notice(diagnostics.err, line);
-        }
-        Ok(())
-    })
-    .map_err(|ending| -> Cause {
-        match ending {
-            Termination::Internal(error) => error,
-            // Nothing here refuses a message, so a panic is the one ending there is.
-            other => Box::new(InternalError::unexpected(format!("{other:?}"))),
-        }
-    })?;
+    let results = probe_each(diagnostics, tasks, |task| &task.path, &work)?;
 
     // The results are in project order, so the first failure is the first of that order.
     let probed: Vec<Probed> = results
@@ -1015,8 +1142,15 @@ fn resolved_layout(configured: DashboardLayout, envs: usize, projects: usize) ->
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
     use super::*;
+    use crate::files::{MemoryFiles, OsFiles};
+    use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
     use crate::prune::{Entry, OrphanKind, Retained, Scanned};
+    use crate::trace::NoTrace;
 
     fn checkout() -> CheckoutRow {
         CheckoutRow::zeros("api")
@@ -1041,6 +1175,7 @@ mod tests {
                 last_commit_subject: None,
                 pinned,
                 main_branch: "main".to_owned(),
+                nested: None,
             },
         }
     }
@@ -1289,6 +1424,7 @@ mod tests {
                         last_commit_subject: Some("subject".to_owned()),
                         pinned: true,
                         main_branch: "trunk".to_owned(),
+                        nested: None,
                     },
                 }],
             }],
@@ -1423,6 +1559,176 @@ mod tests {
                 "",
             ]
         );
+    }
+
+    /// The reads a [`Gated`] port holds, and what it has seen of them.
+    #[derive(Default)]
+    struct Reads {
+        in_flight: Vec<usize>,
+        started: usize,
+        peak: usize,
+        finished: Vec<usize>,
+    }
+
+    /// A program port that starts nothing and answers the status read of the worktree `/ws/<env>/r<n>` with `n`
+    /// environments. A read is held until it is the last in configuration order of those in flight, and either
+    /// as many as the bound are in flight or all have started, so that reads finish out of order.
+    #[derive(Default)]
+    struct Gated {
+        reads: Mutex<Reads>,
+        moved: Condvar,
+    }
+
+    impl RunPrograms for Gated {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            assert_eq!(call.program, Program::Winter);
+            let name = call.cwd.file_name().expect("a repository");
+            let position: usize = name.to_str().expect("text")[1..].parse().expect("a number");
+            let mut reads = self.reads.lock().expect("the reads");
+            reads.started += 1;
+            reads.in_flight.push(position);
+            reads.peak = reads.peak.max(reads.in_flight.len());
+            self.moved.notify_all();
+            let held = |reads: &mut Reads| {
+                let full = reads.in_flight.len() >= STATUS_PROBES || reads.started == 10;
+                !full || reads.in_flight.iter().max() != Some(&position)
+            };
+            let (reads_held, waited) = self
+                .moved
+                .wait_timeout_while(reads, Duration::from_secs(10), held)
+                .expect("the reads");
+            assert!(!waited.timed_out(), "the reads never filled the bound");
+            // A read beyond the bound would start while this one waits for it.
+            let within = Duration::from_millis(20);
+            let bounded = |reads: &mut Reads| reads.in_flight.len() <= STATUS_PROBES;
+            (reads, _) = self
+                .moved
+                .wait_timeout_while(reads_held, within, bounded)
+                .expect("the reads");
+            reads.in_flight.retain(|&held| held != position);
+            reads.finished.push(position);
+            self.moved.notify_all();
+            let environments = vec![json!({"name": "e", "worktrees": []}); position];
+            let document = json!({
+                "schema_version": 1,
+                "workspace": {"root_path": call.cwd},
+                "environments": environments,
+                "projects": [],
+                "standalones": [],
+            });
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: document.to_string().into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+
+        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+            unreachable!("a status read is not streamed")
+        }
+    }
+
+    #[test]
+    fn nested_reads_keep_to_the_bound_and_each_fills_its_own_row_in_configuration_order() {
+        let names: Vec<String> = (0..10).map(|position| format!("r{position}")).collect();
+        let mut files = MemoryFiles::default();
+        let mut environments = Vec::new();
+        for (env, repos) in [("alpha", &names[..6]), ("beta", &names[6..])] {
+            for repo in repos {
+                files = files.with(&format!("/ws/{env}/{repo}/.winter/config.toml"), b"");
+            }
+            environments.push(EnvRow {
+                name: env.to_owned(),
+                index: 1,
+                port_base: 4020,
+                feature_branch: None,
+                worktrees: repos
+                    .iter()
+                    .map(|repo| worktree(repo, None, false))
+                    .collect(),
+            });
+        }
+        let programs = Gated::default();
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &programs,
+            tracer: &NoTrace,
+        };
+        let nested: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        let mut err = Vec::new();
+
+        read_nested(
+            &ports,
+            &ProcessEnv::from_vars([]),
+            &mut Diagnostics {
+                err: &mut err,
+                log: crate::logging::Log::DEFAULT,
+            },
+            Path::new("/ws"),
+            &nested,
+            &mut environments,
+        )
+        .expect("the reads");
+
+        let reads = programs.reads.lock().expect("the reads");
+        assert_eq!(reads.peak, STATUS_PROBES);
+        assert_eq!(reads.finished, [7, 8, 9, 6, 5, 4, 3, 2, 1, 0]);
+        let counts: Vec<(&str, Option<usize>)> = environments
+            .iter()
+            .flat_map(|env| &env.worktrees)
+            .map(|worktree| {
+                let member = worktree.row.nested.as_ref().expect("a member");
+                (worktree.row.repo.as_str(), member.env_count)
+            })
+            .collect();
+        let expected: Vec<(&str, Option<usize>)> = names
+            .iter()
+            .enumerate()
+            .map(|(position, name)| (name.as_str(), Some(position)))
+            .collect();
+        assert_eq!(counts, expected);
+    }
+
+    #[test]
+    fn a_nested_line_names_the_count_and_what_holds_of_it() {
+        let member = |env_count, dirty, unpushed| NestedMember {
+            env_count: Some(env_count),
+            dirty,
+            unpushed,
+            error: None,
+        };
+
+        assert_eq!(
+            nested_line("api", &member(0, false, false)),
+            "  api (nested): 0 envs"
+        );
+        assert_eq!(
+            nested_line("api", &member(1, false, true)),
+            "  api (nested): 1 env, unpushed"
+        );
+        assert_eq!(
+            nested_line("api", &member(2, true, true)),
+            "  api (nested): 2 envs, dirty, unpushed"
+        );
+    }
+
+    #[test]
+    fn a_nested_workspace_that_is_dirty_or_unreadable_exits_one_and_unpushed_alone_does_not() {
+        let held = |dirty, unpushed, error: Option<&str>| {
+            codes(|s| {
+                s.environments[0].worktrees[0].row.nested = Some(NestedMember {
+                    env_count: error.is_none().then_some(1),
+                    dirty,
+                    unpushed,
+                    error: error.map(str::to_owned),
+                });
+            })
+        };
+
+        assert_eq!(held(true, false, None), (1, 1));
+        assert_eq!(held(false, false, Some("why")), (1, 1));
+        assert_eq!(held(false, true, None), (0, 0));
     }
 
     #[test]
