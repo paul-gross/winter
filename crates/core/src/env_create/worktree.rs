@@ -197,15 +197,7 @@ fn location(
             name: name.clone(),
             path: w.location.clone(),
         };
-        checkout::Cause::from(GitFailure::Repo(Box::new(RepoError {
-            message,
-            program: None,
-            subcommand: None,
-            args: Vec::new(),
-            cwd: None,
-            exit: None,
-            stderr: None,
-        })))
+        checkout::Cause::from(refusal(message, &w.location))
     };
     let (files, programs, tracer) = (ports.files, ports.programs, ports.tracer);
 

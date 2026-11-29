@@ -175,9 +175,9 @@ fn done(ran: &Ran) {
 /// The one event of a location that is not a worktree of the project: nothing after it ran.
 fn assert_refused(f: &Fixture, ran: &Ran, case: &str) {
     let error = format!(
-        "{} is not a worktree of the source checkout of api (failed at location; not attempted: identity, \
-         excludes, tracking, cmd)",
-        f.location().display()
+        "{location} is not a worktree of the source checkout of api\n  cwd: {location} (failed at location; \
+         not attempted: identity, excludes, tracking, cmd)",
+        location = f.location().display()
     );
     assert!(!ran.1, "{case}");
     assert_eq!(
@@ -350,6 +350,47 @@ fn identity_excludes_and_commands_apply_to_the_worktree() {
 }
 
 #[test]
+fn an_identity_failure_ends_the_run() {
+    let f = fixture(IDENTITY, "pinned = true\ncmd = ['printf ran']\n");
+    f.add_worktree();
+    std::fs::write(f.source().join(".git/config.lock"), "").expect("a held lock");
+
+    let ran = f.run(None);
+
+    assert!(!ran.1);
+    assert_eq!(actions(&ran), [(Action::Exists, "")]);
+    assert_eq!(output(&ran), [""; 0]);
+    let errors = errors(&ran);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].ends_with("(failed at identity; not attempted: excludes, tracking, cmd)"),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
+fn an_excludes_failure_ends_the_run() {
+    let f = fixture(IDENTITY, "pinned = true\ncmd = ['printf ran']\n");
+    f.add_worktree();
+    // A directory where the exclude file belongs cannot be written.
+    std::fs::create_dir_all(f.source().join(".git/info/exclude")).expect("a directory");
+
+    let ran = f.run(None);
+
+    assert!(!ran.1);
+    assert_eq!(actions(&ran), [(Action::Exists, "")]);
+    assert_eq!(output(&ran), [""; 0]);
+    let errors = errors(&ran);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].ends_with("(failed at excludes; not attempted: tracking, cmd)"),
+        "{}",
+        errors[0]
+    );
+}
+
+#[test]
 fn a_pinned_worktree_tracks_the_main_branch_and_is_written_once() {
     let f = fixture("", "pinned = true\n");
 
@@ -472,6 +513,31 @@ fn a_worktree_added_on_an_existing_branch_keeps_its_tracking() {
     done(&ran);
     assert_eq!(actions(&ran), [(Action::WorktreeCreated, "")]);
     assert_eq!(f.config(), before);
+}
+
+#[test]
+fn a_new_branch_takes_the_inferred_upstream_over_a_leftover_one() {
+    let f = fixture("", "");
+    f.git(&f.source(), &["config", "branch.alpha.remote", "origin"]);
+    f.git(
+        &f.source(),
+        &["config", "branch.alpha.merge", "refs/heads/leftover"],
+    );
+
+    let ran = f.run(Some("origin/feature/x"));
+
+    done(&ran);
+    assert_eq!(
+        actions(&ran),
+        [
+            (Action::WorktreeCreated, ""),
+            (Action::UpstreamInferred, "origin/feature/x")
+        ]
+    );
+    assert_eq!(
+        f.upstream("alpha"),
+        ("origin".to_owned(), "refs/heads/feature/x".to_owned())
+    );
 }
 
 #[test]
