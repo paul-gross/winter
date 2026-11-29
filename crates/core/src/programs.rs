@@ -26,6 +26,8 @@ pub enum Program {
     Git,
     /// `/bin/sh -c`, with the command line supplied as the first argument.
     Shell,
+    /// The `winter` CLI, looked up in the `PATH` the child receives.
+    Winter,
 }
 
 impl Program {
@@ -34,6 +36,7 @@ impl Program {
         match self {
             Self::Git => "git",
             Self::Shell => "/bin/sh",
+            Self::Winter => "winter",
         }
     }
 }
@@ -170,18 +173,49 @@ impl OsPrograms {
         }
     }
 
-    fn command(&self, call: &Call<'_>) -> io::Result<std::process::Command> {
-        let program = match call.program {
-            Program::Shell => PathBuf::from("/bin/sh"),
-            Program::Git => find_program("git", self.path.as_deref(), call.cwd, &is_executable)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "no executable file named git in a directory of PATH",
-                    )
-                })?,
+    /// The file `call` starts, by `executable`. The shell is `/bin/sh`. Git is searched for in the `PATH` of the
+    /// snapshot, and `winter` in the `PATH` the child receives: that of `call.env` when it sets one, its last
+    /// when it sets several, else the snapshot's.
+    fn locate(&self, call: &Call<'_>, executable: &dyn Fn(&Path) -> bool) -> io::Result<PathBuf> {
+        let path = match call.program {
+            Program::Shell => return Ok(PathBuf::from(call.program.name())),
+            Program::Git => self.path.as_deref(),
+            Program::Winter => call
+                .env
+                .iter()
+                .rfind(|(name, _)| *name == OsStr::new("PATH"))
+                .map(|&(_, value)| value)
+                .or(self.path.as_deref()),
         };
-        let mut command = std::process::Command::new(program);
+        let name = call.program.name();
+        find_program(name, path, call.cwd, executable).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no executable file named {name} in a directory of PATH"),
+            )
+        })
+    }
+
+    /// The whole environment the child of `call` receives: that of the invocation, with git's message locale
+    /// forced for git, without the names `call` removes, and with its variables laid over.
+    pub(crate) fn composed(&self, call: &Call<'_>) -> BTreeMap<OsString, OsString> {
+        let mut environment = self.environment.clone();
+        if call.program == Program::Git {
+            for name in MESSAGE_LOCALE {
+                environment.insert(name.into(), "C".into());
+            }
+        }
+        for name in call.remove {
+            environment.remove(*name);
+        }
+        for &(name, value) in call.env {
+            environment.insert(name.to_owned(), value.to_owned());
+        }
+        environment
+    }
+
+    fn command(&self, call: &Call<'_>) -> io::Result<std::process::Command> {
+        let mut command = std::process::Command::new(self.locate(call, &is_executable)?);
         if call.program == Program::Shell {
             command.arg("-c");
         }
@@ -189,22 +223,12 @@ impl OsPrograms {
             .args(call.args)
             .current_dir(call.cwd)
             .env_clear()
-            .envs(&self.environment);
-        if call.program == Program::Git {
-            for name in MESSAGE_LOCALE {
-                command.env(name, "C");
-            }
-        }
-        for name in call.remove {
-            command.env_remove(name);
-        }
-        command.envs(call.env.iter().copied()).stdin(
-            if self.inherit_stdin && call.stdin == Stdin::Inherit {
+            .envs(self.composed(call))
+            .stdin(if self.inherit_stdin && call.stdin == Stdin::Inherit {
                 Stdio::inherit()
             } else {
                 Stdio::null()
-            },
-        );
+            });
         Ok(command)
     }
 }
@@ -681,6 +705,93 @@ mod tests {
     fn an_exit_is_its_code_or_minus_its_signal() {
         assert_eq!(Exit::Code(128).number(), 128);
         assert_eq!(Exit::Signal(9).number(), -9);
+    }
+
+    /// The file a call of `program` with the variables `env` starts, from a snapshot with a virtual environment
+    /// first on its `PATH`, and the files asked on the way. Every candidate that is held is executable.
+    fn located(
+        program: Program,
+        env: &[(&OsStr, &OsStr)],
+        held: &[&str],
+    ) -> (Option<PathBuf>, Vec<PathBuf>) {
+        let programs = OsPrograms::new(&virtual_snapshot(), false);
+        let call = Call {
+            program,
+            args: &[],
+            cwd: Path::new("/work"),
+            timeout: None,
+            env,
+            remove: &[],
+            stdin: Stdin::Null,
+        };
+        let asked = RefCell::new(Vec::new());
+        let found = programs.locate(&call, &|candidate| {
+            asked.borrow_mut().push(candidate.to_path_buf());
+            held.iter().any(|held| Path::new(held) == candidate)
+        });
+        (found.ok(), asked.into_inner())
+    }
+
+    fn virtual_snapshot() -> ProcessEnv {
+        ProcessEnv::from_vars(
+            [
+                ("VIRTUAL_ENV", "/venv/"),
+                ("PATH", "/venv/bin:/venv/./bin:/venv/bin/:/later"),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+        )
+    }
+
+    const HELD: [&str; 4] = [
+        "/venv/bin/winter",
+        "/venv/bin/git",
+        "/later/winter",
+        "/later/git",
+    ];
+
+    #[test]
+    fn winter_is_found_past_the_virtual_environment_the_scrub_dropped() {
+        let scrub = crate::nested::scrubbed(&virtual_snapshot());
+        let env: Vec<(&OsStr, &OsStr)> = scrub
+            .env
+            .iter()
+            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+            .collect();
+
+        let (program, asked) = located(Program::Winter, &env, &HELD);
+
+        assert_eq!(program, Some(PathBuf::from("/later/winter")));
+        assert_eq!(asked, [Path::new("/later/winter")]);
+    }
+
+    #[test]
+    fn winter_without_a_path_of_its_own_is_searched_for_in_that_of_the_snapshot() {
+        let other = [(OsStr::new("HOME"), OsStr::new("/home/a"))];
+
+        let (program, _) = located(Program::Winter, &other, &HELD);
+
+        assert_eq!(program, Some(PathBuf::from("/venv/bin/winter")));
+    }
+
+    #[test]
+    fn the_last_path_a_call_sets_is_the_one_winter_is_searched_for_in() {
+        let env = [
+            (OsStr::new("PATH"), OsStr::new("/venv/bin")),
+            (OsStr::new("PATH"), OsStr::new("/later")),
+        ];
+
+        let (program, _) = located(Program::Winter, &env, &HELD);
+
+        assert_eq!(program, Some(PathBuf::from("/later/winter")));
+    }
+
+    #[test]
+    fn git_is_searched_for_in_the_path_of_the_snapshot_whatever_the_call_sets() {
+        let env = [(OsStr::new("PATH"), OsStr::new("/later"))];
+
+        let (program, _) = located(Program::Git, &env, &HELD);
+
+        assert_eq!(program, Some(PathBuf::from("/venv/bin/git")));
     }
 
     #[test]

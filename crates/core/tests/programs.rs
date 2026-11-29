@@ -331,6 +331,49 @@ fn run(
 }
 
 #[test]
+fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
+    let tree = TempTree::new().expect("an isolated tree");
+    let stub = |directory: &str| {
+        let bin = tree.root().join(directory);
+        std::fs::create_dir_all(&bin).expect("a bin directory");
+        let winter = bin.join("winter");
+        std::fs::write(&winter, format!("#!/bin/sh\nprintf '%s' '{directory}'\n")).expect("a stub");
+        std::fs::set_permissions(&winter, std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        bin.into_os_string()
+    };
+    let (venv, other) = (stub("venv/bin"), stub("other"));
+    let mut snapshot: Vec<_> = tree
+        .env()
+        .variables()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let path = snapshot
+        .iter_mut()
+        .find(|(name, _)| name == "PATH")
+        .expect("a pinned PATH");
+    path.1 = [venv.as_os_str(), &path.1].join(OsStr::new(":"));
+    let programs = OsPrograms::new(&ProcessEnv::from_vars(snapshot), false);
+    let run = |env: &[(&OsStr, &OsStr)]| {
+        programs
+            .run(&Call {
+                program: Program::Winter,
+                args: &[],
+                cwd: tree.root(),
+                timeout: Some(Duration::from_secs(5)),
+                env,
+                remove: &[],
+                stdin: Stdin::Null,
+            })
+            .expect("a finished call")
+            .stdout
+    };
+
+    assert_eq!(run(&[]), b"venv/bin");
+    assert_eq!(run(&[(OsStr::new("PATH"), other.as_os_str())]), b"other");
+}
+
+#[test]
 fn a_megabyte_on_stderr_within_the_timeout_is_captured_whole() {
     let (tree, programs) =
         with_stub_git("head -c 1048576 /dev/zero | tr '\\0' x >&2\nprintf out\nexit 0");
