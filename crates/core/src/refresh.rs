@@ -1,5 +1,6 @@
 //! The refresh of source checkouts: the entry `ws fetch` calls, the refresh of one project through its source
-//! checkout, and the read of what a checkout tracks.
+//! checkout, and the read of what a checkout tracks. It also owns what `ws merge` and `ws push` share with
+//! `ws fetch`: the start of a run, and the refusal of a checkout git does not take for its own work tree.
 //!
 //! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. No feature
 //! worktree and no standalone is moved.
@@ -158,8 +159,9 @@ pub(crate) fn source_sync(
 }
 
 /// Refuses a checkout that git does not take for the top of a work tree of its own. Git started in a directory it
-/// does not accept as a repository searches the directories above it, and would fetch into, push from, or
-/// fast-forward the repository that encloses the checkout; so git is asked which work tree it would act on.
+/// does not accept as a repository searches the directories above it, and would fetch into, push from,
+/// fast-forward, or merge into the repository that encloses the checkout; so git is asked which work tree it would
+/// act on.
 pub(crate) fn check_checkout(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<(), GitFailure> {
     let message = RepoMessage::CheckoutNotARepository {
         name: repo.to_owned(),
@@ -305,9 +307,10 @@ pub(crate) struct Reach {
     pub missing_standalones: Vec<(String, Missing)>,
 }
 
-/// The start `ws fetch` and `ws push` share: loads the workspace of `start`, writes the drift notice, selects
-/// the worktrees of `patterns` among the environments present, every one when there is no pattern, and finds
-/// the standalones, each as `scope` says. A missing target is warned. The failure is that of the caller's entry.
+/// The start `ws fetch`, `ws merge`, and `ws push` share: loads the workspace of `start`, writes the drift notice,
+/// selects the worktrees of `patterns` among the environments present, every one when there is no pattern, and
+/// finds the standalones, each as `scope` says. A missing target is warned. The failure is that of the caller's
+/// entry.
 pub(crate) fn reach<E>(
     files: &dyn ReadFiles,
     diagnostics: &mut Diagnostics<'_>,
