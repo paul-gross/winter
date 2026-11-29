@@ -3,13 +3,12 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use winter_workspace_core::{
-    Call, CommandTracer, Diagnostics, Finished, GitFailure, GitOperation, Log, OperationSpan,
-    OsFiles, OsPrograms, Pacing, ProcessEnv, RepoMessage, RunPrograms, TraceLog, checkout_branch,
-    checkout_detached, clean, clone, dirty, fetch, head, local_only, origin_url, pristine,
-    set_config, stash_pop, stash_push, stashed, toplevel, tree, verify,
+    Call, CommandTracer, Diagnostics, Finished, GitFailure, GitOperation, Log, OsFiles, OsPrograms,
+    Pacing, ProcessEnv, RepoMessage, RunPrograms, checkout_branch, checkout_detached, clean, clone,
+    dirty, fetch, head, local_only, origin_url, pristine, set_config, stash_pop, stash_push,
+    stashed, toplevel, tree, verify,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -21,34 +20,9 @@ use spans::Spans;
 #[path = "support/failures.rs"]
 mod failures;
 use failures::failed_operation;
-
-/// A tracer that records the span names that were marked failed.
-#[derive(Default)]
-struct Failures(Mutex<Vec<(String, String)>>);
-
-struct Marked<'a>(&'a Failures, &'static str);
-
-impl OperationSpan for Marked<'_> {
-    fn failed(&mut self, error_type: &'static str) {
-        self.0
-            .0
-            .lock()
-            .expect("the failures")
-            .push((self.1.to_owned(), error_type.to_owned()));
-    }
-}
-
-impl CommandTracer for Failures {
-    fn command_started(&self, _: &[String], _: TraceLog) {}
-
-    fn operation(
-        &self,
-        name: &'static str,
-        _: &[(&'static str, &str)],
-    ) -> Box<dyn OperationSpan + '_> {
-        Box::new(Marked(self, name))
-    }
-}
+#[path = "support/failed_spans.rs"]
+mod failed_spans;
+use failed_spans::Failures;
 
 struct Fixture {
     tree: TempTree,

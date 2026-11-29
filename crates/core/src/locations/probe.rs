@@ -1,5 +1,5 @@
-//! The git counts of a checkout location: the rule that tells a repository from any other directory, and the
-//! probes of a worktree and of the workspace root.
+//! What git tells of a checkout location: the rule that tells a repository from any other directory, the
+//! branch, upstream, and counts a worktree's status and history give, and the counts of the workspace root.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -463,13 +463,13 @@ fn read_status(output: &[u8]) -> Option<Status> {
                 continue;
             }
             b'1' => {
-                let (index, tree) = is_changed(record)?;
+                let (index, tree) = changed_sides(record)?;
                 (index, tree, field(record, 8))
             }
             b'2' => {
                 // The path the entry was renamed or copied from is a record of its own.
                 records.next()?;
-                let (index, tree) = is_changed(record)?;
+                let (index, tree) = changed_sides(record)?;
                 (index, tree, field(record, 9))
             }
             b'u' => (true, true, field(record, 10)),
@@ -517,7 +517,7 @@ fn field(record: &[u8], index: usize) -> Option<&[u8]> {
 
 /// Whether the entry of `record` differs in the index, and whether it does in the working tree: its second
 /// field holds a state for each, and `.` is the state of no change.
-fn is_changed(record: &[u8]) -> Option<(bool, bool)> {
+fn changed_sides(record: &[u8]) -> Option<(bool, bool)> {
     match record.split(|byte| *byte == b' ').nth(1)? {
         [index, tree] => Some((*index != b'.', *tree != b'.')),
         _ => None,
