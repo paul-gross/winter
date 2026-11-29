@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_star_stays_within_its_half_and_a_run_of_stars_is_one() {
-        assert!(!matches(&pattern("*", "api"), "alpha/x", "web"));
+        assert!(!matches(&pattern("*", "web"), "alpha", "x/web"));
         assert!(!matches(&pattern("a*", "*"), "x", "api"));
         assert!(!matches(&pattern("*i", "web"), "alpha", "api"));
         assert!(matches(&pattern("**", "a**"), "alpha", "api"));
