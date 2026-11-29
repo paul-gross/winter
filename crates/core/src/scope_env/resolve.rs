@@ -1,5 +1,6 @@
-//! Resolving the bands of a scope into its variables: precedence, references, visibility, and the rounds that
-//! settle them, with the failures of doing so. No failure carries a resolved value or a rendered command.
+//! Resolving the bands of a scope into its variables: precedence, references, visibility, the rounds that settle
+//! them, and what the output of a command entry claims, with the failures of doing so. No failure carries a
+//! resolved value or a rendered command.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -33,13 +34,17 @@ pub struct ScopeEnv {
 /// The variables of the scope of `identity`: its managed variables, overlaid with the entries of the bands the
 /// scope selects from `bands`. Either every entry resolves or the answer is a failure.
 ///
-/// Under [`Lookups::Mask`] `run` is never called. Command entries are not yet run under [`Lookups::Run`]: each
-/// stays pending, so a scope that has one does not resolve.
+/// Under [`Lookups::Run`] each command entry is handed to `run` once, when what it references is visible to it,
+/// and the first failure of `run` is the answer. `run` answers the filtered output of the command: each name of
+/// it is claimed unless a literal of higher precedence declares the name. An entry that read a lower literal
+/// before an output replaced it keeps what it read.
+///
+/// Under [`Lookups::Mask`] `run` is never called.
 pub fn resolve(
     bands: &EnvBands,
     identity: &Identity,
     lookups: Lookups,
-    _run: &mut dyn FnMut(&LookupRequest<'_>) -> LookupAnswer,
+    run: &mut dyn FnMut(&LookupRequest<'_>) -> LookupAnswer,
 ) -> Result<ScopeEnv, ResolutionError> {
     let effective = Effective::of(bands, &identity.scope);
     let mut state = State::seeded(&effective, managed_variables(identity));
@@ -53,12 +58,7 @@ pub fn resolve(
     }
 
     while !pending.is_empty() {
-        let mut waiting = Vec::new();
-        for &entry in &pending {
-            if !state.attempt(entry)? {
-                waiting.push(entry);
-            }
-        }
+        let waiting = state.round(&pending, run)?;
         if waiting.len() == pending.len() {
             return Err(ResolutionError::Unresolved(state.unresolved(&waiting)));
         }
@@ -82,6 +82,27 @@ impl Entry<'_> {
     /// Whether the entry is of the workspace band, which sees only that band and the managed variables.
     fn restricted(&self) -> bool {
         self.position.0 == 0
+    }
+
+    fn is_shell(&self) -> bool {
+        matches!(self.value, EnvValue::Command(command) if command.shell)
+    }
+
+    /// Whether the entry is a command whose output names the keys it supplies.
+    fn is_import(&self) -> bool {
+        matches!(self.value, EnvValue::Command(command) if command.format != EnvFormat::Raw)
+    }
+
+    /// The names the entry's template references, sorted.
+    fn references(&self) -> Result<BTreeSet<&str>, ResolutionError> {
+        let parts = parts(self.template()).map_err(|token| token_error(self, token))?;
+        Ok(parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Reference { name, .. } => Some(name),
+                Part::Text(_) => None,
+            })
+            .collect())
     }
 
     /// The string whose references the entry waits on.
@@ -146,13 +167,20 @@ struct Claim {
     value: String,
 }
 
-/// Replaces what `claims` holds for `key` when nothing does, or what does ranks lower.
-fn outrank(claims: &mut HashMap<String, Claim>, key: &str, value: &str, position: Position) {
+/// Replaces what `claims` holds for `key` when nothing does, or what does ranks lower, and answers whether it did.
+fn outrank(
+    claims: &mut HashMap<String, Claim>,
+    key: &str,
+    value: &str,
+    position: Position,
+) -> bool {
     let position = Some(position);
-    if claims.get(key).is_none_or(|held| held.position < position) {
+    let accepted = claims.get(key).is_none_or(|held| held.position < position);
+    if accepted {
         let value = value.to_owned();
         claims.insert(key.to_owned(), Claim { position, value });
     }
+    accepted
 }
 
 /// What the rounds accumulate.
@@ -165,6 +193,10 @@ struct State<'e, 'a> {
     workspace_claims: HashMap<String, Claim>,
     /// The keys of masked command entries: a reference to one renders [`PLACEHOLDER`] and never waits.
     gated: HashSet<&'a str>,
+    /// The keys whose value is now the output of a command.
+    command_held: HashSet<String>,
+    /// The keys no entry declares, in the order command output first claimed them.
+    imported: Vec<String>,
 }
 
 impl<'e, 'a> State<'e, 'a> {
@@ -188,6 +220,8 @@ impl<'e, 'a> State<'e, 'a> {
             resolved,
             workspace_claims: HashMap::new(),
             gated: HashSet::new(),
+            command_held: HashSet::new(),
+            imported: Vec::new(),
         }
     }
 
@@ -218,57 +252,162 @@ impl<'e, 'a> State<'e, 'a> {
         })
     }
 
-    fn claim(&mut self, entry: &Entry<'_>, value: &str) {
-        outrank(&mut self.resolved, entry.key, value, entry.position);
+    /// Everything `entry` sees, by name.
+    fn view(&self, entry: &Entry<'_>) -> Vec<(String, String)> {
+        let names: BTreeSet<&str> = MANAGED_NAMES
+            .into_iter()
+            .chain(self.resolved.keys().map(String::as_str))
+            .chain(self.workspace_claims.keys().map(String::as_str))
+            .collect();
+        names
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), self.visible(entry, name)?.to_owned())))
+            .collect()
+    }
+
+    /// Claims `key` for `entry`, and answers whether the scope took the value. A workspace-band entry's claim is
+    /// ranked apart in what that band sees, so it may land there alone.
+    fn claim(&mut self, entry: &Entry<'_>, key: &str, value: &str) -> bool {
+        let accepted = outrank(&mut self.resolved, key, value, entry.position);
         if entry.restricted() {
-            outrank(&mut self.workspace_claims, entry.key, value, entry.position);
+            outrank(&mut self.workspace_claims, key, value, entry.position);
         }
+        accepted
     }
 
     /// A key that starts with `_` is never exported, so it is neither claimed nor gated.
     fn mask(&mut self, entry: &Entry<'a>) {
         if !entry.key.starts_with('_') {
-            self.claim(entry, PLACEHOLDER);
+            self.claim(entry, entry.key, PLACEHOLDER);
             self.gated.insert(entry.key);
         }
     }
 
     /// The names `entry` references that it neither sees nor has gated, sorted.
     fn missing<'t>(&self, entry: &'t Entry<'_>) -> Result<BTreeSet<&'t str>, ResolutionError> {
-        let parts = parts(entry.template()).map_err(|token| token_error(entry, token))?;
-        Ok(parts
-            .into_iter()
-            .filter_map(|part| match part {
-                Part::Reference { name, .. } => Some(name),
-                Part::Text(_) => None,
-            })
-            .filter(|name| !self.gated.contains(name) && self.visible(entry, name).is_none())
-            .collect())
+        let mut names = entry.references()?;
+        names.retain(|name| !self.gated.contains(name) && self.visible(entry, name).is_none());
+        Ok(names)
     }
 
-    /// Renders and claims `entry` if it can be; `false` leaves it pending.
-    fn attempt(&mut self, entry: &Entry<'_>) -> Result<bool, ResolutionError> {
-        let EnvValue::Literal(template) = entry.value else {
-            return Ok(false);
-        };
+    /// Attempts each of `pending` once, and answers those still pending. The `shell = true` entries come last, in
+    /// precedence order, and one that references anything waits while an import is still ahead of it, so that no
+    /// output can reach a shell command line by arriving late. A shell import stops being ahead once it has had
+    /// its turn, so that two of them never hold each other back.
+    fn round<'p>(
+        &mut self,
+        pending: &[&'p Entry<'a>],
+        run: &mut dyn FnMut(&LookupRequest<'_>) -> LookupAnswer,
+    ) -> Result<Vec<&'p Entry<'a>>, ResolutionError> {
+        let (mut shell, others): (Vec<_>, Vec<_>) =
+            pending.iter().copied().partition(|entry| entry.is_shell());
+        let mut waiting = Vec::new();
+        for entry in others {
+            if !self.attempt(entry, run)? {
+                waiting.push(entry);
+            }
+        }
+
+        let mut imports_ahead: HashSet<&str> = waiting
+            .iter()
+            .chain(&shell)
+            .filter(|entry| entry.is_import())
+            .map(|entry| entry.key)
+            .collect();
+        shell.sort_by_key(|entry| entry.position);
+        for entry in shell {
+            imports_ahead.remove(entry.key);
+            // A template that does not parse is not held: attempting it ends the rounds with its token.
+            let held = !imports_ahead.is_empty()
+                && entry.references().is_ok_and(|names| !names.is_empty());
+            if held || !self.attempt(entry, run)? {
+                waiting.push(entry);
+            }
+        }
+        Ok(waiting)
+    }
+
+    /// Renders or runs `entry` and claims what it yields, if it can; `false` leaves it pending.
+    fn attempt(
+        &mut self,
+        entry: &Entry<'_>,
+        run: &mut dyn FnMut(&LookupRequest<'_>) -> LookupAnswer,
+    ) -> Result<bool, ResolutionError> {
         if !self.missing(entry)?.is_empty() {
             return Ok(false);
         }
-        let value = render(template, |name| {
+        match entry.value {
+            EnvValue::Literal(template) => {
+                let value = self.rendered(entry, template)?;
+                if self.claim(entry, entry.key, &value) {
+                    self.command_held.remove(entry.key);
+                }
+            }
+            EnvValue::Command(command) => self.look_up(entry, command, run)?,
+        }
+        Ok(true)
+    }
+
+    /// `template` as `entry` sees what it references.
+    fn rendered(&self, entry: &Entry<'_>, template: &str) -> Result<String, ResolutionError> {
+        render(template, |name| {
             if self.gated.contains(name) {
                 Some(Substitute::Gated)
             } else {
                 self.visible(entry, name).map(Substitute::Text)
             }
         })
-        .map_err(|fault| render_error(entry, fault))?;
-        self.claim(entry, &value);
-        Ok(true)
+        .map_err(|fault| render_error(entry, fault))
+    }
+
+    /// Runs the command of `entry` and claims the names of its output.
+    fn look_up(
+        &mut self,
+        entry: &Entry<'_>,
+        command: &EnvCommand,
+        run: &mut dyn FnMut(&LookupRequest<'_>) -> LookupAnswer,
+    ) -> Result<(), ResolutionError> {
+        if command.shell
+            && let Some(name) = entry
+                .references()?
+                .into_iter()
+                .find(|&name| self.command_held.contains(name))
+        {
+            return Err(ResolutionError::ShellReference {
+                band: entry.band.clone(),
+                key: entry.key.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+        // The lookup renders the command in its own way; this refuses an offset that cannot be applied first.
+        self.rendered(entry, &command.command)?;
+        let visible = self.view(entry);
+        let output = run(&LookupRequest {
+            band: &entry.band,
+            key: entry.key,
+            entry: command,
+            visible: &visible,
+        })?;
+        for (name, value) in output {
+            let declared = self.effective.get(&name);
+            let outranked = declared.is_some_and(|held| {
+                matches!(held.value, EnvValue::Literal(_)) && held.position > entry.position
+            });
+            let undeclared = declared.is_none();
+            if outranked || !self.claim(entry, &name, &value) {
+                continue;
+            }
+            // A name stays command-held until a literal claims it, so the first claim is the one that lists it.
+            if self.command_held.insert(name.clone()) && undeclared {
+                self.imported.push(name);
+            }
+        }
+        Ok(())
     }
 
     /// One line for each pending entry and name it still misses, sorted by key and then by name.
     fn unresolved(&self, pending: &[&Entry<'_>]) -> Vec<Unresolved> {
-        // A template that does not parse ended the rounds when it was attempted.
+        // A template that does not parse ended the rounds when it was attempted: no entry holds one back.
         let missing: HashMap<&str, BTreeSet<&str>> = pending
             .iter()
             .map(|&entry| (entry.key, self.missing(entry).unwrap_or_default()))
@@ -331,7 +470,7 @@ impl<'e, 'a> State<'e, 'a> {
         }
     }
 
-    /// The managed variables in their order, then the other keys in effective order.
+    /// The managed variables in their order, then the declared keys in effective order, then the imported keys.
     fn into_scope_env(mut self) -> ScopeEnv {
         let keys = MANAGED_NAMES.into_iter().chain(
             self.effective
@@ -341,6 +480,7 @@ impl<'e, 'a> State<'e, 'a> {
                 .filter(|key| !MANAGED_NAMES.contains(key)),
         );
         let vars = keys
+            .chain(self.imported.iter().map(String::as_str))
             .filter_map(|key| self.resolved.remove_entry(key))
             .map(|(key, claim)| (key, claim.value))
             .collect();
@@ -1345,12 +1485,525 @@ mod tests {
         }
     }
 
+    /// A command entry whose command is `text`.
+    fn running(key: &str, text: &str, format: EnvFormat) -> EnvVar {
+        EnvVar {
+            key: key.to_owned(),
+            value: EnvValue::Command(EnvCommand {
+                command: text.to_owned(),
+                format,
+                shell: false,
+                exports: None,
+            }),
+        }
+    }
+
+    fn shell(key: &str, text: &str, format: EnvFormat) -> EnvVar {
+        let mut var = running(key, text, format);
+        if let EnvValue::Command(command) = &mut var.value {
+            command.shell = true;
+        }
+        var
+    }
+
+    /// What the callback was asked for one entry.
+    struct Asked {
+        band: String,
+        key: String,
+        command: String,
+        visible: Vec<(String, String)>,
+    }
+
+    /// A resolution under [`Lookups::Run`] and the calls it made, in order.
+    struct Ran {
+        answer: Result<ScopeEnv, ResolutionError>,
+        calls: Vec<Asked>,
+    }
+
+    impl Ran {
+        fn env(&self) -> &ScopeEnv {
+            self.answer.as_ref().expect("a scope")
+        }
+
+        fn error(&self) -> &ResolutionError {
+            self.answer.as_ref().expect_err("a failure")
+        }
+
+        fn keys(&self) -> Vec<&str> {
+            self.calls.iter().map(|call| call.key.as_str()).collect()
+        }
+
+        /// What the entry of `key` saw under `name`.
+        fn seen(&self, key: &str, name: &str) -> Option<&str> {
+            let call = self.calls.iter().find(|call| call.key == key);
+            call.expect("a call")
+                .visible
+                .iter()
+                .find(|(held, _)| held == name)
+                .map(|(_, value)| value.as_str())
+        }
+    }
+
+    /// Resolves under [`Lookups::Run`], answering each entry with the output `outputs` holds for its key.
+    fn ran(bands: &EnvBands, identity: &Identity, outputs: &[(&str, &[(&str, &str)])]) -> Ran {
+        let mut calls = Vec::new();
+        let answer = resolve(bands, identity, Lookups::Run, &mut |request| {
+            calls.push(Asked {
+                band: request.band.to_owned(),
+                key: request.key.to_owned(),
+                command: request.entry.command.clone(),
+                visible: request.visible.to_vec(),
+            });
+            let (_, output) = outputs
+                .iter()
+                .find(|(key, _)| *key == request.key)
+                .expect("an output for the entry");
+            Ok(output
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                .collect())
+        });
+        Ran { answer, calls }
+    }
+
+    fn shell_reference(key: &str, name: &str) -> ResolutionError {
+        ResolutionError::ShellReference {
+            band: "env.feature.vars".to_owned(),
+            key: key.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
     #[test]
-    fn a_command_entry_under_run_does_not_yet_resolve() {
-        let bands = bands(vec![command("KEY", EnvFormat::Raw)], Vec::new());
+    fn a_raw_entrys_value_is_claimed_under_its_key() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                literal("PATH_OF", "secret/${WINTER_ENV}"),
+                running("TOKEN", "vault read ${PATH_OF}", EnvFormat::Raw),
+            ],
+        );
 
-        let error = resolved(&bands, &workspace_identity(), Lookups::Run).expect_err("a failure");
+        let run = ran(&bands, &alpha_identity(), &[("TOKEN", &[("TOKEN", "t-1")])]);
 
-        assert!(matches!(error, ResolutionError::Unresolved(_)), "{error:?}");
+        assert_eq!(value(run.env(), "TOKEN"), Some("t-1"));
+        assert_eq!(run.keys(), ["TOKEN"]);
+        // The request carries the entry as declared, and what it references among what it sees.
+        assert_eq!(run.calls[0].band, "env.feature.vars");
+        assert_eq!(run.calls[0].command, "vault read ${PATH_OF}");
+        assert_eq!(run.seen("TOKEN", "PATH_OF"), Some("secret/alpha"));
+        assert_eq!(run.seen("TOKEN", "WINTER_PORT_BASE"), Some("4020"));
+    }
+
+    #[test]
+    fn a_dotenv_entrys_names_are_claimed_and_read_by_a_later_literal() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                running("DB", "print-db", EnvFormat::Dotenv),
+                literal("URL", "${DB_USER}@${DB_HOST}"),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[("DB", &[("DB_USER", "app"), ("DB_HOST", "db")])],
+        );
+
+        assert_eq!(
+            band_vars(run.env()),
+            [("URL", "app@db"), ("DB_USER", "app"), ("DB_HOST", "db")]
+        );
+    }
+
+    #[test]
+    fn an_entry_referencing_an_imported_name_runs_after_the_import() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                running("LOGIN", "login ${DB_USER}", EnvFormat::Raw),
+                running("DB", "print-db", EnvFormat::Json),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[("LOGIN", &[("LOGIN", "ok")]), ("DB", &[("DB_USER", "app")])],
+        );
+
+        assert_eq!(run.keys(), ["DB", "LOGIN"]);
+        assert_eq!(run.seen("LOGIN", "DB_USER"), Some("app"));
+        assert_eq!(value(run.env(), "LOGIN"), Some("ok"));
+    }
+
+    #[test]
+    fn an_output_name_a_higher_literal_declares_is_dropped() {
+        let bands = bands(
+            vec![running("_IMPORT", "print", EnvFormat::Dotenv)],
+            vec![literal("A", "literal"), literal("COPY", "${A}")],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("_IMPORT", &[("A", "out")])]);
+
+        assert_eq!(
+            band_vars(run.env()),
+            [("A", "literal"), ("COPY", "literal")]
+        );
+    }
+
+    #[test]
+    fn an_output_name_a_lower_literal_declares_is_replaced() {
+        let bands = bands(
+            vec![literal("A", "literal")],
+            vec![running("IMPORT", "print", EnvFormat::Dotenv)],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("IMPORT", &[("A", "out")])]);
+
+        assert_eq!(band_vars(run.env()), [("A", "out")]);
+    }
+
+    #[test]
+    fn of_two_commands_the_higher_entry_holds_a_name_whichever_ran_first() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                running("LOW", "print ${READY}", EnvFormat::Dotenv),
+                running("HIGH", "print", EnvFormat::Dotenv),
+                literal("READY", "yes"),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[
+                ("LOW", &[("A", "low"), ("B", "low")]),
+                ("HIGH", &[("A", "high")]),
+            ],
+        );
+
+        assert_eq!(run.keys(), ["HIGH", "LOW"]);
+        // `A` was accepted before `B`.
+        assert_eq!(
+            band_vars(run.env()),
+            [("READY", "yes"), ("A", "high"), ("B", "low")]
+        );
+    }
+
+    #[test]
+    fn a_workspace_entry_sees_its_own_bands_claim_of_a_name_a_feature_command_replaced() {
+        let bands = bands(
+            vec![
+                literal("A", "workspace"),
+                running("SEEN", "print ${A} ${WINTER_ENV} ${LATE}", EnvFormat::Raw),
+                literal("LATE", "late"),
+            ],
+            vec![
+                running("IMPORT", "print", EnvFormat::Dotenv),
+                literal("OWN", "feature"),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[
+                ("SEEN", &[("SEEN", "seen")]),
+                ("IMPORT", &[("A", "feature"), ("EXTRA", "extra")]),
+            ],
+        );
+
+        assert_eq!(run.keys(), ["IMPORT", "SEEN"]);
+        assert_eq!(run.seen("SEEN", "A"), Some("workspace"));
+        for name in ["EXTRA", "OWN", "WINTER_PORT_BASE"] {
+            assert_eq!(run.seen("SEEN", name), None, "{name}");
+        }
+        assert_eq!(value(run.env(), "A"), Some("feature"));
+    }
+
+    #[test]
+    fn an_entry_that_read_a_lower_literal_keeps_it_when_a_command_replaces_the_key() {
+        let bands = bands(
+            vec![literal("A", "literal")],
+            vec![
+                literal("EARLY", "${A}"),
+                running("IMPORT", "print", EnvFormat::Dotenv),
+                literal("LATE", "${A}"),
+            ],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("IMPORT", &[("A", "out")])]);
+
+        assert_eq!(value(run.env(), "EARLY"), Some("literal"));
+        assert_eq!(value(run.env(), "LATE"), Some("out"));
+        assert_eq!(value(run.env(), "A"), Some("out"));
+    }
+
+    #[test]
+    fn a_halt_says_why_a_command_that_ran_left_a_name_unclaimed() {
+        let mut excluded = running("RAW_OUT", "print", EnvFormat::Raw);
+        if let EnvValue::Command(command) = &mut excluded.value {
+            command.exports = Some(Vec::new());
+        }
+        let bands = bands(
+            Vec::new(),
+            vec![
+                excluded,
+                running("DOTENV", "print", EnvFormat::Dotenv),
+                running("JSON", "print", EnvFormat::Json),
+                running("SILENT", "print", EnvFormat::Raw),
+                literal("A", "${RAW_OUT}"),
+                literal("B", "${DOTENV}"),
+                literal("C", "${JSON}"),
+                literal("D", "${SILENT}"),
+            ],
+        );
+        let unclaimed = |key, name: &str, why| {
+            let name = name.to_owned();
+            line(
+                "env.feature.vars",
+                key,
+                UnresolvedCause::Unclaimed { name, why },
+            )
+        };
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[
+                ("RAW_OUT", &[]),
+                ("DOTENV", &[("X", "1")]),
+                ("JSON", &[("Y", "2")]),
+                ("SILENT", &[]),
+            ],
+        );
+
+        assert_eq!(
+            run.error(),
+            &ResolutionError::Unresolved(vec![
+                unclaimed("A", "RAW_OUT", Unclaimed::NotExported),
+                unclaimed("B", "DOTENV", Unclaimed::MultiValueLabel(EnvFormat::Dotenv)),
+                unclaimed("C", "JSON", Unclaimed::MultiValueLabel(EnvFormat::Json)),
+                unclaimed("D", "SILENT", Unclaimed::NotInOutput),
+            ])
+        );
+        assert_eq!(run.keys(), ["RAW_OUT", "DOTENV", "JSON", "SILENT"]);
+    }
+
+    #[test]
+    fn a_shell_entry_waits_for_an_import_that_is_still_pending() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                shell("USE", "echo ${DB_USER}", EnvFormat::Raw),
+                shell("OTHER", "echo ${READY}", EnvFormat::Raw),
+                running("DB", "print ${READY}", EnvFormat::Dotenv),
+                literal("READY", "yes"),
+            ],
+        );
+        let outputs: &[(&str, &[(&str, &str)])] =
+            &[("DB", &[("OTHER_NAME", "x")]), ("OTHER", &[("OTHER", "o")])];
+
+        // `DB` imports no `DB_USER`, so `USE` never runs, and `OTHER` runs only after `DB`.
+        let run = ran(&bands, &alpha_identity(), outputs);
+
+        assert_eq!(run.keys(), ["DB", "OTHER"]);
+        assert!(matches!(run.error(), ResolutionError::Unresolved(_)));
+    }
+
+    #[test]
+    fn a_shell_entry_referencing_an_imported_name_is_refused_before_it_runs() {
+        let consumer = shell("USE", "echo ${TOKEN}", EnvFormat::Raw);
+        let import = running("_a", "print", EnvFormat::Dotenv);
+        let shell_import = shell("_a", "print", EnvFormat::Json);
+        // The import waits a round for `DEP` in the last two cases.
+        let waiting = running("_a", "print ${DEP}", EnvFormat::Json);
+        let dep = running("DEP", "print", EnvFormat::Raw);
+        let cases = [
+            vec![import.clone(), consumer.clone()],
+            vec![consumer.clone(), import],
+            vec![consumer.clone(), shell_import.clone()],
+            vec![shell_import, consumer.clone()],
+            vec![consumer.clone(), waiting.clone(), dep.clone()],
+            vec![consumer, dep, waiting],
+        ];
+
+        for mut entries in cases {
+            entries.insert(0, literal("TOKEN", "literal"));
+            let bands = bands(Vec::new(), entries);
+
+            let run = ran(
+                &bands,
+                &alpha_identity(),
+                &[("_a", &[("TOKEN", "out")]), ("DEP", &[("DEP", "dep")])],
+            );
+
+            assert_eq!(run.error(), &shell_reference("USE", "TOKEN"));
+            assert!(!run.keys().contains(&"USE"), "{:?}", run.keys());
+        }
+    }
+
+    #[test]
+    fn a_shell_entry_referencing_a_raw_commands_key_is_refused() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                running("TOKEN", "print", EnvFormat::Raw),
+                shell("USE", "echo ${TOKEN}", EnvFormat::Raw),
+            ],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("TOKEN", &[("TOKEN", "out")])]);
+
+        assert_eq!(run.error(), &shell_reference("USE", "TOKEN"));
+        assert_eq!(run.keys(), ["TOKEN"]);
+    }
+
+    #[test]
+    fn a_shell_entry_may_reference_a_key_a_later_literal_reclaims() {
+        let bands = bands(
+            vec![running("_IMPORT", "print", EnvFormat::Dotenv)],
+            vec![
+                shell("USE", "echo ${A}", EnvFormat::Raw),
+                literal("A", "literal"),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[("_IMPORT", &[("A", "out")]), ("USE", &[("USE", "ok")])],
+        );
+
+        assert_eq!(value(run.env(), "USE"), Some("ok"));
+        assert_eq!(run.seen("USE", "A"), Some("literal"));
+    }
+
+    #[test]
+    fn two_shell_imports_that_reference_something_do_not_hold_each_other_back() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                shell("_a", "print ${WINTER_ENV}", EnvFormat::Json),
+                shell("_b", "print ${WINTER_ENV}", EnvFormat::Json),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[("_a", &[("A", "1")]), ("_b", &[("B", "2")])],
+        );
+
+        assert_eq!(band_vars(run.env()), [("B", "2"), ("A", "1")]);
+        assert_eq!(run.keys(), ["_b", "_a"]);
+    }
+
+    #[test]
+    fn shell_entries_run_after_the_others_in_precedence_order() {
+        // `SECOND` keeps the first place in effective order and ranks above `FIRST`.
+        let bands = bands(
+            vec![
+                literal("SECOND", "replaced"),
+                shell("FIRST", "echo", EnvFormat::Raw),
+            ],
+            vec![
+                shell("SECOND", "echo", EnvFormat::Raw),
+                running("PLAIN", "print", EnvFormat::Raw),
+            ],
+        );
+
+        let run = ran(
+            &bands,
+            &alpha_identity(),
+            &[("FIRST", &[]), ("SECOND", &[]), ("PLAIN", &[])],
+        );
+
+        assert_eq!(run.keys(), ["PLAIN", "FIRST", "SECOND"]);
+    }
+
+    #[test]
+    fn a_shell_entry_held_back_by_an_import_that_never_resolves_is_withheld() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                shell("USE", "echo ${WINTER_ENV}", EnvFormat::Raw),
+                running("DB", "print ${NOPE}", EnvFormat::Dotenv),
+            ],
+        );
+        let nope = UnresolvedCause::Undefined {
+            name: "NOPE".to_owned(),
+        };
+
+        let run = ran(&bands, &alpha_identity(), &[]);
+
+        assert_eq!(
+            run.error(),
+            &ResolutionError::Unresolved(vec![
+                line("env.feature.vars", "DB", nope),
+                line("env.feature.vars", "USE", UnresolvedCause::ShellWithheld),
+            ])
+        );
+        assert!(run.keys().is_empty());
+    }
+
+    #[test]
+    fn a_failed_lookup_ends_the_resolution_and_nothing_later_is_attempted() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                running("A", "print", EnvFormat::Raw),
+                running("B", "print", EnvFormat::Raw),
+            ],
+        );
+        let failure = LookupError {
+            band: "env.feature.vars".to_owned(),
+            key: "A".to_owned(),
+            command: "print".into(),
+            cwd: Path::new("/ws").into(),
+            failure: LookupFailure::Timeout,
+        };
+        let mut calls = 0;
+
+        let answer = resolve(&bands, &alpha_identity(), Lookups::Run, &mut |_| {
+            calls += 1;
+            Err(failure.clone())
+        });
+
+        assert_eq!(answer, Err(ResolutionError::Lookup(failure)));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_command_whose_template_does_not_render_never_runs() {
+        let token = bands(
+            Vec::new(),
+            vec![shell("A", "echo ${HOME:-x}", EnvFormat::Raw)],
+        );
+        let offset = bands(
+            Vec::new(),
+            vec![running("A", "print ${WINTER_ENV+1}", EnvFormat::Raw)],
+        );
+
+        assert_eq!(
+            ran(&token, &alpha_identity(), &[]).error(),
+            &ResolutionError::Token {
+                band: "env.feature.vars".to_owned(),
+                key: "A".to_owned(),
+                token: "${HOME:-x}".to_owned(),
+            }
+        );
+        assert_eq!(
+            ran(&offset, &alpha_identity(), &[]).error(),
+            &ResolutionError::Offset {
+                band: "env.feature.vars".to_owned(),
+                key: "A".to_owned(),
+                name: "WINTER_ENV".to_owned(),
+                offset: "1".to_owned(),
+            }
+        );
     }
 }
