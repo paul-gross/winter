@@ -35,12 +35,20 @@ fn text(path: &Path) -> &str {
     path.to_str().expect("a fixture path of plain characters")
 }
 
-/// The element of the document for an environment of a workspace with the default values.
+/// The values of a workspace, none of them the default, as the configuration file declares them.
+const VALUES: &str = "\
+service_prefix = \"acme\"
+main_branch = \"trunk\"
+base_port = 5000
+ports_per_env = 30
+";
+
+/// The element of the document for an environment of a workspace with the values of `VALUES`.
 fn element(root: &Path, name: &str, index: i64, branch: Option<&str>, distinct: u32) -> Value {
     json!({
         "environment": {
-            "workspace": {"root_path": text(root), "service_prefix": "winter", "main_branch": "main",
-                "base_port": 4000, "ports_per_env": 20},
+            "workspace": {"root_path": text(root), "service_prefix": "acme", "main_branch": "trunk",
+                "base_port": 5000, "ports_per_env": 30},
             "name": name, "index": index, "path": text(&root.join(name)),
         },
         "feature_branch": branch,
@@ -59,14 +67,26 @@ fn plain(tree: &TempTree, config: &str, state: &str, directories: &[&str]) -> Pa
 }
 
 #[test]
-fn two_environments_are_listed_by_ascending_index_in_the_document_and_the_table() {
+fn environments_are_listed_by_ascending_index_in_the_document_and_the_table() {
     let tree = TempTree::new().expect("an isolated tree");
-    // The recorded name is first in the state file and last by index.
+    // Neither the order of the names nor that of the candidates, aliases and then recorded names, is the order
+    // of the indexes. Nothing records an index for either alias.
+    let config = format!(
+        "{VALUES}env_aliases = [\"yankee\", \"bravo\"]\n\n\
+         [[project_repository]]\nname = \"api\"\n\n[[project_repository]]\nname = \"web\"\n"
+    );
     let root = plain(
         &tree,
-        CONFIG,
-        "[env_index]\nmine = 20\nbeta = 2\n",
-        &["mine/api", "beta/web", "projects/api", "projects/web"],
+        &config,
+        "[env_index]\nkilo = 20\nlima = 15\n",
+        &[
+            "kilo/api",
+            "lima/web",
+            "bravo/api",
+            "yankee/web",
+            "projects/api",
+            "projects/web",
+        ],
     );
 
     let document = list(&tree, &root, &["--json"]).document("ws list");
@@ -75,17 +95,21 @@ fn two_environments_are_listed_by_ascending_index_in_the_document_and_the_table(
     assert_eq!(
         document,
         json!([
-            element(&root, "beta", 2, None, 0),
-            element(&root, "mine", 20, None, 0),
+            element(&root, "yankee", 1, None, 0),
+            element(&root, "bravo", 2, None, 0),
+            element(&root, "lima", 15, None, 0),
+            element(&root, "kilo", 20, None, 0),
         ])
     );
     assert!(matches!(human.termination, Termination::Success));
     assert_eq!(human.stderr, "");
     assert_eq!(
         human.stdout,
-        "ENV   FEATURE BRANCH  STATUS\n\
-         beta  -               -\n\
-         mine  -               -\n"
+        "ENV     FEATURE BRANCH  STATUS\n\
+         yankee  -               -\n\
+         bravo   -               -\n\
+         lima    -               -\n\
+         kilo    -               -\n"
     );
 }
 
@@ -173,14 +197,29 @@ fn a_connected_branch_that_was_never_pushed_is_the_feature_branch() {
 
 #[test]
 fn the_first_worktree_that_follows_origin_names_the_branch_and_two_upstreams_count_two() {
-    let cloned = Cloned::new(TWO, &["api", "web"]);
-    cloned.follow("api", "origin", "refs/heads/one");
+    // The first declared project is last by name, and so is its branch.
+    let config = "\
+[[project_repository]]
+name = \"web\"
+
+[[project_repository]]
+name = \"api\"
+";
+    let cloned = Cloned::new(config, &["web", "api"]);
     cloned.follow("web", "origin", "refs/heads/two");
+    cloned.follow("api", "origin", "refs/heads/one");
 
-    assert_eq!(cloned.branches(), (json!("one"), json!(2)));
+    assert_eq!(cloned.branches(), (json!("two"), json!(2)));
+    let human = list(&cloned.tree, &cloned.root, &[]);
+    assert!(matches!(human.termination, Termination::Success));
+    assert_eq!(
+        human.stdout,
+        "ENV    FEATURE BRANCH  STATUS\n\
+         alpha  two             -\n"
+    );
 
-    cloned.follow("api", "elsewhere", "refs/heads/one");
-    assert_eq!(cloned.branches(), (json!("two"), json!(1)));
+    cloned.follow("web", "elsewhere", "refs/heads/two");
+    assert_eq!(cloned.branches(), (json!("one"), json!(1)));
 }
 
 #[test]
@@ -221,7 +260,7 @@ name = \"web\"
 }
 
 #[test]
-fn each_registry_finding_is_one_warning_and_the_listing_succeeds() {
+fn the_drift_notice_and_then_one_warning_for_each_registry_finding_precede_a_success() {
     let tree = TempTree::new().expect("an isolated tree");
     // `far` is out of the band, `mine` is on an alias slot, `beta` is off its position, and `one` and `two`
     // share an index.
@@ -229,7 +268,7 @@ fn each_registry_finding_is_one_warning_and_the_listing_succeeds() {
         &tree,
         CONFIG,
         "[env_index]\nfar = 99\nmine = 1\nbeta = 30\none = 20\ntwo = 20\n",
-        &["projects/api", "projects/web"],
+        &["projects/api", "projects/web", "projects/stray"],
     );
 
     let ended = list(&tree, &root, &["--json"]);
@@ -238,7 +277,8 @@ fn each_registry_finding_is_one_warning_and_the_listing_succeeds() {
     assert_eq!(ended.stdout, "[]\n");
     assert_eq!(
         ended.stderr,
-        "env far is recorded at index 99, which is out of range\n\
+        "warning: Config and projects/ have drifted — undeclared in config: stray\n\
+         env far is recorded at index 99, which is out of range\n\
          env mine is recorded at index 1, which is the slot of alias alpha\n\
          alias beta is recorded at index 30, off its position 2\n\
          index 20 is recorded for more than one env: one, two\n"
