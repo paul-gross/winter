@@ -40,8 +40,10 @@ nothing is cloned.
 
 `ws init` clones missing source checkouts and standalones, verifies existing ones, and updates managed workspace
 content. It runs configured repository commands on every invocation, including repeats; those commands must be safe to
-rerun. Like the other mutating commands, it must only be exercised in the scratch locations permitted by
-[AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/init` for its ordering, recovery, and scope.
+rerun. `ws init <env>` creates or reconciles one feature environment instead: it records the environment's port-offset
+index and adds one worktree per project under `<env>/`. Like the other mutating commands, `ws init` must only be
+exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/init` for
+its ordering, recovery, and scope.
 
 `ws prune` removes material the workspace once managed and no configuration declares now: undeclared clones under
 `projects/`; clones and agent copies that a leftover workspace exclude block names; and dangling links in

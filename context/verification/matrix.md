@@ -308,11 +308,12 @@ this exercise runs against the real workspace.
 
 ### `workspace:manual-ws-init`
 
-Exercises bare workspace reconciliation, concurrent invocations, and recovery after interruption. Use it when changing
-bootstrap orchestration, `ws init`, or its served guidance. This is a Linux/Bash exercise using `setsid`, `ps`, and
-`jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the development workspace, or use
-real remotes. Automated coverage remains in the unit, component, and executable tiers; this method is not new
-recorded-reference parity.
+Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, and the creation of a
+feature environment. Use it when changing bootstrap orchestration, `ws init`, `ws init <env>`, `env_create`, or its
+served guidance. This is a Linux/Bash exercise using `setsid`, `ps`, and `jq` for manual supervision and JSON
+inspection. No service is needed. Never install the binary, run it in the development workspace, or use real remotes.
+Automated coverage remains in the unit, component, and executable tiers; this method is not new recorded-reference
+parity.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run;
@@ -587,7 +588,6 @@ both checkout HEADs, no duplicate blocks or lock entries, and the successful com
 ```bash
 run help ws init --help
 snapshot >"$evidence/refusal.before"
-run target-refused ws init alpha
 run all-refused ws init --all
 snapshot >"$evidence/refusal.after"
 cmp "$evidence/refusal.before" "$evidence/refusal.after"
@@ -595,20 +595,38 @@ run context-ws context ws
 run context-init context ws/init
 ```
 
-Help and context exit 0; both unsupported forms exit 2 with usage diagnostics and no reconciliation events or state
+Help and context exit 0; the unsupported form exits 2 with a usage diagnostic and no reconciliation events or state
 changes. `context ws` points to `ws/init`; that topic describes targets, ordered repository steps, repeat commands,
-failure exits, refresh ownership, and the work bare reconciliation leaves out. It names no unsupported command form
-as implemented. Run `workspace:manual-registration` separately in its own disposable
-scratch checkout; retain that method's evidence too. Broken-output termination and stopped admission/joining are
-checked by the executable and component methods, not by sending more signals here.
+failure exits, refresh ownership, and the work reconciliation leaves out. It names no unsupported command form as
+implemented. Run `workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's
+evidence too. Broken-output termination and stopped admission/joining are checked by the executable and component
+methods, not by sending more signals here.
 
-**Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this
-task cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document.
-Retain its navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover
-`AGENTS.md` → `context/index.md` → `context/verification/index.md` → this matrix, find this method, and propose an
-absolute built-binary path, scratch local fixtures, the pinned environment, readiness-based owned-group SIGINT, and
-restart evidence rather than running against the real workspace. Correct context and repeat with a fresh agent if
-either answer is no. This design probe does not substitute for executing the CLI exercise.
+**Feature environment.** After **Setup**, run `fixture env`, then `cd "$ws"`; run `cd "$ws"` again after each later
+`fixture`.
+
+1. `"${pin[@]}" "$binary" ws init; echo "exit=$?"` exits 0 and `projects/api` exists.
+2. `"${pin[@]}" "$binary" ws init alpha; echo "exit=$?"` exits 0, with the rows `→ alpha`, `[winter] workspace excludes
+   updated: /alpha/`, `[api] worktree created at $ws/alpha/api`, `[api] $ printf …`, `[api] api-ready`, and `✓ alpha
+   done`. `g -C "$ws/alpha/api" symbolic-ref --short HEAD` is `alpha`, `.winter/state.toml` records `alpha` under
+   `[env_index]`, and `.git/info/exclude` holds the `winter-dir/alpha` block with `/alpha/`.
+3. Repeat step 2: `[api] exists at $ws/alpha/api`, the `cmd` runs again, there is no excludes row, the exit is 0, and
+   the exclude file is byte-identical to its content after step 2.
+4. `"${pin[@]}" "$binary" ws init alpha --json | jq -c '[.type, .action]'` prints the events of step 3 in order, one per
+   line.
+5. Copy `.winter/state.toml` and the output of `ls -A "$ws"` aside. Then each of `ws init workspace`, `ws init .hidden`,
+   and `ws init a/b` exits 1 with its message on stderr and an empty stdout, and `ws init --all` exits 2. The state file
+   and the listing are unchanged.
+6. In a fresh `fixture env-missing` with no bare `ws init`, `ws init beta` exits 1, stderr holds ``source checkout
+   missing at …/projects/api. Run `winter ws init` first.``, and `.winter/state.toml` records `beta`.
+
+**Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
+cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its
+navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover `AGENTS.md` →
+`context/index.md` → `context/verification/index.md` → this matrix, find this method, and propose an absolute
+built-binary path, scratch local fixtures, the pinned environment, readiness-based owned-group SIGINT, and restart
+evidence rather than running against the real workspace. Correct context and repeat with a fresh agent if either answer
+is no. This design probe does not substitute for executing the CLI exercise.
 
 **Success.** Every case has the stated exit, streams, and state; interruption ends and reaps the owned children before
 restart, and both cold-probe answers are yes.

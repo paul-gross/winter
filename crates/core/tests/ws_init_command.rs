@@ -468,12 +468,10 @@ fn projects_only_and_adoption_disabled_keep_config_without_extension_actions() {
 fn unsupported_arguments_have_no_reconciliation_effects() {
     let tree = fixture(BOTH, true, false);
     let before = snapshot(&tree.workspace_dir());
-    for args in [&["ws", "init", "alpha"][..], &["ws", "init", "--all"]] {
-        let ended = invocation(&tree, args).run();
-        assert_eq!(ended.termination.exit_code(), 2);
-        assert_eq!(ended.stdout, "");
-        assert_eq!(snapshot(&tree.workspace_dir()), before);
-    }
+    let ended = invocation(&tree, &["ws", "init", "--all"]).run();
+    assert_eq!(ended.termination.exit_code(), 2);
+    assert_eq!(ended.stdout, "");
+    assert_eq!(snapshot(&tree.workspace_dir()), before);
 }
 
 struct BrokenOutput {

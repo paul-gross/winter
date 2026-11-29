@@ -225,6 +225,10 @@ to `Termination::Config` or `Termination::Internal`. Otherwise it returns `RunEn
 `Termination::Success`, a completion with reported failures to `Termination::Reported`, and a stopped run to the
 original sink ending. Its orchestration and worker boundaries are owned by [structure.md](./structure.md#modules).
 
+`env_create::init_env`, which `ws init` calls instead when it is given a target, fails with `EnvInitError`: `Config`
+becomes `Termination::Config`, its error boxed already, and `EnvName` becomes `Termination::Command`. Otherwise it
+answers a `RunEnd`, mapped as that of `bootstrap::reconcile`.
+
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.

@@ -1,15 +1,16 @@
 ---
 id: ws/init
-title: Reconcile source checkouts and standalones
+title: Reconcile the workspace or one feature environment
 ---
 
 Run `winter-workspace ws init` from an existing workspace to reconcile its declared source checkouts and standalone
-repositories. `winter-workspace ws init --json` prints one event per line as it happens, rather than human rows.
-No target argument or `--all` option is accepted.
+repositories. `winter-workspace ws init <env>` creates or reconciles one feature environment, as
+[One feature environment](#one-feature-environment) describes. `--json` prints one event per line as it happens, rather
+than human rows. No `--all` option is accepted.
 
 ## Order and effects
 
-The command loads the workspace configuration before changing anything, then runs:
+Without a target, the command loads the workspace configuration before changing anything, then runs:
 
 1. **Projects:** create `projects/`, maintain workspace exclude blocks, and reconcile each declared project there.
 2. **Standalones:** reconcile declared standalones at their configured locations, then finalize workspace exclude
@@ -30,6 +31,31 @@ For each repository, in order:
 At most four repositories run at once. Events from different repositories may interleave; each repository's steps stay
 ordered. A failed step prevents that repository's later steps, not other repositories, finalization, or safety refresh.
 
+## One feature environment
+
+The target names the environment, its directory `<root>/<env>`, and its branch. It is one path component that does not
+start with `.` and is a valid git branch name, other than `workspace`, `projects`, and the first directory of a declared
+standalone. The configuration is loaded, the name checked, and `.winter/state.toml` read before any git call or write.
+Then, under one target named for the environment:
+
+1. Record the environment's port-offset index in `.winter/state.toml`. A recorded index is kept; an alias recorded off
+   its position moves back, reported before the file changes. When no index can be allocated, nothing is created.
+2. Create `<root>/<env>` and its `winter-dir/<env>` block in the workspace exclude file.
+3. Check each declared project's source checkout under `projects/`. A missing one fails that project; run
+   `winter-workspace ws init` first.
+4. Infer an upstream: the one the existing worktrees of the unpinned projects agree on, if they name exactly one. A
+   worktree made in this run has no say.
+5. For each project, at most four at once: add its worktree on the branch `<env>` (an existing local branch is reused, a
+   new one starts at the main branch), or verify that the existing location is a worktree of the source checkout; apply
+   the git identity and excludes; set what the branch tracks; run each `cmd` in the worktree.
+
+A pinned project's worktree tracks `origin/<main branch>`. Any other gets the inferred upstream when its branch is new
+or tracks nothing. A worktree on a detached `HEAD` or on another branch is reported and never switched. One project's
+failure does not stop another's, and no step is rolled back.
+
+Success means each step above succeeded. It claims nothing about the environment's dependencies, resources, data, or
+services being ready beyond what the configured commands did.
+
 ## Repeat and recover
 
 A repeat verifies existing checkouts instead of cloning them again, keeps unchanged managed exclude files unchanged,
@@ -38,12 +64,12 @@ authors must make their effects repeatable. Repository excludes are append-only;
 does not remove an old appended line. Finalization can retract obsolete managed workspace blocks, but does not delete
 checkouts.
 
-Exit code 0 means reconciliation succeeded. Configuration, checkout, command, managed-content, or output failures exit
-1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1 with `aborted`; after inspecting any
-partial checkout or command effects, rerun the same command to reconcile again.
+Exit code 0 means reconciliation succeeded. A refused name and configuration, allocation, checkout, command,
+managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
+with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-Bare reconciliation does not create a workspace, prune checkouts, reconcile feature environments, provision resources,
-start services, project extensions or skills, run extension hooks, or reconcile nested workspaces. It maintains the
-workspace skill exclude block, not the projected skills themselves.
+Neither form creates a workspace, prunes checkouts, provisions resources, starts services, projects extensions or
+skills, runs extension hooks, or reconciles nested workspaces. Bare reconciliation does not reconcile feature
+environments, and maintains the workspace skill exclude block, not the projected skills themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.
