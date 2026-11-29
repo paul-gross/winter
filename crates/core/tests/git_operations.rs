@@ -3,6 +3,7 @@
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
     Call, CommandTracer, Diagnostics, Finished, GitFailure, GitOperation, Log, OsFiles, OsPrograms,
@@ -340,12 +341,18 @@ fn read(clone: &Path, file: &str) -> String {
     std::fs::read_to_string(clone.join(file)).expect("a file")
 }
 
-/// The programs of the fixture, with a sleep that waits for nothing and a draw fixed at zero.
-struct Instant(OsPrograms);
+/// The programs of the fixture, with a sleep that waits for nothing and a draw fixed at zero, and a count of
+/// the programs it started.
+struct Instant {
+    programs: OsPrograms,
+    started: AtomicUsize,
+}
 
 impl RunPrograms for Instant {
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
-        self.0.run(call)
+        let finished = self.programs.run(call)?;
+        self.started.fetch_add(1, Ordering::Relaxed);
+        Ok(finished)
     }
 
     fn pacing(&self) -> Pacing {
@@ -367,7 +374,9 @@ fn env_of(f: &Fixture, timeout: Option<&str>) -> ProcessEnv {
 }
 
 /// Runs `fetch` with the stub `bin/git` `body` of the tree first on its `PATH`; answers the outcome, what
-/// the diagnostics held, and how often the stub was started.
+/// the diagnostics held, and how often the stub was started. The port counts the starts: a timeout can kill a
+/// stub before it has run a line, so nothing it writes tells how often it ran. The line it appends to `count`
+/// is for a `body` that runs to its end.
 fn fetch_with_stub(
     f: &Fixture,
     body: &str,
@@ -384,7 +393,10 @@ fn fetch_with_stub(
     )
     .expect("a stub");
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("executable");
-    let programs = Instant(OsPrograms::new(&env_of(f, Some(timeout)), false));
+    let programs = Instant {
+        programs: OsPrograms::new(&env_of(f, Some(timeout)), false),
+        started: AtomicUsize::new(0),
+    };
     let mut err = Vec::new();
     let answer = fetch(
         &programs,
@@ -397,7 +409,7 @@ fn fetch_with_stub(
         "api",
         &f.clone,
     );
-    let started = std::fs::read_to_string(count).map_or(0, |text| text.lines().count());
+    let started = programs.started.load(Ordering::Relaxed);
     (answer, String::from_utf8(err).expect("utf-8"), started)
 }
 
