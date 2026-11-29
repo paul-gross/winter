@@ -1147,6 +1147,14 @@ pub enum RepoMessage {
         raise_to: i64,
         envs_fit: Option<i64>,
     },
+    /// A value delegated to the nested workspace of `repo` for `env` is outside the range of an integer;
+    /// `cause` tells which.
+    #[error("nested workspace {} cannot be delegated to for env {}: {cause}", repr(.repo), repr(.env))]
+    DelegationOverflow {
+        repo: String,
+        env: String,
+        cause: String,
+    },
     #[error("nested `{command}` exited with code {returncode}")]
     NestedCommandFailed { command: String, returncode: i32 },
     #[error("{} is not a git worktree", .path.display())]
@@ -2773,6 +2781,20 @@ mod tests {
         assert_eq!(
             refused(None).to_string(),
             format!("{shared}, or lower the nested workspace's `ports_per_env`.")
+        );
+    }
+
+    #[test]
+    fn a_delegation_overflow_names_the_repository_the_environment_and_the_value() {
+        let overflow = RepoMessage::DelegationOverflow {
+            repo: "child".into(),
+            env: "alpha".into(),
+            cause: "nested slice base exceeds the integer range".into(),
+        };
+
+        assert_eq!(
+            overflow.to_string(),
+            "nested workspace 'child' cannot be delegated to for env 'alpha': nested slice base exceeds the integer range"
         );
     }
 

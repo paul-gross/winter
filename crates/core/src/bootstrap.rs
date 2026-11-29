@@ -100,6 +100,11 @@ pub enum Action {
     /// `detail`: the old and the new index of the alias, `<from> -> <to>`. The `repo` is the environment, and
     /// the location the state file.
     IndexMoved,
+    /// `detail`: `base_port <old> -> <new>`. The location is the nested workspace.
+    NestedAllocationMoved,
+    /// `detail`: each delegated key with its value, then the names of what was inherited. The location is the
+    /// nested workspace.
+    NestedOverlayWritten,
 }
 
 impl Action {
@@ -126,6 +131,8 @@ impl Action {
             Self::EnvMissing => "env_missing",
             Self::EnvKept => "env_kept",
             Self::IndexMoved => "index_moved",
+            Self::NestedAllocationMoved => "nested_allocation_moved",
+            Self::NestedOverlayWritten => "nested_overlay_written",
         }
     }
 }
@@ -208,6 +215,13 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::UpstreamInferred => (Stdout, format!("inferred upstream set: {detail}")),
                 Action::PinnedTrackingSet => (Stdout, format!("pinned tracking set: {detail}")),
                 Action::IndexMoved => (Stdout, format!("index moved: {detail}")),
+                Action::NestedAllocationMoved => {
+                    (Stdout, format!("nested allocation moves: {detail}"))
+                }
+                Action::NestedOverlayWritten => (
+                    Stdout,
+                    format!("nested config.local.toml updated: {detail}"),
+                ),
                 Action::WorktreeDetached => (
                     Stderr,
                     format!("warning: HEAD is detached at {location}; not reattached"),
@@ -730,6 +744,8 @@ mod tests {
             (Action::EnvMissing, "env_missing"),
             (Action::EnvKept, "env_kept"),
             (Action::IndexMoved, "index_moved"),
+            (Action::NestedAllocationMoved, "nested_allocation_moved"),
+            (Action::NestedOverlayWritten, "nested_overlay_written"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -758,6 +774,8 @@ mod tests {
             Action::EnvMissing,
             Action::EnvKept,
             Action::IndexMoved,
+            Action::NestedAllocationMoved,
+            Action::NestedOverlayWritten,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -847,6 +865,16 @@ mod tests {
                 "warning: kept /w/alpha/api, which still holds: d",
             ),
             (Action::IndexMoved, Stdout, "index moved: d"),
+            (
+                Action::NestedAllocationMoved,
+                Stdout,
+                "nested allocation moves: d",
+            ),
+            (
+                Action::NestedOverlayWritten,
+                Stdout,
+                "nested config.local.toml updated: d",
+            ),
         ] {
             let event = InitEvent::RepoAction {
                 repo: "api".into(),

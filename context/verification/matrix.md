@@ -309,8 +309,9 @@ this exercise runs against the real workspace.
 ### `workspace:manual-ws-init`
 
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
-environment, and the reconciliation of every environment. Use it when changing bootstrap orchestration, `ws init`,
-`ws init <env>`, `ws init --all`, `env_create`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
+environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
+bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, or its served
+guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
@@ -690,6 +691,81 @@ jq -r 'select(.type=="cmd_output_line" and .repo=="api") | .line' "$evidence/nes
 
 Both `.exit` files hold 0. In the first, `api` prints `path=` followed by `$later` alone and `venv=unset`; `healthy` prints
 `path=` followed by `$given` and `venv=` followed by `$venv`. In the second, `api` prints `path=` followed by `$given`.
+
+**Nested step.** After **Setup**, in a fixture of its own. A local `child` remote holds a workspace, and a stand-in
+`winter` on the pinned `PATH` plays the CLI run in it: it notes each call, reports the directory it runs in as its
+workspace root unless `$tree/reported` names another, and answers `ws init` with one line.
+
+```bash
+g init -b main "$tree/seed-child"
+mkdir -p "$tree/seed-child/.winter"
+printf 'ports_per_env = 2\nenvs_per_workspace = 1\n' >"$tree/seed-child/.winter/config.toml"
+g -C "$tree/seed-child" add .
+g -C "$tree/seed-child" commit -m seed
+g clone --bare "$tree/seed-child" "$tree/remotes/child.git"
+g -C "$tree/remotes/child.git" show-ref >"$evidence/remote-child.before"
+fixture nested-step
+sed -i '1i base_port = 4000\nports_per_env = 20\nservice_prefix = "probe"' "$ws/.winter/config.toml"
+cat >>"$ws/.winter/config.toml" <<'TOML'
+[[project_repository]]
+name = "child"
+url = "https://fixture.invalid/child.git"
+nested = true
+TOML
+printf '[git.user]\nname = "Fixture Parent"\nemail = "parent@fixture.invalid"\n' >"$ws/.winter/config.local.toml"
+cat >"$tree/bin/winter" <<SH
+#!/bin/sh
+printf '%s|%s\n' "\$(pwd -P)" "\$*" >>'$evidence/winter-calls'
+if test "\$*" = 'ws status --json'; then
+  reported=\$(cat '$tree/reported' 2>/dev/null || pwd -P)
+  printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[],"projects":[],"standalones":[]}\n' \
+    "\$reported"
+else
+  echo child-init
+fi
+SH
+chmod +x "$tree/bin/winter"
+: >"$evidence/winter-calls"
+run nested-bare ws init
+cp "$evidence/winter-calls" "$evidence/winter-calls.bare"
+overlay=$ws/alpha/child/.winter/config.local.toml
+run nested-json ws init alpha --json
+jq -c 'select(.repo == "child") | [.type, .action, .detail, .command, .line]' "$evidence/nested-json.stdout" \
+  >"$evidence/nested-json.child"
+cp "$overlay" "$evidence/nested-overlay.first"
+cp "$ws/.winter/state.toml" "$evidence/nested-state"
+cp "$evidence/winter-calls" "$evidence/winter-calls.json"
+run nested-text ws init alpha
+run nested-all ws init --all
+cp "$evidence/winter-calls" "$evidence/winter-calls.all"
+sed -i '0,/^\[/s/^\[/ports_per_env = 50\n[/' "$overlay"
+cp "$overlay" "$evidence/nested-overlay.large"
+run nested-refused ws init alpha --json
+cmp "$evidence/nested-overlay.large" "$overlay"
+cp "$evidence/winter-calls" "$evidence/winter-calls.refused"
+cp "$evidence/nested-overlay.first" "$overlay"
+printf '/\n' >"$tree/reported"
+run nested-mismatch ws init alpha --json
+cmp "$evidence/nested-overlay.first" "$overlay"
+diff "$evidence/winter-calls.refused" "$evidence/winter-calls" >"$evidence/winter-calls.mismatch"
+rm "$tree/reported" "$tree/bin/winter"
+```
+
+- `nested-bare` exits 0, and `winter-calls.bare` is empty.
+- `nested-json` exits 0, and `nested-json.child` holds, in order, the worktree's creation, a `nested_overlay_written`
+  with the detail `base_port = <B>, service_prefix = "probe-alpha-child"; inherited git`, `cmd_started`
+  `winter ws init`, `cmd_output_line` `child-init`, and `cmd_completed`. `<B>` is `4000 + <index> * 20 + 10`, with the
+  index `nested-state` records for `alpha`. `nested-overlay.first` holds that `base_port`, the `service_prefix`, and
+  the parent's `[git.user]` table. `winter-calls.json` holds `…/alpha/child|ws status --json` and then
+  `…/alpha/child|ws init`.
+- `nested-text` exits 0 with the rows `[child] $ winter ws init` and `[child] child-init`, and no
+  `config.local.toml updated` row. `nested-all` exits 0 with `[child] child-init`, and `winter-calls.all` ends with
+  another `…/alpha/child|ws init`.
+- `nested-refused` exits 1 with a `repo_error` of `child` that starts `nested workspace 'child' needs 100 ports for env
+  'alpha'` and ends `(failed at nested)`. `cmp` shows the overlay unchanged, and `winter-calls.refused` has gained only
+  a status read.
+- `nested-mismatch` exits 1 with a `repo_error` that says the child resolved `workspace /`. `cmp` shows the overlay
+  unchanged, and `winter-calls.mismatch` adds a status read and no `ws init`.
 
 **Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
 cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its

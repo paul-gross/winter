@@ -340,31 +340,40 @@ impl<'p> Nesting<'p> {
     /// The two configuration files of the nested workspace at `root`, the local one laid over the shared one.
     /// An absent file holds no key.
     fn child_config(&self, root: &Path) -> Result<toml::Table, Box<RepoError>> {
-        let unreadable = |path: &Path, cause: String| {
-            refusal(
-                root,
-                RepoMessage::NestedConfigUnreadable {
-                    path: path.to_owned(),
-                    cause,
-                },
-            )
-        };
         let read = |file: &str| {
             let path = root.join(file);
-            config_file::read(self.ports.files, &path).map_err(|error| {
-                let cause = match &error {
-                    ConfigError::FileRead { cause, .. } => cause.to_string(),
-                    other => other.to_string(),
-                };
-                unreadable(&path, cause)
-            })
+            config_file::read(self.ports.files, &path)
+                .map_err(|error| config_unreadable(root, &path, &error))
         };
         let shared = read(CONFIG_FILE)?;
         let local = read(LOCAL_CONFIG_FILE)?;
         // The merge refuses only a value of the shared file.
-        config_merge::merge(shared, local)
-            .map_err(|error| unreadable(&root.join(CONFIG_FILE), error.to_string()))
+        config_merge::merge(shared, local).map_err(|error| {
+            let path = root.join(CONFIG_FILE);
+            unreadable(root, &path, error.to_string())
+        })
     }
+}
+
+/// The refusal of the configuration file at `path` for the nested workspace at `root`.
+fn unreadable(root: &Path, path: &Path, cause: String) -> Box<RepoError> {
+    refusal(
+        root,
+        RepoMessage::NestedConfigUnreadable {
+            path: path.to_owned(),
+            cause,
+        },
+    )
+}
+
+/// [`unreadable`] for a file that could not be loaded; its cause is told without the path, which the refusal
+/// names already.
+fn config_unreadable(root: &Path, path: &Path, error: &ConfigError) -> Box<RepoError> {
+    let cause = match error {
+        ConfigError::FileRead { cause, .. } => cause.to_string(),
+        other => other.to_string(),
+    };
+    unreadable(root, path, cause)
 }
 
 /// The error of a nested call in `root` that carries no detail of a program run.
