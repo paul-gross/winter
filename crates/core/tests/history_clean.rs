@@ -12,7 +12,9 @@ use winter_workspace_core::{
     Call, CommandTracer, Exit, Finished, GitFailure, GitOperation, NoTrace, OsFiles, OsPrograms,
     PinPorts, ProcessEnv, Removed, RepoError, RepoMessage, RunPrograms, Selected, list, remove,
 };
-use winter_workspace_test_support::{CommitSpec, Git, PinnedEnv, TempTree, invoke};
+use winter_workspace_test_support::{
+    CommitSpec, Exit as ChildExit, Git, PinnedEnv, TempTree, invoke,
+};
 
 #[path = "support/failed_spans.rs"]
 mod failed_spans;
@@ -206,27 +208,40 @@ fn a_name_is_quoted_whatever_the_configuration_says() {
     assert_eq!(sorted(removed.paths), expected);
 }
 
+/// A stand-in git, first on the pinned `PATH`, whose output is in German unless each of the three variables
+/// that decide its language is `C`. It records the arguments of each call.
+fn translating_git(tree: &TempTree) {
+    let calls = tree.root().join("calls/git");
+    let script = format!(
+        "#!/bin/sh\n\
+         echo \"$*\" >>'{}'\n\
+         case \"$LC_ALL $LANGUAGE $LC_MESSAGES $*\" in\n\
+         'C C C '*-nd) echo 'Would remove new.txt' ;;\n\
+         'C C C '*-fd) echo 'Removing new.txt' ;;\n\
+         *) echo 'Würde new.txt löschen' ;;\n\
+         esac\n",
+        calls.display()
+    );
+    let source = tree.root().join("tmp/git");
+    fs::write(&source, script).expect("the script");
+    // A child writes the executable: a file this process holds open for writing, or a child of another test
+    // inherited that way, cannot be started.
+    let mut install = tree.invocation(Path::new("/usr/bin/install"));
+    let stub = tree.root().join("bin/git");
+    install.args = vec!["-m".into(), "755".into(), source.into(), stub.into()];
+    let installed = invoke(install).expect("install");
+    assert_eq!(installed.exit, ChildExit::Code(0), "{installed:?}");
+}
+
 #[test]
 fn a_translated_locale_of_the_caller_does_not_change_what_is_read() {
     let mut fixture = fixture();
-    fixture.write("new.txt");
+    translating_git(&fixture.tree);
     let mut env = fixture.tree.env();
-    // The pinned `LC_ALL` would hide the other two, so it is translated too.
-    for name in ["LANG", "LC_ALL"] {
+    for name in ["LANG", "LC_ALL", "LC_MESSAGES"] {
         env.set(name, "de_DE.UTF-8");
     }
     env.set("LANGUAGE", "de");
-    // Without a translation on the host nothing below could fail, so git is first seen to write one.
-    let mut unforced = fixture.tree.invocation(Path::new("/usr/bin/env"));
-    unforced.args = ["git", "clean", "-nd"].map(Into::into).to_vec();
-    unforced.cwd = fixture.path.clone();
-    unforced.env = env.clone();
-    let written = invoke(unforced).expect("host git").stdout;
-    let written = String::from_utf8_lossy(&written);
-    assert!(
-        written.contains("new.txt") && !written.contains("Would remove "),
-        "the host's git does not translate `clean` into de_DE: {written:?}"
-    );
     fixture.programs = under(&env);
 
     assert_eq!(fixture.list(), ["new.txt"]);
@@ -234,6 +249,11 @@ fn a_translated_locale_of_the_caller_does_not_change_what_is_read() {
 
     assert!(removed.failure.is_none(), "{removed:?}");
     assert_eq!(removed.paths, ["new.txt"]);
+    let calls = fs::read_to_string(fixture.tree.root().join("calls/git")).expect("the calls");
+    assert_eq!(
+        calls,
+        "-c core.quotePath=true clean -nd\n-c core.quotePath=true clean -fd\n"
+    );
 }
 
 #[test]
