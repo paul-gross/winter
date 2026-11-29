@@ -303,24 +303,14 @@ pub(crate) fn set_standalone_ref(document: &str, name: &str, commit: &str) -> Op
         .map(|value| value.end)
         .max()
         .or_else(|| block.span().map(|span| span.start))?;
-    let rest = document.get(anchor..)?;
     let line = format!("ref = {}", toml_edit::value(commit));
-    let text = match rest.find('\n') {
-        Some(newline) => {
-            let end = anchor + newline + 1;
-            let terminator = if document.get(..end - 1)?.ends_with('\r') {
-                "\r\n"
-            } else {
-                "\n"
-            };
-            let mut text = String::with_capacity(document.len() + line.len() + 2);
-            text.push_str(document.get(..end)?);
-            text.push_str(&line);
-            text.push_str(terminator);
-            text.push_str(document.get(end..)?);
-            text
-        }
-        None => format!("{document}\n{line}"),
+    let text = if document.get(anchor..)?.contains('\n') {
+        let lines = Lines::of(document, &[]);
+        let end = lines.line_end(anchor);
+        let terminator = lines.terminator_at(end);
+        splice(document, end..end, &format!("{line}{terminator}"))
+    } else {
+        format!("{document}\n{line}")
     };
     Some(RefSet { text, index })
 }
@@ -364,15 +354,16 @@ pub(crate) fn adds_one_ref(original: &str, edited: &str, index: usize, commit: &
 /// `document` with each key of `values` set as a top-level key, or `None` when that leaves the text as it is.
 /// `document` is the empty text for a file that does not exist. Fails when `document` is not TOML.
 ///
-/// A key that holds its value already, in whatever form, is left alone. A value written in the form the new
-/// one takes, a `key = value` line or a table header, is edited where it stands: the value of a line alone is
-/// replaced, and a table is replaced whole, with the comments inside it. Any other entry of the key is removed,
-/// and the key is placed as a new one: a line after the last key above the first header, or above that header
-/// and its comment when no key stands there, and a table at the end. Every byte outside the edit is kept, and
-/// an added line takes the terminator of the line before it.
+/// A key that holds its value already, in whatever form, is left alone. A line is edited where it stands when
+/// the new value is written on a line too: the value alone is replaced. A table or array of tables is replaced
+/// where it stands, with the comments inside it, when the new value is written under a header too and the
+/// headers of the old one follow one another with no other header between them; a table also needs a header of
+/// its own. Any other entry of the key is removed, dotted keys, a table only the header of a sub-table implies,
+/// and a table another header splits among them, and the key is placed as a new one: a line after the last key
+/// above the first header, or above that header and its comment when no key stands there, and a table at the
+/// end. Every byte outside the edit is kept, and an added line takes the terminator of the line before it.
 ///
-/// A result that does not parse to the values of `document` with `values` set over them is an error too, so
-/// that it is never written.
+/// A caller writes the result only once [`sets_local_keys`] holds for it.
 pub fn upsert_local_keys(
     document: &str,
     values: &[(String, toml::Value)],
@@ -382,21 +373,11 @@ pub fn upsert_local_keys(
     for (key, value) in values {
         text = upsert_key(&text, key, value)?;
     }
-    if text == document {
-        Ok(None)
-    } else if sets_keys(document, &text, values) {
-        Ok(Some(text))
-    } else {
-        // The error type is the TOML library's, which has no constructor: parsing this line makes one that
-        // shows it.
-        "the edit does not hold the values it sets"
-            .parse::<DocumentMut>()
-            .map(|_| None)
-    }
+    Ok((text != document).then_some(text))
 }
 
-/// Whether `edited` holds what `original` holds with each of `values` set over it, and nothing else.
-fn sets_keys(original: &str, edited: &str, values: &[(String, toml::Value)]) -> bool {
+/// Whether `edited` parses and holds what `original` holds with each of `values` set over it, and nothing else.
+pub fn sets_local_keys(original: &str, edited: &str, values: &[(String, toml::Value)]) -> bool {
     let (Ok(mut expected), Ok(after)) = (
         toml::from_str::<toml::Table>(original),
         toml::from_str::<toml::Table>(edited),
@@ -1979,7 +1960,7 @@ mod upsert_tests {
         let values = pairs(values);
         let edited = upsert_local_keys(document, &values).expect("a document");
         let after = edited.as_deref().unwrap_or(document);
-        assert!(sets_keys(document, after, &values), "{after:?}");
+        assert!(sets_local_keys(document, after, &values), "{after:?}");
         edited
     }
 
@@ -2092,6 +2073,34 @@ name = \"a\"
     }
 
     #[test]
+    fn a_split_array_of_tables_is_removed_and_placed_at_the_end() {
+        assert_edit(
+            "[[m]]\nu = 1\n[t]\ny = 2\n[[m]]\nu = 2\n",
+            "[[m]]\nu = 3",
+            "[t]\ny = 2\n\n[[m]]\nu = 3\n",
+        );
+    }
+
+    #[test]
+    fn a_table_replaced_at_the_end_of_an_unterminated_file_leaves_it_unterminated() {
+        assert_edit("[git]\nn = 1", "[git]\nn = 2", "[git]\nn = 2");
+    }
+
+    #[test]
+    fn a_line_added_above_a_header_on_the_first_line_takes_the_terminator_of_the_file() {
+        assert_edit("[t]\r\ny = 2\r\n", "x = 1", "x = 1\r\n\r\n[t]\r\ny = 2\r\n");
+    }
+
+    #[test]
+    fn a_new_table_after_a_blank_line_of_a_carriage_return_file_gets_no_second_one() {
+        assert_edit(
+            "x = 1\r\n\r\n",
+            "[git]\nn = 1",
+            "x = 1\r\n\r\n[git]\r\nn = 1\r\n",
+        );
+    }
+
+    #[test]
     fn dotted_keys_a_super_table_and_a_split_table_are_removed_and_placed_at_the_end() {
         let written = "[git]\nn = 2\n";
         for (document, kept) in [
@@ -2193,10 +2202,10 @@ name = \"a\"
     fn the_guard_passes_the_keys_set_and_nothing_else() {
         let values = pairs("x = 2");
 
-        assert!(sets_keys("x = 1\ny = 1\n", "x = 2\ny = 1\n", &values));
-        assert!(!sets_keys("x = 1\ny = 1\n", "x = 2\n", &values));
-        assert!(!sets_keys("x = 1\n", "x = 1\n", &values));
-        assert!(!sets_keys("x = 1\n", "x = 2\ny = 1\n", &values));
-        assert!(!sets_keys("x = 1\n", "= 2", &values));
+        assert!(sets_local_keys("x = 1\ny = 1\n", "x = 2\ny = 1\n", &values));
+        assert!(!sets_local_keys("x = 1\ny = 1\n", "x = 2\n", &values));
+        assert!(!sets_local_keys("x = 1\n", "x = 1\n", &values));
+        assert!(!sets_local_keys("x = 1\n", "x = 2\ny = 1\n", &values));
+        assert!(!sets_local_keys("x = 1\n", "= 2", &values));
     }
 }
