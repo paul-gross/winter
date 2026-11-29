@@ -1,0 +1,3 @@
+{"dry_run":false,"type":"clean_started"}
+{"count":1,"env":"alpha","paths":["aaa.txt"],"repo":"web","type":"repo_clean"}
+{"failure":{"env":"alpha","message":"clean failed for web\n  $ git clean -fd\n  cwd: <ROOT>/ws/alpha/web\n  exit 1\n  stderr: warning: failed to remove locked/held: Permission denied","repo":"web","unattempted":[{"env":"alpha","repo":"api"}]},"success":false,"total":1,"type":"clean_completed"}

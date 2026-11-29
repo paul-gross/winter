@@ -1,0 +1,224 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    07b920fb36d2281bcc6c8d179758686676840e48
+    refs/heads/main
+refs
+    refs/heads/main 07b920fb36d2281bcc6c8d179758686676840e48  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    07b920fb36d2281bcc6c8d179758686676840e48 ff1af999d7bdbbe337e1d8e434878e9f158b3821 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Ignore api
+    ff1af999d7bdbbe337e1d8e434878e9f158b3821 0bbb0a80785dbb2252b82fee62c6da993f7b8475 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Second api
+    0bbb0a80785dbb2252b82fee62c6da993f7b8475  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Initial api
+
+repository
+    remotes/web.git
+    kind: bare
+head
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    refs/heads/main
+refs
+    refs/heads/main 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  
+worktrees
+    worktree <ROOT>/remotes/web.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 0b2113ea687ad6831b68baf0f3e217d7acc39029 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Ignore web
+    0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
+
+repository
+    ws/alpha/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+head
+    07b920fb36d2281bcc6c8d179758686676840e48
+    refs/heads/alpha
+refs
+    refs/heads/alpha 07b920fb36d2281bcc6c8d179758686676840e48  
+    refs/heads/main 07b920fb36d2281bcc6c8d179758686676840e48 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 07b920fb36d2281bcc6c8d179758686676840e48  refs/remotes/origin/main
+    refs/remotes/origin/main 07b920fb36d2281bcc6c8d179758686676840e48  
+status
+    # branch.oid 07b920fb36d2281bcc6c8d179758686676840e48
+    # branch.head alpha
+    ? notes.tmp
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    07b920fb36d2281bcc6c8d179758686676840e48 ff1af999d7bdbbe337e1d8e434878e9f158b3821 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Ignore api
+    ff1af999d7bdbbe337e1d8e434878e9f158b3821 0bbb0a80785dbb2252b82fee62c6da993f7b8475 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Second api
+    0bbb0a80785dbb2252b82fee62c6da993f7b8475  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Initial api
+    refs/heads/main
+    07b920fb36d2281bcc6c8d179758686676840e48 ff1af999d7bdbbe337e1d8e434878e9f158b3821 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Ignore api
+    ff1af999d7bdbbe337e1d8e434878e9f158b3821 0bbb0a80785dbb2252b82fee62c6da993f7b8475 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Second api
+    0bbb0a80785dbb2252b82fee62c6da993f7b8475  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Initial api
+
+repository
+    ws/alpha/web
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/web/.git/worktrees/web
+head
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    refs/heads/alpha
+refs
+    refs/heads/alpha 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  
+    refs/heads/main 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  refs/remotes/origin/main
+    refs/remotes/origin/main 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  
+status
+    # branch.oid 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    # branch.head alpha
+    ? build/out.txt
+    ? scratch.txt
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/web.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 0b2113ea687ad6831b68baf0f3e217d7acc39029 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Ignore web
+    0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
+    refs/heads/main
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 0b2113ea687ad6831b68baf0f3e217d7acc39029 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Ignore web
+    0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
+
+repository
+    ws/projects/api
+    kind: main
+dot-git
+    directory
+head
+    07b920fb36d2281bcc6c8d179758686676840e48
+    refs/heads/main
+refs
+    refs/heads/alpha 07b920fb36d2281bcc6c8d179758686676840e48  
+    refs/heads/main 07b920fb36d2281bcc6c8d179758686676840e48 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 07b920fb36d2281bcc6c8d179758686676840e48  refs/remotes/origin/main
+    refs/remotes/origin/main 07b920fb36d2281bcc6c8d179758686676840e48  
+worktrees
+    worktree <ROOT>/ws/projects/api
+    HEAD 07b920fb36d2281bcc6c8d179758686676840e48
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/alpha/api
+    HEAD 07b920fb36d2281bcc6c8d179758686676840e48
+    branch refs/heads/alpha
+    
+status
+    # branch.oid 07b920fb36d2281bcc6c8d179758686676840e48
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    07b920fb36d2281bcc6c8d179758686676840e48 ff1af999d7bdbbe337e1d8e434878e9f158b3821 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Ignore api
+    ff1af999d7bdbbe337e1d8e434878e9f158b3821 0bbb0a80785dbb2252b82fee62c6da993f7b8475 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Second api
+    0bbb0a80785dbb2252b82fee62c6da993f7b8475  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Initial api
+    refs/heads/main
+    07b920fb36d2281bcc6c8d179758686676840e48 ff1af999d7bdbbe337e1d8e434878e9f158b3821 Fixture Author author@fixture.invalid 946685100 Fixture Committer committer@fixture.invalid 946685100 Ignore api
+    ff1af999d7bdbbe337e1d8e434878e9f158b3821 0bbb0a80785dbb2252b82fee62c6da993f7b8475 Fixture Author author@fixture.invalid 946685040 Fixture Committer committer@fixture.invalid 946685040 Second api
+    0bbb0a80785dbb2252b82fee62c6da993f7b8475  Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Initial api
+
+repository
+    ws/projects/web
+    kind: main
+dot-git
+    directory
+head
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    refs/heads/main
+refs
+    refs/heads/alpha 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  
+    refs/heads/main 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  refs/remotes/origin/main
+    refs/remotes/origin/main 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33  
+worktrees
+    worktree <ROOT>/ws/projects/web
+    HEAD 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/alpha/web
+    HEAD 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    branch refs/heads/alpha
+    
+status
+    # branch.oid 4109f0ebd2b4972078c42c2a7dc1f22b0553ea33
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/web.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 0b2113ea687ad6831b68baf0f3e217d7acc39029 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Ignore web
+    0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
+    refs/heads/main
+    4109f0ebd2b4972078c42c2a7dc1f22b0553ea33 0b2113ea687ad6831b68baf0f3e217d7acc39029 Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Ignore web
+    0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web

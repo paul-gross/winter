@@ -1,0 +1,6 @@
+clean failed for web — git clean -fd (cwd=<ROOT>/ws/alpha/web exit=1) warning: failed to remove locked/held: Permission denied
+clean: stopped at alpha/web — clean failed for web
+  $ git clean -fd
+  cwd: <ROOT>/ws/alpha/web
+  exit 1
+  stderr: warning: failed to remove locked/held: Permission denied
