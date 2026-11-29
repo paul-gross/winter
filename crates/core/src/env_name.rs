@@ -251,6 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_no_branch_name_is_refused_before_it_is_held_against_the_reserved_names() {
+        let reserved = standalone("kit", "my lib/kit");
+
+        assert!(matches!(
+            check("my lib", &reserved),
+            Err(EnvNameError::NotABranchName {
+                fault: BranchFault::Forbidden { c: ' ' },
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn ordinary_and_non_ascii_names_pass() {
         let reserved = standalone("tools", "ext/tools");
         for name in [
