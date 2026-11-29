@@ -16,7 +16,9 @@ use winter_workspace_core::{
     PinPorts, ProcessEnv, ReadFiles, RunEnd, RunPrograms, Termination, WriteFiles, destroy,
     load_workspace,
 };
-use winter_workspace_test_support::{CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot};
+use winter_workspace_test_support::{
+    CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot, snapshot_outside_git,
+};
 
 #[path = "support/spans.rs"]
 mod spans;
@@ -249,9 +251,8 @@ impl Fixture {
 
     /// What a refusal must leave as it was: the environment, its sibling, the exclude file, and the state.
     fn untouched(&self) -> (BTreeMap<PathBuf, Found>, String, String) {
-        let mut found = snapshot(&self.root);
         // Git refreshes an index when it is asked for a status.
-        found.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".git"));
+        let found = snapshot_outside_git(&self.root);
         (found, self.exclude(), self.state())
     }
 }
@@ -304,13 +305,7 @@ fn assert_ended(ran: &Ran, expected: bool) {
 #[test]
 fn a_clean_environment_is_removed_with_its_block_and_index_and_nothing_else() {
     let f = fixture();
-    let others = || {
-        ["beta", "projects"].map(|directory| {
-            let mut found = snapshot(&f.path(directory));
-            found.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".git"));
-            found
-        })
-    };
+    let others = || ["beta", "projects"].map(|directory| snapshot_outside_git(&f.path(directory)));
     let before = others();
 
     let ran = f.destroy(false);

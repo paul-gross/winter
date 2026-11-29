@@ -291,6 +291,14 @@ pub fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Found> {
     found
 }
 
+/// [`snapshot`] without any entry named `.git` or below one: what a test compares across a call that may have
+/// git rewrite an index.
+pub fn snapshot_outside_git(directory: &Path) -> BTreeMap<PathBuf, Found> {
+    let mut found = snapshot(directory);
+    found.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".git"));
+    found
+}
+
 /// Whether nothing is at `path`, a path no link is left to follow in, or a directory that holds nothing.
 fn absent_or_empty(path: &Path) -> bool {
     match std::fs::read_dir(path) {

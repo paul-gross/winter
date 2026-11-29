@@ -2,14 +2,16 @@
 //! which order, what it refuses before doing anything, when it asks, and how a run over several environments
 //! ends.
 
-use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use winter_workspace_core::{CommandError, EnvNameError, SelectionError, Termination};
-use winter_workspace_test_support::{CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot};
+use winter_workspace_test_support::{
+    CommitSpec, TempTree, WorkspaceBuilder, snapshot, snapshot_outside_git,
+};
 
 #[path = "support/in_process.rs"]
 mod in_process;
@@ -71,13 +73,6 @@ fn record_git(tree: &TempTree) -> PathBuf {
     record
 }
 
-/// Every entry of the workspace outside git's own directories, whose indexes a status may rewrite.
-fn contents(tree: &TempTree) -> BTreeMap<PathBuf, Found> {
-    let mut found = snapshot(&tree.workspace_dir());
-    found.retain(|path, _| !path.components().any(|part| part.as_os_str() == ".git"));
-    found
-}
-
 /// The human stdout of the teardown of one clean environment of the fixture.
 fn destroyed(tree: &TempTree, env: &str) -> String {
     format!(
@@ -89,15 +84,6 @@ fn destroyed(tree: &TempTree, env: &str) -> String {
 
 fn question(names: &str, count: usize) -> String {
     format!("This will destroy {count} environment(s): {names}\nContinue? [y/N]: ")
-}
-
-fn assert_success(ended: &Ended, subject: &str) {
-    assert!(
-        matches!(ended.termination, Termination::Success),
-        "{subject}: {:?}",
-        ended.termination
-    );
-    assert_eq!(ended.stderr, "", "{subject}");
 }
 
 #[test]
@@ -196,7 +182,7 @@ fn a_literal_whose_directory_is_gone_and_whose_record_remains_is_released() {
 
     let ended = destroy(&tree, &["gone"], "");
 
-    assert_success(&ended, "a recovery");
+    ended.assert_success("a recovery");
     assert_eq!(
         ended.stdout,
         "→ gone\n[gone] env directory already gone: index 4 released\n✓ gone done\n"
@@ -211,7 +197,7 @@ fn literals_are_destroyed_first_then_glob_matches_by_name_after_one_confirmation
 
     let ended = destroy(&tree, &["beta", "a*"], "y\n");
 
-    assert_success(&ended, "a confirmed run");
+    ended.assert_success("a confirmed run");
     assert_eq!(
         ended.stdout,
         format!(
@@ -279,7 +265,7 @@ fn a_glob_that_matches_nothing_says_so_on_stdout_under_json_too_and_exits_0() {
 
         let ended = destroy(&tree, &[&["zz*", "y?"], options].concat(), "");
 
-        assert_success(&ended, "no match");
+        ended.assert_success("no match");
         assert_eq!(
             ended.stdout, "No environments matched: zz* y?\n",
             "{options:?}"
@@ -291,26 +277,26 @@ fn a_glob_that_matches_nothing_says_so_on_stdout_under_json_too_and_exits_0() {
 #[test]
 fn force_and_dry_run_skip_the_prompt_and_one_literal_never_prompts() {
     let tree = fixture();
-    let before = contents(&tree);
+    let before = snapshot_outside_git(&tree.workspace_dir());
 
     let previewed = destroy(&tree, &["beta", "a*", "--dry-run"], "");
 
-    assert_success(&previewed, "a dry run");
+    previewed.assert_success("a dry run");
     assert!(
         previewed.stdout.starts_with("→ beta\n"),
         "{}",
         previewed.stdout
     );
     assert_eq!(previewed.stdout.matches("would remove worktree").count(), 3);
-    assert_eq!(contents(&tree), before);
+    assert_eq!(snapshot_outside_git(&tree.workspace_dir()), before);
 
     let one = destroy(&tree, &["beta"], "");
-    assert_success(&one, "one literal");
+    one.assert_success("one literal");
     assert_eq!(one.stdout, destroyed(&tree, "beta"));
 
     fs::write(path(&tree, "alpha/api/untracked"), "work\n").expect("an untracked file");
     let forced = destroy(&tree, &["a*", "--force"], "");
-    assert_success(&forced, "a forced run");
+    forced.assert_success("a forced run");
     assert_eq!(
         forced.stdout,
         ["alpha", "apple"].map(|env| destroyed(&tree, env)).concat()
@@ -383,4 +369,76 @@ fn json_writes_shape_c_events_alone_on_stdout() {
             json!({"type": "target_completed", "target": "beta", "success": true}),
         ]
     );
+}
+
+#[test]
+fn failure_and_warning_rows_of_a_run_go_to_stderr_and_the_others_to_stdout() {
+    let tree = fixture();
+    fs::write(path(&tree, "alpha/api/untracked"), "work\n").expect("an untracked file");
+    fs::write(path(&tree, "beta/notes"), "kept\n").expect("a file beside the worktree");
+
+    let ended = destroy(&tree, &["alpha", "beta"], "y\n");
+
+    assert!(
+        matches!(ended.termination, Termination::Reported),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(
+        ended.stdout,
+        format!(
+            "{}→ alpha\n→ beta\n[api] worktree removed at {}\n✓ beta done\n",
+            question("alpha, beta", 2),
+            path(&tree, "beta/api").display()
+        )
+    );
+    assert_eq!(
+        ended.stderr,
+        format!(
+            "[alpha] ERROR: refusing to destroy — dirty worktrees: api. Re-run with --force to bypass.\n\
+             ✗ alpha failed\n\
+             [beta] warning: kept {}, which still holds: notes\n",
+            path(&tree, "beta").display()
+        )
+    );
+}
+
+/// A stdout that refuses its first write and accepts every later one.
+#[derive(Default)]
+struct RefusesOnce {
+    refused: bool,
+}
+
+impl Write for RefusesOnce {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.refused {
+            return Ok(bytes.len());
+        }
+        self.refused = true;
+        Err(io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_stdout_that_cannot_be_written_ends_the_run_with_the_later_environments_unattempted() {
+    let tree = fixture();
+    let before = snapshot_outside_git(&tree.workspace_dir());
+
+    // `--force` asks nothing, so the first write is the first event of `alpha`. The handle would take every
+    // later one, so only the ending of the run keeps `beta`.
+    let ended = InProcess::new(&["ws", "destroy", "alpha", "beta", "--force"])
+        .cwd(&tree.workspace_dir())
+        .pinned(&tree.env())
+        .run_with_stdout(&mut RefusesOnce::default());
+
+    assert!(
+        matches!(ended.termination, Termination::BrokenPipe),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(snapshot_outside_git(&tree.workspace_dir()), before);
 }

@@ -19,5 +19,5 @@ pub use process::{
     Exit, FailureKind, Invocation, InvocationFailure, Observation, StdoutFault, invoke,
     invoke_with_stdout,
 };
-pub use tree::{Found, TempTree, snapshot};
+pub use tree::{Found, TempTree, snapshot, snapshot_outside_git};
 pub use workspace::{Workspace, WorkspaceBuilder};

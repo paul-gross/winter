@@ -152,6 +152,17 @@ pub struct Ended {
 /// The assertions more than one component test file makes on an ending. Each panics with what it found, at
 /// the line of the test that called it, and `subject` names the case in that message.
 impl Ended {
+    /// A success with nothing on stderr: asserts `Termination::Success` and an empty stderr, whatever stdout holds.
+    #[track_caller]
+    pub fn assert_success(&self, subject: &str) {
+        assert!(
+            matches!(self.termination, Termination::Success),
+            "{subject}: {:?}",
+            self.termination
+        );
+        assert_eq!(self.stderr, "", "{subject}: stderr");
+    }
+
     /// A success that wrote one JSON document and nothing else: asserts `Termination::Success` and an empty
     /// stderr, and answers stdout parsed as JSON.
     #[track_caller]
