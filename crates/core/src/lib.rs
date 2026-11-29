@@ -33,6 +33,7 @@ mod files;
 mod fingerprint;
 mod git;
 mod groups;
+mod history;
 mod index_lookup;
 mod integration;
 mod locations;
@@ -104,6 +105,10 @@ pub use git::{
     set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
+pub use history::HistoryError;
+pub use history::checkout::CheckoutError as HistoryCheckoutError;
+pub use history::clean::CleanError;
+pub use history::reset::ResetError;
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
 pub use pins::advance::{Advanced, IntegrateCheckout, Integration, PullMode, advance};
