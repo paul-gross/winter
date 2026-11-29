@@ -142,7 +142,7 @@ A command file names none of these:
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The file port                        | `ReadFiles`, `WriteFiles`, `ScratchFiles`, `OsFiles`                                                                                                                                                                                                                                        |
 | The program port                     | `RunPrograms`, `OsPrograms`                                                                                                                                                                                                                                                                 |
-| Modules a domain entry stands on     | `workspace_root`, `workspace_files`, `config_file`, `config_load`, `config_lock`, `config_merge`, `config_model`, `config_edit`, `state_registry`, `environments`, `drift`, `workspace_exclude`, `git::`, `checkout::`, `env_selection`, `worktree::`, `nested::`, `fan_out`, `integration` |
+| Modules a domain entry stands on     | `workspace_root`, `workspace_files`, `config_file`, `config_load`, `config_lock`, `config_merge`, `config_model`, `config_edit`, `state_registry`, `environments`, `drift`, `workspace_exclude`, `git::`, `checkout::`, `env_selection`, `worktree::`, `nested::`, `fan_out`, `integration`, `load_select` |
 | File formats                         | `toml::`, `toml_edit`                                                                                                                                                                                                                                                                       |
 | Writing, and how a failed write ends | `writeln!`, `write!(`, `to_writer`, `InternalError`, `Backtrace`                                                                                                                                                                                                                            |
 
@@ -184,14 +184,15 @@ command span in a topic other than `safety` that the parser does not accept as a
 
 `run` ends by writing its result through `crates/core/src/output.rs`, and returns what that call returns:
 `output::document` with the document under `--json`, and otherwise `output::line` with the human line, or `output::text`
-with a human result of several lines, each ended by its newline, and of no line at all. The command file builds the
+with a human result of several lines, each ended by its newline, and of no line at all; `output::bytes` takes the
+place of `output::text` for a result that need not be UTF-8, as the diffs of `ws diff`. The command file builds the
 value and the text, and never writes to a handle itself or inspects a write error. Where the written result carries a
 failure, `run` returns `Termination::Reported` in place of the success of the write, as `ws connect` and
 `ws disconnect` do for a stopped run. The parser writes nothing:
 `crates/core/src/process.rs` writes the help and the version line the parser answers through the same module, with
 `output::text` and `output::line`.
 
-Each of the three functions hands its result to the handle whole, in one write. A line-buffered handle then keeps
+Each of the four functions hands its result to the handle whole, in one write. A line-buffered handle then keeps
 nothing of a write that fails, so the diagnostic of that failure is still written after it.
 
 A result of several pieces, rows written as they happen or a stream of `--json` events, goes through `output::Results`,

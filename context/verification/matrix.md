@@ -765,6 +765,11 @@ repositories. It needs `jq`.
 block below does so when run from the repository root, in one Bash shell without `set -e`. The remote is a local bare
 repository, and the binary is started by its path, only inside that workspace.
 
+Other methods run this block and rely on what it makes: the projects `api`, `web`, and `docs`, `docs` alone pinned,
+each cloned from one remote whose `README` holds the line `fixture`; a worktree of each in `alpha` and in `beta`, on
+the branch named as the environment; `$ws`, `$tree`, and `$evidence`; `g`, git under the pinned environment `pin`; and
+`run <label> <args>`, which runs the binary in `$ws` and keeps its stdout, stderr, and exit under that label.
+
 ```bash
 cargo build --workspace --locked || exit 1
 binary=$(realpath target/debug/winter-workspace)
@@ -1054,8 +1059,8 @@ needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
-setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so; run it, and then this, in the same
-shell:
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so and says what it makes; run it, and
+then this, in the same shell:
 
 ```bash
 printf 'api\n' >"$ws/alpha/api/README"
@@ -1067,8 +1072,8 @@ printf 'untracked\n' >"$ws/alpha/api/untracked"
 
 1. **Unstaged.** `run plain ws diff`: exit 0, empty stderr, `=== api ===` and `=== web ===` over diffs of `a/api/README`
    and `a/web/README`, no environment line, and no `untracked`.
-2. **Staged and branch.** `run staged ws diff --staged` holds `b/api/new file` alone. `run branch ws diff --branch`
-   holds `=== web (+1 commit) ===` and the diff of `a/web/README` alone.
+2. **Staged and branch.** `run staged ws diff --staged`: exit 0, `=== api ===` over one diff, which adds `new file`.
+   `run branch ws diff --branch`: exit 0, `=== web (+1 commit) ===` over one diff, of `a/web/README`.
 3. **Environments.** `g -C "$ws/beta/api" reset -q` and `printf 'more\n' >"$ws/beta/web/README"`, then
    `run envs ws diff`: `alpha` and `beta` stand above their repositories, with a blank line between the two.
 4. **Apply.** `run patch ws diff alpha --no-headers`, then `cp -r "$ws/alpha" "$tree/copy"`,
@@ -1082,6 +1087,13 @@ printf 'untracked\n' >"$ws/alpha/api/untracked"
    exit 1, zero stdout bytes, and `diff failed for web` on stderr.
 7. **Refusals.** `run both ws diff --staged --branch`, `run shape ws diff a/b/c`, and `run unknown ws diff nope`: each
    exits 1 with zero stdout bytes.
+8. **Rename and user settings.** `g -C "$ws/alpha/docs" mv README MOVED`, then
+   `g -C "$ws/projects/docs" config color.ui always` and `g -C "$ws/projects/docs" config diff.external true`.
+   `run rename ws diff alpha/docs --staged --no-headers`: exit 0, stdout with no escape character, a deletion of
+   `a/docs/README` and an addition of `b/docs/MOVED`. `cp -r "$ws/alpha/docs" "$tree/docs"`, then
+   `mkdir "$tree/renamed" && mv "$tree/docs" "$tree/renamed/docs"`, `rm "$tree/renamed/docs/.git"`,
+   `mv "$tree/renamed/docs/MOVED" "$tree/renamed/docs/README"`, and
+   `(cd "$tree/renamed" && g apply "$evidence/rename.stdout")`: exit 0, with `docs/MOVED` there and `docs/README` gone.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.

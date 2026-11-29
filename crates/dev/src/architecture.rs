@@ -74,7 +74,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 32] = [
+const COMMAND_FILE_NAMES: [&str; 33] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -103,6 +103,7 @@ const COMMAND_FILE_NAMES: [&str; 32] = [
     "nested::",
     "fan_out",
     "integration",
+    "load_select",
     // The file formats.
     "toml::",
     "toml_edit",
@@ -1512,6 +1513,7 @@ mod tests {
                 "nested::",
                 "fan_out",
                 "integration",
+                "load_select",
                 "toml::",
                 "toml_edit",
                 "writeln!",

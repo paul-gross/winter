@@ -9,15 +9,13 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use crate::config_load;
 use crate::diagnostics::{self, Diagnostics};
-use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::git::{self, GitFailure};
+use crate::load_select;
 use crate::output;
 use crate::pins::outcome::rendered;
 use crate::ports::Ports;
-use crate::state_registry;
 use crate::targets::{self, Missing, Pattern, SelectError, Selected};
 use crate::termination::{
     ConfigError, EnvNameError, GitOperation, InternalError, RepoError, SelectionError,
@@ -158,8 +156,8 @@ fn head(ports: &Ports<'_>, worktree: &Selected) -> Result<(OsString, bool), GitF
     })
 }
 
-/// Loads the workspace of `start`, writes the drift notice, selects the worktrees of `patterns` among the
-/// environments they name, and applies `step` to each in turn.
+/// Applies `step`, in turn, to each worktree `load_select::load_and_select` selects among the environments
+/// `patterns` name.
 ///
 /// A pinned worktree is listed and not touched. The first step that fails on its repository stops the run:
 /// nothing is rolled back, and the worktrees after it are not attempted.
@@ -170,20 +168,10 @@ fn each(
     patterns: &[Pattern],
     mut step: impl FnMut(&mut Diagnostics<'_>, &Selected) -> Result<(), GitFailure>,
 ) -> Result<TrackingRun, TrackingError> {
-    let workspace = config_load::load(ports.files, start)?;
-    let root = &workspace.root;
-    let config = &workspace.config;
-    let drift = drift::detect(ports.files, root, &config.project_repositories)?;
-    if let Some(line) = drift::notice_line(&drift) {
-        diagnostics::notice(diagnostics.err, &line);
-    }
-    let registry = state_registry::read_in_order(ports.files, root)?;
-    let selection = targets::select(
+    let selection = load_select::load_and_select::<TrackingError>(
         ports.files,
         diagnostics,
-        root,
-        config,
-        &registry,
+        start,
         patterns,
         EnvRule::Named,
     )?;

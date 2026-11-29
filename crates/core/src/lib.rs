@@ -36,6 +36,7 @@ mod groups;
 mod history;
 mod index_lookup;
 mod integration;
+mod load_select;
 mod locations;
 mod logging;
 mod managed_block;
@@ -100,9 +101,9 @@ pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
-    GitFailure, Sha, branch_exists, checkout_branch, checkout_detached, clean, clone, common_dir,
-    dirty, fetch, head, local_only, origin_url, pristine, push_default, set_config,
-    set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
+    GitFailure, Sha, ahead_of_main, branch_exists, checkout_branch, checkout_detached, clean,
+    clone, common_dir, dirty, fetch, head, local_only, origin_url, pristine, push_default,
+    set_config, set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
 pub use history::HistoryError;

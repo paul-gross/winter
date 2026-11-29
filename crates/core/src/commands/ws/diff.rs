@@ -131,7 +131,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     if params.json {
         output::document(cx.out, &document(&params, &diffs))
     } else {
-        output::text(
+        output::bytes(
             cx.out,
             &text(&diffs.envs, params.headers, cx.out_is_terminal),
         )
@@ -140,28 +140,28 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
 
 /// The diffs of `envs`, each ended by a newline, a blank line between those of one environment. With
 /// `headers`, each is named by a line above it, and more than one environment are told apart.
-fn text(envs: &[EnvDiff], headers: bool, terminal: bool) -> String {
+fn text(envs: &[EnvDiff], headers: bool, terminal: bool) -> Vec<u8> {
     let sectioned = headers && envs.len() > 1;
-    let mut text = String::new();
+    let mut text = Vec::new();
     for (env_number, env) in envs.iter().enumerate() {
         if sectioned {
             if env_number > 0 {
-                text.push('\n');
+                text.push(b'\n');
             }
-            text.push_str(&output::bold(&env.env, terminal));
-            text.push('\n');
+            text.extend(output::bold(&env.env, terminal).bytes());
+            text.push(b'\n');
         }
         for (repo_number, repo) in env.repos.iter().enumerate() {
             if repo_number > 0 {
-                text.push('\n');
+                text.push(b'\n');
             }
             if headers {
-                text.push_str(&header(repo));
-                text.push('\n');
+                text.extend(header(repo).bytes());
+                text.push(b'\n');
             }
-            text.push_str(&repo.text);
-            if !repo.text.ends_with('\n') {
-                text.push('\n');
+            text.extend_from_slice(&repo.text);
+            if !repo.text.ends_with(b"\n") {
+                text.push(b'\n');
             }
         }
     }
@@ -226,7 +226,7 @@ mod tests {
     fn repo(name: &str, ahead: u64) -> RepoDiff {
         RepoDiff {
             name: name.to_owned(),
-            text: format!("diff of {name}\n"),
+            text: format!("diff of {name}\n").into_bytes(),
             ahead,
             files_changed: 1,
             insertions: 1,
@@ -275,6 +275,27 @@ mod tests {
         ));
     }
 
+    /// [`super::text`] of envs whose diffs are UTF-8.
+    fn shown(envs: &[EnvDiff], headers: bool, terminal: bool) -> String {
+        String::from_utf8(text(envs, headers, terminal)).expect("UTF-8")
+    }
+
+    #[test]
+    fn without_headers_the_diffs_of_one_environment_have_a_blank_line_between_them() {
+        let envs = [env("alpha", vec![repo("api", 1), repo("web", 0)])];
+
+        assert_eq!(shown(&envs, false, true), "diff of api\n\ndiff of web\n");
+    }
+
+    #[test]
+    fn a_diff_with_no_final_newline_is_given_one() {
+        let mut unended = repo("api", 0);
+        unended.text = b"diff of api".to_vec();
+        let envs = [env("alpha", vec![unended, repo("web", 0)])];
+
+        assert_eq!(shown(&envs, false, false), "diff of api\n\ndiff of web\n");
+    }
+
     #[test]
     fn one_environment_is_not_named_and_a_header_counts_the_commits_ahead() {
         let envs = [env(
@@ -283,11 +304,11 @@ mod tests {
         )];
 
         assert_eq!(
-            text(&envs, true, true),
+            shown(&envs, true, true),
             "=== api ===\ndiff of api\n\n=== web (+1 commit) ===\ndiff of web\n\n\
              === lib (+2 commits) ===\ndiff of lib\n"
         );
-        assert_eq!(text(&[], true, true), "");
+        assert_eq!(shown(&[], true, true), "");
     }
 
     #[test]
@@ -298,10 +319,10 @@ mod tests {
         ];
 
         assert_eq!(
-            text(&envs, true, false),
+            shown(&envs, true, false),
             "alpha\n=== api ===\ndiff of api\n\nbeta\n=== web ===\ndiff of web\n"
         );
-        assert!(text(&envs, true, true).starts_with("\x1b[1malpha\x1b[0m\n"));
-        assert_eq!(text(&envs, false, true), "diff of api\ndiff of web\n");
+        assert!(shown(&envs, true, true).starts_with("\x1b[1malpha\x1b[0m\n"));
+        assert_eq!(shown(&envs, false, true), "diff of api\ndiff of web\n");
     }
 }

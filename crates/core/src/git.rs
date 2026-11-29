@@ -362,24 +362,123 @@ pub fn dirty(
     Ok(!finished.stdout.is_empty())
 }
 
-/// What `git diff <args>` writes in the checkout at `path`, the checkout of the repository `repo`, with every
-/// byte kept.
-pub(crate) fn diff(
+/// Which changes a diff reads.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DiffRange<'a> {
+    /// The changes of the working tree that are not staged.
+    Unstaged,
+    /// The staged changes.
+    Staged,
+    /// The commits of `HEAD` since it left this branch of the remote `origin`.
+    SinceMain(&'a str),
+}
+
+/// The totals of the changes of a [`DiffRange`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Numstat {
+    pub files_changed: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
+/// What keeps the configuration of the user from changing what `git apply` is given: no colour, no external
+/// diff or text conversion, a submodule as the commits it names, and three lines of context. A rename or a copy
+/// is written as whole files, since git puts no prefix on the paths of its `rename` and `copy` lines.
+const APPLICABLE: [&str; 6] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--submodule=short",
+    "--unified=3",
+];
+
+/// The unified diff of `range` in the checkout at `path`, the checkout of the repository `repo`, its paths
+/// under `a/<repo>/` and `b/<repo>/`, with every byte kept.
+pub(crate) fn patch(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
     path: &Path,
-    args: &[&str],
+    range: DiffRange<'_>,
+) -> Result<Vec<u8>, GitFailure> {
+    let source = format!("--src-prefix=a/{repo}/");
+    let destination = format!("--dst-prefix=b/{repo}/");
+    let mut options = APPLICABLE.to_vec();
+    options.extend([source.as_str(), destination.as_str()]);
+    diff(programs, tracer, repo, path, range, &options)
+}
+
+/// The totals of `range` in the checkout at `path`, the checkout of the repository `repo`. Renames are found
+/// as git is configured to find them, so a renamed file can count once where [`patch`] writes two.
+pub(crate) fn numstat(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    range: DiffRange<'_>,
+) -> Result<Numstat, GitFailure> {
+    let written = diff(programs, tracer, repo, path, range, &["--numstat"])?;
+    Ok(count(&written))
+}
+
+/// What `git diff <range> <options>` writes. The index is not refreshed, so nothing is written to the
+/// repository; a failure names the call from `diff` on.
+fn diff(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    range: DiffRange<'_>,
+    options: &[&str],
 ) -> Result<Vec<u8>, GitFailure> {
     let mut span = tracer.operation(DIFF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
-    let args = [&["diff"], args].concat();
-    let finished = succeeded(programs, repo, path, GitOperation::Diff, &args, &mut *span)?;
+    let since;
+    let selected: &[&str] = match range {
+        DiffRange::Unstaged => &[],
+        DiffRange::Staged => &["--staged"],
+        DiffRange::SinceMain(main) => {
+            since = format!("origin/{main}...HEAD");
+            &[&since]
+        }
+    };
+    let setting = ["-c", "diff.autoRefreshIndex=false"];
+    let args = [&setting[..], &["diff"], selected, options].concat();
+    let finished = run(programs, path, &args)?;
+    let named = &args[setting.len()..];
+    let operation = GitOperation::Diff;
+    let finished = ended(finished, repo, path, operation, named, &mut *span)?;
     Ok(finished.stdout)
+}
+
+/// The totals of a `git diff --numstat`, one `<insertions>\t<deletions>\t<path>` per line. A file is counted
+/// once however many lines name it, as two name an unmerged one. A `-`, which git writes for a binary file,
+/// counts 0.
+fn count(numstat: &[u8]) -> Numstat {
+    let mut counts = Numstat::default();
+    let mut files = BTreeSet::new();
+    let number = |field: Option<&[u8]>| {
+        field
+            .and_then(|field| std::str::from_utf8(field).ok())
+            .and_then(|field| field.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    for line in numstat.split(|byte| *byte == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.splitn(3, |byte| *byte == b'\t');
+        counts.insertions += number(fields.next());
+        counts.deletions += number(fields.next());
+        files.extend(fields.next());
+    }
+    counts.files_changed = files.len() as u64;
+    counts
 }
 
 /// The commits the `HEAD` of the checkout at `path`, the checkout of the repository `repo`, is ahead of the
 /// branch `main` of its remote `origin`: 0 when the count fails and `origin/<main>` does not resolve.
-pub(crate) fn ahead_of_main(
+pub fn ahead_of_main(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
@@ -1239,6 +1338,22 @@ fn call_error<A: AsRef<OsStr>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_numstat_counts_each_path_once_and_a_binary_file_adds_no_line_count() {
+        let written =
+            b"3\t1\tsrc/a b.rs\n\n-\t-\tlogo.png\n2\t0\told => new\n0\t0\tboth\n4\t0\tboth\n";
+
+        assert_eq!(
+            super::count(written),
+            super::Numstat {
+                files_changed: 4,
+                insertions: 9,
+                deletions: 1,
+            }
+        );
+        assert_eq!(super::count(b""), super::Numstat::default());
+    }
+
     /// What a call was given to remove, by each way of starting a program.
     #[derive(Default)]
     struct Removed(std::sync::Mutex<Vec<Vec<String>>>);
