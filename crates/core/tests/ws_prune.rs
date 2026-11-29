@@ -94,18 +94,9 @@ fn exclude(tree: &TempTree) -> String {
     fs::read_to_string(root(tree).join(".git/info/exclude")).expect("the exclude file")
 }
 
-fn assert_success(ended: &Ended, subject: &str) {
-    assert!(
-        matches!(ended.termination, Termination::Success),
-        "{subject}: {:?}",
-        ended.termination
-    );
-    assert_eq!(ended.stderr, "", "{subject}");
-}
-
 /// The lines of stdout under `--json`, each parsed.
 fn json_lines(ended: &Ended) -> Vec<Value> {
-    assert_success(ended, "a JSON run");
+    ended.assert_success("a JSON run");
     assert!(ended.stdout.ends_with('\n'), "{:?}", ended.stdout);
     ended
         .stdout
@@ -131,7 +122,7 @@ fn an_undeclared_clean_clone_is_removed_after_a_yes() {
 
     let ended = prune(&tree, &[], "y\n");
 
-    assert_success(&ended, "a confirmed run");
+    ended.assert_success("a confirmed run");
     assert_eq!(
         ended.stdout,
         format!(
@@ -143,7 +134,7 @@ fn an_undeclared_clean_clone_is_removed_after_a_yes() {
     assert!(root(&tree).join("projects/api/README").is_file());
 
     let again = prune(&tree, &[], "");
-    assert_success(&again, "a workspace with nothing left");
+    again.assert_success("a workspace with nothing left");
     assert_eq!(again.stdout, "Nothing to prune. Workspace is clean.\n");
 }
 
@@ -239,7 +230,7 @@ fn a_clone_that_could_hold_work_is_retained_with_its_note_and_nothing_is_asked()
 
     let ended = prune(&tree, &[], "y\n");
 
-    assert_success(&ended, "a run with every orphan blocked");
+    ended.assert_success("a run with every orphan blocked");
     assert_eq!(
         ended.stdout,
         format!(
@@ -256,7 +247,7 @@ fn a_clone_that_could_hold_work_is_retained_under_force_too() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     for (name, note) in &notes {
         assert!(
             ended
@@ -297,7 +288,7 @@ fn a_directory_whose_git_directory_is_no_repository_is_retained_in_a_clean_git_r
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert!(
         ended.stdout.contains(
             "  skip   projects/broken (not a git clone (delete by hand if intentional))\n"
@@ -318,7 +309,7 @@ fn a_stale_block_directory_without_git_is_retained_and_its_block_survives_the_re
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert_eq!(
         ended.stdout,
         [
@@ -365,7 +356,7 @@ fn a_declared_checkout_or_a_directory_that_holds_one_is_no_candidate() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert_eq!(ended.stdout, "Nothing to prune. Workspace is clean.\n");
     assert!(root(&tree).join("projects/api/.git").is_dir());
     assert!(held.join(".git").is_dir());
@@ -392,7 +383,7 @@ fn an_inherited_git_dir_alone_does_not_make_unpushed_work_safe() {
         )
         .run();
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert!(projects.join("unpushed/.git").is_dir(), "{}", ended.stdout);
     assert!(projects.join("stashed/.git").is_dir(), "{}", ended.stdout);
 }
@@ -429,7 +420,7 @@ fn inherited_variables_that_locate_a_repository_answer_for_no_candidate() {
         .env("GIT_OBJECT_DIRECTORY", objects.to_str().expect("UTF-8"))
         .run();
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     for line in [
         "  skip   projects/unpushed (has commits no remote-tracking branch holds)\n",
         "  skip   projects/stashed (has stashes)\n",
@@ -461,7 +452,7 @@ fn a_clone_that_holds_a_retained_candidate_stays_with_it() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     for line in [
         "  skip   projects/old (holds retained material)\n",
         "  skip   projects/old/held (uncommitted or untracked changes)\n",
@@ -477,7 +468,7 @@ fn a_safe_candidate_inside_a_removed_clone_is_reported_removed() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     for line in ["  remove projects/old\n", "  remove projects/old/held\n"] {
         assert!(ended.stdout.contains(line), "{line:?}: {}", ended.stdout);
     }
@@ -495,7 +486,7 @@ fn a_dangling_link_that_points_into_a_removed_clone_is_removed_itself() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert!(
         ended.stdout.contains("  remove .claude/skills/x\n"),
         "{}",
@@ -562,7 +553,7 @@ fn a_candidate_that_gains_work_after_the_scan_keeps_the_clone_that_holds_it() {
         .stdin(b"y\n")
         .run_with_stdout(&mut Gains(held.clone()));
 
-    assert_success(&ended, "a confirmed run");
+    ended.assert_success("a confirmed run");
     assert!(held.join("notes").is_file());
     assert!(root(&tree).join("projects/old/.git").is_dir());
 }
@@ -582,7 +573,7 @@ fn a_removal_that_fails_keeps_its_block_and_the_run_goes_on() {
     let ended = prune(&tree, &["--json", "--force"], "");
 
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("writable");
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     let last = ended.stdout.lines().last().expect("the document");
     let document: Value = serde_json::from_str(last).expect("JSON");
     assert_eq!(document["orphans"][0]["action"], "error", "{document}");
@@ -609,7 +600,7 @@ fn a_link_whose_target_cannot_be_looked_at_is_not_dangling() {
     let ended = prune(&tree, &["--force"], "");
 
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).expect("open");
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert_eq!(ended.stdout, "Nothing to prune. Workspace is clean.\n");
     assert!(skills.join("kept").exists());
 }
@@ -631,7 +622,7 @@ fn a_vendor_directory_that_leads_outside_the_root_holds_no_candidate() {
 
     let ended = prune(&tree, &["--dry-run"], "");
 
-    assert_success(&ended, "a dry run");
+    ended.assert_success("a dry run");
     assert_eq!(ended.stdout, "Nothing to prune. Workspace is clean.\n");
     assert_eq!(snapshot(&outside), before);
 }
@@ -734,7 +725,7 @@ fn work_in_a_submodule_of_a_submodule_keeps_the_clone_whatever_hides_it() {
 
         let ended = prune(&tree, &["--force"], "");
 
-        assert_success(&ended, "a forced run");
+        ended.assert_success("a forced run");
         assert!(
             ended
                 .stdout
@@ -752,7 +743,7 @@ fn a_clone_whose_submodules_hold_no_change_is_removed() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert!(!old.exists(), "{}", ended.stdout);
 }
 
@@ -768,7 +759,7 @@ fn files_in_a_submodule_that_is_not_checked_out_keep_the_clone() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert!(old.join("mid/leaf/notes").is_file(), "{}", ended.stdout);
 }
 
@@ -782,7 +773,7 @@ fn a_block_line_that_resolves_outside_the_root_is_retained() {
 
     let ended = prune(&tree, &["--force"], "");
 
-    assert_success(&ended, "a forced run");
+    ended.assert_success("a forced run");
     assert_eq!(
         ended.stdout,
         format!(
@@ -962,7 +953,7 @@ fn a_dry_run_in_a_linked_worktree_root_writes_no_git_configuration_and_removes_n
         .pinned(&tree.env())
         .run();
 
-    assert_success(&ended, "a dry run");
+    ended.assert_success("a dry run");
     assert_eq!(
         ended.stdout,
         format!(
@@ -992,7 +983,7 @@ fn a_dry_run_in_a_linked_worktree_root_writes_no_git_configuration_and_removes_n
         .cwd(&linked)
         .pinned(&tree.env())
         .run();
-    assert_success(&forced, "a forced run");
+    forced.assert_success("a forced run");
     assert!(!linked.join("dead").exists());
     let recorded = fs::read_to_string(&calls).expect("the recorded calls");
     assert!(
@@ -1020,7 +1011,7 @@ fn a_dangling_link_and_an_agent_copy_a_stale_block_names_are_removed() {
 
     let ended = prune(&tree, &[], "yes\n");
 
-    assert_success(&ended, "a confirmed run");
+    ended.assert_success("a confirmed run");
     assert_eq!(
         ended.stdout,
         [

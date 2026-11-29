@@ -10,8 +10,9 @@ destructive: read what it keeps before you run it.
 ## Selection
 
 Each pattern is an environment name or a glob (`*`, `?`, `[`), never `<env>/<repo>`. A literal name selects the
-environment that has a directory or a recorded index, and names it even when the directory is gone. A glob matches the
-environments present, those whose directory holds a project's worktree. Literal names are torn down first, then the
+environment that has a directory or a recorded index, and names it even when the directory is gone. A glob matches only
+the configured environment aliases and the names with a recorded index, and of those the ones whose directory holds a
+directory named as a declared project, whether or not it is a worktree. Literal names are torn down first, then the
 other glob matches, each group sorted by name.
 
 A pattern that holds a `/`, a name that cannot be an environment (as `.`, `..`, or `projects`), and a literal that
@@ -50,8 +51,17 @@ stay.
 Environments are torn down one at a time, and each is attempted whatever an earlier one reported. The exit code is 0
 when all succeeded and 1 when any failed; unsupported arguments exit 2. Human failures go to stderr.
 
-After a failure, fix its cause and run the command again. After Ctrl-C, which exits 1 with `aborted`, run it again:
-removed worktrees are not looked for, and an environment whose directory is already gone has its index released.
+After a failure or Ctrl-C, which exits 1 with `aborted`, fix the cause and run the command again with the environment's
+literal name. A glob may no longer match it, once its project directories are gone, and then reports no match and exits
+0. The new run warns of each project whose worktree is `missing on disk`, and releases the index of an environment whose
+directory is already gone.
+
+The index is released also when the exclude block could not be stripped. If the directory is gone too, the name is then
+unknown: remove its `winter-dir/<env>` block from the workspace exclude file by hand.
+
+A directory removed by anything but git leaves its worktree registered, and this command does not drop that record, so
+a later `winter-workspace ws init <env>` fails with `missing but already registered worktree`. Run `git worktree prune`
+in each source checkout under `projects/` first.
 
 Read `winter-workspace context ws/init` to create an environment, and `winter-workspace context safety` before you run
 a destructive command.
