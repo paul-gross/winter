@@ -3,48 +3,39 @@
 #[path = "support/programs.rs"]
 mod programs;
 
-use std::path::PathBuf;
+use std::ops::Deref;
 
 use winter_workspace_core::{
     Link, LinkRepo, NoTrace, OsFiles, OsPrograms, PinPorts, Plan, PlanRefusal, Refusal,
     RestackError, Source, plan, restack_chain,
 };
-use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot};
+use winter_workspace_test_support::{CommitSpec, StackedEnvs, snapshot};
 
 /// `web` before `api`, so that configuration order and sorted order differ.
 const CONFIG: &str = "[[project_repository]]\nname = \"web\"\n\n\
     [[project_repository]]\nname = \"api\"\n\n\
     [[project_repository]]\nname = \"tools\"\npinned = true\n";
 
+/// The stacked environments, with the program port of their tree.
 struct Fixture {
-    tree: TempTree,
+    envs: StackedEnvs,
     programs: OsPrograms,
-    root: PathBuf,
 }
 
-fn commit(file: &str) -> CommitSpec {
-    CommitSpec {
-        message: file.to_owned(),
-        files: vec![(file.to_owned(), format!("{file}\n").into_bytes())],
-        ..CommitSpec::default()
+impl Deref for Fixture {
+    type Target = StackedEnvs;
+
+    fn deref(&self) -> &StackedEnvs {
+        &self.envs
     }
 }
 
 /// A workspace with a worktree of each project in the environments `lower` and `upper`, each on a branch of
 /// its environment's name at `origin/main`.
 fn at_main() -> Fixture {
-    let tree = TempTree::new().expect("an isolated tree");
-    let mut builder = WorkspaceBuilder::new(&tree).config(CONFIG);
-    for project in ["web", "api", "tools"] {
-        builder = builder.seeded_project(project, &["lower", "upper"]);
-    }
-    let root = builder.build().expect("a workspace").root;
-    let programs = programs::pinned(&tree);
-    Fixture {
-        tree,
-        programs,
-        root,
-    }
+    let envs = StackedEnvs::at_main(CONFIG, &["web", "api", "tools"]);
+    let programs = programs::pinned(&envs.tree);
+    Fixture { envs, programs }
 }
 
 /// `at_main`, with `lower` one commit above `main` and `upper` one commit above `lower`, in `web` and `api`.
@@ -57,55 +48,18 @@ fn stacked() -> Fixture {
 }
 
 impl Fixture {
-    fn git(&self) -> Git<'_> {
-        Git::new(&self.tree).expect("git")
-    }
-
-    fn worktree(&self, env: &str, repo: &str) -> PathBuf {
-        self.root.join(env).join(repo)
-    }
-
-    fn out(&self, env: &str, repo: &str, args: &[&str]) -> String {
-        let out = self.git().run(&self.worktree(env, repo), args);
-        out.expect("git output").trim().to_owned()
-    }
-
-    fn sha(&self, env: &str, repo: &str, rev: &str) -> String {
-        self.out(env, repo, &["rev-parse", rev])
-    }
-
-    /// Commits the new file `file` in the worktree and answers the commit.
-    fn commit(&self, env: &str, repo: &str, file: &str) -> String {
-        self.git()
-            .commit(&self.worktree(env, repo), &commit(file))
-            .expect("a commit")
-    }
-
-    /// Commits `file` on `main`, in the clone of `repo`, and answers the commit.
-    fn commit_main(&self, repo: &str, file: &str) -> String {
-        self.git()
-            .commit(&self.root.join("projects").join(repo), &commit(file))
-            .expect("a commit")
-    }
-
     /// A commit on no environment's branch, made on `main`'s first commit and held by the branch `side`.
     fn side(&self, repo: &str) -> String {
         let clone = self.root.join("projects").join(repo);
         let spec = CommitSpec {
             branch: Some("side".to_owned()),
-            ..commit("side.txt")
+            ..CommitSpec::adding("side.txt")
         };
         let git = self.git();
         git.run(&clone, &["branch", "side"]).expect("a branch");
         let made = git.commit(&clone, &spec).expect("a commit");
         git.run(&clone, &["switch", "main"]).expect("main");
         made
-    }
-
-    fn stack(&self, repo: &str) {
-        self.commit("lower", repo, "lower.txt");
-        self.out("upper", repo, &["merge", "--ff-only", "lower"]);
-        self.commit("upper", repo, "upper.txt");
     }
 
     /// `lower` one commit above `main`, and `upper` one above `lower` with a reflog that keeps its creation

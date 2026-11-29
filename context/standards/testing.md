@@ -131,6 +131,10 @@ resolved.
 `WorkspaceBuilder` builds a fixture workspace under `ws/` from literal inputs: configuration files, remotes, project
 clones, environment worktrees, and optionally a root repository.
 
+`StackedEnvs`, in `crates/test-support/src/stacked.rs`, is a tree that holds a workspace with the environments `lower`
+and `upper` of each project, and the commits that stack one on the other, for the tests of what moves one environment
+onto another.
+
 ### What the helpers guarantee
 
 Every path a helper takes is checked before the helper has any effect, with symbolic links resolved. Until every path of

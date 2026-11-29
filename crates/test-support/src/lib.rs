@@ -6,6 +6,7 @@ mod git;
 mod otlp;
 mod process;
 pub mod scenario;
+mod stacked;
 mod tree;
 mod workspace;
 
@@ -19,5 +20,6 @@ pub use process::{
     Exit, FailureKind, Invocation, InvocationFailure, Observation, StdoutFault, invoke,
     invoke_with_stdout,
 };
+pub use stacked::StackedEnvs;
 pub use tree::{Found, TempTree, snapshot, snapshot_outside_git};
 pub use workspace::{Workspace, WorkspaceBuilder};

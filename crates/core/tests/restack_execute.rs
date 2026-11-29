@@ -8,7 +8,8 @@ mod programs;
 mod spans;
 
 use std::io;
-use std::path::PathBuf;
+use std::ops::Deref;
+use std::path::Path;
 use std::sync::Mutex;
 
 use failed_spans::Failures;
@@ -18,7 +19,7 @@ use winter_workspace_core::{
     PinPorts, Plan, Report, RestackConflict, RunPrograms, Stop, execute, plan, rebasing,
     restack_chain,
 };
-use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder};
+use winter_workspace_test_support::{CommitSpec, StackedEnvs};
 
 /// The git port of a fixture, which records the arguments of each call.
 struct Recording {
@@ -34,43 +35,33 @@ impl RunPrograms for Recording {
     }
 }
 
+/// The stacked environments, with the program port of their tree.
 struct Fixture {
-    tree: TempTree,
+    envs: StackedEnvs,
     programs: Recording,
-    root: PathBuf,
 }
 
-/// A commit named `file` that writes `content` to it.
-fn writing(file: &str, content: &str) -> CommitSpec {
-    CommitSpec {
-        message: file.to_owned(),
-        files: vec![(file.to_owned(), content.as_bytes().to_vec())],
-        ..CommitSpec::default()
+impl Deref for Fixture {
+    type Target = StackedEnvs;
+
+    fn deref(&self) -> &StackedEnvs {
+        &self.envs
     }
 }
 
 /// A workspace with a worktree of each of `projects` in the environments `lower` and `upper`, each on a branch
 /// of its environment's name at `origin/main`.
 fn at_main(projects: &[&str]) -> Fixture {
-    let tree = TempTree::new().expect("an isolated tree");
     let config: String = projects
         .iter()
         .map(|project| format!("[[project_repository]]\nname = \"{project}\"\n\n"))
         .collect();
-    let mut builder = WorkspaceBuilder::new(&tree).config(&config);
-    for project in projects {
-        builder = builder.seeded_project(project, &["lower", "upper"]);
-    }
-    let root = builder.build().expect("a workspace").root;
+    let envs = StackedEnvs::at_main(&config, projects);
     let programs = Recording {
-        git: programs::pinned(&tree),
+        git: programs::pinned(&envs.tree),
         calls: Mutex::default(),
     };
-    Fixture {
-        tree,
-        programs,
-        root,
-    }
+    Fixture { envs, programs }
 }
 
 /// `at_main`, with `lower` one commit above `main` and `upper` one commit above `lower`, in every project.
@@ -83,27 +74,6 @@ fn stacked(projects: &[&str]) -> Fixture {
 }
 
 impl Fixture {
-    fn git(&self) -> Git<'_> {
-        Git::new(&self.tree).expect("git")
-    }
-
-    fn worktree(&self, env: &str, repo: &str) -> PathBuf {
-        self.root.join(env).join(repo)
-    }
-
-    fn clone_of(&self, repo: &str) -> PathBuf {
-        self.root.join("projects").join(repo)
-    }
-
-    fn out(&self, env: &str, repo: &str, args: &[&str]) -> String {
-        let out = self.git().run(&self.worktree(env, repo), args);
-        out.expect("git output").trim().to_owned()
-    }
-
-    fn sha(&self, env: &str, repo: &str, rev: &str) -> String {
-        self.out(env, repo, &["rev-parse", rev])
-    }
-
     /// The commit each environment is at in `repo`, `lower` first.
     fn tips(&self, repo: &str) -> [String; 2] {
         ["lower", "upper"].map(|env| self.sha(env, repo, &format!("refs/heads/{env}")))
@@ -123,30 +93,28 @@ impl Fixture {
         )
     }
 
-    fn commit(&self, env: &str, repo: &str, file: &str) -> String {
-        let spec = writing(file, &format!("{file}\n"));
-        self.git()
-            .commit(&self.worktree(env, repo), &spec)
-            .expect("a commit")
+    /// Commits `content` to each of `files` as one commit of the worktree at `path`, and answers it.
+    fn write(&self, path: &Path, message: &str, files: &[&str], content: &str) -> String {
+        let spec = CommitSpec {
+            message: message.to_owned(),
+            files: files
+                .iter()
+                .map(|&file| (file.to_owned(), content.as_bytes().to_vec()))
+                .collect(),
+            ..CommitSpec::default()
+        };
+        self.git().commit(path, &spec).expect("a commit")
     }
 
-    /// Commits `content` to `file` on the branch the clone of `repo` is on, which is `main`.
-    fn commit_main(&self, repo: &str, file: &str, content: &str) -> String {
-        self.git()
-            .commit(&self.clone_of(repo), &writing(file, content))
-            .expect("a commit")
+    /// Commits `content` to `file` on the branch the clone of `repo` is on.
+    fn write_main(&self, repo: &str, file: &str, content: &str) -> String {
+        self.write(&self.clone_of(repo), file, &[file], content)
     }
 
     fn in_clone(&self, repo: &str, args: &[&str]) {
         self.git()
             .run(&self.clone_of(repo), args)
             .expect("git in the clone");
-    }
-
-    fn stack(&self, repo: &str) {
-        self.commit("lower", repo, "lower.txt");
-        self.out("upper", repo, &["merge", "--ff-only", "lower"]);
-        self.commit("upper", repo, "upper.txt");
     }
 
     /// Lands `lower` on `main` as one new commit.
@@ -214,6 +182,11 @@ fn whole(links: &[(&str, Outcome)], projects: &[&str]) -> Report {
     }
 }
 
+/// The subjects and files of an env that holds its one commit of `file` and nothing else.
+fn own(file: &str) -> (String, String) {
+    (file.to_owned(), file.to_owned())
+}
+
 const BOTH: [&str; 2] = ["web", "api"];
 const REBASED: [(&str, Outcome); 2] = [("lower", Outcome::Rebased), ("upper", Outcome::Rebased)];
 const UP_TO_DATE: [(&str, Outcome); 2] =
@@ -223,7 +196,7 @@ const UP_TO_DATE: [(&str, Outcome); 2] =
 fn after_base_is_amended_each_env_holds_its_own_commits_alone_on_its_new_base() {
     let f = at_main(&BOTH);
     for repo in BOTH {
-        f.commit_main(repo, "base.txt", "first\n");
+        f.write_main(repo, "base.txt", "first\n");
         f.out("lower", repo, &["merge", "--ff-only", "main"]);
         f.stack(repo);
         std::fs::write(f.clone_of(repo).join("base.txt"), "amended\n").expect("a file");
@@ -234,7 +207,6 @@ fn after_base_is_amended_each_env_holds_its_own_commits_alone_on_its_new_base() 
 
     assert_eq!(report, whole(&REBASED, &BOTH));
     for repo in BOTH {
-        let own = |file: &str| (file.to_owned(), file.to_owned());
         assert_eq!(f.beyond(repo, "main", "lower"), own("lower.txt"));
         assert_eq!(f.beyond(repo, "lower", "upper"), own("upper.txt"));
         assert_eq!(f.out("upper", repo, &["show", "upper:base.txt"]), "amended");
@@ -255,7 +227,7 @@ fn a_link_already_on_its_predecessor_is_up_to_date_and_its_tip_does_not_move() {
 #[test]
 fn an_env_with_no_commits_past_its_boundary_moves_to_the_new_base_and_stays_on_its_branch() {
     let f = at_main(&BOTH);
-    let moved = BOTH.map(|repo| f.commit_main(repo, "moved.txt", "moved\n"));
+    let moved = BOTH.map(|repo| f.commit_main(repo, "moved.txt"));
 
     let report = f.restack(&["lower", "main"], None);
 
@@ -277,23 +249,21 @@ fn a_cut_at_the_tip_of_a_squash_landed_branch_replays_the_dependants_own_commits
 
     assert_eq!(report, whole(&[("upper", Outcome::Rebased)], &BOTH));
     for repo in BOTH {
-        let own = ("upper.txt".to_owned(), "upper.txt".to_owned());
-        assert_eq!(f.beyond(repo, "main", "upper"), own);
+        assert_eq!(f.beyond(repo, "main", "upper"), own("upper.txt"));
     }
 }
 
 #[test]
 fn a_tag_of_the_name_of_an_env_is_not_moved_and_the_env_branch_stays_attached() {
     let f = stacked(&BOTH);
-    let mut tagged = Vec::new();
-    for repo in BOTH {
-        let at = f.sha("lower", repo, "main");
+    // Each tag is on the new base, so a tip read through the tag would find the env up to date.
+    let tagged = BOTH.map(|repo| {
+        let at = f.commit_main(repo, "moved.txt");
         for env in ["lower", "upper"] {
             f.out("lower", repo, &["tag", env, &at]);
         }
-        tagged.push(at);
-        f.commit_main(repo, "moved.txt", "moved\n");
-    }
+        at
+    });
 
     let report = f.restack(&["upper", "lower", "main"], None);
 
@@ -303,8 +273,10 @@ fn a_tag_of_the_name_of_an_env_is_not_moved_and_the_env_branch_stays_attached() 
             assert_eq!(f.sha(env, repo, &format!("refs/tags/{env}")), at);
             assert_eq!(f.head(env, repo), format!("refs/heads/{env}"));
         }
-        let own = ("upper.txt".to_owned(), "upper.txt".to_owned());
-        assert_eq!(f.beyond(repo, "refs/heads/lower", "refs/heads/upper"), own);
+        let lower = f.beyond(repo, "main", "refs/heads/lower");
+        assert_eq!(lower, own("lower.txt"));
+        let upper = f.beyond(repo, "refs/heads/lower", "refs/heads/upper");
+        assert_eq!(upper, own("upper.txt"));
     }
 }
 
@@ -312,15 +284,20 @@ fn a_tag_of_the_name_of_an_env_is_not_moved_and_the_env_branch_stays_attached() 
 fn a_conflict_stops_the_run_and_leaves_its_repository_mid_rebase() {
     let projects = ["web", "api", "db"];
     let f = stacked(&projects);
-    f.commit_main("web", "moved.txt", "moved\n");
-    f.commit_main("api", "lower.txt", "other\n");
-    f.commit_main("db", "moved.txt", "moved\n");
+    f.commit_main("web", "moved.txt");
+    f.commit_main("db", "moved.txt");
+    // The commit that conflicts is below the tip of `lower`, and conflicts in two files.
+    let worktree = f.worktree("lower", "api");
+    let paired = ["left.txt", "right.txt"];
+    let replayed = f.write(&worktree, "paired", &paired, "lower\n");
+    f.commit("lower", "api", "later.txt");
+    for file in paired {
+        f.write_main("api", file, "main\n");
+    }
     let links = f.links(&["upper", "lower", "main"], None);
-    let replayed = f.sha("lower", "api", "lower");
     let untouched = [f.tips("db"), f.tips("api")];
     let upper = f.tips("web")[1].clone();
     let spans = Spans::default();
-    let failures = Failures::default();
 
     let mut report = execute(&f.ports(&spans), &f.root, &links);
 
@@ -335,12 +312,12 @@ fn a_conflict_stops_the_run_and_leaves_its_repository_mid_rebase() {
             predecessor: "main".to_owned(),
             repo_name: "api".to_owned(),
             replayed_commit: replayed,
-            conflicted_paths: vec!["lower.txt".to_owned()],
+            conflicted_paths: paired.map(str::to_owned).to_vec(),
         })),
         remaining: links.clone(),
     };
     assert_eq!(report, expected);
-    let ports = f.ports(&failures);
+    let ports = f.ports(&NoTrace);
     assert!(rebasing(&ports, "api", &f.worktree("lower", "api")).expect("a read"));
     assert_eq!([f.tips("db"), f.tips("api")], untouched);
     assert_eq!(f.tips("web")[1], upper);
@@ -354,9 +331,27 @@ fn a_conflict_stops_the_run_and_leaves_its_repository_mid_rebase() {
 }
 
 #[test]
+fn a_conflict_of_the_apply_backend_is_a_conflict_naming_the_replayed_commit() {
+    let f = stacked(&["api"]);
+    f.out("lower", "api", &["config", "rebase.backend", "apply"]);
+    f.write_main("api", "lower.txt", "other\n");
+    let replayed = f.sha("lower", "api", "lower");
+
+    let report = f.restack(&["lower", "main"], None);
+
+    let Some(Stop::Conflict(conflict)) = report.stop else {
+        panic!("no conflict: {:?}", report.stop);
+    };
+    assert_eq!(conflict.replayed_commit, replayed);
+    assert_eq!(conflict.conflicted_paths, ["lower.txt"]);
+    let apply = f.out("lower", "api", &["rev-parse", "--git-path", "rebase-apply"]);
+    assert!(f.worktree("lower", "api").join(apply).is_dir());
+}
+
+#[test]
 fn a_conflict_marks_no_span_failed() {
     let f = stacked(&["api"]);
-    f.commit_main("api", "lower.txt", "other\n");
+    f.write_main("api", "lower.txt", "other\n");
     let links = f.links(&["upper", "lower", "main"], None);
     let failures = Failures::default();
 
@@ -370,7 +365,7 @@ fn a_conflict_marks_no_span_failed() {
 fn a_rebase_that_cannot_lock_the_index_is_a_failure_and_marks_its_span() {
     let f = stacked(&BOTH);
     for repo in BOTH {
-        f.commit_main(repo, "moved.txt", "moved\n");
+        f.commit_main(repo, "moved.txt");
     }
     let links = f.links(&["upper", "lower", "main"], None);
     f.lock_index("lower", "api");
@@ -427,8 +422,8 @@ fn base_with_a_token_rebases_each_bottom_env_onto_its_own_main_branch() {
         [[project_repository]]\nname = \"api\"\nmain_branch = \"trunk\"\n";
     std::fs::write(f.root.join(".winter/config.toml"), config).expect("a configuration");
     f.in_clone("api", &["switch", "-c", "trunk"]);
-    let trunk = f.commit_main("api", "trunk.txt", "trunk\n");
-    let main = f.commit_main("web", "main.txt", "main\n");
+    let trunk = f.commit_main("api", "trunk.txt");
+    let main = f.commit_main("web", "main.txt");
 
     let report = f.restack(&["lower", "{main}"], None);
 
@@ -440,10 +435,11 @@ fn base_with_a_token_rebases_each_bottom_env_onto_its_own_main_branch() {
 #[test]
 fn a_run_after_a_resolved_conflict_finds_every_finished_repository_up_to_date() {
     let f = stacked(&BOTH);
-    f.commit_main("web", "moved.txt", "moved\n");
+    f.commit_main("web", "moved.txt");
     // The commit of `upper` in `api` conflicts with one of `main`, and that of `lower` does not.
-    f.commit_main("api", "upper.txt", "other\n");
-    let report = f.restack(&["upper", "lower", "main"], None);
+    f.write_main("api", "upper.txt", "other\n");
+    let planned = f.links(&["upper", "lower", "main"], None);
+    let report = f.execute(&planned);
     let Some(Stop::Conflict(conflict)) = &report.stop else {
         panic!("no conflict: {report:?}");
     };
@@ -451,7 +447,7 @@ fn a_run_after_a_resolved_conflict_finds_every_finished_repository_up_to_date() 
         (conflict.env.as_str(), conflict.repo_name.as_str()),
         ("upper", "api")
     );
-    assert_eq!(report.remaining.len(), 1);
+    assert_eq!(report.remaining, planned[1..]);
     std::fs::write(f.worktree("upper", "api").join("upper.txt"), "both\n").expect("a file");
     f.out("upper", "api", &["add", "upper.txt"]);
     f.out(
@@ -467,6 +463,15 @@ fn a_run_after_a_resolved_conflict_finds_every_finished_repository_up_to_date() 
 
     assert_eq!(again, whole(&UP_TO_DATE, &BOTH));
     assert_eq!(BOTH.map(|repo| f.tips(repo)), before);
+    for repo in BOTH {
+        assert_eq!(f.beyond(repo, "main", "lower"), own("lower.txt"));
+        assert_eq!(f.beyond(repo, "lower", "upper"), own("upper.txt"));
+    }
+    assert_eq!(f.out("upper", "api", &["show", "upper:upper.txt"]), "both");
+    assert_eq!(
+        f.out("upper", "web", &["show", "upper:upper.txt"]),
+        "upper.txt"
+    );
     let calls = f.calls();
     assert!(
         !calls.iter().any(|call| call.starts_with("rebase")),
@@ -486,6 +491,13 @@ fn a_cut_already_replayed_is_up_to_date_on_the_next_run() {
     let again = f.restack(&["upper", "main"], Some("lower"));
 
     assert_eq!(again, whole(&[("upper", Outcome::UpToDate)], &BOTH));
+    for repo in BOTH {
+        assert_eq!(f.beyond(repo, "main", "upper"), own("upper.txt"));
+        assert_eq!(
+            f.out("upper", repo, &["show", "upper:upper.txt"]),
+            "upper.txt"
+        );
+    }
 }
 
 #[test]
@@ -493,7 +505,7 @@ fn a_cut_contained_in_base_is_reported_rebased_again_with_its_tip_unchanged() {
     let f = stacked(&BOTH);
     for repo in BOTH {
         f.in_clone(repo, &["merge", "--ff-only", "lower"]);
-        f.commit_main(repo, "moved.txt", "moved\n");
+        f.commit_main(repo, "moved.txt");
     }
     let first = f.restack(&["upper", "main"], Some("lower"));
     assert_eq!(first, whole(&[("upper", Outcome::Rebased)], &BOTH));
@@ -503,6 +515,13 @@ fn a_cut_contained_in_base_is_reported_rebased_again_with_its_tip_unchanged() {
 
     assert_eq!(again, whole(&[("upper", Outcome::Rebased)], &BOTH));
     assert_eq!(BOTH.map(|repo| f.tips(repo)), before);
+    for repo in BOTH {
+        assert_eq!(f.beyond(repo, "main", "upper"), own("upper.txt"));
+        assert_eq!(
+            f.out("upper", repo, &["show", "upper:upper.txt"]),
+            "upper.txt"
+        );
+    }
 }
 
 #[test]
@@ -518,7 +537,7 @@ fn a_run_pushes_nothing_and_leaves_the_upstream_of_each_env_as_it_was() {
             let merge = format!("branch.{env}.merge");
             f.out(env, repo, &["config", &merge, "refs/heads/main"]);
         }
-        f.commit_main(repo, "moved.txt", "moved\n");
+        f.commit_main(repo, "moved.txt");
     }
     let upstreams =
         || BOTH.map(|repo| f.out("lower", repo, &["config", "--get-regexp", "^branch\\."]));
