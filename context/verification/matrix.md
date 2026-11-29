@@ -1351,8 +1351,8 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-status`
 
 Exercises `ws status` through the built binary: its text and document, the markers, the PATTERNS scoping of the exit,
-`--fetch`, and its refusals. Use it when changing the snapshot, its document or text, its exit code, or the command
-wiring. Component tests cover the same contract automatically; this exercise checks the built binary against disposable
+`--fetch`, its refusals, and the nested workspaces of a nested project. Use it when changing the snapshot, its
+document or text, its exit code, the nested reads, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built binary against disposable
 repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -1402,6 +1402,47 @@ revs >"$evidence/revs"
    `run nomatch ws status 'zz*/*'` exits 2 with `no worktrees match: zz*/*` on stderr. `run shape ws status a/b/c` exits
    1 with zero stdout bytes. Copy `.winter/config.toml` aside and append `[[` to it: `run badcfg ws status` and
    `run badcfg-fetch ws status --fetch` each exit 1 with zero stdout bytes. Restore the copy.
+
+9. **Nested.** Declare `api` nested, ignore `.winter/` in its worktrees, give each `api` worktree a nested workspace,
+   and put a stand-in `winter` first on the pinned `PATH`. It notes each call and writes the document left in the
+   directory it runs in, and fails when there is none. In `alpha` the document has a dirty worktree, in `beta` a branch
+   with no upstream that is ahead.
+
+   ```bash
+   sed -i '/^name = "api"$/a nested = true' "$ws/.winter/config.toml"
+   mkdir -p "$ws/projects/api/.git/info" "$tree/bin"
+   printf '.winter/\n' >>"$ws/projects/api/.git/info/exclude"
+   cat >"$tree/bin/winter" <<SH
+   #!/bin/sh
+   printf '%s|%s\n' "\$(pwd -P)" "\$*" >>'$evidence/winter-calls'
+   test -f .winter/document || { echo 'no document' >&2; exit 2; }
+   cat .winter/document
+   SH
+   chmod +x "$tree/bin/winter"
+   pin[2]="PATH=$tree/bin:${pin[2]#PATH=}"
+   child() {
+     mkdir -p "$ws/$1/api/.winter" && : >"$ws/$1/api/.winter/config.toml"
+     printf '{"schema_version":1,"workspace":{"root_path":"%s"},"projects":[],"standalones":[],' "$ws/$1/api" \
+       >"$ws/$1/api/.winter/document"
+     printf '"environments":[{"name":"one","worktrees":[{"repo":"app","dirty":%s,"ahead":%s,%s}]}]}\n' "$2" "$3" \
+       '"tracking_ahead":0,"upstream":null' >>"$ws/$1/api/.winter/document"
+   }
+   child alpha 1 0
+   child beta 0 1
+   ```
+
+   - `run nested-json ws status --json alpha beta` exits 1, and `jq -c '.environments[].worktrees[] | [.repo, .nested]'`
+     gives `alpha`'s `api` the member `{"dirty":true,"env_count":1,"error":null,"unpushed":false}` in some key order,
+     `beta`'s the same with `dirty` false and `unpushed` true, and each `web` row `null`.
+   - `run nested ws status alpha beta` exits 1, with the lines `  api (nested): 1 env, dirty` under the table of `alpha`
+     and `  api (nested): 1 env, unpushed` under that of `beta`.
+   - `run nested-unpushed ws status beta` exits 0.
+   - `: >"$evidence/winter-calls"`, then `run nested-web ws status '*/web'` exits 0 and `winter-calls` stays empty.
+   - `rm "$ws/beta/api/.winter/document"`, then `run nested-failed ws status beta` exits 1 with a line starting
+     ``  api (nested): unreadable — `winter ws status --json` failed``.
+   - `rm "$ws/beta/api/.winter/config.toml"`, empty `winter-calls`, then `run nested-noconfig ws status beta` exits 1
+     with a line starting `  api (nested): unreadable — nested workspace at` and ending
+     `has no .winter/config.toml; refusing to run winter there`, and `winter-calls` stays empty.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.

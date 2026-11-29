@@ -52,8 +52,9 @@ removed by `ws prune`.
 - `nested`, only on the worktree of a project declared `nested = true`: `env_count` (the environments the nested
   workspace holds, null when it could not be read); `dirty` (an environment of it has a worktree with changes, or one
   holding a nested workspace that is dirty or unreadable); `unpushed` (it holds work that exists nowhere else: unpushed
-  commits or branches in its environments, local work in its source checkouts or standalones, or a standalone it does
-  not report); and `error` (why it could not be read, else null). `dirty` and `unpushed` are false when `error` is set.
+  commits or branches in its environments, a worktree of one holding a nested workspace with `unpushed` work, local work
+  in its source checkouts or standalones, or a standalone it does not report); and `error` (why it could not be read,
+  else null). `dirty` and `unpushed` are false when `error` is set.
 - `projects`: `repo`, `branch`, `ahead_origin` and `behind_origin` against `origin/<main_branch>`, `dirty`,
   `local_only_commits` (on a local branch and on no remote-tracking one), `stashes`, and `drift`.
 - `standalones`: the same without `drift`, with `ahead_origin` and `behind_origin` against what the checked-out branch
