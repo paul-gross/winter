@@ -1,0 +1,5 @@
+WORKTREE   RESULT  REF
+alpha/web  reset   main~1
+alpha/api  reset   main~1
+
+✓ Reset 2 worktrees → main~1 (soft)

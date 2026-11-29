@@ -1,0 +1,10 @@
+reset failed for web — git reset --hard main~1 (cwd=<ROOT>/ws/alpha/web exit=128) fatal: Unable to create '<ROOT>/ws/projects/web/.git/worktrees/web/index.lock': File exists.
+
+Another git process seems to be running in this repository, or the lock file may be stale
+error: reset failed for web
+  $ git reset --hard main~1
+  cwd: <ROOT>/ws/alpha/web
+  exit 128
+  stderr: fatal: Unable to create '<ROOT>/ws/projects/web/.git/worktrees/web/index.lock': File exists.
+
+Another git process seems to be running in this repository, or the lock file may be stale

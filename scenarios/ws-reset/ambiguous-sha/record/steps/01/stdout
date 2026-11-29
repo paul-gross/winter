@@ -1,0 +1,5 @@
+WORKTREE   RESULT                 REF
+alpha/web  refused-ambiguous-sha  —
+alpha/api  refused-ambiguous-sha  —
+
+✗ Not reset — refused (no changes made). 'abc1234' looks like a bare commit SHA, which has no env-wide meaning — target exactly one worktree (e.g. 'alpha/winter') to reset to a specific commit.
