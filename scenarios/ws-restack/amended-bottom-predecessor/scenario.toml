@@ -1,4 +1,4 @@
-summary = "An amended bottom predecessor uses its old reflog tip, replaying only each environment's own commits."
+summary = "An amended bottom predecessor uses its old reflog tip, replaying only each environment's own commits while preserving upstream tracking."
 
 [fixture]
 remote = [
@@ -24,6 +24,10 @@ worktree = [
   { checkout = "projects/api", path = "upper/api", branch = "upper", start = "origin/upper" },
 ]
 git = [
+  { cwd = "lower/web", args = ["branch", "--set-upstream-to=origin/lower"] },
+  { cwd = "upper/web", args = ["branch", "--set-upstream-to=origin/upper"] },
+  { cwd = "lower/api", args = ["branch", "--set-upstream-to=origin/lower"] },
+  { cwd = "upper/api", args = ["branch", "--set-upstream-to=origin/upper"] },
   { cwd = "projects/web", args = ["config", "alias.amend", "!printf 'amended\\n' > base.txt && git commit -am 'Amended web' --amend"] },
   { cwd = "projects/web", args = ["amend"] },
   { cwd = "projects/web", args = ["config", "--unset", "alias.amend"] },

@@ -69,9 +69,9 @@ head
     7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa
     refs/heads/lower
 refs
-    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa refs/remotes/origin/lower 
     refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
-    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
     refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
     refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
@@ -79,10 +79,16 @@ refs
 status
     # branch.oid 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa
     # branch.head lower
+    # branch.upstream origin/lower
+    # branch.ab +2 -2
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
@@ -111,9 +117,9 @@ head
     8212b34c74749ca73274ac152a7dc9b3bd9ce074
     refs/heads/lower
 refs
-    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074 refs/remotes/origin/lower 
     refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
-    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
     refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
     refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
@@ -121,10 +127,16 @@ refs
 status
     # branch.oid 8212b34c74749ca73274ac152a7dc9b3bd9ce074
     # branch.head lower
+    # branch.upstream origin/lower
+    # branch.ab +2 -2
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
@@ -153,9 +165,9 @@ head
     bd31c573d9091016835aab1a5cdd1a02c87913fd
     refs/heads/main
 refs
-    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa refs/remotes/origin/lower 
     refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
-    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
     refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
     refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
@@ -180,8 +192,12 @@ status
     # branch.ab +1 -1
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
@@ -210,9 +226,9 @@ head
     752d31f31e8f0b0986993fb661bb17821c543f3f
     refs/heads/main
 refs
-    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074 refs/remotes/origin/lower 
     refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
-    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
     refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
     refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
@@ -237,8 +253,12 @@ status
     # branch.ab +1 -1
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
@@ -267,9 +287,9 @@ head
     0cbecb054eca0c5bb9ead31a2aa39e50870fa585
     refs/heads/upper
 refs
-    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa  
+    refs/heads/lower 7ab5e3cbb8e803e3248a141ad8f56d0bef703eaa refs/remotes/origin/lower 
     refs/heads/main bd31c573d9091016835aab1a5cdd1a02c87913fd refs/remotes/origin/main 
-    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585  
+    refs/heads/upper 0cbecb054eca0c5bb9ead31a2aa39e50870fa585 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  refs/remotes/origin/main
     refs/remotes/origin/lower 9837a41266987e498d9634e3d94b9bf605a43486  
     refs/remotes/origin/main 39ecb50658a675b9fd8e24f94a6294b9945b5ba5  
@@ -277,10 +297,16 @@ refs
 status
     # branch.oid 0cbecb054eca0c5bb9ead31a2aa39e50870fa585
     # branch.head upper
+    # branch.upstream origin/upper
+    # branch.ab +3 -3
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
@@ -309,9 +335,9 @@ head
     17bdef83536dec6ac3e93ef29f296bd250758177
     refs/heads/upper
 refs
-    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074  
+    refs/heads/lower 8212b34c74749ca73274ac152a7dc9b3bd9ce074 refs/remotes/origin/lower 
     refs/heads/main 752d31f31e8f0b0986993fb661bb17821c543f3f refs/remotes/origin/main 
-    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177  
+    refs/heads/upper 17bdef83536dec6ac3e93ef29f296bd250758177 refs/remotes/origin/upper 
     refs/remotes/origin/HEAD 6d9e375074e05ce818e17a1b784cca990a069a27  refs/remotes/origin/main
     refs/remotes/origin/lower fec725f6f9df8b1c9f93a1b41b9fd4977df684e9  
     refs/remotes/origin/main 6d9e375074e05ce818e17a1b784cca990a069a27  
@@ -319,10 +345,16 @@ refs
 status
     # branch.oid 17bdef83536dec6ac3e93ef29f296bd250758177
     # branch.head upper
+    # branch.upstream origin/upper
+    # branch.ab +3 -3
 stash
 config
+    branch.lower.merge=refs/heads/lower
+    branch.lower.remote=origin
     branch.main.merge=refs/heads/main
     branch.main.remote=origin
+    branch.upper.merge=refs/heads/upper
+    branch.upper.remote=origin
     core.bare=false
     core.filemode=true
     core.logallrefupdates=true
