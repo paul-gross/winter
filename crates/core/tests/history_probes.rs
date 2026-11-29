@@ -1,5 +1,6 @@
 //! The work-preservation probes of the history commands, run against the host's git in fixture repositories.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use winter_workspace_core::{
@@ -224,6 +225,33 @@ fn unpushed_counts_the_commits_on_the_moving_ref_and_not_on_the_safety_ref() {
 }
 
 #[test]
+fn unpushed_counts_a_ref_that_has_the_name_of_a_path_in_the_worktree() {
+    let f = fixture();
+    f.git(&["switch", "-c", "alpha"]);
+    f.commit_on_head("two");
+    std::fs::create_dir(f.clone.join("alpha")).expect("a directory");
+    std::fs::write(f.clone.join("HEAD"), "x\n").expect("a written file");
+
+    for from in ["alpha", "HEAD"] {
+        let (answer, _) = f.probe(|ports, wt| unpushed(ports, wt, from, "origin/main"));
+
+        assert_eq!(answer.expect("a count"), 1, "{from}");
+    }
+}
+
+#[test]
+fn unpushed_of_a_count_that_is_no_number_answers_internal() {
+    let f = fixture();
+    let stub = f.tree.root().join("bin/git");
+    std::fs::write(&stub, "#!/bin/sh\necho many\n").expect("a stand-in git");
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+
+    let (answer, _) = f.probe(|ports, wt| unpushed(ports, wt, "HEAD", "origin/main"));
+
+    assert!(matches!(answer, Err(GitFailure::Internal(_))), "{answer:?}");
+}
+
+#[test]
 fn unpushed_without_the_main_branch_of_origin_is_a_failed_abandonment_probe() {
     let f = fixture();
     f.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
@@ -311,8 +339,14 @@ fn the_probes_of_a_path_that_is_not_there_answer_internal() {
     let wt = selected(f.tree.root().join("absent"));
     let spans = Spans::default();
     let ports = ports(&f.programs, &spans);
+    fn internal<T: std::fmt::Debug>(answer: Result<T, GitFailure>) {
+        assert!(matches!(answer, Err(GitFailure::Internal(_))), "{answer:?}");
+    }
 
-    let answer = has_ref(&ports, &wt, "HEAD");
-
-    assert!(matches!(answer, Err(GitFailure::Internal(_))), "{answer:?}");
+    internal(has_ref(&ports, &wt, "HEAD"));
+    internal(safety_ref(&ports, &wt, Branch::Head));
+    internal(safety_ref(&ports, &wt, Branch::Named("main")));
+    internal(unpushed(&ports, &wt, "HEAD", "origin/main"));
+    internal(active_branch(&ports, &wt));
+    internal(commit(&ports, &wt, "HEAD"));
 }
