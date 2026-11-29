@@ -264,6 +264,10 @@ holds. A run that completes without having sent `Started` had nothing to fetch.
 `Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it
 answers `Diffs`, which is written whole.
 
+`push::push` fails with `PushError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
+`Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a `PushReport`, which is
+written whole; once written, a report that is not a success becomes `Termination::Reported`.
+
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.

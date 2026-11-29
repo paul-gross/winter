@@ -1098,6 +1098,122 @@ printf 'untracked\n' >"$ws/alpha/api/untracked"
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-push`
+
+Exercises `ws push` through the built binary: what it pushes and where, the local copies it moves, its results, and its
+refusals. Use it when changing what it pushes, the selection it makes, its results, or the command wiring. Component
+tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
+needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+block below does so when run from the repository root, in one Bash shell without `set -e`. The remotes are local bare
+repositories, one for each repository, and the binary is started by its path, only inside that workspace.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-push.XXXXXX")
+mkdir -p "$tree"/{home/.config,cache,tmp,git-template,evidence}
+evidence=$tree/evidence ws=$tree/workspace
+pin=(env -i "PATH=$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 NO_COLOR=1 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+mkdir -p "$ws/.winter"
+{
+  printf 'main_branch = "main"\nenv_aliases = ["alpha", "beta"]\n'
+  printf '[[project_repository]]\nname = "%s"\n' api web docs
+  printf 'pinned = true\n'
+  printf '[[standalone_repository]]\nname = "lib"\n[[standalone_repository]]\nname = "tool"\nref = "v1"\n'
+} >"$ws/.winter/config.toml"
+for name in api web docs lib tool; do
+  g init -q -b main "$tree/seed-$name"
+  printf 'fixture\n' >"$tree/seed-$name/README"
+  g -C "$tree/seed-$name" add . && g -C "$tree/seed-$name" commit -qm seed
+  if test "$name" = tool; then g -C "$tree/seed-$name" tag v1; fi
+  g clone -q --bare "$tree/seed-$name" "$tree/$name.git"
+done
+for name in api web docs; do
+  g clone -q "$tree/$name.git" "$ws/projects/$name"
+  for env in alpha beta; do
+    g -C "$ws/projects/$name" worktree add -q --no-track -b "$env" "$ws/$env/$name" origin/main
+  done
+done
+g clone -q "$tree/lib.git" "$ws/lib"
+g clone -q "$tree/tool.git" "$ws/tool" && g -C "$ws/tool" checkout -q --detach v1
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+rev() { g -C "$1" rev-parse "$2"; }
+refs() { g -C "$tree/$1.git" show-ref; }
+keep() { local name; for name in api web docs lib tool; do refs "$name" >"$evidence/$name.refs"; done; }
+same() { local name; for name in api web docs lib tool; do refs "$name" | cmp - "$evidence/$name.refs"; done; }
+commit() { date +%N >>"$1/log" && g -C "$1" add log && g -C "$1" commit -qm "${2:-work}"; }
+keep
+```
+
+1. **Nothing.** `run nothing ws push`: exit 0, stdout `No repos with commits to push`.
+2. **No upstream.** `commit "$ws/alpha/api"`, then `run noup ws push alpha`: exit 1, the `api` row reads
+   `no upstream` with ``no upstream — run `winter ws connect` first``, and the last line is
+   `! push had errors or skipped envs`. `same` writes nothing.
+3. **Connect and push.** `run connect ws connect alpha feat/x`, then `run pushed ws push alpha`: exit 0, `api` shows
+   `yes` and `1`, `web` shows `up to date`, and the last line is `✓ push complete`. `rev "$tree/api.git" feat/x`
+   equals `rev "$ws/alpha/api" HEAD`. Then `keep`.
+4. **Level.** `run level ws push alpha/api --json`: exit 0, and with `jq` `api` has `status` `up_to_date` and `pushed`
+   false. `same` writes nothing.
+5. **Local copy.** `g -C "$ws/projects/api" fetch -q origin && g -C "$ws/projects/api" branch -q feat/x origin/feat/x`,
+   then `commit "$ws/alpha/api"` and `run ff ws push alpha/api`: the `LOCAL` column reads `feat/x +1`, and
+   `rev "$ws/projects/api" feat/x` equals `rev "$tree/api.git" feat/x`. Give the copy a commit of its own:
+   `g -C "$ws/projects/api" worktree add -q "$tree/side" feat/x`, `commit "$tree/side" own`, then
+   `g -C "$ws/projects/api" worktree remove "$tree/side"`. Note `rev "$ws/projects/api" feat/x`,
+   `commit "$ws/alpha/api"`, and `run sync ws push alpha/api`: exit 0, `yes` beside `feat/x skipped (not in sync)`,
+   and the copy is where it was.
+6. **Pinned.** `g -C "$ws/projects/docs" config push.default upstream`,
+   `g -C "$ws/alpha/docs" branch -q --set-upstream-to=origin/main`, and `commit "$ws/alpha/docs"`. Then
+   `run pinned ws push alpha/docs`: exit 1 and
+   `! alpha: 1 pinned repo(s) with commits skipped — use --include-pinned or --only-pinned`.
+   `commit "$ws/alpha/web"` and `run beside ws push alpha`: exit 0, with a `docs` row `skipped (pinned)`.
+   `run include ws push alpha/docs --include-pinned`: exit 0, `rev "$tree/docs.git" main` equals
+   `rev "$ws/alpha/docs" HEAD`, and `LOCAL` reads `main +1`, with `rev "$ws/projects/docs" HEAD` there too. Then
+   `printf 'changed\n' >"$ws/projects/docs/README"`, `commit "$ws/alpha/docs"`, and
+   `run dirty ws push alpha/docs --only-pinned`: exit 0 and `main skipped (dirty)`.
+7. **Standalones.** `commit "$ws/lib"`, then `run sa ws push --standalone`: exit 0, `lib` shows `yes` and `1`, `tool`
+   shows `held`, and `rev "$tree/lib.git" main` equals `rev "$ws/lib" HEAD`. Then `rm -rf "${ws:?}/lib"` and
+   `run sa-missing ws push --standalone --json`: exit 0, the missing-on-disk warning on stderr, and with `jq` `missing`
+   names `lib` as `absent`.
+8. **Unreachable remote.** `printf '#!/bin/sh\nexec sleep 60\n' >"$tree/slow-ssh" && chmod +x "$tree/slow-ssh"`,
+   `g -C "$ws/projects/web" remote set-url origin ssh://fixture.invalid/web.git`, `commit "$ws/beta/web"`, and
+   `run connect-beta ws connect beta/web feat/y`. Then `saved=("${pin[@]}")`,
+   `pin+=("GIT_SSH_COMMAND=$tree/slow-ssh" WINTER_GIT_TIMEOUT_S=0.5)`, and `time run slow ws push beta/web`. Expect exit
+   1, a `failed` row that holds `Timeout:`, two `transient git error` warnings on stderr, and under 15 s. No name is
+   resolved: git hands the host to the stand-in. Afterwards `pin=("${saved[@]}")` and
+   `g -C "$ws/projects/web" remote set-url origin "$tree/web.git"`.
+9. **Refusals.** `keep`, then `run a ws push --standalone alpha`, `run b ws push --standalone --include-pinned`,
+   `run c ws push --standalone --all`, `run d ws push --include-pinned --only-pinned`, and `run e ws push a/b/c`: each
+   exits 1 with zero stdout bytes, and stderr names the fault.
+10. **Nothing else changed.** `same` writes nothing: no refusal changed a remote.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |
