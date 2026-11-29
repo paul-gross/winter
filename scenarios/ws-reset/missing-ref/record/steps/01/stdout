@@ -1,0 +1,4 @@
+WORKTREE   RESULT               REF
+alpha/web  refused-missing-ref  —
+
+✗ Not reset — refused (no changes made). Some repos have no local ref to reset to — run winter ws fetch first.

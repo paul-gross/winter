@@ -1,0 +1,4 @@
+{"type": "reset_started", "ref": "main~1", "mode": "hard", "dry_run": false}
+{"type": "repo_reset", "env": "alpha", "repo": "web", "result": "reset", "ref": "main~1"}
+{"type": "repo_reset", "env": "alpha", "repo": "api", "result": "reset", "ref": "main~1"}
+{"type": "reset_completed", "success": true}
