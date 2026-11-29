@@ -537,6 +537,32 @@ pub fn set_config(
     config_write(programs, tracer, repo, path, &args)
 }
 
+const PUSH_DEFAULT: &str = "push.default";
+
+/// The effective `push.default` the checkout at `path` reads, every scope merged; `None` when unset.
+pub fn push_default(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Option<String>, GitFailure> {
+    let args = ["--get", PUSH_DEFAULT].map(OsStr::new);
+    let value = config_get(programs, tracer, repo, path, &args)?;
+    Ok(value.map(|value| value.to_string_lossy().into_owned()))
+}
+
+/// Sets `push.default` to `upstream` in the configuration of the repository of the checkout at `path`, the file
+/// its source checkout and every worktree share, also with `extensions.worktreeConfig` on.
+pub fn set_push_default_upstream(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<(), GitFailure> {
+    let args = ["--local", PUSH_DEFAULT, "upstream"].map(OsStr::new);
+    config_write(programs, tracer, repo, path, &args)
+}
+
 /// The git directory whose `info/exclude` the checkout at `path` reads, absolute, as git names it.
 pub(crate) fn exclude_git_directory(
     programs: &dyn RunPrograms,
