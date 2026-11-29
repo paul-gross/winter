@@ -754,6 +754,22 @@ mod tests {
                 Stderr,
                 "warning: /w/alpha/api is on d, not alpha; tracking left as it is",
             ),
+            (
+                Action::WorktreeRemoved,
+                Stdout,
+                "worktree removed at /w/alpha/api",
+            ),
+            (
+                Action::EnvRemoved,
+                Stdout,
+                "env directory removed at /w/alpha/api",
+            ),
+            (Action::EnvMissing, Stdout, "env directory already gone: d"),
+            (
+                Action::EnvKept,
+                Stderr,
+                "warning: kept /w/alpha/api, which still holds: d",
+            ),
         ] {
             let event = InitEvent::RepoAction {
                 repo: "api".into(),
