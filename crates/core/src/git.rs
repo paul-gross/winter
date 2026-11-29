@@ -42,7 +42,7 @@ const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
-const DIFF_SPAN: &str = "git diff";
+pub(crate) const DIFF_SPAN: &str = "git diff";
 const LS_FILES_SPAN: &str = "git ls-files";
 const LS_TREE_SPAN: &str = "git ls-tree";
 const SHOW_REF_SPAN: &str = "git show-ref";
@@ -1626,7 +1626,7 @@ fn run_for<A: AsRef<OsStr>>(
 
 /// Runs git with `args` in `cwd` for `operation` on the repository `repo`; a non-zero exit is the repo error
 /// of the call, which marks `span` failed.
-fn succeeded<A: AsRef<OsStr>>(
+pub(crate) fn succeeded<A: AsRef<OsStr>>(
     programs: &dyn RunPrograms,
     repo: &str,
     cwd: &Path,
@@ -1658,7 +1658,7 @@ fn ended<A: AsRef<OsStr>>(
 }
 
 /// The repo error that carries the finished call of git made for `operation`.
-fn call_error<A: AsRef<OsStr>>(
+pub(crate) fn call_error<A: AsRef<OsStr>>(
     finished: &Finished,
     repo: &str,
     cwd: &Path,
