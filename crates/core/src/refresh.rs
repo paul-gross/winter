@@ -13,7 +13,6 @@ use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::fan_out::{Group, Message, REMOTE_TASKS, fan_out};
 use crate::git::{self, GitFailure};
-use crate::locations;
 use crate::logging::Level;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
@@ -97,7 +96,13 @@ pub(crate) fn source_sync(
     main_branch: &str,
 ) -> Result<SourceSync, GitFailure> {
     let (programs, tracer) = (ports.programs, ports.tracer);
-    check_source(ports, repo, source)?;
+    if !ports.files.exists(source) {
+        return Err(refusal(RepoMessage::SourceCheckoutMissing {
+            name: repo.to_owned(),
+            path: source.to_path_buf(),
+        }));
+    }
+    check_checkout(ports, repo, source)?;
     git::fetch(programs, tracer, env, diagnostics, repo, source)?;
 
     let head = git::symbolic_head(programs, tracer, repo, source)?;
@@ -146,19 +151,33 @@ pub(crate) fn source_sync(
     })
 }
 
-/// Refuses a `source` that is not a repository. Git started in a directory that is none searches the directories
-/// above it, and would fetch and fast-forward the repository that encloses the source checkout.
-fn check_source(ports: &Ports<'_>, repo: &str, source: &Path) -> Result<(), GitFailure> {
-    if locations::is_repository(ports.files, source) {
-        return Ok(());
-    }
-    let (name, path) = (repo.to_owned(), source.to_path_buf());
-    let message = if ports.files.exists(source) {
-        RepoMessage::SourceCheckoutNotARepository { name, path }
-    } else {
-        RepoMessage::SourceCheckoutMissing { name, path }
+/// Refuses a checkout that git does not take for the top of a work tree of its own. Git started in a directory it
+/// does not accept as a repository searches the directories above it, and would fetch into, and fast-forward, the
+/// repository that encloses the checkout; so git is asked which work tree it would act on.
+fn check_checkout(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<(), GitFailure> {
+    let message = RepoMessage::CheckoutNotARepository {
+        name: repo.to_owned(),
+        path: path.to_path_buf(),
     };
-    Err(GitFailure::Repo(Box::new(RepoError {
+    // A program cannot be started in what is no directory.
+    if !ports.files.is_dir(path) {
+        return Err(refusal(message));
+    }
+    let probe = git::probe_toplevel(ports.programs, ports.tracer, repo, path)?;
+    match probe.answer {
+        Some(top) if top == ports.files.resolve(path) => Ok(()),
+        Some(_) => Err(refusal(message)),
+        // The details of the call say why git would not answer.
+        None => Err(GitFailure::Repo(Box::new(RepoError {
+            message,
+            ..*probe.call
+        }))),
+    }
+}
+
+/// A repo error that no call of git carries.
+fn refusal(message: RepoMessage) -> GitFailure {
+    GitFailure::Repo(Box::new(RepoError {
         message,
         program: None,
         subcommand: None,
@@ -166,7 +185,7 @@ fn check_source(ports: &Ports<'_>, repo: &str, source: &Path) -> Result<(), GitF
         cwd: None,
         exit: None,
         stderr: None,
-    })))
+    }))
 }
 
 /// What a repository of a run is.
@@ -365,6 +384,22 @@ pub(crate) fn fetch(
     }
 }
 
+/// Fetches `origin` into the standalone `name` at `path` and moves nothing.
+fn fetch_standalone(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    name: &str,
+    path: &Path,
+) -> Result<SourceSync, GitFailure> {
+    check_checkout(ports, name, path)?;
+    git::fetch(ports.programs, ports.tracer, env, diagnostics, name, path)?;
+    Ok(SourceSync {
+        commits: 0,
+        warning: None,
+    })
+}
+
 /// Fetches each of `tasks` as a group of its own and hands each result to `sink` on this thread. The outer
 /// error is the ending the sink or a panic gave; the inner answer is whether every repository succeeded.
 fn run(
@@ -406,18 +441,9 @@ fn run(
                 source,
                 main_branch,
             } => source_sync(ports, env, &mut diagnostics, repo, source, main_branch),
-            Task::Standalone { name, path } => git::fetch(
-                ports.programs,
-                ports.tracer,
-                env,
-                &mut diagnostics,
-                name,
-                path,
-            )
-            .map(|()| SourceSync {
-                commits: 0,
-                warning: None,
-            }),
+            Task::Standalone { name, path } => {
+                fetch_standalone(ports, env, &mut diagnostics, name, path)
+            }
         }
     };
     let mut success = true;

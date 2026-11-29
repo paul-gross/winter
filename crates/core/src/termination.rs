@@ -958,9 +958,9 @@ pub enum RepoMessage {
     /// `path` is where the source checkout of the project `name` would be.
     #[error("source checkout missing at {}. Run `winter ws init` first.", .path.display())]
     SourceCheckoutMissing { name: String, path: PathBuf },
-    /// `path` is the source checkout of the project `name`.
-    #[error("source checkout at {} is not a git repository", .path.display())]
-    SourceCheckoutNotARepository { name: String, path: PathBuf },
+    /// `path` is the checkout of the repository `name`, and git does not take it for a repository of its own.
+    #[error("checkout at {} is not a git repository", .path.display())]
+    CheckoutNotARepository { name: String, path: PathBuf },
     /// `path` exists and is not a worktree of the source checkout of the project `name`.
     #[error("{} is not a worktree of the source checkout of {name}", .path.display())]
     NotAWorktreeOf { name: String, path: PathBuf },

@@ -3,8 +3,8 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use winter_workspace_core::{CommandError, EnvNameError, ScopeError, SelectionError, Termination};
@@ -393,49 +393,128 @@ fn a_missing_source_checkout_fails_its_project_while_another_succeeds() {
     assert_eq!(repositories[1], fetched("project", "web", 0));
 }
 
-#[test]
-fn a_source_checkout_that_is_no_repository_fails_its_project_and_touches_no_enclosing_repository() {
-    for as_file in [false, true] {
-        let fixture = Fixture::new();
-        // The workspace root is a repository, which a git that searched upward would find.
-        let root = &fixture.root;
-        let git = fixture.git_support();
-        git.init(&fixture.tree.root().join("enclosing"), "main")
-            .expect("a repository");
-        fs::rename(
-            fixture.tree.root().join("enclosing/.git"),
-            root.join(".git"),
-        )
-        .expect("a rename");
-        git.commit(root, &commit("root", "root.txt"))
-            .expect("a commit");
-        let head = fixture.head(".");
-        let source = root.join("projects/api");
-        fs::remove_dir_all(&source).expect("a removal");
-        if as_file {
-            fs::write(&source, "not a checkout\n").expect("a file");
-        } else {
-            fs::create_dir(&source).expect("a directory");
+/// Makes the workspace root a repository on `main` that is one commit behind its `origin`, which is what a git
+/// that searched upward from a broken checkout would fetch into and fast-forward. Answers its `HEAD` and its
+/// `origin/main`.
+fn enclose(fixture: &Fixture) -> [String; 2] {
+    let git = fixture.git_support();
+    let scratch = fixture.tree.root().join("enclosing");
+    git.init(&scratch, "main").expect("a repository");
+    fs::rename(scratch.join(".git"), fixture.root.join(".git")).expect("a rename");
+    git.commit(&fixture.root, &commit("root", "root.txt"))
+        .expect("a commit");
+    let remote = git
+        .bare_remote("root", "main", &[])
+        .expect("a remote")
+        .display()
+        .to_string();
+    fixture.git(".", &["remote", "add", "origin", &remote]);
+    fixture.git(
+        ".",
+        &["push", "--quiet", "--set-upstream", "origin", "main"],
+    );
+    fixture.push("root");
+    [fixture.head("."), fixture.origin_main(".")]
+}
+
+/// A way a checkout stops being a repository git accepts.
+const DAMAGES: [&str; 6] = [
+    "an empty directory",
+    "a regular file",
+    "an empty git directory",
+    "an empty HEAD",
+    "a HEAD of other text",
+    "a gitfile that leads nowhere",
+];
+
+fn damage(checkout: &Path, how: &str) {
+    let dot_git = checkout.join(".git");
+    let write = |path: &Path, text: &str| fs::write(path, text).expect("a file");
+    let remove = |path: &Path| fs::remove_dir_all(path).expect("a removal");
+    let make = |path: &Path| fs::create_dir(path).expect("a directory");
+    match how {
+        "an empty directory" => {
+            remove(checkout);
+            make(checkout);
         }
+        "a regular file" => {
+            remove(checkout);
+            write(checkout, "not a checkout\n");
+        }
+        "an empty git directory" => {
+            remove(&dot_git);
+            make(&dot_git);
+        }
+        "an empty HEAD" => write(&dot_git.join("HEAD"), ""),
+        "a HEAD of other text" => write(&dot_git.join("HEAD"), "junk\n"),
+        "a gitfile that leads nowhere" => {
+            remove(&dot_git);
+            write(&dot_git, "gitdir: /nowhere\n");
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn a_source_checkout_git_does_not_accept_fails_its_project_and_leaves_the_enclosing_repository() {
+    for how in DAMAGES {
+        let fixture = Fixture::new();
+        let enclosing = enclose(&fixture);
+        let source = fixture.root.join("projects/api");
+        damage(&source, how);
         fixture.record_git();
 
         let (events, ended) = fixture.events(&[]);
 
         reported(&ended);
         let repositories = by_repository(&events);
+        let error = repositories[0]["error"].as_str().expect("an error");
+        let expected = format!("checkout at {} is not a git repository", source.display());
+        assert!(error.starts_with(&expected), "{how}: {error}");
+        assert_eq!(repositories[1], fetched("project", "web", 0), "{how}");
+        assert_eq!(events.last(), Some(&completed(false)), "{how}");
+        assert_eq!(fixture.fetched_in(), ["projects/web"], "{how}");
         assert_eq!(
-            repositories[0]["error"],
-            json!(format!(
-                "source checkout at {} is not a git repository",
-                source.display()
-            )),
-            "{as_file}"
+            [fixture.head("."), fixture.origin_main(".")],
+            enclosing,
+            "{how}"
         );
-        assert_eq!(repositories[1], fetched("project", "web", 0));
-        assert_eq!(events.last(), Some(&completed(false)));
-        assert_eq!(fixture.fetched_in(), ["projects/web"]);
-        assert_eq!(fixture.head("."), head);
     }
+}
+
+#[test]
+fn a_standalone_git_does_not_accept_fails_and_fetches_nothing_into_the_enclosing_repository() {
+    let fixture = Fixture::new();
+    let enclosing = enclose(&fixture);
+    damage(&fixture.root.join("lib"), "an empty HEAD");
+    fixture.record_git();
+
+    let (events, ended) = fixture.events(&["--standalone"]);
+
+    reported(&ended);
+    let error = by_repository(&events)[0]["error"]
+        .as_str()
+        .expect("an error")
+        .to_owned();
+    assert!(error.starts_with("checkout at "), "{error}");
+    assert_eq!(fixture.fetched_in(), Vec::<String>::new());
+    assert_eq!([fixture.head("."), fixture.origin_main(".")], enclosing);
+}
+
+#[test]
+fn a_source_checkout_behind_a_symbolic_link_is_refreshed() {
+    let fixture = Fixture::new();
+    let pushed = fixture.push("api");
+    let source = fixture.root.join("projects/api");
+    let moved = fixture.tree.root().join("moved-api");
+    fs::rename(&source, &moved).expect("a rename");
+    symlink(&moved, &source).expect("a link");
+
+    let (events, ended) = fixture.events(&["alpha/api"]);
+
+    succeeded(&ended);
+    assert_eq!(by_repository(&events), [fetched("project", "api", 1)]);
+    assert_eq!(fixture.head("projects/api"), pushed);
 }
 
 #[test]
