@@ -259,10 +259,10 @@ for `bootstrap::reconcile`.
 `refresh::fetch` fails with `RefreshError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
 `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`: a completed run
 becomes `Termination::Success` or, when a repository failed, `Termination::Reported`, and a stopped run the ending it
-holds. A run that completes without having sent `Started` had nothing to fetch. `refresh::event_documents` and
-`refresh::event_row` are the renderers of its events, shared by `ws fetch` and `ws status --fetch`: the `--json` lines
-of one, and its human row with the stream the row belongs on, which the sink of either command writes through
-`diagnostics::notice` when that stream is stderr.
+holds. A run that completes without having sent `Started` had nothing to fetch. `refresh::write_event` writes one of its
+events, as its `--json` lines or its human row, and is the body of the sink of both `ws fetch` and `ws status --fetch`:
+the row of a command's own result on stderr is written there, through `diagnostics::notice`, so that the two command
+files cannot differ.
 
 `refresh::pull` fails and answers the same way as `refresh::fetch`: a completed run that did not succeed becomes
 `Termination::Reported`.
@@ -295,6 +295,8 @@ written whole; once written, a report that is not a success becomes `Termination
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.
+
+`prune::orphan_document` is the JSON row of an orphan that `ws prune` and `ws status` share.
 
 An entry that reports a condition on stderr takes a `&mut Diagnostics`, the borrow of the stderr handle and the log its
 command file built, and writes through `crates/core/src/diagnostics.rs`: `repository_catalog::list` writes the drift
