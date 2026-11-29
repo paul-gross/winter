@@ -1,9 +1,12 @@
 //! The plan of a restack, run against the host's git in fixture workspaces.
 
+#[path = "support/programs.rs"]
+mod programs;
+
 use std::path::PathBuf;
 
 use winter_workspace_core::{
-    Link, LinkRepo, NoTrace, OsFiles, OsPrograms, PinPorts, Plan, PlanRefusal, ProcessEnv, Refusal,
+    Link, LinkRepo, NoTrace, OsFiles, OsPrograms, PinPorts, Plan, PlanRefusal, Refusal,
     RestackError, Source, plan, restack_chain,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot};
@@ -36,14 +39,7 @@ fn at_main() -> Fixture {
         builder = builder.seeded_project(project, &["lower", "upper"]);
     }
     let root = builder.build().expect("a workspace").root;
-    let programs = OsPrograms::new(
-        &ProcessEnv::from_vars(
-            tree.env()
-                .variables()
-                .map(|(name, value)| (name.to_owned(), value.to_owned())),
-        ),
-        false,
-    );
+    let programs = programs::pinned(&tree);
     Fixture {
         tree,
         programs,
@@ -243,6 +239,29 @@ fn a_base_no_participating_repository_has_is_a_missing_ref_naming_it_as_typed() 
 }
 
 #[test]
+fn a_base_that_one_participating_repository_has_is_not_missing() {
+    let f = stacked();
+    let main = f.sha("lower", "web", "main");
+    f.out("lower", "web", &["branch", "only-web", "main"]);
+
+    let links = f.links(&["upper", "lower", "only-web"], None);
+
+    let held = replayed("web", &main, Source::ForkPoint, "only-web");
+    assert_eq!(links[0].repos, [held, skipped("api", "only-web")]);
+}
+
+#[test]
+fn a_bottom_env_no_repository_has_does_not_make_base_missing() {
+    let f = stacked();
+
+    let found = f.refusals(&["ghost", "main"], None);
+
+    let link = ("ghost", "main");
+    let missing = refusal(Refusal::MissingRef, link, &[], Some("ghost"));
+    assert_eq!(found, [missing]);
+}
+
+#[test]
 fn a_tracked_change_is_dirty_and_an_untracked_file_is_not() {
     let f = stacked();
     std::fs::write(f.worktree("lower", "web").join("new.txt"), "new\n").expect("a file");
@@ -324,17 +343,49 @@ fn a_cut_in_the_env_is_the_boundary_of_the_bottom_link_alone() {
         let cut = f.sha("lower", repo, "lower");
         f.out("lower", repo, &["branch", "cut", &cut]);
         f.commit("lower", repo, "more.txt");
+        // `main` moves past `lower`, so the cut is admitted by being in the env alone.
+        f.commit_main(repo, "moved.txt");
         cut
     });
 
     let links = f.links(&["upper", "lower", "main"], Some("cut"));
 
     for (repo, cut) in ["web", "api"].into_iter().zip(cuts) {
+        f.out(
+            "lower",
+            repo,
+            &["merge-base", "--is-ancestor", &cut, "lower"],
+        );
         let bottom = replayed(repo, &cut, Source::Cut, "main");
         let upper = replayed(repo, &cut, Source::ForkPoint, "refs/heads/lower");
         assert_eq!(of(&links[0], repo), &bottom);
         assert_eq!(of(&links[1], repo), &upper);
     }
+}
+
+#[test]
+fn base_and_the_cut_read_in_each_repository_with_its_own_main_branch() {
+    let f = stacked();
+    let config = CONFIG.replace(
+        "name = \"api\"\n",
+        "name = \"api\"\nmain_branch = \"trunk\"\n",
+    );
+    std::fs::write(f.root.join(".winter/config.toml"), config).expect("a configuration");
+    f.out("lower", "api", &["branch", "trunk", "main"]);
+    let cut = |repo: &str, branch: &str| {
+        let at = f.sha("lower", repo, "lower");
+        f.out("lower", repo, &["branch", branch, &at]);
+        at
+    };
+    let (web, api) = (cut("web", "cut-main"), cut("api", "cut-trunk"));
+
+    let links = f.links(&["upper", "lower", "{main}"], Some("cut-{main}"));
+
+    let expected = [
+        replayed("web", &web, Source::Cut, "main"),
+        replayed("api", &api, Source::Cut, "trunk"),
+    ];
+    assert_eq!(links[0].repos, expected);
 }
 
 #[test]
@@ -405,6 +456,28 @@ fn a_link_where_an_env_tip_equals_its_boundary_is_not_inverted() {
     let tip = f.sha("lower", "web", "lower");
     let expected = replayed("web", &tip, Source::ForkPoint, "refs/heads/upper");
     assert_eq!(of(&links[1], "web"), &expected);
+}
+
+#[test]
+fn a_link_where_an_env_is_at_its_predecessor_tip_is_not_inverted() {
+    let f = stacked();
+    for repo in ["web", "api"] {
+        let cut = f.sha("lower", repo, "main");
+        f.out("lower", repo, &["branch", "cut", &cut]);
+        let clone = f.root.join("projects").join(repo);
+        f.git()
+            .run(&clone, &["merge", "--ff-only", "lower"])
+            .expect("main at lower");
+    }
+
+    let links = f.links(&["lower", "main"], Some("cut"));
+
+    for repo in ["web", "api"] {
+        assert_eq!(f.sha("lower", repo, "lower"), f.sha("lower", repo, "main"));
+        let cut = f.sha("lower", repo, "cut");
+        let expected = replayed(repo, &cut, Source::Cut, "main");
+        assert_eq!(of(&links[0], repo), &expected);
+    }
 }
 
 #[test]
