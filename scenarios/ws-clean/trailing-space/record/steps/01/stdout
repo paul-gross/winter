@@ -1,0 +1,4 @@
+{"type": "clean_started", "dry_run": false}
+{"type": "repo_clean", "env": "alpha", "repo": "web", "count": 1, "paths": ["trail"]}
+{"type": "repo_clean", "env": "alpha", "repo": "api", "count": 0, "paths": []}
+{"type": "clean_completed", "success": true, "total": 1}

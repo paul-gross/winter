@@ -1,0 +1,4 @@
+{"dry_run":false,"type":"clean_started"}
+{"count":1,"env":"alpha","paths":["café.txt"],"repo":"web","type":"repo_clean"}
+{"count":0,"env":"alpha","paths":[],"repo":"api","type":"repo_clean"}
+{"success":true,"total":1,"type":"clean_completed"}

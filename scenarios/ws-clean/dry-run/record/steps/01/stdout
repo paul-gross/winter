@@ -1,0 +1,4 @@
+{"type": "clean_started", "dry_run": true}
+{"type": "repo_clean", "env": "alpha", "repo": "web", "count": 2, "paths": ["build/", "scratch.txt"]}
+{"type": "repo_clean", "env": "alpha", "repo": "api", "count": 1, "paths": ["notes.tmp"]}
+{"type": "clean_completed", "success": true, "total": 3}
