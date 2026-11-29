@@ -12,6 +12,7 @@ use crate::config_lock::LockError;
 use crate::history::HistoryError;
 use crate::ref_tokens::RefTokenError;
 use crate::refresh::ScopeError;
+use crate::restack::ChainError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 
@@ -338,6 +339,8 @@ pub enum CommandError {
     History(#[from] HistoryError),
     #[error(transparent)]
     Scope(#[from] ScopeError),
+    #[error(transparent)]
+    Chain(#[from] ChainError),
 }
 
 /// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
@@ -1202,6 +1205,8 @@ pub enum GitOperation {
     Reset,
     /// The listing or the removal of the untracked content of a working tree.
     Clean,
+    /// The replay of the commits of a branch onto a new base.
+    Rebase,
 }
 
 impl fmt::Display for GitOperation {
@@ -1247,6 +1252,7 @@ impl fmt::Display for GitOperation {
             Self::UntrackedProbe => "untracked probe",
             Self::Reset => "reset",
             Self::Clean => "clean",
+            Self::Rebase => "rebase",
         })
     }
 }
@@ -1297,6 +1303,7 @@ impl Error for InternalError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::GitFailure;
 
     fn usage_of_index() -> Usage {
         Usage {
@@ -2733,6 +2740,35 @@ mod tests {
         for (operation, text) in cases {
             assert_eq!(operation.to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_chain_error_ends_as_a_command_failure_with_its_own_text() {
+        let ending = Termination::Command(Box::new(CommandError::from(ChainError::EmptyBase)));
+
+        assert_eq!(ending.error_type(), Some("Command"));
+        assert_eq!(ending.exit_code(), 1);
+        assert_eq!(
+            ending.diagnostic().as_deref(),
+            Some("error: Empty BASE is not allowed")
+        );
+    }
+
+    #[test]
+    fn a_repo_failure_of_a_rebase_names_the_operation_and_the_repository() {
+        let failure = GitFailure::Repo(Box::new(RepoError {
+            message: RepoMessage::GitFailure {
+                operation: GitOperation::Rebase,
+                repo: "api".to_owned(),
+            },
+            ..failed_status()
+        }));
+
+        let GitFailure::Repo(error) = failure else {
+            panic!("the failure is a repo error");
+        };
+        assert_eq!(GitOperation::Rebase.to_string(), "rebase");
+        assert_eq!(error.to_string(), "rebase failed for api");
     }
 
     #[test]
