@@ -21,7 +21,7 @@ const AGENT_MODEL_OVERRIDES: &str = "agent_model_overrides";
 /// its own, and a refusal names the file: an `agent_model_overrides` that is not a table, in the shared file
 /// and then in the local one, and then a `project_repository` or a `standalone_repository` that is not an
 /// array, in the same order of files and the project key first in each.
-pub(crate) fn load(files: &dyn ReadFiles, start: &Path) -> Result<Workspace, ConfigError> {
+pub fn load(files: &dyn ReadFiles, start: &Path) -> Result<Workspace, ConfigError> {
     let root = workspace_root::find(files, start)?;
     let shared = config_file::read(files, &root.join(CONFIG_FILE))?;
     let local = config_file::read(files, &root.join(LOCAL_CONFIG_FILE))?;

@@ -95,6 +95,11 @@ const ENV_ATTRIBUTE: &str = "winter.env";
 /// The `error.type` of a probe that ended in a [`RepoError`].
 const REPO_ERROR_TYPE: &str = "RepoError";
 
+/// Whether `path` is a repository, with symbolic links followed and no directory above it searched.
+pub(crate) fn is_repository(files: &dyn ReadFiles, path: &Path) -> bool {
+    probe::is_repository(files, path)
+}
+
 /// The locations of the workspace of `start`: for each environment present, in order, a worktree for each
 /// project entry in merged order (pinned entries and entries of one name included); then a location for each
 /// standalone entry, at its `path` or else its name; then the workspace root, always.

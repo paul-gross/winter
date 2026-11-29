@@ -75,6 +75,7 @@ pub use bootstrap::{
     Action, BootstrapError, InitError, InitEvent, InitSink, TextStream, reconcile, text,
 };
 pub use config_edit::{CatalogError, RepositoryKind, StandaloneOption};
+pub use config_load::load as load_workspace;
 pub use config_lock::{LockEntry, LockEntryFault, LockError, RefKind, read_lock, upsert_lock};
 pub use config_model::{
     AdoptExtensions, AgentOverride, DashboardLayout, EnvBands, EnvCommand, EnvFormat, EnvValue,
@@ -112,6 +113,10 @@ pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
 pub use ref_tokens::{RefTokenError, expand};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
+pub use targets::{
+    Missing, Pattern, SelectError, Selected, Selection, Standalones, matches, missing_entries,
+    parse, select, standalones, target_missing_events,
+};
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
     ConfigValue, EntryIdent, EnvNameError, EnvVarFault, FileCause, GitOperation, InternalError,
