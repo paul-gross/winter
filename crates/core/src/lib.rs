@@ -115,6 +115,7 @@ pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
+pub use merge::MergeOptionError;
 pub use nested::state::{
     NestedEnv, NestedMember, NestedState, ShapeFault, parse as parse_nested_state, reported_root,
 };

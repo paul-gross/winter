@@ -260,6 +260,11 @@ for `bootstrap::reconcile`.
 becomes `Termination::Success` or, when a repository failed, `Termination::Reported`, and a stopped run the ending it
 holds. A run that completes without having sent `Started` had nothing to fetch.
 
+`merge::merge` fails with `MergeError`, only before any repository is merged except for `Internal`: `Config` becomes
+`Termination::Config`, `EnvName`, `Selection`, and `RefToken` become `Termination::Command`, and `Internal` becomes
+`Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `refresh::fetch`. A run that completes
+without having sent `Started` had nothing to merge.
+
 `diff::diff` fails with `DiffError`: `Config` becomes `Termination::Config`, `EnvName` and `Selection` become
 `Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it
 answers `Diffs`, which is written whole.

@@ -29,6 +29,7 @@ there.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws push` pushes worktrees and standalones to their remotes and fast-forwards the local copies of the branches pushed,
 in the source checkouts and in any clean worktree that has one checked out.
+`ws merge` merges into the worktrees and standalones of that workspace.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
@@ -94,6 +95,13 @@ pushed to is then fast-forwarded when it matched the remote before the push, tog
 environment, that has it checked out. `--standalone` pushes the standalones instead, holding one whose `ref` is a tag or
 a commit, and `--all` does both. It exits 1, after writing its result, when a push failed, a repository had no upstream,
 or an environment was skipped. `--json` prints one document. Read `winter-workspace context ws/push`.
+
+`ws merge SOURCE_REF PATTERNS...` merges one local ref into each matched worktree, fetching nothing; `{main}` in the ref
+stands for the main branch of each repository. A worktree is only fast-forwarded unless `--merge` or `--no-ff` asks for a
+merge commit, and a merge that conflicts is aborted. `--standalone` merges into the standalones instead, holding those
+pinned to a tag or commit, and `--all` does both. `--exclude-pinned` and `--only-pinned` choose among pinned worktrees,
+`--autostash` carries local changes across, and a repository that fails does not stop the others: the command ends with
+exit code 1. Read `winter-workspace context ws/merge`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left

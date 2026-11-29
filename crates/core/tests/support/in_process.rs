@@ -163,6 +163,31 @@ impl Ended {
         assert_eq!(self.stderr, "", "{subject}: stderr");
     }
 
+    /// A success, whatever it wrote: asserts `Termination::Success`.
+    #[track_caller]
+    pub fn assert_succeeded(&self, subject: &str) {
+        assert!(
+            matches!(self.termination, Termination::Success),
+            "{subject}: {:?}: {} {}",
+            self.termination,
+            self.stdout,
+            self.stderr
+        );
+    }
+
+    /// A run whose written result carries a failure: asserts `Termination::Reported`, which exits 1.
+    #[track_caller]
+    pub fn assert_reported(&self, subject: &str) {
+        assert!(
+            matches!(self.termination, Termination::Reported),
+            "{subject}: {:?}: {} {}",
+            self.termination,
+            self.stdout,
+            self.stderr
+        );
+        assert_eq!(self.termination.exit_code(), 1, "{subject}: exit code");
+    }
+
     /// A success that wrote one JSON document and nothing else: asserts `Termination::Success` and an empty
     /// stderr, and answers stdout parsed as JSON.
     #[track_caller]

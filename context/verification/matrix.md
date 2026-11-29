@@ -1050,6 +1050,137 @@ rev() { g -C "$1" rev-parse "$2"; }
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-merge`
+
+Exercises `ws merge` through the built binary: what it merges and where, its results, and its refusals. Use it when
+changing how it merges, the selection it makes, its results, or the command wiring. Component tests cover the same
+contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+block below does so when run from the repository root, in one Bash shell without `set -e`. The remotes are local bare
+repositories, and the binary is started by its path, only inside that workspace.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-merge.XXXXXX")
+mkdir -p "$tree"/{home/.config,cache,tmp,git-template,evidence}
+evidence=$tree/evidence ws=$tree/workspace
+pin=(env -i "PATH=$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 NO_COLOR=1 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+mkdir -p "$ws/.winter"
+{
+  printf 'main_branch = "main"\nenv_aliases = ["alpha", "beta"]\n'
+  printf '[[project_repository]]\nname = "api"\n'
+  printf '[[project_repository]]\nname = "web"\nmain_branch = "trunk"\npinned = true\n'
+  printf '[[standalone_repository]]\nname = "lib"\nref = "v1"\n'
+  printf '[[standalone_repository]]\nname = "tool"\nref = "main"\n'
+} >"$ws/.winter/config.toml"
+printf '# untouched by ws merge\n' >"$ws/.winter/config.lock"
+cp "$ws/.winter/config.lock" "$evidence/config.lock"
+for name in api web lib tool; do
+  g init -q -b main "$tree/seed-$name"
+  printf 'fixture\n' >"$tree/seed-$name/README"
+  g -C "$tree/seed-$name" add . && g -C "$tree/seed-$name" commit -qm seed
+  g clone -q --bare "$tree/seed-$name" "$tree/$name.git"
+done
+for name in api web; do
+  g clone -q "$tree/$name.git" "$ws/projects/$name"
+  for env in alpha beta; do
+    g -C "$ws/projects/$name" worktree add -q --no-track -b "$env" "$ws/$env/$name" origin/main
+  done
+done
+g -C "$ws/projects/web" checkout -q -b trunk
+g clone -q "$tree/lib.git" "$ws/lib" && g -C "$ws/lib" tag v1
+g clone -q "$tree/tool.git" "$ws/tool"
+commit() {
+  printf '%s\n' "${3:-$(date +%N)}" >"$1/$2"
+  g -C "$1" add . && g -C "$1" commit -qm "$2"
+}
+advance() {
+  commit "$ws/projects/api" "api-$(date +%N)"
+  commit "$ws/projects/web" "web-$(date +%N)"
+}
+g -C "$ws/tool" checkout -q -b v1 && commit "$ws/tool" next && g -C "$ws/tool" checkout -q main
+advance
+for name in api web lib tool; do
+  commit "$tree/seed-$name" unfetched
+  g -C "$tree/seed-$name" push -q "$tree/$name.git" main
+done
+refs() { g -C "$tree/$1.git" show-ref; }
+tracked() {
+  for clone in projects/api projects/web lib tool; do g -C "$ws/$clone" for-each-ref refs/remotes; done
+}
+for name in api web lib tool; do refs "$name" >"$evidence/$name.refs"; done
+tracked >"$evidence/tracked.refs"
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+rev() { g -C "$1" rev-parse "$2"; }
+parents() { g -C "$1" log -1 --format=%P | wc -w; }
+```
+
+1. **Fast-forward.** Note `rev "$ws/beta/api" HEAD` and the same for `beta/web`, then
+   `run ff ws merge '{main}' 'alpha/*'`. Expect exit 0, empty stderr, and stdout `→ merging {main}`,
+   `[alpha/api] fast-forwarded` and `[alpha/web] fast-forwarded` in either order, a blank line, and `✓ merge complete`.
+   `alpha/api` is at `rev "$ws/projects/api" main`, `alpha/web` at `rev "$ws/projects/web" trunk`, and both `beta`
+   heads are as before.
+2. **JSON.** `advance`, then `run json ws merge '{main}' '*/*' --json`. With `jq -c .` every line parses:
+   `merge_started` with `source_ref` `{main}`, four `repo_merged`, then `merge_completed` with `success` true.
+3. **Bad token.** `run typo ws merge '{mian}' '*/*'` exits 1 with zero stdout bytes, and stderr names `{mian}`.
+4. **Missing ref.** `g -C "$ws/projects/api" branch side main`, `g -C "$ws/projects/api" checkout -q side`,
+   `commit "$ws/projects/api" side`, `g -C "$ws/projects/api" checkout -q main`, then `run side ws merge side '*/*'`.
+   Expect exit 1, `[alpha/api] fast-forwarded` and `[beta/api] fast-forwarded` on stdout, and on stderr
+   `skipped: source ref not found` for `alpha/web` and `beta/web`, then `✗ merge had errors`.
+5. **Diverged.** `g -C "$ws/projects/api" merge -q --ff-only side`, `commit "$ws/projects/api" theirs`, and
+   `commit "$ws/beta/api" mine`. `run diverged ws merge '{main}' beta/api` exits 1 with
+   `[beta/api] diverged: +1/-1` on stderr, and `g -C "$ws/beta/api" rev-parse -q --verify MERGE_HEAD` exits 1.
+   `run merged ws merge '{main}' beta/api --merge` exits 0 and `parents "$ws/beta/api"` is 2. Then
+   `commit "$ws/projects/api" clash one`, `commit "$ws/beta/api" clash two`, and
+   `run conflict ws merge '{main}' beta/api --merge`: exit 1, a `diverged:` row, no `MERGE_HEAD`, the head of
+   `beta/api` as before the run, and `g -C "$ws/beta/api" status --porcelain` empty.
+6. **No fast-forward.** `run noff ws merge '{main}' alpha/api --no-ff` exits 0 with
+   `[alpha/api] merged (merge commit created)`, and `parents "$ws/alpha/api"` is 2.
+7. **Pinned.** `g -C "$ws/alpha/api" reset -q --hard main`, `advance`, and note the head of `alpha/web`.
+   `run exclude ws merge '{main}' alpha --exclude-pinned` exits 0 with `[alpha/web] skipped (pinned)`, and `alpha/web`
+   has not moved. The row is dim on a terminal, and plain here, where stdout is a file. `advance`, note the head of
+   `alpha/api`, and `run only ws merge '{main}' alpha --only-pinned`: exit 0, a row for `alpha/web` alone, and
+   `alpha/api` has not moved.
+8. **Standalones.** Note `rev "$ws/lib" HEAD`, then `run standalone ws merge v1 --standalone`. Expect exit 0,
+   `[standalone/lib] held @ v1`, `[standalone/tool] fast-forwarded`, `lib` at the noted commit, `tool` at
+   `rev "$ws/tool" v1`, and `cmp "$ws/.winter/config.lock" "$evidence/config.lock"` writes nothing.
+9. **Refusals.** `run none ws merge side`, `run all ws merge side --all`,
+   `run modes ws merge side alpha --ff-only --merge`,
+   `run pinned ws merge side alpha --exclude-pinned --only-pinned`, and
+   `run lone ws merge side --standalone --only-pinned` each exit 1 with zero stdout bytes, and stderr names the fault.
+10. **Nothing fetched or pushed.** Each remote holds a commit its clone has not seen.
+    `tracked | cmp - "$evidence/tracked.refs"` writes nothing, so nothing was fetched, and
+    `for name in api web lib tool; do refs "$name" | cmp - "$evidence/$name.refs"; done` writes nothing, so nothing was
+    pushed.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ### `workspace:manual-ws-diff`
 
 Exercises `ws diff` through the built binary: its modes, its text, that its output applies, and its

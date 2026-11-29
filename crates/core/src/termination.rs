@@ -10,6 +10,7 @@ use crate::bootstrap::BootstrapError;
 use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
 use crate::history::HistoryError;
+use crate::merge::MergeOptionError;
 use crate::push::PinnedScopeError;
 use crate::ref_tokens::RefTokenError;
 use crate::refresh::ScopeError;
@@ -340,6 +341,8 @@ pub enum CommandError {
     History(#[from] HistoryError),
     #[error(transparent)]
     Scope(#[from] ScopeError),
+    #[error(transparent)]
+    MergeOptions(#[from] MergeOptionError),
     #[error(transparent)]
     PinnedScope(#[from] PinnedScopeError),
     #[error(transparent)]
