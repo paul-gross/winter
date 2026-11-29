@@ -1,0 +1,19 @@
+{
+  "patterns": [
+    "*/*"
+  ],
+  "mode": "branch",
+  "results": [
+    {
+      "env": "alpha",
+      "repos": [
+        {
+          "name": "web",
+          "files_changed": 1,
+          "insertions": 2,
+          "deletions": 0
+        }
+      ]
+    }
+  ]
+}

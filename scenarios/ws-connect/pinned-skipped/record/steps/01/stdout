@@ -1,0 +1,13 @@
+{
+  "patterns": [
+    "alpha"
+  ],
+  "feature_branch": "feature/search",
+  "connected": [
+    {
+      "env": "alpha",
+      "repo": "web"
+    }
+  ],
+  "count": 1
+}

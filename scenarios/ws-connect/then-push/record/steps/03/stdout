@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "environments": [
+    {
+      "name": "alpha",
+      "index": 1,
+      "port_base": 4020,
+      "feature_branch": "feature/search",
+      "worktrees": [
+        {
+          "repo": "web",
+          "branch": "alpha",
+          "upstream": "origin/feature/search",
+          "ahead": 1,
+          "behind": 0,
+          "tracking_ahead": 0,
+          "tracking_behind": 0,
+          "tracking_ref_present": true,
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "dirty": 0,
+          "last_commit_subject": "Web feature work",
+          "pinned": false,
+          "main_branch": "main"
+        },
+        {
+          "repo": "api",
+          "branch": "alpha",
+          "upstream": "origin/feature/search",
+          "ahead": 1,
+          "behind": 0,
+          "tracking_ahead": 0,
+          "tracking_behind": 0,
+          "tracking_ref_present": true,
+          "staged": 0,
+          "unstaged": 0,
+          "untracked": 0,
+          "dirty": 0,
+          "last_commit_subject": "Api feature work",
+          "pinned": false,
+          "main_branch": "main"
+        }
+      ],
+      "extensions": {}
+    }
+  ],
+  "projects": [],
+  "standalones": [],
+  "workspace": {
+    "root_path": "<ROOT>/ws",
+    "extensions": [],
+    "orphans": [],
+    "drift_missing": [],
+    "drift_undeclared": [],
+    "standalone_pins": []
+  },
+  "dashboard": {
+    "configured_layout": "auto",
+    "resolved_layout": "repos-as-rows"
+  }
+}

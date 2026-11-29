@@ -1,0 +1,4 @@
+{"type":"fetch_started"}
+{"commits":0,"error":null,"repo":"api","scope":"project","success":true,"type":"repo_fetched","warning":null}
+{"commits":1,"error":null,"repo":"web","scope":"project","success":true,"type":"repo_fetched","warning":null}
+{"success":true,"type":"fetch_completed"}

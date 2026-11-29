@@ -36,7 +36,7 @@ Traceback (most recent call last):
   File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/local_filesystem.py", line 41, in read_text
     return path.read_text()
            ~~~~~~~~~~~~~~^^
-  File "/home/pgross/.local/share/uv/python/cpython-3.14.6-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py", line 788, in read_text
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py", line 788, in read_text
     return f.read()
            ~~~~~~^^
   File "<frozen codecs>", line 325, in decode

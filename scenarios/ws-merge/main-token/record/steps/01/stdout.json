@@ -1,0 +1,4 @@
+{"source_ref":"{main}","type":"merge_started"}
+{"ahead":0,"behind":0,"repo":"web","result":"fast_forwarded","scope":"alpha","type":"repo_merged"}
+{"ahead":0,"behind":0,"repo":"api","result":"fast_forwarded","scope":"alpha","type":"repo_merged"}
+{"success":true,"type":"merge_completed"}

@@ -1,0 +1,4 @@
+{"type": "pull_started"}
+{"type": "repo_synced", "scope": "alpha", "repo": "web", "result": "diverged", "commits": 0, "ahead": 0, "behind": 1, "pin_ref": ""}
+{"type": "repo_synced", "scope": "alpha", "repo": "api", "result": "fast_forwarded", "commits": 1, "ahead": 0, "behind": 0, "pin_ref": ""}
+{"type": "pull_completed", "success": false}

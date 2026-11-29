@@ -1,0 +1,4 @@
+{"type": "fetch_started"}
+{"type": "repo_fetched", "scope": "project", "repo": "api", "success": true, "commits": 0, "error": null, "warning": null}
+{"type": "repo_fetched", "scope": "project", "repo": "web", "success": true, "commits": 1, "error": null, "warning": null}
+{"type": "fetch_completed", "success": true}

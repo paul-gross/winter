@@ -1,0 +1,62 @@
+summary = "Pull with autostash whose saved change conflicts with the upstream change fails and keeps the change in the stash."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "README.md" = "web upstream change\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main~1"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second api"
+files = { "README.md" = "api upstream change\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main~1"
+
+[[fixture.git]]
+cwd = "alpha/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[step]]
+args = ["ws", "pull", "--autostash", "--json"]
+stdout = "json-lines"
+
+[[compare.fan_out]]
+types = ["repo_synced", "refresh_failed", "source_checkout_warning"]
+key = "/repo"
+
+[deviation]
+decision = "decision:parallel-workspaces/coordinated-git/integration-conflicts"

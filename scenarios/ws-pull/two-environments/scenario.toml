@@ -1,0 +1,79 @@
+summary = "Pull fast-forwards every worktree of two environments that is one commit behind its upstream."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "notes.txt" = "web notes\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main~1"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "beta/web"
+branch = "beta"
+start = "main~1"
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second api"
+files = { "notes.txt" = "api notes\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main~1"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "beta/api"
+branch = "beta"
+start = "main~1"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.git]]
+cwd = "alpha/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.git]]
+cwd = "beta/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.git]]
+cwd = "beta/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[step]]
+args = ["ws", "pull", "--json"]
+stdout = "json-lines"
+
+[[compare.fan_out]]
+types = ["repo_synced", "refresh_failed", "source_checkout_warning"]
+key = "/repo"

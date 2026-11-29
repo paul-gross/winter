@@ -1,0 +1,5 @@
+{"type":"pull_started"}
+{"error":"fetch failed for web\n  $ git fetch origin\n  cwd: <ROOT>/ws/projects/web\n  exit 128\n  stderr: fatal: 'missing.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.","repo":"web","scope":"project","type":"refresh_failed"}
+{"ahead":0,"behind":0,"commits":1,"pin_ref":"","repo":"web","result":"fast_forwarded","scope":"alpha","type":"repo_synced"}
+{"ahead":0,"behind":0,"commits":1,"pin_ref":"","repo":"api","result":"fast_forwarded","scope":"alpha","type":"repo_synced"}
+{"success":false,"type":"pull_completed"}

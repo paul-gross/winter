@@ -1,0 +1,48 @@
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/.venv/bin/winter", line 10, in <module>
+    sys.exit(cli())
+             ~~~^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 431, in cli
+    exit_code = _cli_group.main(standalone_mode=False, obj=CliContext(container_source))
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1406, in main
+    rv = self.invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 223, in invoke
+    result = super().invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1873, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1873, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1269, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 824, in invoke
+    return callback(*args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/command.py", line 1281, in ws_diff
+    handler.diff(
+    ~~~~~~~~~~~~^
+        EnvDiffParams(
+        ^^^^^^^^^^^^^^
+    ...<4 lines>...
+        )
+        ^
+    )
+    ^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/handlers/workspace_handler.py", line 1084, in diff
+    result = self._env_status_svc.get_env_diff(
+        FeatureEnvironmentWorktrees(environment=env, worktrees=matched_worktrees),
+        params.mode,
+    )
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/env_status_service.py", line 214, in get_env_diff
+    diff = self._repo_repo.get_diff(wt, mode)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/internal/git_operation.py", line 51, in traced
+    return opener(adapter, *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/internal/read_repo_repository.py", line 360, in get_diff
+    with git.Repo(str(worktree.path)) as r:
+         ~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/git/repo/base.py", line 235, in __init__
+    raise NoSuchPathError(epath)
+git.exc.NoSuchPathError: <ROOT>/ws/alpha/api

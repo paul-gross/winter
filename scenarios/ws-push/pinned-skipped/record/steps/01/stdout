@@ -1,0 +1,18 @@
+{
+  "envs": [
+    {
+      "env": "alpha",
+      "repos": [
+        {
+          "repo_name": "web",
+          "pushed": true,
+          "commits": 1,
+          "error": null,
+          "local_ff": null
+        }
+      ]
+    }
+  ],
+  "standalone": [],
+  "skipped": []
+}

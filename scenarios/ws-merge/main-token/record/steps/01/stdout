@@ -1,0 +1,4 @@
+{"type": "merge_started", "source_ref": "{main}"}
+{"type": "repo_merged", "scope": "alpha", "repo": "web", "result": "fast_forwarded", "ahead": 0, "behind": 0}
+{"type": "repo_merged", "scope": "alpha", "repo": "api", "result": "fast_forwarded", "ahead": 0, "behind": 0}
+{"type": "merge_completed", "success": true}
