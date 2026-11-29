@@ -223,7 +223,8 @@ impl Fixture {
         )
     }
 
-    /// Asserts that `ran` failed with `errors`, removed nothing, and ran only status reads in the children.
+    /// Asserts that `ran` failed with `errors`, previewed nothing in the children, removed nothing, and ran only
+    /// status reads in them.
     fn assert_refused(
         &self,
         ran: &Ran,
@@ -232,6 +233,11 @@ impl Fixture {
     ) {
         assert!(!ran.success, "{:?}", ran.events);
         assert_eq!(ran.errors(), errors);
+        assert!(
+            !ran.events.iter().any(is_nested_preview),
+            "{:?}",
+            ran.events
+        );
         assert_eq!(&self.files(), before);
         assert!(
             !ran.calls
@@ -472,18 +478,24 @@ impl Fixture {
     }
 }
 
+/// Whether `event` previews what the teardown would do in a nested workspace.
+fn is_nested_preview(event: &InitEvent) -> bool {
+    matches!(
+        event,
+        InitEvent::RepoAction {
+            action: Action::WouldDestroyNestedEnv | Action::WouldStopNestedServices,
+            ..
+        }
+    )
+}
+
 /// The nested events of `ran`, and where the first removal of a worktree is previewed among all of them.
 fn previewed(ran: &Ran) -> (Vec<InitEvent>, usize, usize) {
-    let nested = |event: &InitEvent| {
-        matches!(
-            event,
-            InitEvent::RepoAction {
-                action: Action::WouldDestroyNestedEnv | Action::WouldStopNestedServices,
-                ..
-            }
-        )
-    };
-    let last_nested = ran.events.iter().rposition(nested).expect("a nested event");
+    let last_nested = ran
+        .events
+        .iter()
+        .rposition(is_nested_preview)
+        .expect("a nested event");
     let first_worktree = ran
         .events
         .iter()
@@ -497,7 +509,7 @@ fn previewed(ran: &Ran) -> (Vec<InitEvent>, usize, usize) {
             )
         })
         .expect("a previewed removal");
-    let events = ran.events.iter().filter(|event| nested(event));
+    let events = ran.events.iter().filter(|event| is_nested_preview(event));
     (events.cloned().collect(), last_nested, first_worktree)
 }
 
