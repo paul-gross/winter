@@ -302,6 +302,12 @@ fn releasing_an_unrecorded_name_leaves_the_file_as_it_was() {
 fn names_allocated_at_once_are_all_recorded_at_indexes_of_their_own() {
     let tree = TempTree::new().expect("an isolated tree");
     let root = workspace(&tree, None);
+    // With one alias and ten slots the band is 3..=10: one slot for each name, so a name whose hash slot
+    // another has taken gets an index of its own only by probing past the record of the other.
+    let envs = 10;
+    let allocate = |name: &str| {
+        allocate_env(&OsFiles, &root, name, &aliases(), envs, &mut |_, _| {}).expect("an index")
+    };
     let wanted: Vec<String> = (0..8).map(|number| format!("env-{number}")).collect();
     let start = Barrier::new(wanted.len());
 
@@ -309,7 +315,7 @@ fn names_allocated_at_once_are_all_recorded_at_indexes_of_their_own() {
         for name in &wanted {
             scope.spawn(|| {
                 start.wait();
-                allocate(&root, name).expect("an index");
+                allocate(name);
             });
         }
     });
@@ -320,12 +326,9 @@ fn names_allocated_at_once_are_all_recorded_at_indexes_of_their_own() {
         wanted.iter().cloned().collect::<BTreeSet<_>>()
     );
     let indexes: BTreeSet<i64> = recorded.iter().map(|&(_, index)| index).collect();
-    assert_eq!(indexes.len(), wanted.len(), "{recorded:?}");
+    assert_eq!(indexes, (3..=10).collect(), "{recorded:?}");
     // The next load accepts the file: every name is answered as recorded, at the index the file holds.
     for (name, index) in recorded {
-        assert_eq!(
-            allocate(&root, &name).expect("an index"),
-            Allocation::Recorded { index }
-        );
+        assert_eq!(allocate(&name), Allocation::Recorded { index });
     }
 }
