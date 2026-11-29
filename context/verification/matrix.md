@@ -992,8 +992,8 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-destroy`
 
-Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, and
-JSON. Use it when changing the selection, the confirmation, the teardown, or the command wiring. Component tests cover
+Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
+JSON, and nested audit. Use it when changing the selection, the confirmation, the teardown, or the command wiring. Component tests cover
 the same contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -1074,8 +1074,33 @@ rewrite them.
 8. **No match.** `run nomatch ws destroy 'zz*' --json </dev/null`. Expect exit 0, empty stderr, and a stdout of exactly
    `No environments matched: zz*` and a newline.
 
+9. **Nested audit.** Make the project nested, with a stand-in `winter` first on `PATH` that answers its status read, and
+   a new environment `eta`:
+
+   ```bash
+   mkdir -p "$tree/bin" "$ws/eta"
+   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/winter.calls"\ncat "%s/status.json"\n' "$evidence" "$tree" >"$tree/bin/winter"
+   chmod +x "$tree/bin/winter"
+   run init-eta ws init eta </dev/null
+   printf 'nested = true\n' >>"$ws/.winter/config.toml"
+   mkdir -p "$ws/eta/api/.winter" && : >"$ws/eta/api/.winter/config.toml"
+   mkdir -p "$ws/projects/api/.git/info"
+   printf '/.winter/\n' >>"$ws/projects/api/.git/info/exclude"
+   printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[{"repo":"lib","dirty":0,"ahead":1,"tracking_ahead":0,"upstream":null}]}],"projects":[],"standalones":[]}' \
+     "$ws/eta/api" >"$tree/status.json"
+   pin[2]="PATH=$tree/bin:${pin[2]#PATH=}"
+   run nested ws destroy eta </dev/null
+   run nested-dry ws destroy eta --dry-run </dev/null
+   printf 'not a document' >"$tree/status.json"
+   run nested-unreadable ws destroy eta --force </dev/null
+   ```
+
+   Expect exit 1 from all three. `nested` and `nested-dry` each say on stderr that `api (nested: beta/lib (unpushed
+   branch))` would be deleted with the worktree. `nested-unreadable` says `cannot read nested workspace: api`. `eta/api`
+   stays, and every line of `$evidence/winter.calls` is `ws status --json`.
+
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
-environment or in `projects/`; and after step 8, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
+environment or in `projects/`; and after step 9, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
 exits 0.
 Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 

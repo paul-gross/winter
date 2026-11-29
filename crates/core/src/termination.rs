@@ -1074,6 +1074,18 @@ pub enum RepoMessage {
         path: PathBuf,
         failed: Vec<String>,
     },
+    /// `repos` name the projects whose nested workspace could not be read.
+    #[error(
+        "refusing to destroy — cannot read nested workspace: {}; keeping the env.",
+        listed(.repos)
+    )]
+    NestedUnreadable { env: String, repos: Vec<String> },
+    /// `entries` name what holds the unpushed work.
+    #[error(
+        "refusing to destroy — unpushed work in nested workspaces: {}. It would be deleted with the worktree; push it from the nested workspace to keep it, or re-run with --force to delete it.",
+        listed(.entries)
+    )]
+    NestedUnpushed { env: String, entries: Vec<String> },
     /// `own` is the workspace this invocation resolved; `root` is the nested workspace it was to run.
     #[error(
         "this winter resolved workspace {}, which an enclosing nested call already runs in; refusing to run the nested workspace at {} from it",
@@ -3160,6 +3172,22 @@ mod tests {
                     failed: vec!["api".into(), "web".into()],
                 },
                 "keeping /ws/alpha and its index: api, web could not be removed",
+            ),
+            (
+                RepoMessage::NestedUnreadable {
+                    env: "alpha".into(),
+                    repos: vec!["api".into(), "web".into()],
+                },
+                "refusing to destroy — cannot read nested workspace: api, web; keeping the env.",
+            ),
+            (
+                RepoMessage::NestedUnpushed {
+                    env: "alpha".into(),
+                    entries: vec!["api (nested: a)".into(), "web (nested: b)".into()],
+                },
+                "refusing to destroy — unpushed work in nested workspaces: api (nested: a), web (nested: b). \
+                 It would be deleted with the worktree; push it from the nested workspace to keep it, or re-run \
+                 with --force to delete it.",
             ),
         ];
         for (message, text) in cases {
