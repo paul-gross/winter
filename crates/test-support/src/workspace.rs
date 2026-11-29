@@ -1,7 +1,6 @@
 //! The workspace builder: a fixture workspace under the workspace directory of a tree, from literal inputs.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use crate::git::{CommitSpec, Git, GitError};
@@ -196,6 +195,5 @@ pub fn workspace_git(tree: &TempTree, relative: &str, args: &[&str]) -> String {
 pub fn stand_in_git(tree: &TempTree, script: &str) {
     let stub = tree.root().join("bin/git");
     let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
-    fs::write(&stub, text).expect("a stand-in git");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
+    tree.executable(&stub, &text).expect("a stand-in git");
 }
