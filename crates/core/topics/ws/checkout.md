@@ -34,12 +34,23 @@ Every worktree is checked before any is moved, and one refusal leaves them all a
 `winter-workspace ws checkout ENV FEATURE_BRANCH --force` bypasses the last three: changes are discarded, the commits
 stay only in the reflog, and the files in the way are overwritten. It bypasses neither of the first two.
 
+Ignored content is not protected, with or without `--force`: an ignored file or directory that stands where the target
+has a tracked file or directory is overwritten or deleted, with everything in it. No check refuses this, and it cannot
+be undone.
+
+A `FEATURE_BRANCH` that is no branch name, such as `feat/x~1` or an empty one, is refused before any git call.
+
 ## A run that stops
 
 Worktrees are moved one at a time. The first failure stops the run with exit code 1: the failed worktree is `failed`,
 those after it are `unattempted` and untouched, and nothing is rolled back. The result tells what the failed worktree
-kept, and the commit every moved worktree was on before, so that each can be put back by hand. Run the command again
-after fixing the cause.
+kept, and the commit every moved worktree was on before, so that each can be put back by hand.
+
+Fix the cause first. When the failed worktree has no `previous`, it did not move: run the command again. When it has
+one, it moved but may still track what it tracked before, and running the command again can then answer
+`refused-abandonment` for it. Connect that worktree first with
+`winter-workspace ws connect ENV/REPO FEATURE_BRANCH`, naming the branch itself where you typed `{main}`, and then run
+the command again. Do not use `--force` to get past that refusal: it drops the checks of every worktree.
 
 ## Results
 

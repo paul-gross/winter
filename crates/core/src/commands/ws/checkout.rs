@@ -110,6 +110,9 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         Err(HistoryCheckoutError::RefToken(error)) => {
             return Termination::Command(Box::new(CommandError::RefToken(error)));
         }
+        Err(HistoryCheckoutError::History(error)) => {
+            return Termination::Command(Box::new(CommandError::History(error)));
+        }
         Err(HistoryCheckoutError::Repo(error)) => return Termination::Repo(error),
         Err(HistoryCheckoutError::Internal(error)) => return Termination::Internal(error),
     };
