@@ -311,6 +311,13 @@ written whole; once written, a report that is not a success becomes `Termination
 `CheckoutReport`, which is written whole; a refusal, and a failure after a worktree moved, are rows of it, and once
 written, a report that is not a success becomes `Termination::Reported`.
 
+`restack::run` plans the chain and, unless refused or previewed, executes it. It fails with `RestackError` before
+execution: `Config`, `Repo`, and `Internal` become their matching `Termination` variants, each box handed on as it is,
+and `RefToken` becomes `Termination::Command`. Chain validation maps `ChainError` to `Termination::Command`. Otherwise
+it answers `Restacked`: `Refused` carries refusals, `Planned` the dry-run links, and `Ran` the links and execution
+report. The command file renders each as one document or text result; only after a successful write does a refusal or a
+stopped execution become `Termination::Reported`. A failed result write keeps its own ending.
+
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.

@@ -28,6 +28,7 @@ it does with agent files that are already there.
 there, and runs `ws destroy` and `service down workspace` in its nested workspaces.
 `ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `ws clean` removes the untracked files and directories of the worktrees of that workspace.
+`ws restack` rewrites a chain of environment branches and can leave a worktree mid-rebase for manual recovery.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws pull` does that too, and moves the branches of its worktrees and standalones, may stash their changes, and writes
 its lock.
@@ -143,6 +144,9 @@ after the question included. When git fails during a removal, the run stops, nam
 were not reached, and exits 1; when it fails during the first listing, the command ends with git's error before anything
 is removed. Like the other mutating commands, it must only be exercised in the scratch locations permitted by
 [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/clean`.
+`ws restack ENV... BASE` replays dependent environment branches, top of stack first in the arguments and bottom first in
+execution. This rewrites history and can stop mid-rebase. Read `winter-workspace context ws/restack` for preview,
+boundary selection, and recovery before running it.
 
 `ws status [PATTERNS]...` shows the git state of every matched worktree, every worktree when no pattern is given, and
 of the source checkouts, standalones, drift, and orphans of the whole workspace. It changes nothing and fetches nothing
