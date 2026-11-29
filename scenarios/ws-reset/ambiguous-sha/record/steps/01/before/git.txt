@@ -53,6 +53,7 @@ head
     c4ce17ad97b4b92f7fa32434034e8faddac41b89
     refs/heads/alpha
 refs
+    refs/heads/abc1234 0156fd72eacb90729ce79299b06cfd50f29a4c64  
     refs/heads/alpha c4ce17ad97b4b92f7fa32434034e8faddac41b89  
     refs/heads/main c4ce17ad97b4b92f7fa32434034e8faddac41b89 refs/remotes/origin/main 
     refs/remotes/origin/HEAD c4ce17ad97b4b92f7fa32434034e8faddac41b89  refs/remotes/origin/main
@@ -73,6 +74,8 @@ config
 in-progress
 exclude
 log
+    refs/heads/abc1234
+    0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
     refs/heads/alpha
     c4ce17ad97b4b92f7fa32434034e8faddac41b89 0156fd72eacb90729ce79299b06cfd50f29a4c64 Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Second api
     0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
@@ -89,6 +92,7 @@ head
     0b2113ea687ad6831b68baf0f3e217d7acc39029
     refs/heads/alpha
 refs
+    refs/heads/abc1234 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  
     refs/heads/alpha 0b2113ea687ad6831b68baf0f3e217d7acc39029  
     refs/heads/main 0b2113ea687ad6831b68baf0f3e217d7acc39029 refs/remotes/origin/main 
     refs/remotes/origin/HEAD 0b2113ea687ad6831b68baf0f3e217d7acc39029  refs/remotes/origin/main
@@ -109,6 +113,8 @@ config
 in-progress
 exclude
 log
+    refs/heads/abc1234
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
     refs/heads/alpha
     0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
     1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
@@ -125,6 +131,7 @@ head
     c4ce17ad97b4b92f7fa32434034e8faddac41b89
     refs/heads/main
 refs
+    refs/heads/abc1234 0156fd72eacb90729ce79299b06cfd50f29a4c64  
     refs/heads/alpha c4ce17ad97b4b92f7fa32434034e8faddac41b89  
     refs/heads/main c4ce17ad97b4b92f7fa32434034e8faddac41b89 refs/remotes/origin/main 
     refs/remotes/origin/HEAD c4ce17ad97b4b92f7fa32434034e8faddac41b89  refs/remotes/origin/main
@@ -156,6 +163,8 @@ config
 in-progress
 exclude
 log
+    refs/heads/abc1234
+    0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
     refs/heads/alpha
     c4ce17ad97b4b92f7fa32434034e8faddac41b89 0156fd72eacb90729ce79299b06cfd50f29a4c64 Fixture Author author@fixture.invalid 946684980 Fixture Committer committer@fixture.invalid 946684980 Second api
     0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
@@ -172,6 +181,7 @@ head
     0b2113ea687ad6831b68baf0f3e217d7acc39029
     refs/heads/main
 refs
+    refs/heads/abc1234 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  
     refs/heads/alpha 0b2113ea687ad6831b68baf0f3e217d7acc39029  
     refs/heads/main 0b2113ea687ad6831b68baf0f3e217d7acc39029 refs/remotes/origin/main 
     refs/remotes/origin/HEAD 0b2113ea687ad6831b68baf0f3e217d7acc39029  refs/remotes/origin/main
@@ -203,6 +213,8 @@ config
 in-progress
 exclude
 log
+    refs/heads/abc1234
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
     refs/heads/alpha
     0b2113ea687ad6831b68baf0f3e217d7acc39029 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677 Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Second web
     1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web

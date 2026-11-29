@@ -10,11 +10,11 @@ f - 19fbda0cb166530576d128dc00e2bbaed8c9f197 ws/.winter/config.toml
 d ws/alpha
 d ws/alpha/api
 f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/alpha/api/README.md
+f - 7c99e9cbaecc28b691f694bd185f6e55896ff85b ws/alpha/api/README.md
 f - e1f852d641101f91e257b6bb80d3429e8ee3eace ws/alpha/api/notes.txt
 d ws/alpha/web
 f - 5778fd4c2860b4c68d9d76a3b8f7cd441c3f2662 ws/alpha/web/.git
-f - 72b385a18420726bf8805fcd7d7da4931333e6b6 ws/alpha/web/README.md
+f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/alpha/web/README.md
 f - 3a1cc0773990297ecda98ac5980e10c5e294292b ws/alpha/web/notes.txt
 d ws/projects
 d ws/projects/api

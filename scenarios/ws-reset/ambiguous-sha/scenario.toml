@@ -1,4 +1,4 @@
-summary = "A bare commit id over two worktrees is refused and nothing moves."
+summary = "A ref that reads as a commit id is refused over two worktrees, also where both resolve it, and nothing moves."
 
 [[fixture.remote]]
 name = "web"
@@ -41,6 +41,14 @@ checkout = "projects/api"
 path = "alpha/api"
 branch = "alpha"
 start = "main"
+
+[[fixture.git]]
+cwd = "projects/web"
+args = ["branch", "abc1234", "main~1"]
+
+[[fixture.git]]
+cwd = "projects/api"
+args = ["branch", "abc1234", "main~1"]
 
 [[step]]
 args = ["ws", "reset", "alpha", "abc1234"]

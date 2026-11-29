@@ -71,6 +71,7 @@ refs
 status
     # branch.oid ff1af999d7bdbbe337e1d8e434878e9f158b3821
     # branch.head alpha
+    ? new.txt
 stash
 config
     branch.main.merge=refs/heads/main
@@ -108,7 +109,6 @@ refs
 status
     # branch.oid 0b2113ea687ad6831b68baf0f3e217d7acc39029
     # branch.head alpha
-    ? new.txt
 stash
 config
     branch.main.merge=refs/heads/main

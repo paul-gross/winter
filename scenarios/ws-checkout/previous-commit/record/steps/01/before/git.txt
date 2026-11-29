@@ -97,8 +97,8 @@ repository
 dot-git
     gitdir: <ROOT>/ws/projects/web/.git/worktrees/web
 head
-    0b2113ea687ad6831b68baf0f3e217d7acc39029
-    refs/heads/alpha
+    1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
+    detached
 refs
     refs/heads/alpha 0b2113ea687ad6831b68baf0f3e217d7acc39029  
     refs/heads/main 0b2113ea687ad6831b68baf0f3e217d7acc39029 refs/remotes/origin/main 
@@ -106,8 +106,8 @@ refs
     refs/remotes/origin/feat/x fd6edad9dd6459d58bade94fc4f9fc9eb05d7c21  
     refs/remotes/origin/main 0b2113ea687ad6831b68baf0f3e217d7acc39029  
 status
-    # branch.oid 0b2113ea687ad6831b68baf0f3e217d7acc39029
-    # branch.head alpha
+    # branch.oid 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
+    # branch.head (detached)
 stash
 config
     branch.main.merge=refs/heads/main
@@ -196,8 +196,8 @@ worktrees
     branch refs/heads/main
     
     worktree <ROOT>/ws/alpha/web
-    HEAD 0b2113ea687ad6831b68baf0f3e217d7acc39029
-    branch refs/heads/alpha
+    HEAD 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
+    detached
     
 status
     # branch.oid 0b2113ea687ad6831b68baf0f3e217d7acc39029
