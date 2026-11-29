@@ -1045,6 +1045,47 @@ rev() { g -C "$1" rev-parse "$2"; }
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-diff`
+
+Exercises `ws diff` through the built binary: its modes, its text, that its output applies, and its
+refusals. Use it when changing what it reads or writes, the selection it makes, or its command wiring. Component
+tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
+needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so; run it, and then this, in the same
+shell:
+
+```bash
+printf 'api\n' >"$ws/alpha/api/README"
+printf 'web\n' >"$ws/alpha/web/README"
+printf 'staged\n' >"$ws/beta/api/new file" && g -C "$ws/beta/api" add .
+printf 'committed\n' >"$ws/beta/web/README" && g -C "$ws/beta/web" commit -qam change
+printf 'untracked\n' >"$ws/alpha/api/untracked"
+```
+
+1. **Unstaged.** `run plain ws diff`: exit 0, empty stderr, `=== api ===` and `=== web ===` over diffs of `a/api/README`
+   and `a/web/README`, no environment line, and no `untracked`.
+2. **Staged and branch.** `run staged ws diff --staged` holds `b/api/new file` alone. `run branch ws diff --branch`
+   holds `=== web (+1 commit) ===` and the diff of `a/web/README` alone.
+3. **Environments.** `g -C "$ws/beta/api" reset -q` and `printf 'more\n' >"$ws/beta/web/README"`, then
+   `run envs ws diff`: `alpha` and `beta` stand above their repositories, with a blank line between the two.
+4. **Apply.** `run patch ws diff alpha --no-headers`, then `cp -r "$ws/alpha" "$tree/copy"`,
+   `for repo in api web docs; do printf 'fixture\n' >"$tree/copy/$repo/README"; rm "$tree/copy/$repo/.git"; done`, and
+   `(cd "$tree/copy" && g apply "$evidence/patch.stdout")`. Expect exit 0, and `README` of `api` and `web` equal to
+   those of `alpha`.
+5. **JSON and missing.** `rm -rf "$ws/beta/api"`, then `run json ws diff --json`: exit 0, the missing-on-disk warning
+   for `beta/api`, and with `jq` `patterns` `["*/*"]`, `mode` `uncommitted`, one result per environment, and `missing`
+   naming `beta/api` as `absent`.
+6. **Failure.** `g -C "$ws/alpha/web" update-ref -d refs/remotes/origin/main`, then `run failed ws diff alpha --branch`:
+   exit 1, zero stdout bytes, and `diff failed for web` on stderr.
+7. **Refusals.** `run both ws diff --staged --branch`, `run shape ws diff a/b/c`, and `run unknown ws diff nope`: each
+   exits 1 with zero stdout bytes.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

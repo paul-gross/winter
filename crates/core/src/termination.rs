@@ -179,6 +179,8 @@ pub enum SelectionError {
     UnknownEnv { env: String, path: PathBuf },
     #[error("invalid pattern {}: expected <env>/<repo> (one '/' max)", repr(.pattern))]
     NotEnvRepo { pattern: String },
+    #[error("--staged and --branch cannot be used together")]
+    StagedWithBranch,
 }
 
 /// Why a name cannot address a feature environment.

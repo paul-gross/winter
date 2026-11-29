@@ -89,6 +89,15 @@ pub(crate) fn dim(line: &str, terminal: bool) -> String {
     }
 }
 
+/// `line` in the bold style when the stream it goes to is a terminal, and as it is otherwise.
+pub(crate) fn bold(line: &str, terminal: bool) -> String {
+    if terminal {
+        format!("\x1b[1m{line}\x1b[0m")
+    } else {
+        line.to_owned()
+    }
+}
+
 /// How far apart two columns of a table are.
 const GAP: &str = "  ";
 
@@ -204,6 +213,12 @@ mod tests {
     fn a_line_is_dim_only_for_a_terminal() {
         assert_eq!(dim("none", false), "none");
         assert_eq!(dim("none", true), "\x1b[2mnone\x1b[0m");
+    }
+
+    #[test]
+    fn a_line_is_bold_only_for_a_terminal() {
+        assert_eq!(bold("alpha", false), "alpha");
+        assert_eq!(bold("alpha", true), "\x1b[1malpha\x1b[0m");
     }
 
     #[test]
