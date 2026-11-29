@@ -56,6 +56,7 @@ mod refresh;
 mod registry;
 mod repository_catalog;
 mod restack;
+mod scope_env;
 mod state_registry;
 mod status;
 mod targets;
@@ -140,6 +141,9 @@ pub use restack::{
     Chain, ChainError, Link, LinkRepo, Plan, PlanRefusal, Refusal, RestackError, Source, ancestor,
     branch, chain as restack_chain, fork, plan, rebasing, tip,
 };
+pub use scope_env::lookup::{LookupError, LookupFailure, LookupRequest, OutputFault};
+pub use scope_env::resolve::{ResolutionError, Unclaimed, Unresolved, UnresolvedCause};
+pub use scope_env::{EnvCommandError, IndexFault};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
@@ -151,11 +155,11 @@ pub use targets::{
 };
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
-    ConfigValue, EntryIdent, EnvNameError, EnvVarFault, FileCause, GitOperation, InternalError,
-    MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField,
-    RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault, ReservedLocation,
-    SelectionError, StatusCollectionError, Termination, TomlParseError, TypedKey, UnsafeReason,
-    Usage, UsageError, UsageRule, ValueType,
+    ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault, FileCause, GitOperation,
+    InternalError, MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault,
+    PathField, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
+    ReservedLocation, SelectionError, StatusCollectionError, Termination, TomlParseError, TypedKey,
+    UnsafeReason, Usage, UsageError, UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
