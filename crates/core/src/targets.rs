@@ -179,12 +179,8 @@ pub fn select(
                 pinned: project.pinned,
                 nested: project.nested.is_some(),
             };
-            match absence(files, &selected.path) {
-                Some(why) => {
-                    let fix = format!("winter ws init {env}");
-                    warn(diagnostics, &format!("{env}/{repo}"), why, &fix);
-                    missing.push((selected, why));
-                }
+            match warn_if_missing(files, diagnostics, env, repo, &selected.path) {
+                Some(why) => missing.push((selected, why)),
                 None => worktrees.push(selected),
             }
         }
@@ -194,6 +190,21 @@ pub fn select(
         worktrees,
         missing,
     })
+}
+
+/// Why the worktree `env`/`repo` at `path` cannot be acted on, if it cannot; one that cannot is warned through
+/// `diagnostics`.
+pub(crate) fn warn_if_missing(
+    files: &dyn ReadFiles,
+    diagnostics: &mut Diagnostics<'_>,
+    env: &str,
+    repo: &str,
+    path: &Path,
+) -> Option<Missing> {
+    let why = absence(files, path)?;
+    let fix = format!("winter ws init {env}");
+    warn(diagnostics, &format!("{env}/{repo}"), why, &fix);
+    Some(why)
 }
 
 /// Every declared standalone, in merged order, each looked at once.

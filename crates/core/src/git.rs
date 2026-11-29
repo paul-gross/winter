@@ -558,7 +558,12 @@ pub(crate) fn count_beyond(
     let excluded = format!("^{excluded}");
     let args = ["rev-list", "--count", from, &excluded, "--"];
     let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
-    let output = String::from_utf8_lossy(&finished.stdout);
+    parsed_count(&finished.stdout)
+}
+
+/// The one number a `git rev-list --count` wrote.
+fn parsed_count(stdout: &[u8]) -> Result<u64, GitFailure> {
+    let output = String::from_utf8_lossy(stdout);
     output.trim().parse().map_err(|_| {
         let message = format!("git rev-list --count answered no number: {output:?}");
         GitFailure::Internal(Box::new(InternalError::unexpected(message)))
@@ -863,6 +868,61 @@ pub(crate) fn source_commits_since(
 ) -> Result<u64, GitFailure> {
     let operation = GitOperation::SourceSync;
     count_beyond(programs, tracer, repo, path, operation, "HEAD", before)
+}
+
+/// The work of a checkout that no remote holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LocalWork {
+    /// The commits of the local branches that no remote-tracking branch holds.
+    pub commits: u64,
+    pub stashes: u64,
+}
+
+/// The local work of the checkout at `path`, of the repository `repo`. There is no stash unless `refs/stash`
+/// resolves. A count or a list git refuses is an error.
+pub(crate) fn local_work(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<LocalWork, GitFailure> {
+    let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let operation = GitOperation::LocalWorkProbe;
+    let args = ["rev-list", "--count", "--branches", "--not", "--remotes"];
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    let commits = parsed_count(&finished.stdout)?;
+
+    let resolve = ["rev-parse", "--verify", "--quiet", "refs/stash"];
+    let stashes = if run(programs, path, &resolve)?.exit == Exit::Code(0) {
+        // A configuration that has git show signatures would add lines to the list.
+        let list = ["stash", "list", "--no-show-signature"];
+        let finished = succeeded(programs, repo, path, operation, &list, &mut *span)?;
+        let lines = finished
+            .stdout
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count();
+        u64::try_from(lines)
+            .map_err(|error| GitFailure::Internal(Box::new(InternalError::unexpected(error))))?
+    } else {
+        0
+    };
+    Ok(LocalWork { commits, stashes })
+}
+
+/// The commits `HEAD` of the checkout at `path`, of the repository `repo`, is ahead of and behind `operand`,
+/// in that order. An operand that does not resolve is an error.
+pub(crate) fn ahead_and_behind(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    operand: &str,
+) -> Result<(u64, u64), GitFailure> {
+    let operation = GitOperation::TrackingAheadBehindProbe;
+    let count =
+        |from, excluded| count_beyond(programs, tracer, repo, path, operation, from, excluded);
+    Ok((count("HEAD", operand)?, count(operand, "HEAD")?))
 }
 
 /// What the branch of the checkout at `path` tracks, as `<remote>/<branch>`; `None` when `HEAD` is detached,

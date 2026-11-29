@@ -127,12 +127,16 @@ pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
+pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::ScopeError;
 pub use refresh::tracking_operand;
 pub use restack::{ChainError, RestackError};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
-pub use status::{Probed, WorktreeRow, probe};
+pub use status::{
+    CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
+    WorktreeRow, collect, exit_code, probe,
+};
 pub use targets::{
     Missing, Pattern, SelectError, Selected, Selection, Standalones, matches, missing_entries,
     parse, select, standalones, target_missing_events,
