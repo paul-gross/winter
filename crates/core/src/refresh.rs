@@ -1,7 +1,7 @@
 //! The refresh of source checkouts and what follows it: the entries `ws fetch` and `ws pull` call, the refresh
-//! of one project through its source checkout, and the read of what a checkout tracks. It also owns what
-//! `ws merge`, `ws pull`, and `ws push` share with `ws fetch`: the start of a run, and the refusal of a checkout
-//! git does not take for its own work tree.
+//! of one project through its source checkout, the read of what a checkout tracks, and the `--json` lines and
+//! human rows of a fetch's events. It also owns what `ws merge`, `ws pull`, and `ws push` share with `ws fetch`:
+//! the start of a run, and the refusal of a checkout git does not take for its own work tree.
 //!
 //! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. It moves no
 //! feature worktree and no standalone; a pull then integrates each selected one.
@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
 
 use crate::config_load;
 use crate::config_model::{StandaloneRepository, Workspace};
@@ -286,6 +288,77 @@ impl From<SelectError> for RefreshError {
             SelectError::Selection(error) => Self::Selection(error),
             SelectError::Internal(error) => error.into(),
         }
+    }
+}
+
+/// The `--json` lines of one event.
+pub(crate) fn event_documents(event: &FetchEvent) -> Vec<Value> {
+    match event {
+        FetchEvent::TargetsMissing {
+            worktrees,
+            standalones,
+        } => targets::target_missing_events(worktrees, standalones),
+        FetchEvent::Started => vec![json!({"type": "fetch_started"})],
+        FetchEvent::Fetched {
+            scope,
+            repo,
+            result,
+        } => {
+            let synced = result.as_ref().ok();
+            vec![json!({
+                "type": "repo_fetched",
+                "scope": scope.name(),
+                "repo": repo,
+                "success": result.is_ok(),
+                "commits": synced.map_or(0, |synced| synced.commits),
+                "error": result.as_ref().err().map(|error| rendered(error)),
+                "warning": synced.and_then(|synced| synced.warning.as_deref()),
+            })]
+        }
+        FetchEvent::Completed { success } => {
+            vec![json!({"type": "fetch_completed", "success": success})]
+        }
+    }
+}
+
+/// One human line of an event, and the stream it belongs on. Neither holds its last newline.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EventRow {
+    Out(String),
+    Err(String),
+}
+
+/// The human line of one event; the missing targets have none, since each was already warned. The line of a
+/// completion starts with a newline, which gives the blank line before it.
+pub(crate) fn event_row(event: &FetchEvent) -> Option<EventRow> {
+    Some(match event {
+        FetchEvent::TargetsMissing { .. } => return None,
+        FetchEvent::Started => EventRow::Out("→ fetching".to_owned()),
+        FetchEvent::Fetched {
+            scope,
+            repo,
+            result,
+        } => fetched_row(*scope, repo, result),
+        FetchEvent::Completed { success: true } => EventRow::Out("\n✓ fetch complete".to_owned()),
+        FetchEvent::Completed { success: false } => {
+            EventRow::Err("\n✗ fetch had errors".to_owned())
+        }
+    })
+}
+
+/// The line of one repository: its failure, else its warning, else the commits its main branch moved, else that
+/// it is up to date.
+fn fetched_row(scope: Label, repo: &str, result: &Result<SourceSync, Box<RepoError>>) -> EventRow {
+    let prefix = format!("[{}/{repo}]", scope.name());
+    match result {
+        Err(error) => EventRow::Err(format!("{prefix} error: {}", rendered(error))),
+        Ok(synced) => match &synced.warning {
+            Some(warning) => EventRow::Err(format!("{prefix} warning: {warning}")),
+            None if synced.commits > 0 => {
+                EventRow::Out(format!("{prefix} ok (+{})", synced.commits))
+            }
+            None => EventRow::Out(format!("{prefix} up to date")),
+        },
     }
 }
 
@@ -1185,6 +1258,38 @@ impl Write for SharedHandle<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::targets::Missing;
+    use crate::termination::RepoMessage;
+
+    fn synced(commits: u64, warning: Option<&str>) -> FetchEvent {
+        FetchEvent::Fetched {
+            scope: Label::Project,
+            repo: "api".to_owned(),
+            result: Ok(SourceSync {
+                commits,
+                warning: warning.map(str::to_owned),
+            }),
+        }
+    }
+
+    fn failed() -> FetchEvent {
+        FetchEvent::Fetched {
+            scope: Label::Standalone,
+            repo: "lib".to_owned(),
+            result: Err(Box::new(RepoError {
+                message: RepoMessage::GitFailure {
+                    operation: GitOperation::Fetch,
+                    repo: "lib".to_owned(),
+                },
+                program: None,
+                subcommand: None,
+                args: Vec::new(),
+                cwd: None,
+                exit: None,
+                stderr: None,
+            })),
+        }
+    }
 
     #[test]
     fn each_option_gives_its_scope_and_patterns_go_with_all_and_with_neither() {
@@ -1251,5 +1356,73 @@ mod tests {
             ScopeError::StandaloneWithAll.to_string(),
             "--standalone and --all are mutually exclusive"
         );
+    }
+
+    #[test]
+    fn each_event_has_its_json_lines() {
+        let missing = FetchEvent::TargetsMissing {
+            worktrees: Vec::new(),
+            standalones: vec![("lib".to_owned(), Missing::Absent)],
+        };
+
+        assert_eq!(
+            event_documents(&missing),
+            [
+                json!({"type": "target_missing", "env": "standalone", "repo": "lib", "reason": "absent"})
+            ]
+        );
+        assert_eq!(
+            event_documents(&FetchEvent::Started),
+            [json!({"type": "fetch_started"})]
+        );
+        assert_eq!(
+            event_documents(&synced(2, Some("off main"))),
+            [json!({
+                "type": "repo_fetched", "scope": "project", "repo": "api", "success": true,
+                "commits": 2, "error": null, "warning": "off main",
+            })]
+        );
+        assert_eq!(
+            event_documents(&failed()),
+            [json!({
+                "type": "repo_fetched", "scope": "standalone", "repo": "lib", "success": false,
+                "commits": 0, "error": "fetch failed for lib", "warning": null,
+            })]
+        );
+        assert_eq!(
+            event_documents(&FetchEvent::Completed { success: false }),
+            [json!({"type": "fetch_completed", "success": false})]
+        );
+    }
+
+    #[test]
+    fn each_event_has_its_row_on_its_stream() {
+        let out = |line: &str| Some(EventRow::Out(line.to_owned()));
+        let err = |line: &str| Some(EventRow::Err(line.to_owned()));
+
+        assert_eq!(event_row(&FetchEvent::Started), out("→ fetching"));
+        assert_eq!(event_row(&synced(3, None)), out("[project/api] ok (+3)"));
+        assert_eq!(event_row(&synced(0, None)), out("[project/api] up to date"));
+        assert_eq!(
+            event_row(&synced(0, Some("off main"))),
+            err("[project/api] warning: off main")
+        );
+        assert_eq!(
+            event_row(&failed()),
+            err("[standalone/lib] error: fetch failed for lib")
+        );
+        assert_eq!(
+            event_row(&FetchEvent::Completed { success: true }),
+            out("\n✓ fetch complete")
+        );
+        assert_eq!(
+            event_row(&FetchEvent::Completed { success: false }),
+            err("\n✗ fetch had errors")
+        );
+        let missing = FetchEvent::TargetsMissing {
+            worktrees: Vec::new(),
+            standalones: Vec::new(),
+        };
+        assert_eq!(event_row(&missing), None);
     }
 }
