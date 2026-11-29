@@ -4,12 +4,13 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use super::Counts;
 use crate::files::ReadFiles;
 use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
 use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
+use crate::workspace_files::without_dot_parts;
 
 /// Why a probe gave no counts.
 #[derive(Debug)]
@@ -97,26 +98,6 @@ fn leads_to_a_git_directory(files: &dyn ReadFiles, path: &Path, files_left: usiz
         _ => named.to_path_buf(),
     };
     leads_to_a_git_directory(files, &next, files_left - 1)
-}
-
-/// `path` with each `.` part dropped and each `..` part taken with the part before it, as text and with no
-/// link followed.
-fn without_dot_parts(path: &Path) -> PathBuf {
-    let mut kept = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(kept.components().next_back(), Some(Component::Normal(_))) {
-                    kept.pop();
-                } else if !kept.has_root() {
-                    kept.push("..");
-                }
-            }
-            other => kept.push(other),
-        }
-    }
-    kept
 }
 
 /// Whether `path` is a regular file whose every line reads `<key>: <value>` and one of whose keys is
@@ -738,21 +719,6 @@ mod tests {
             let files = MemoryFiles::default().with("/ws/alpha/api/.git", content);
 
             assert!(!repository(&files), "{case}");
-        }
-    }
-
-    #[test]
-    fn dot_parts_are_dropped_as_text() {
-        for (path, expected) in [
-            (
-                "/ws/alpha/api/../../projects/api/.git",
-                "/ws/projects/api/.git",
-            ),
-            ("/ws/./a/./b", "/ws/a/b"),
-            ("/../a", "/a"),
-            ("a/../../b", "../b"),
-        ] {
-            assert_eq!(without_dot_parts(Path::new(path)), Path::new(expected));
         }
     }
 

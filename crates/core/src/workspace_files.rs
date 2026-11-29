@@ -1,6 +1,7 @@
-//! The names of the files and the directories of a workspace, each relative to a workspace root.
+//! The names of the files and the directories of a workspace, each relative to a workspace root, and the text
+//! rules of their paths.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The shared configuration file. A directory is a workspace root when it holds this file.
 pub(crate) const CONFIG_FILE: &str = ".winter/config.toml";
@@ -27,4 +28,52 @@ pub(crate) fn location(root: &Path, relative: &Path) -> PathBuf {
 /// name under `root` when `path` is empty.
 pub(crate) fn standalone_location(root: &Path, name: &str, path: &str) -> PathBuf {
     location(root, Path::new(if path.is_empty() { name } else { path }))
+}
+
+/// `path` with each `.` part dropped and each `..` part taken with the part before it, as text and with no
+/// link followed; a repeated or trailing `/` goes too. A `..` at the root stays at the root, and one that no
+/// part precedes in a relative path is kept.
+pub(crate) fn without_dot_parts(path: &Path) -> PathBuf {
+    let mut kept = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(kept.components().next_back(), Some(Component::Normal(_))) {
+                    kept.pop();
+                } else if !kept.has_root() {
+                    kept.push("..");
+                }
+            }
+            other => kept.push(other),
+        }
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_parts_are_dropped_as_text() {
+        for (path, expected) in [
+            (
+                "/ws/alpha/api/../../projects/api/.git",
+                "/ws/projects/api/.git",
+            ),
+            ("/ws/./a/./b", "/ws/a/b"),
+            ("./a//b/", "a/b"),
+            ("/../a", "/a"),
+            ("a/../../b", "../b"),
+            ("../bin", "../bin"),
+            ("../../a/../bin", "../../bin"),
+        ] {
+            assert_eq!(
+                without_dot_parts(Path::new(path)).as_os_str(),
+                expected,
+                "{path}"
+            );
+        }
+    }
 }

@@ -342,18 +342,17 @@ fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
             .expect("executable");
         bin.into_os_string()
     };
-    let (venv, other) = (stub("venv/bin"), stub("other"));
-    let mut snapshot: Vec<_> = tree
-        .env()
-        .variables()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    let path = snapshot
-        .iter_mut()
-        .find(|(name, _)| name == "PATH")
-        .expect("a pinned PATH");
-    path.1 = [venv.as_os_str(), &path.1].join(OsStr::new(":"));
-    let programs = OsPrograms::new(&ProcessEnv::from_vars(snapshot), false);
+    // `bin/` of a tree is first on its pinned `PATH`.
+    stub("bin");
+    let other = stub("other");
+    let programs = OsPrograms::new(
+        &ProcessEnv::from_vars(
+            tree.env()
+                .variables()
+                .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        ),
+        false,
+    );
     let run = |env: &[(&OsStr, &OsStr)]| {
         programs
             .run(&Call {
@@ -369,7 +368,7 @@ fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
             .stdout
     };
 
-    assert_eq!(run(&[]), b"venv/bin");
+    assert_eq!(run(&[]), b"bin");
     assert_eq!(run(&[(OsStr::new("PATH"), other.as_os_str())]), b"other");
 }
 

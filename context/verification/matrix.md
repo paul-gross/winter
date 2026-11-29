@@ -659,16 +659,19 @@ SHOWN=$shown awk '{ print } $0 == "name = \"api\"" { print "nested = true"; prin
 cp "$tree/nested.toml" "$ws/.winter/config.toml"
 venv=$tree/venv; later=${pin[2]#PATH=}
 given=$venv/./bin:$venv/bin/:$venv//bin:$later
-(cd "$ws" && "${pin[@]}" "VIRTUAL_ENV=$venv" "PATH=$given" "$binary" ws init --json) >"$evidence/nested.stdout"
+(cd "$ws" && "${pin[@]}" "VIRTUAL_ENV=$venv" "PATH=$given" "$binary" ws init --json) \
+  >"$evidence/nested.stdout" 2>"$evidence/nested.stderr"
 printf '%s\n' "$?" >"$evidence/nested.exit"
 for repo in api healthy; do
   jq -r --arg repo "$repo" 'select(.type=="cmd_output_line" and .repo==$repo) | .line' "$evidence/nested.stdout"
 done
-(cd "$ws" && "${pin[@]}" "PATH=$given" "$binary" ws init --json) >"$evidence/nested-no-venv.stdout"
+(cd "$ws" && "${pin[@]}" "PATH=$given" "$binary" ws init --json) \
+  >"$evidence/nested-no-venv.stdout" 2>"$evidence/nested-no-venv.stderr"
+printf '%s\n' "$?" >"$evidence/nested-no-venv.exit"
 jq -r 'select(.type=="cmd_output_line" and .repo=="api") | .line' "$evidence/nested-no-venv.stdout"
 ```
 
-Both runs exit 0. In the first, `api` prints `path=` followed by `$later` alone and `venv=unset`; `healthy` prints
+Both `.exit` files hold 0. In the first, `api` prints `path=` followed by `$later` alone and `venv=unset`; `healthy` prints
 `path=` followed by `$given` and `venv=` followed by `$venv`. In the second, `api` prints `path=` followed by `$given`.
 
 **Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task

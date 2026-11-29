@@ -22,7 +22,9 @@ const HEADERS: &str = "WINTER_OTEL_EXPORTER_OTLP_HEADERS";
 const KILL_SWITCH: &str = "OTEL_SDK_DISABLED";
 const SERVICE_NAME_VARIABLE: &str = "OTEL_SERVICE_NAME";
 const RESOURCE_ATTRIBUTES: &str = "OTEL_RESOURCE_ATTRIBUTES";
-const TRACEPARENT: &str = "TRACEPARENT";
+/// The variables that hand a process the W3C trace context it continues. The settings read the first alone.
+pub(crate) const TRACEPARENT: &str = "TRACEPARENT";
+pub(crate) const TRACESTATE: &str = "TRACESTATE";
 const LAUNCH_TIME: &str = "WINTER_LAUNCH_TIME";
 
 /// The header the export sets itself: a configured one of this name is not sent.
