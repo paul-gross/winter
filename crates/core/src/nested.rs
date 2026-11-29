@@ -1,15 +1,30 @@
-//! The calls into the CLI of a nested workspace: the environment a child of one is given.
+//! The calls into the CLI of a nested workspace: the environment a child of one is given, the refusals made
+//! before one starts, and the status read that verifies the child's root and reads what it holds.
 //!
-//! Everything here is read from the environment snapshot of the invocation and the tracer port; nothing touches
-//! the file system.
+//! The environment comes from the snapshot of the invocation and the tracer port alone. [`Nesting`] reads the
+//! files of a child and starts its `winter` through the ports it is handed; it writes nothing.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde_json::Value;
+
+use crate::config_file;
+use crate::config_merge;
+use crate::config_model;
+use crate::ports::Ports;
 use crate::process::ProcessEnv;
+use crate::programs::{Call, Exit, Finished, Program, Stdin};
+use crate::termination::{ConfigError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, TRACEPARENT, TRACESTATE};
-use crate::workspace_files::without_dot_parts;
+use crate::workspace_files::{
+    CONFIG_FILE, LOCAL_CONFIG_FILE, standalone_location, without_dot_parts,
+};
+
+use self::state::{NestedState, ShapeFault};
 
 pub(crate) mod delegate;
 pub(crate) mod state;
@@ -18,6 +33,9 @@ pub(crate) mod teardown;
 /// The variable that holds the workspace roots of the nested calls an invocation runs in, outermost first,
 /// joined with `:`.
 pub const CHAIN: &str = "WINTER_NESTED_CHAIN";
+
+/// The arguments of the status read, the subcommand first.
+const STATUS_ARGS: [&str; 3] = ["ws", "status", "--json"];
 
 /// How the environment of a child differs from that of the invocation: the names left out, and the values laid
 /// over it. The names are removed first.
@@ -95,6 +113,255 @@ pub fn child_environment(
         }
     }
     scrub
+}
+
+/// The nested calls of one invocation. One value serves every such call, across the threads of a fan-out, and
+/// remembers which roots a status read has verified; nothing is remembered beyond it.
+///
+/// Every method first runs the preflight, which starts nothing: this invocation's own root must not be on the
+/// chain it was started with, nor must the child's root, and the child must hold `.winter/config.toml`. Every
+/// failure is a [`RepoError`] whose `cwd` is the child's root.
+pub struct Nesting<'p> {
+    ports: &'p Ports<'p>,
+    snapshot: &'p ProcessEnv,
+    /// The workspace root of this invocation, resolved.
+    own_root: PathBuf,
+    /// The roots of the nested calls this invocation runs in, outermost first.
+    chain: Vec<PathBuf>,
+    /// The resolved roots a status read has verified.
+    verified: Mutex<HashSet<PathBuf>>,
+}
+
+impl<'p> Nesting<'p> {
+    /// The nested calls of the invocation with the environment `snapshot` in the workspace `own_root`.
+    pub fn new(ports: &'p Ports<'p>, snapshot: &'p ProcessEnv, own_root: &Path) -> Self {
+        Self {
+            ports,
+            snapshot,
+            own_root: ports.files.resolve(own_root),
+            chain: chain(snapshot),
+            verified: Mutex::default(),
+        }
+    }
+
+    /// What the nested workspace at `root` holds. The status of the child is read on every call, and verifies
+    /// the root. The standalones the child declares and holds on disk are then read from its configuration, so
+    /// that one its document leaves out is held as work of unknown state.
+    pub fn state(&self, root: &Path) -> Result<NestedState, Box<RepoError>> {
+        let resolved = self.preflight(root)?;
+        let document = self.read_status(root, resolved)?;
+        let present = self.present_standalones(root)?;
+        state::parse(&document, &present).map_err(|fault| shape(root, fault))
+    }
+
+    /// Verifies the nested workspace at `root`: its status is read unless a read of this value has already
+    /// verified the root it resolves to.
+    pub fn ensure_verified(&self, root: &Path) -> Result<(), Box<RepoError>> {
+        let resolved = self.preflight(root)?;
+        if self.verified().contains(&resolved) {
+            return Ok(());
+        }
+        self.read_status(root, resolved).map(drop)
+    }
+
+    /// The refusals made before any nested call, in order. Answers `root` resolved.
+    fn preflight(&self, root: &Path) -> Result<PathBuf, Box<RepoError>> {
+        // A misresolved child stops here, so it cannot fan out to its siblings.
+        if self.on_chain(&self.own_root) {
+            return Err(refusal(
+                root,
+                RepoMessage::OwnRootOnChain {
+                    own: self.own_root.clone(),
+                    root: root.to_owned(),
+                },
+            ));
+        }
+        let resolved = self.ports.files.resolve(root);
+        if self.on_chain(&resolved) {
+            return Err(refusal(
+                root,
+                RepoMessage::RootOnChain {
+                    root: root.to_owned(),
+                },
+            ));
+        }
+        if !self.ports.files.is_file(&root.join(CONFIG_FILE)) {
+            return Err(refusal(
+                root,
+                RepoMessage::NoNestedConfig {
+                    root: root.to_owned(),
+                },
+            ));
+        }
+        Ok(resolved)
+    }
+
+    /// Whether an entry of the chain is `resolved`, byte for byte.
+    fn on_chain(&self, resolved: &Path) -> bool {
+        self.chain
+            .iter()
+            .any(|entry| entry.as_os_str() == resolved.as_os_str())
+    }
+
+    fn verified(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        // The set only grows, one whole root at a time, so a panic elsewhere leaves it usable.
+        self.verified.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `winter ws status --json` in `root` and answers its document, once that has the shape of schema
+    /// version 1 and reports `resolved` as its root; `resolved` is then verified. Exit 1 is how a status with
+    /// something to report ends, so it is read as exit 0 is.
+    fn read_status(&self, root: &Path, resolved: PathBuf) -> Result<Value, Box<RepoError>> {
+        let finished = self.run_status(root)?;
+        if !matches!(finished.exit, Exit::Code(0 | 1)) {
+            return Err(status_failed(root, &finished));
+        }
+        let document: Value = serde_json::from_slice(&finished.stdout).map_err(|error| {
+            refusal(
+                root,
+                RepoMessage::NestedStatusNotJson {
+                    root: root.to_owned(),
+                    cause: error.to_string(),
+                },
+            )
+        })?;
+        let reported = state::reported_root(&document).map_err(|fault| shape(root, fault))?;
+        // A relative path names no root: resolving it would read it from `/`.
+        let matches = reported.is_some_and(|reported| {
+            let reported = Path::new(reported);
+            reported.is_absolute() && self.ports.files.resolve(reported) == resolved
+        });
+        if !matches {
+            return Err(refusal(
+                root,
+                RepoMessage::NestedRootMismatch {
+                    root: root.to_owned(),
+                    reported: reported.map(str::to_owned),
+                },
+            ));
+        }
+        // A child whose document cannot be read whole is not verified.
+        state::parse(&document, &[]).map_err(|fault| shape(root, fault))?;
+        self.verified().insert(resolved);
+        Ok(document)
+    }
+
+    fn run_status(&self, root: &Path) -> Result<Finished, Box<RepoError>> {
+        let scrub = child_environment(self.snapshot, &self.own_root, self.ports.tracer);
+        let remove: Vec<&OsStr> = scrub.remove.iter().map(OsString::as_os_str).collect();
+        let env: Vec<(&OsStr, &OsStr)> = scrub
+            .env
+            .iter()
+            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+            .collect();
+        let args = STATUS_ARGS.map(OsStr::new);
+        self.ports
+            .programs
+            .run(&Call {
+                program: Program::Winter,
+                args: &args,
+                cwd: root,
+                timeout: None,
+                env: &env,
+                remove: &remove,
+                stdin: Stdin::Inherit,
+            })
+            .map_err(|error| {
+                refusal(
+                    root,
+                    RepoMessage::NestedNotStarted {
+                        command: format!("{} {}", Program::Winter.name(), STATUS_ARGS.join(" ")),
+                        root: root.to_owned(),
+                        cause: error.to_string(),
+                    },
+                )
+            })
+    }
+
+    /// The names of the standalones the nested workspace at `root` declares, in merged order, whose location
+    /// exists.
+    fn present_standalones(&self, root: &Path) -> Result<Vec<String>, Box<RepoError>> {
+        let merged = self.child_config(root)?;
+        Ok(config_model::standalone_checkouts(&merged)
+            .filter(|(name, path)| {
+                self.ports
+                    .files
+                    .exists(&standalone_location(root, name, path))
+            })
+            .map(|(name, _)| name.to_owned())
+            .collect())
+    }
+
+    /// The two configuration files of the nested workspace at `root`, the local one laid over the shared one.
+    /// An absent file holds no key.
+    fn child_config(&self, root: &Path) -> Result<toml::Table, Box<RepoError>> {
+        let unreadable = |path: &Path, cause: String| {
+            refusal(
+                root,
+                RepoMessage::NestedConfigUnreadable {
+                    path: path.to_owned(),
+                    cause,
+                },
+            )
+        };
+        let read = |file: &str| {
+            let path = root.join(file);
+            config_file::read(self.ports.files, &path).map_err(|error| {
+                let cause = match &error {
+                    ConfigError::FileRead { cause, .. } => cause.to_string(),
+                    other => other.to_string(),
+                };
+                unreadable(&path, cause)
+            })
+        };
+        let shared = read(CONFIG_FILE)?;
+        let local = read(LOCAL_CONFIG_FILE)?;
+        // The merge refuses only a value of the shared file.
+        config_merge::merge(shared, local)
+            .map_err(|error| unreadable(&root.join(CONFIG_FILE), error.to_string()))
+    }
+}
+
+/// The error of a nested call in `root` that carries no detail of a program run.
+fn refusal(root: &Path, message: RepoMessage) -> Box<RepoError> {
+    Box::new(RepoError {
+        message,
+        program: None,
+        subcommand: None,
+        args: Vec::new(),
+        cwd: Some(root.to_owned()),
+        exit: None,
+        stderr: None,
+    })
+}
+
+fn shape(root: &Path, fault: ShapeFault) -> Box<RepoError> {
+    refusal(
+        root,
+        RepoMessage::NestedStatusShape {
+            root: root.to_owned(),
+            detail: fault.0,
+        },
+    )
+}
+
+/// The error of a status read that ended otherwise than with exit 0 or 1, with the call and what it wrote to
+/// its stderr.
+fn status_failed(root: &Path, finished: &Finished) -> Box<RepoError> {
+    let stderr = String::from_utf8_lossy(&finished.stderr);
+    let stderr = stderr.trim();
+    let mut args = STATUS_ARGS.iter().map(|&arg| arg.to_owned());
+    Box::new(RepoError {
+        message: RepoMessage::NestedStatusFailed {
+            root: root.to_owned(),
+        },
+        program: Some(Program::Winter.name().to_owned()),
+        subcommand: args.next(),
+        args: args.collect(),
+        cwd: Some(root.to_owned()),
+        exit: Some(finished.exit.number()),
+        stderr: (!stderr.is_empty()).then(|| stderr.to_owned()),
+    })
 }
 
 #[cfg(test)]

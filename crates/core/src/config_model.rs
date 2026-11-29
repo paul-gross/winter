@@ -7,6 +7,8 @@ mod ports;
 mod repositories;
 mod settings;
 
+pub(crate) use repositories::standalone_checkouts;
+
 use std::path::PathBuf;
 
 use toml::{Table, Value};

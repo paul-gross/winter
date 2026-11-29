@@ -53,6 +53,27 @@ pub(super) fn repositories(
     Ok((projects, standalones))
 }
 
+/// The name and the declared `path`, empty when it declares none, of each standalone entry of `merged`, in the
+/// order of the array. Nothing is checked, since this reads the configuration of another workspace: an element
+/// that declares no repository is passed over, and a key of another type is as if absent.
+pub(crate) fn standalone_checkouts(merged: &Table) -> impl Iterator<Item = (&str, &str)> {
+    merged
+        .get("standalone_repository")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|element| {
+            let text = |field: &str| {
+                element
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+            };
+            let name = text("name").or_else(|| text("url").map(name_from_url))?;
+            Some((name, text("path").unwrap_or_default()))
+        })
+}
+
 /// One element of a repository array that declares a repository: a table with a name or a URL.
 struct Entry<'t> {
     table: &'t Table,
