@@ -13,7 +13,7 @@ use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
 
 /// Why a probe gave no counts.
 #[derive(Debug)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     /// A git call failed.
     Repo(Box<RepoError>),
     /// Git could not be started, or wrote what does not read as the result of the call.
@@ -163,56 +163,75 @@ pub(super) fn worktree(
         });
     }
 
-    let status = [
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--untracked-files=all",
-        "-z",
-    ];
-    let finished = git(programs, location, &status)?;
-    if finished.exit != Exit::Code(0) {
-        return Err(failed(
-            GitOperation::StatusProbe,
-            name,
-            location,
-            &status,
-            &finished,
-        ));
-    }
-    let dirty =
-        dirty(&finished.stdout).ok_or_else(|| UnreadOutput::failure("status", &finished.stdout))?;
-
-    let main_ref = format!("origin/{main}");
-    let range = format!("{main_ref}...HEAD");
-    let rev_list = ["rev-list", "--left-right", "--count", &range];
-    let counted = git(programs, location, &rev_list)?;
-    let (behind, ahead) = if counted.exit == Exit::Code(0) {
-        behind_and_ahead(&counted.stdout)
-            .ok_or_else(|| UnreadOutput::failure("rev-list", &counted.stdout))?
-    } else {
-        let resolved = git(
-            programs,
-            location,
-            &["rev-parse", "--verify", "--quiet", &main_ref],
-        )?;
-        if resolved.exit == Exit::Code(0) {
-            return Err(failed(
-                GitOperation::MainAheadBehindProbe,
-                name,
-                location,
-                &rev_list,
-                &counted,
-            ));
-        }
-        (0, 0)
-    };
+    let dirty = status(programs, location, name)?.dirty;
+    let (behind, ahead) = main_behind_and_ahead(programs, location, name, main)?;
 
     Ok(Counts {
         ahead: Some(ahead),
         behind: Some(behind),
         dirty: Some(dirty),
     })
+}
+
+/// What the one `git status` of the worktree at `location` of the repository `name` reads: its branch headers
+/// and the counts of its entries.
+pub(crate) fn status(
+    programs: &dyn RunPrograms,
+    location: &Path,
+    name: &str,
+) -> Result<Status, Failure> {
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=all",
+        "-z",
+    ];
+    let finished = git(programs, location, &args)?;
+    if finished.exit != Exit::Code(0) {
+        return Err(failed(
+            GitOperation::StatusProbe,
+            name,
+            location,
+            &args,
+            &finished,
+        ));
+    }
+    Ok(read_status(&finished.stdout)
+        .ok_or_else(|| UnreadOutput::failure("status", &finished.stdout))?)
+}
+
+/// The commits the `HEAD` of the worktree at `location` is behind and ahead of the branch `main` of its remote
+/// `origin`, in that order: 0 and 0 when the count fails and `origin/<main>` does not resolve.
+pub(crate) fn main_behind_and_ahead(
+    programs: &dyn RunPrograms,
+    location: &Path,
+    name: &str,
+    main: &str,
+) -> Result<(u64, u64), Failure> {
+    let main_ref = format!("origin/{main}");
+    let range = format!("{main_ref}...HEAD");
+    let rev_list = ["rev-list", "--left-right", "--count", &range];
+    let counted = git(programs, location, &rev_list)?;
+    if counted.exit == Exit::Code(0) {
+        return Ok(behind_and_ahead(&counted.stdout)
+            .ok_or_else(|| UnreadOutput::failure("rev-list", &counted.stdout))?);
+    }
+    let resolved = git(
+        programs,
+        location,
+        &["rev-parse", "--verify", "--quiet", &main_ref],
+    )?;
+    if resolved.exit == Exit::Code(0) {
+        return Err(failed(
+            GitOperation::MainAheadBehindProbe,
+            name,
+            location,
+            &rev_list,
+            &counted,
+        ));
+    }
+    Ok((0, 0))
 }
 
 /// The counts of the workspace root `root`, against the upstream of its branch.
@@ -403,37 +422,91 @@ fn failed(
     }))
 }
 
-/// The dirty count of what `git status --porcelain=v2 -z` wrote, or `None` when a record of it does not
-/// read: the number of distinct paths of the changed and the unmerged entries, a renamed entry counted by
-/// its new path, plus the number of untracked files. Headers and ignored files count nothing.
-fn dirty(output: &[u8]) -> Option<u64> {
+/// What `git status --porcelain=v2 --branch -z` wrote.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Status {
+    /// The branch `HEAD` is on; `None` when it is detached, or no header names one.
+    pub branch: Option<String>,
+    /// Whether `HEAD` is a branch with no commit yet.
+    pub unborn: bool,
+    /// The upstream the branch is configured to track, fetched or not.
+    pub upstream: Option<String>,
+    /// The commits ahead of and behind the upstream, in that order: `None` when git did not count them, for
+    /// no upstream or one whose ref is not present.
+    pub tracking: Option<(u64, u64)>,
+    /// The entries that differ in the index, the unmerged ones among them.
+    pub staged: u64,
+    /// The entries that differ in the working tree, the unmerged ones among them.
+    pub unstaged: u64,
+    /// The untracked files.
+    pub untracked: u64,
+    /// The distinct paths of the staged and unstaged entries, plus the untracked files.
+    pub dirty: u64,
+}
+
+/// What `output` holds, or `None` when a record of it does not read. A renamed or copied entry counts by its
+/// new path, and ignored files count nothing.
+fn read_status(output: &[u8]) -> Option<Status> {
     let mut records = output
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty());
+    let mut status = Status::default();
     let mut changed: BTreeSet<&[u8]> = BTreeSet::new();
-    let mut untracked: u64 = 0;
     while let Some(record) = records.next() {
-        match record[0] {
-            b'?' => untracked += 1,
+        let (index, tree, path) = match record[0] {
+            b'#' => {
+                read_header(record, &mut status)?;
+                continue;
+            }
+            b'?' => {
+                status.untracked += 1;
+                continue;
+            }
             b'1' => {
-                if is_changed(record)? {
-                    changed.insert(field(record, 8)?);
-                }
+                let (index, tree) = is_changed(record)?;
+                (index, tree, field(record, 8))
             }
             b'2' => {
                 // The path the entry was renamed or copied from is a record of its own.
                 records.next()?;
-                if is_changed(record)? {
-                    changed.insert(field(record, 9)?);
-                }
+                let (index, tree) = is_changed(record)?;
+                (index, tree, field(record, 9))
             }
-            b'u' => {
-                changed.insert(field(record, 10)?);
-            }
-            _ => {}
+            b'u' => (true, true, field(record, 10)),
+            _ => continue,
+        };
+        status.staged += u64::from(index);
+        status.unstaged += u64::from(tree);
+        if index || tree {
+            changed.insert(path?);
         }
     }
-    u64::try_from(changed.len()).ok()?.checked_add(untracked)
+    status.dirty = u64::try_from(changed.len())
+        .ok()?
+        .checked_add(status.untracked)?;
+    Some(status)
+}
+
+/// Reads the header `record`, `# <key> <value>`, into `status`. A header of another key is skipped.
+fn read_header(record: &[u8], status: &mut Status) -> Option<()> {
+    let mut parts = record.splitn(3, |byte| *byte == b' ').skip(1);
+    let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
+        return Some(());
+    };
+    let text = || String::from_utf8_lossy(value).into_owned();
+    match key {
+        b"branch.oid" => status.unborn = value == b"(initial)",
+        b"branch.head" => status.branch = (value != b"(detached)").then(text),
+        b"branch.upstream" => status.upstream = Some(text()),
+        b"branch.ab" => {
+            let (ahead, behind) = std::str::from_utf8(value).ok()?.split_once(' ')?;
+            let ahead = ahead.strip_prefix('+')?.parse().ok()?;
+            let behind = behind.strip_prefix('-')?.parse().ok()?;
+            status.tracking = Some((ahead, behind));
+        }
+        _ => {}
+    }
+    Some(())
 }
 
 /// Field `index` of a record whose fields are separated by one space, the last of them the rest of the
@@ -442,11 +515,11 @@ fn field(record: &[u8], index: usize) -> Option<&[u8]> {
     record.splitn(index + 1, |byte| *byte == b' ').nth(index)
 }
 
-/// Whether the entry of `record` differs in the index or in the working tree: its second field holds a
-/// state for each, and `.` is the state of no change.
-fn is_changed(record: &[u8]) -> Option<bool> {
+/// Whether the entry of `record` differs in the index, and whether it does in the working tree: its second
+/// field holds a state for each, and `.` is the state of no change.
+fn is_changed(record: &[u8]) -> Option<(bool, bool)> {
     match record.split(|byte| *byte == b' ').nth(1)? {
-        [index, tree] => Some(*index != b'.' || *tree != b'.'),
+        [index, tree] => Some((*index != b'.', *tree != b'.')),
         _ => None,
     }
 }
@@ -466,6 +539,11 @@ fn behind_and_ahead(output: &[u8]) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
     use crate::files::MemoryFiles;
+
+    /// The dirty count of the status `output` reads as.
+    fn dirty(output: &[u8]) -> Option<u64> {
+        read_status(output).map(|status| status.dirty)
+    }
 
     fn repository(files: &MemoryFiles) -> bool {
         is_repository(files, Path::new("/ws/alpha/api"))
@@ -661,6 +739,78 @@ mod tests {
         assert_eq!(dirty(&output), Some(8));
         assert_eq!(dirty(b""), Some(0));
         assert_eq!(dirty(b"# branch.head main\0"), Some(0));
+    }
+
+    #[test]
+    fn staged_and_unstaged_count_by_the_state_of_each_and_an_unmerged_entry_in_both() {
+        let output = [
+            &b"1 M. N... 100644 100644 100644 aaaa bbbb staged.txt"[..],
+            b"1 .M N... 100644 100644 100644 aaaa aaaa unstaged.txt",
+            b"1 MM N... 100644 100644 100644 aaaa bbbb both.txt",
+            b"2 R. N... 100644 100644 100644 aaaa aaaa R100 new.txt",
+            b"1 old name.txt",
+            b"u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict.txt",
+            b"? untracked.txt",
+        ]
+        .join(&0u8);
+
+        let status = read_status(&output).expect("a status");
+
+        assert_eq!(
+            (
+                status.staged,
+                status.unstaged,
+                status.untracked,
+                status.dirty
+            ),
+            (4, 3, 1, 6)
+        );
+    }
+
+    #[test]
+    fn the_headers_give_the_branch_its_upstream_and_the_tracking_counts() {
+        let output = [
+            &b"# branch.oid 1234"[..],
+            b"# branch.head topic/one",
+            b"# branch.upstream origin/topic/one",
+            b"# branch.ab +2 -3",
+            b"# stash 1",
+        ]
+        .join(&0u8);
+
+        assert_eq!(
+            read_status(&output),
+            Some(Status {
+                branch: Some("topic/one".to_owned()),
+                upstream: Some("origin/topic/one".to_owned()),
+                tracking: Some((2, 3)),
+                ..Status::default()
+            })
+        );
+        assert_eq!(
+            read_status(b"# branch.oid (initial)\0# branch.head (detached)\0"),
+            Some(Status {
+                unborn: true,
+                ..Status::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_tracking_header_that_does_not_read_gives_no_status() {
+        for record in [
+            &b"# branch.ab +1"[..],
+            b"# branch.ab 1 -2",
+            b"# branch.ab +1 2",
+            b"# branch.ab +x -2",
+        ] {
+            assert_eq!(
+                read_status(record),
+                None,
+                "{}",
+                String::from_utf8_lossy(record)
+            );
+        }
     }
 
     #[test]

@@ -115,6 +115,7 @@ pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
 pub use ref_tokens::{RefTokenError, expand};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
+pub use status::{Probed, WorktreeRow, probe};
 pub use targets::{
     Missing, Pattern, SelectError, Selected, Selection, Standalones, matches, missing_entries,
     parse, select, standalones, target_missing_events,

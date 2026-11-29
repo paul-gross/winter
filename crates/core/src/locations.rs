@@ -3,6 +3,8 @@
 
 mod probe;
 
+pub(crate) use probe::{main_behind_and_ahead, status};
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,6 +13,7 @@ use crate::config_model::ProjectRepository;
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::environments;
 use crate::files::ReadFiles;
+use crate::git::GitFailure;
 use crate::logging::Level;
 use crate::programs::RunPrograms;
 use crate::state_registry;
@@ -79,6 +82,15 @@ impl From<probe::Failure> for ListError {
         match failure {
             probe::Failure::Repo(error) => Self::Repo(error),
             probe::Failure::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+impl From<probe::Failure> for GitFailure {
+    fn from(failure: probe::Failure) -> Self {
+        match failure {
+            probe::Failure::Repo(error) => Self::Repo(error),
+            probe::Failure::Internal(error) => Self::Internal(Box::new(error)),
         }
     }
 }
