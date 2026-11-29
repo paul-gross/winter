@@ -24,7 +24,8 @@ it does with agent files that are already there.
 `ws update` fetches, resets branches, stashes, and writes the lock of the workspace it finds there, and, with `--freeze`, its configuration.
 `ws prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
-`ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds there.
+`ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
+there.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
