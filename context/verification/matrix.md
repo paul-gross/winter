@@ -1008,7 +1008,10 @@ g clone -q "$tree/lib.git" "$ws/lib"
 push() {
   date +%N >>"$tree/seed-$1/log"
   g -C "$tree/seed-$1" add . && g -C "$tree/seed-$1" commit -qm more && g -C "$tree/seed-$1" push -q origin main
+  refs "$1" >"$evidence/$1.pushed"
 }
+refs() { g -C "$tree/$1.git" show-ref; }
+for name in api web lib; do refs "$name" >"$evidence/$name.pushed"; done
 run() {
   local label=$1; shift
   (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
@@ -1036,8 +1039,8 @@ rev() { g -C "$1" rev-parse "$2"; }
    'nomatch*/*' --json` exits 0 with zero stdout bytes.
 7. **Refusals.** `run both ws fetch --standalone alpha`, `run exclusive ws fetch --standalone --all`, and
    `run shape ws fetch a/b/c` each exit 1 with zero stdout bytes, and stderr names the fault.
-8. **Nothing else changed.** `g -C "$tree/<name>.git" show-ref` for each remote names only the commit the exercise
-   itself pushed to `main`.
+8. **Nothing else changed.** `for name in api web lib; do refs "$name" | cmp - "$evidence/$name.pushed"; done` writes
+   nothing: each remote holds the refs it had after the setup or the last `push` of the exercise.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
