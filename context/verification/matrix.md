@@ -602,23 +602,45 @@ implemented. Run `workspace:manual-registration` separately in its own disposabl
 evidence too. Broken-output termination and stopped admission/joining are checked by the executable and component
 methods, not by sending more signals here.
 
-**Feature environment.** After **Setup**, run `fixture env`, then `cd "$ws"`; run `cd "$ws"` again after each later
-`fixture`.
+**Feature environment.** After **Setup**, in a fixture of its own:
 
-1. `"${pin[@]}" "$binary" ws init; echo "exit=$?"` exits 0 and `projects/api` exists.
-2. `"${pin[@]}" "$binary" ws init alpha; echo "exit=$?"` exits 0, with the rows `→ alpha`, `[winter] workspace excludes
-   updated: /alpha/`, `[api] worktree created at $ws/alpha/api`, `[api] $ printf …`, `[api] api-ready`, and `✓ alpha
-   done`. `g -C "$ws/alpha/api" symbolic-ref --short HEAD` is `alpha`, `.winter/state.toml` records `alpha` under
-   `[env_index]`, and `.git/info/exclude` holds the `winter-dir/alpha` block with `/alpha/`.
-3. Repeat step 2: `[api] exists at $ws/alpha/api`, the `cmd` runs again, there is no excludes row, the exit is 0, and
-   the exclude file is byte-identical to its content after step 2.
-4. `"${pin[@]}" "$binary" ws init alpha --json | jq -c '[.type, .action]'` prints the events of step 3 in order, one per
-   line.
-5. Copy `.winter/state.toml` and the output of `ls -A "$ws"` aside. Then each of `ws init workspace`, `ws init .hidden`,
-   and `ws init a/b` exits 1 with its message on stderr and an empty stdout, and `ws init --all` exits 2. The state file
-   and the listing are unchanged.
-6. In a fresh `fixture env-missing` with no bare `ws init`, `ws init beta` exits 1, stderr holds ``source checkout
-   missing at …/projects/api. Run `winter ws init` first.``, and `.winter/state.toml` records `beta`.
+```bash
+fixture env
+run env-bare ws init
+run env-first ws init alpha
+cp "$ws/.git/info/exclude" "$evidence/env-exclude.first"
+cp "$ws/.winter/state.toml" "$evidence/env-state.first"
+g -C "$ws/alpha/api" symbolic-ref --short HEAD >"$evidence/env-api.branch"
+run env-repeat ws init alpha
+cmp "$evidence/env-exclude.first" "$ws/.git/info/exclude"
+run env-json ws init alpha --json
+jq -c '[.type, .action]' "$evidence/env-json.stdout" >"$evidence/env-json.events"
+cp "$ws/.winter/state.toml" "$evidence/env-state.before"
+ls -A "$ws" >"$evidence/env-ls.before"
+run env-workspace ws init workspace
+run env-hidden ws init .hidden
+run env-slash ws init a/b
+run env-all ws init --all
+cmp "$evidence/env-state.before" "$ws/.winter/state.toml"
+ls -A "$ws" | cmp "$evidence/env-ls.before" -
+fixture env-missing
+run env-missing ws init beta
+cp "$ws/.winter/state.toml" "$evidence/env-missing.state"
+```
+
+- `env-bare` exits 0 and leaves `projects/api`.
+- `env-first` exits 0 with the rows `→ alpha`, `[winter] workspace excludes updated: /alpha/`, `[api] worktree created
+  at …/alpha/api`, `[api] $ printf …`, `[api] api-ready`, and `✓ alpha done`. `env-api.branch` holds `alpha`,
+  `env-state.first` records `alpha` under `[env_index]`, and `env-exclude.first` holds the `winter-dir/alpha` block
+  with `/alpha/`.
+- `env-repeat` exits 0 with `[api] exists at …/alpha/api`, runs the `cmd` again, and has no excludes row; `cmp` shows
+  the exclude file unchanged.
+- `env-json` exits 0, and `env-json.events` holds, in order, `["target_started",null]`, `["repo_action","exists"]`,
+  `["cmd_started",null]`, `["cmd_output_line",null]`, `["cmd_completed",null]`, and `["target_completed",null]`.
+- `env-workspace`, `env-hidden`, and `env-slash` exit 1 and `env-all` exits 2, each with its message on stderr and an
+  empty stdout; both `cmp` calls show the state file and the listing unchanged.
+- `env-missing`, in a workspace with no bare `ws init`, exits 1, stderr holds ``source checkout missing at
+  …/projects/api. Run `winter ws init` first.``, and `env-missing.state` records `beta`.
 
 **Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
 cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its

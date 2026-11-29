@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::thread;
 
-use winter_workspace_core::{OsFiles, read_lock};
+use winter_workspace_core::{OsFiles, allocate_index, read_lock};
 use winter_workspace_test_support::{
     CommitSpec, Exit, Git, Invocation, Observation, TempTree, WorkspaceBuilder, invoke,
 };
@@ -211,9 +211,15 @@ exec git "$@"
 fn two_environments_initialized_at_once_record_different_indexes() {
     let tree = TempTree::new().expect("isolated tree");
     // Nothing here writes the source's shared git configuration, so the two runs contend on the allocation.
+    // No aliases and a band of two slots, in which both names start at the same one: whichever allocates second
+    // has to see the entry of the first.
+    let wanted = |name: &str| allocate_index(name, &[], 4, &[]).expect("a free band");
+    assert_eq!(wanted("alpha"), wanted("beta"), "one slot, wanted by both");
     WorkspaceBuilder::new(&tree)
         .config(
             r#"
+env_aliases = []
+envs_per_workspace = 4
 [[project_repository]]
 name = "api"
 url = "https://fixture.invalid/api.git"
@@ -255,7 +261,20 @@ url = "https://fixture.invalid/api.git"
             .unwrap_or_else(|| panic!("no index for {name}: {state}"))
     };
     assert_ne!(index("alpha"), index("beta"), "{state}");
+    let exclude = fs::read_to_string(tree.workspace_dir().join(".git/info/exclude"))
+        .expect("workspace exclude");
     for name in ["alpha", "beta"] {
+        for line in [
+            format!("# >>> winter-dir/{name} (managed by winter)"),
+            format!("/{name}/"),
+            format!("# <<< winter-dir/{name}"),
+        ] {
+            assert_eq!(
+                exclude.lines().filter(|found| *found == line).count(),
+                1,
+                "{line}: {exclude}"
+            );
+        }
         assert!(tree.workspace_dir().join(name).join("api/README").is_file());
     }
 }

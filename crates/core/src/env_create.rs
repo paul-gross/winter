@@ -3,12 +3,13 @@
 
 use std::path::Path;
 
-use crate::bootstrap::{self, Action, Emit, InitEvent, InitSink, Message};
+use crate::bootstrap::{self, Action, BootstrapError, Emit, InitEvent, InitSink, Message};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::diagnostics::Diagnostics;
 use crate::env_index;
 use crate::env_name::{self, Reserved};
+use crate::git::GitFailure;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -25,6 +26,9 @@ pub(crate) enum EnvInitError {
     Config(#[source] Box<ConfigError>),
     #[error("{0}")]
     EnvName(#[source] EnvNameError),
+    /// The name is that of the workspace service scope, which as a target has a refusal of its own.
+    #[error("{0}")]
+    Refused(#[source] BootstrapError),
 }
 
 fn config_error(error: ConfigError) -> EnvInitError {
@@ -33,8 +37,8 @@ fn config_error(error: ConfigError) -> EnvInitError {
 
 /// Creates or reconciles the environment `name` of the workspace found from `start`.
 ///
-/// The configuration is loaded, the name checked, and the env index registry read, each before any git call or
-/// write.
+/// The workspace service scope is refused before anything is read. Then the configuration is loaded, the name
+/// checked, and the env index registry read, each before any git call or write.
 pub(crate) fn init_env(
     ports: &Ports<'_>,
     env: &ProcessEnv,
@@ -43,6 +47,9 @@ pub(crate) fn init_env(
     name: &str,
     sink: &mut InitSink<'_>,
 ) -> Result<RunEnd, EnvInitError> {
+    if name == env_name::WORKSPACE_SCOPE {
+        return Err(EnvInitError::Refused(BootstrapError::WorkspaceTarget));
+    }
     let workspace = config_load::load(ports.files, start).map_err(config_error)?;
     env_name::check(name, &Reserved::of(&workspace.config)).map_err(EnvInitError::EnvName)?;
     state_registry::read(ports.files, &workspace.root).map_err(config_error)?;
@@ -93,13 +100,6 @@ fn target(
     Ok(success)
 }
 
-fn repo_error(emit: &mut Emit<'_>, repo: &str, error: String) -> Result<(), Termination> {
-    emit(InitEvent::RepoError {
-        repo: repo.to_owned(),
-        error,
-    })
-}
-
 /// The steps of the target, in order, and whether all of them succeeded. A failed allocation or directory
 /// leaves nothing for a later step to work in.
 fn steps(
@@ -114,7 +114,7 @@ fn steps(
         return Ok(false);
     }
     if let Err(cause) = ports.writer.create_dir_all(&root.join(name)) {
-        repo_error(emit, name, cause.to_string())?;
+        bootstrap::error(emit, name, cause.to_string())?;
         return Ok(false);
     }
     let block = format!("winter-dir/{name}");
@@ -138,23 +138,23 @@ fn steps(
                 name: repo.clone(),
                 path: source,
             };
-            repo_error(emit, repo, message.to_string())?;
+            bootstrap::error(emit, repo, message.to_string())?;
             success = false;
         }
     }
 
-    // Read before any worktree of this run is made, so that none of them votes.
+    // Read before any worktree of this run is made, so that none of them votes. Only a worktree of the project
+    // has a say: git answers for anything else at the location from a repository that encloses it, and its
+    // upstream would be written to the other projects. The location step refuses what is no worktree.
     let mut upstreams = Vec::new();
     for w in &ready {
-        // What is no directory is no worktree: the location step refuses it.
-        if w.project.pinned || !ports.files.is_dir(&w.location) {
+        if w.project.pinned {
             continue;
         }
-        let repo = &w.project.common.name;
-        match worktree::tracking(ports.programs, ports.tracer, repo, &w.location) {
+        match upstream(ports, root, w) {
             Ok(upstream) => upstreams.extend(upstream),
             Err(cause) => {
-                repo_error(emit, repo, bootstrap::git_text(cause))?;
+                bootstrap::error(emit, &w.project.common.name, bootstrap::git_text(cause))?;
                 success = false;
             }
         }
@@ -174,6 +174,19 @@ fn steps(
         })
     })?;
     Ok(success)
+}
+
+/// What the existing worktree of `w` tracks; `None` when there is no worktree of the project at the location.
+fn upstream(
+    ports: &Ports<'_>,
+    root: &Path,
+    w: &worktree::EnvWorktree<'_>,
+) -> Result<Option<String>, GitFailure> {
+    if !worktree::belongs(ports, root, w)? {
+        return Ok(None);
+    }
+    let repo = &w.project.common.name;
+    worktree::tracking(ports.programs, ports.tracer, repo, &w.location)
 }
 
 /// Records the environment's index, reporting an alias that moves before the state file changes, and whether an
@@ -210,7 +223,7 @@ fn allocate(
     match allocated {
         Ok(_) => Ok(true),
         Err(cause) => {
-            repo_error(emit, name, cause.to_string())?;
+            bootstrap::error(emit, name, cause.to_string())?;
             Ok(false)
         }
     }

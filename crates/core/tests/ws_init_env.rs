@@ -58,22 +58,6 @@ fn init(tree: &TempTree, name: &str) -> Ended {
     invocation(tree, &["ws", "init", name, "--json"]).run()
 }
 
-fn events(ended: &Ended, exit: u8) -> Vec<Value> {
-    assert_eq!(
-        ended.termination.exit_code(),
-        exit,
-        "{:?} {}",
-        ended.termination,
-        ended.stdout
-    );
-    assert_eq!(ended.stderr, "");
-    ended
-        .stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one complete JSON event per line"))
-        .collect()
-}
-
 fn of<'a>(events: &'a [Value], repo: &str) -> Vec<&'a Value> {
     events
         .iter()
@@ -168,7 +152,7 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
 
     let first = init(&tree, "alpha");
     assert_eq!(first.announced, Some(vec!["ws".into(), "init".into()]));
-    let rows = events(&first, 0);
+    let rows = first.events(0, "ws init <env>");
 
     completed(&rows, "alpha", true);
     assert_eq!(
@@ -207,7 +191,7 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
     );
     let metadata = fs::metadata(path(&tree, EXCLUDE)).expect("exclude metadata");
 
-    let again = events(&init(&tree, "alpha"), 0);
+    let again = init(&tree, "alpha").events(0, "ws init <env>");
 
     completed(&again, "alpha", true);
     assert_eq!(again.len(), 10, "{again:?}");
@@ -298,7 +282,7 @@ fn a_full_band_creates_nothing() {
     let tree = fixture(&config, &["api"]);
     state(&tree, "[env_index]\na = 3\nb = 4\n");
 
-    let rows = events(&init(&tree, "beta"), 1);
+    let rows = init(&tree, "beta").events(1, "ws init <env>");
 
     completed(&rows, "beta", false);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -363,7 +347,7 @@ fn a_moved_alias_is_reported_before_the_state_file_changes() {
             continue;
         }
         ended.stdout = String::from_utf8(output.written).expect("UTF-8 events");
-        let rows = events(&ended, 0);
+        let rows = ended.events(0, "ws init <env>");
         assert_eq!(
             rows[1],
             json!({
@@ -397,7 +381,7 @@ fn a_state_file_that_does_not_parse_ends_the_run_with_nothing_created() {
 fn a_missing_source_checkout_fails_that_project_alone() {
     let tree = fixture(&[setup("api"), setup("web")].concat(), &["web"]);
 
-    let rows = events(&init(&tree, "alpha"), 1);
+    let rows = init(&tree, "alpha").events(1, "ws init <env>");
 
     completed(&rows, "alpha", false);
     assert_eq!(
@@ -418,7 +402,7 @@ fn a_directory_that_cannot_be_made_fails_the_target_and_keeps_the_index() {
     let tree = fixture(&setup("api"), &["api"]);
     fs::write(path(&tree, "alpha"), "a file\n").expect("a file where the directory goes");
 
-    let rows = events(&init(&tree, "alpha"), 1);
+    let rows = init(&tree, "alpha").events(1, "ws init <env>");
 
     completed(&rows, "alpha", false);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -443,7 +427,7 @@ fn the_upstream_the_siblings_agree_on_is_inferred() {
         track(&tree, name, "feature");
     }
 
-    let rows = events(&init(&tree, "alpha"), 0);
+    let rows = init(&tree, "alpha").events(0, "ws init <env>");
 
     assert_eq!(
         kinds(&rows, "docs"),
@@ -468,7 +452,7 @@ fn siblings_that_disagree_infer_nothing() {
         track(&tree, name, branch);
     }
 
-    let rows = events(&init(&tree, "alpha"), 0);
+    let rows = init(&tree, "alpha").events(0, "ws init <env>");
 
     assert_eq!(kinds(&rows, "docs"), ["worktree_created"]);
 }
@@ -487,10 +471,44 @@ fn neither_a_worktree_of_this_run_nor_a_pinned_one_votes() {
     add_worktree(&tree, "web");
     track(&tree, "web", "pinned");
 
-    let rows = events(&init(&tree, "alpha"), 0);
+    let rows = init(&tree, "alpha").events(0, "ws init <env>");
 
     assert_eq!(kinds(&rows, "api"), ["worktree_created"]);
     assert_eq!(kinds(&rows, "docs"), ["worktree_created"]);
+}
+
+#[test]
+fn what_is_no_worktree_of_the_project_has_no_vote() {
+    for foreign in [false, true] {
+        let tree = fixture(&three(), &["api", "web", "docs"]);
+        // The enclosing repository answers git in a plain directory, and its branch has an upstream.
+        let branch = git(&tree, "", &["symbolic-ref", "--short", "HEAD"]);
+        let key = |name: &str| format!("branch.{branch}.{name}");
+        git(&tree, "", &["config", &key("remote"), "."]);
+        git(&tree, "", &["config", &key("merge"), "refs/heads/side"]);
+        fs::create_dir_all(path(&tree, "alpha/api")).expect("a plain directory");
+        if foreign {
+            // A repository of its own, whose branch has an upstream too.
+            git(&tree, "alpha/api", &["init", "-b", "own"]);
+            git(&tree, "alpha/api", &["config", "branch.own.remote", "."]);
+            git(
+                &tree,
+                "alpha/api",
+                &["config", "branch.own.merge", "refs/heads/side"],
+            );
+        }
+
+        let rows = init(&tree, "alpha").events(1, "ws init <env>");
+
+        assert_eq!(kinds(&rows, "api"), ["repo_error"], "foreign = {foreign}");
+        for name in ["web", "docs"] {
+            assert_eq!(
+                kinds(&rows, name),
+                ["worktree_created"],
+                "foreign = {foreign}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -511,7 +529,7 @@ fn a_sibling_whose_tracking_cannot_be_read_fails_the_target_and_stops_nothing() 
         ),
     );
 
-    let rows = events(&init(&tree, "alpha"), 1);
+    let rows = init(&tree, "alpha").events(1, "ws init <env>");
 
     completed(&rows, "alpha", false);
     let failures = errors(&rows, "api");

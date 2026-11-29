@@ -27,9 +27,10 @@ Choose the lowest tier that can make the claim:
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's
   `run` over in-memory handles, and returns an `Ended` with the `Termination` and both streams as text. `Ended` carries
-  two assertions on an ending, each taking a subject that names the case in the message of a failure: `Ended::document`
-  asserts a success with an empty stderr and answers stdout parsed as JSON, and `Ended::wrote_nothing` asserts an empty
-  stdout, an empty stderr, and an exit code, and answers the `Termination`. A test file never builds an `Invocation`
+  three assertions on an ending, each taking a subject that names the case in the message of a failure: `Ended::document`
+  asserts a success with an empty stderr and answers stdout parsed as JSON, `Ended::events` asserts an exit code, an
+  empty stderr, and whole lines on stdout, and answers each line parsed as JSON, and `Ended::wrote_nothing` asserts an
+  empty stdout, an empty stderr, and an exit code, and answers the `Termination`. A test file never builds an `Invocation`
   itself. A test that needs a stdout of its own, such as one that fails, keeps that writer in its file and hands it to
   `run_with_stdout`. When the behaviour reads or writes files or git state, the test builds a fixture workspace with
   `TempTree`, `Git`, and `WorkspaceBuilder`; the library's manifest declares the support package as a dev-dependency

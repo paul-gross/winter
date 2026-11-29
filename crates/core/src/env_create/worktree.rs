@@ -218,21 +218,34 @@ fn location(
         return Ok(!exists);
     }
 
-    let resolved = files.resolve(&w.location);
-    // Git cannot start in what is no directory.
-    if resolved != files.resolve(root).join(w.env).join(name) || !files.is_dir(&w.location) {
-        return Err(refused());
-    }
-    if toplevel(programs, tracer, name, &w.location)?.as_ref() != Some(&resolved) {
-        return Err(refused());
-    }
-    let common = common_dir(files, programs, tracer, name, &w.location)?;
-    let common = Some(common.as_path());
-    if !registers_worktree(files, programs, tracer, name, &w.source, common, &resolved)? {
+    if !belongs(ports, root, w)? {
         return Err(refused());
     }
     sink(action(w, Action::Exists, String::new()));
     Ok(false)
+}
+
+/// Whether what is at the location is the worktree of the project's source checkout that belongs there: a
+/// directory that no link leads away from the location, that is its own top level, and that the source checkout
+/// lists. Nothing at the location is none.
+pub(crate) fn belongs(
+    ports: &Ports<'_>,
+    root: &Path,
+    w: &EnvWorktree<'_>,
+) -> Result<bool, GitFailure> {
+    let name = &w.project.common.name;
+    let (files, programs, tracer) = (ports.files, ports.programs, ports.tracer);
+    let resolved = files.resolve(&w.location);
+    // Git cannot start in what is no directory.
+    if resolved != files.resolve(root).join(w.env).join(name) || !files.is_dir(&w.location) {
+        return Ok(false);
+    }
+    if toplevel(programs, tracer, name, &w.location)?.as_ref() != Some(&resolved) {
+        return Ok(false);
+    }
+    let common = common_dir(files, programs, tracer, name, &w.location)?;
+    let common = Some(common.as_path());
+    registers_worktree(files, programs, tracer, name, &w.source, common, &resolved)
 }
 
 /// Sets what the worktree's branch tracks: the main branch for a pinned project, and the inferred upstream for

@@ -76,22 +76,6 @@ fn write(tree: &TempTree, path: &str, content: &str) {
     fs::write(tree.workspace_dir().join(path), content).expect("fixture file");
 }
 
-fn events(ended: &Ended, exit: u8) -> Vec<Value> {
-    assert_eq!(
-        ended.termination.exit_code(),
-        exit,
-        "{:?}",
-        ended.termination
-    );
-    assert_eq!(ended.stderr, "");
-    assert!(ended.stdout.ends_with('\n'));
-    ended
-        .stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("one complete JSON event per line"))
-        .collect()
-}
-
 fn action(events: &[Value], repo: &str, action: &str) -> bool {
     events.iter().any(|event| {
         event["type"] == "repo_action" && event["repo"] == repo && event["action"] == action
@@ -109,7 +93,7 @@ fn git(tree: &TempTree, path: &str, args: &[&str]) -> String {
 fn first_json_run_and_text_repeat_preserve_excludes_and_rerun_commands() {
     let tree = fixture(BOTH, true, false);
     let first = run(&tree, true);
-    let rows = events(&first, 0);
+    let rows = first.events(0, "ws init");
     assert_eq!(first.announced, Some(vec!["ws".into(), "init".into()]));
     let targets: Vec<_> = rows
         .iter()
@@ -194,7 +178,7 @@ fn first_json_run_and_text_repeat_preserve_excludes_and_rerun_commands() {
         (after.ino(), after.mtime(), after.mtime_nsec()),
         (metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
     );
-    let repeat = events(&run(&tree, true), 0);
+    let repeat = run(&tree, true).events(0, "ws init");
     assert!(
         !repeat
             .iter()
@@ -215,7 +199,7 @@ fn failed_commands_continue_healthy_projects_standalones_finalization_and_refres
         let ended = run(&tree, json);
         assert_eq!(ended.termination.exit_code(), 1);
         if json {
-            let rows = events(&ended, 1);
+            let rows = ended.events(1, "ws init");
             assert!(rows.iter().any(|e| {
                 e["type"] == "repo_error"
                     && e["repo"] == "api"
@@ -259,13 +243,13 @@ fn failed_commands_continue_healthy_projects_standalones_finalization_and_refres
 #[test]
 fn removing_standalones_retracts_only_owned_blocks_not_checkouts() {
     let tree = fixture(BOTH, true, true);
-    events(&run(&tree, true), 0);
+    run(&tree, true).events(0, "ws init");
     let projects = BOTH
         .split("[[standalone_repository]]")
         .next()
         .expect("projects");
     write(&tree, CONFIG, projects);
-    let rows = events(&run(&tree, true), 0);
+    let rows = run(&tree, true).events(0, "ws init");
     assert!(
         rows.iter()
             .any(|e| e["repo"] == "winter-extensions" && e["detail"] == "api")
@@ -275,7 +259,7 @@ fn removing_standalones_retracts_only_owned_blocks_not_checkouts() {
     assert!(content.contains("# >>> api (managed by winter)\n/projects/api/\n"));
     assert!(!git(&tree, "tools", &["rev-parse", "HEAD"]).is_empty());
     write(&tree, CONFIG, "");
-    let rows = events(&run(&tree, true), 0);
+    let rows = run(&tree, true).events(0, "ws init");
     assert!(
         rows.iter()
             .any(|e| e["repo"] == "winter-extensions" && e["detail"] == "cleared")
@@ -296,7 +280,7 @@ fn safety_conflicts_fail_without_replacing_content_and_unowned_files_are_untouch
     ] {
         let tree = fixture("", true, false);
         write(&tree, "AGENTS.md", content);
-        let rows = events(&run(&tree, true), exit);
+        let rows = run(&tree, true).events(exit, "ws init");
         assert_eq!(read(&tree, "AGENTS.md"), content);
         assert!(!action(&rows, "workspace", "agents_md_updated"));
         assert_eq!(
@@ -314,7 +298,7 @@ fn finalize_failure_is_reported_even_without_a_standalone_target() {
     fs::create_dir_all(tree.workspace_dir().join(".git/info")).expect("info directory");
     fs::write(tree.workspace_dir().join(EXCLUDE), [0xff]).expect("invalid exclude");
     write(&tree, "AGENTS.md", SAFETY);
-    let rows = events(&run(&tree, true), 1);
+    let rows = run(&tree, true).events(1, "ws init");
     assert!(
         rows.iter()
             .any(|e| e["type"] == "repo_error" && e["repo"] == "winter-extensions")
@@ -380,7 +364,7 @@ fn finalization_alone_fails_after_successful_projects_and_safety_refresh() {
         "projects must succeed before fault injection"
     );
     ended.stdout = String::from_utf8(output.output).expect("UTF-8 events");
-    let rows = events(&ended, 1);
+    let rows = ended.events(1, "ws init");
     assert!(action(&rows, "api", "cloned"));
     assert_eq!(read(&tree, "projects/api/runs"), "setup\n");
     let errors: Vec<_> = rows.iter().filter(|e| e["type"] == "repo_error").collect();
@@ -405,7 +389,7 @@ fn finalization_alone_fails_after_successful_projects_and_safety_refresh() {
 #[test]
 fn non_git_root_reconciles_both_kinds_without_creating_root_excludes() {
     let tree = fixture(BOTH, false, false);
-    let rows = events(&run(&tree, true), 0);
+    let rows = run(&tree, true).events(0, "ws init");
     assert!(action(&rows, "api", "cloned"));
     assert!(action(&rows, "tools", "cloned"));
     assert!(!tree.workspace_dir().join(".git").exists());
@@ -420,7 +404,7 @@ fn non_git_root_reconciles_both_kinds_without_creating_root_excludes() {
 fn unpinned_clones_leave_a_clean_root_clean() {
     let tree = fixture(BOTH, true, false);
     assert_eq!(git(&tree, "", &["status", "--porcelain"]), "");
-    events(&run(&tree, true), 0);
+    run(&tree, true).events(0, "ws init");
     assert_eq!(git(&tree, "", &["status", "--porcelain"]), "");
     assert!(!tree.workspace_dir().join(".winter/config.lock").exists());
 }
@@ -428,7 +412,7 @@ fn unpinned_clones_leave_a_clean_root_clean() {
 #[test]
 fn pinned_standalone_records_a_lock_and_repeats_without_rewriting_it() {
     let tree = fixture(&format!("{BOTH}ref = 'v1'\n"), true, false);
-    let rows = events(&run(&tree, true), 0);
+    let rows = run(&tree, true).events(0, "ws init");
     assert!(action(&rows, "tools", "pinned"));
     assert_eq!(
         git(&tree, "tools", &["rev-parse", "HEAD"]),
@@ -436,7 +420,11 @@ fn pinned_standalone_records_a_lock_and_repeats_without_rewriting_it() {
     );
     let before = read(&tree, ".winter/config.lock");
     let metadata = fs::metadata(tree.workspace_dir().join(".winter/config.lock")).expect("lock");
-    assert!(action(&events(&run(&tree, true), 0), "tools", "pinned"));
+    assert!(action(
+        &run(&tree, true).events(0, "ws init"),
+        "tools",
+        "pinned"
+    ));
     assert_eq!(read(&tree, ".winter/config.lock"), before);
     assert_eq!(
         fs::metadata(tree.workspace_dir().join(".winter/config.lock"))
@@ -454,7 +442,7 @@ fn projects_only_and_adoption_disabled_keep_config_without_extension_actions() {
         &format!("adopt_extensions = 'none'\n{BOTH}"),
     ] {
         let tree = fixture(config, true, false);
-        let rows = events(&run(&tree, true), 0);
+        let rows = run(&tree, true).events(0, "ws init");
         assert!(read(&tree, EXCLUDE).contains("# >>> winter-config "));
         assert!(!action(
             &rows,
