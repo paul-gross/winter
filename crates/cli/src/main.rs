@@ -5,14 +5,16 @@
 //! path of its own test executable to start its fixture, and the fixture reads the variable that names it and
 //! writes its lines to stdout.
 //!
-//! `main` snapshots what the process supplies, builds the tracer, and hands both over; [`conclude`] turns what
-//! the run answers, a panic included, into the last bytes on stderr and the exit code, and has the tracer end
-//! its span in between. `main` returns that exit code and joins no thread: the thread the tracer starts for its
-//! export may still be at work then, and ends with the process.
+//! `main` snapshots what the process supplies, detects whether the process has a controlling terminal, builds the
+//! tracer, and hands all of it to the run; [`conclude`] turns what the run answers, a panic included, into the last
+//! bytes on stderr and the exit code, and has the tracer end its span in between. `main` returns that exit code and
+//! joins no thread: the thread the tracer starts for its export may still be at work then, and ends with the process.
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};
+use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -35,6 +37,7 @@ fn main() -> ExitCode {
     let env = ProcessEnv::from_vars(std::env::vars_os());
     let stdout_is_terminal = io::stdout().is_terminal();
     let stderr_is_terminal = io::stderr().is_terminal();
+    let has_controlling_terminal = has_controlling_terminal();
     let trace_settings = settings(&env, now_unix_nano());
     if matches!(trace_settings, TraceSettings::On(_)) {
         // The process has one thread here, as the removal requires: nothing above starts one, and the
@@ -62,6 +65,7 @@ fn main() -> ExitCode {
                 stderr: &mut stderr,
                 stdout_is_terminal,
                 stderr_is_terminal,
+                has_controlling_terminal,
                 interrupts: &interrupt::INTERRUPTS,
                 tracer: &tracer,
             })
@@ -71,6 +75,17 @@ fn main() -> ExitCode {
         |error_type, stderr| tracer.finish(error_type, stderr),
     );
     ExitCode::from(code)
+}
+
+/// Whether the process has a controlling terminal: `/dev/tty` opens only then. The file is closed at once, and
+/// opening it never makes it the controlling terminal.
+fn has_controlling_terminal() -> bool {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open("/dev/tty")
+        .is_ok()
 }
 
 /// Runs an invocation to its exit code, and writes its final diagnostic to `stderr`.

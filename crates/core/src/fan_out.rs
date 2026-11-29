@@ -230,7 +230,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::programs::{Call, Exit, Finished, Program, RunPrograms, Stdin};
+    use crate::programs::{
+        Call, Exit, Finished, Group as ProgramGroup, Program, RunPrograms, Stdin,
+    };
 
     /// How long a wait lasts before the test fails rather than hangs.
     const PATIENCE: Duration = Duration::from_secs(10);
@@ -354,6 +356,8 @@ mod tests {
                             env: &[],
                             remove: &[],
                             stdin: Stdin::Null,
+                            group: ProgramGroup::Inherit,
+                            interrupts: None,
                         })
                         .is_ok()
                 },

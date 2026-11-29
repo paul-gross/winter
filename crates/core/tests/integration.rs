@@ -10,8 +10,8 @@ use std::sync::Mutex;
 
 use winter_workspace_core::{
     AutostashStep, Call, CommandTracer, Diagnostics, Exit, Fallback, Finished, GitFailure,
-    GitOperation, Integrated, Log, OsFiles, OsPrograms, PinPorts, Program, RepoError, RepoMessage,
-    RunPrograms, Stdin, integrate,
+    GitOperation, Integrated, Log, OsFiles, OsPrograms, PinPorts, ProcessGroup, Program, RepoError,
+    RepoMessage, RunPrograms, Stdin, integrate,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -226,6 +226,8 @@ impl Fixture {
                     env: &[],
                     remove: &[],
                     stdin: Stdin::Null,
+                    group: ProcessGroup::Inherit,
+                    interrupts: None,
                 })
                 .expect("git");
             assert_eq!(finished.exit, Exit::Code(0), "{args:?}");

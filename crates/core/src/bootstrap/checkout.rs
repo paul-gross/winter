@@ -18,7 +18,7 @@ use crate::pins::materialize::materialize;
 use crate::pins::outcome::rendered;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Program, Stdin};
+use crate::programs::{Call, Exit, Group, Program, Stdin};
 use crate::termination::{ConfigError, InternalError, RepoError, RepoMessage, UnsafeReason};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
 
@@ -549,6 +549,8 @@ pub(crate) fn commands(
             env: &set,
             remove: &remove,
             stdin: Stdin::Inherit,
+            group: Group::Inherit,
+            interrupts: None,
         };
         let exit: Exit = ports
             .programs

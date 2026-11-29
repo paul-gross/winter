@@ -9,16 +9,16 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
-use crate::process::ProcessEnv;
+use crate::process::{Interrupts, ProcessEnv};
 
 /// A program the library starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,15 +28,21 @@ pub enum Program {
     Shell,
     /// The `winter` CLI, looked up in the `PATH` the child receives.
     Winter,
+    /// The program the first argument names, started with the others as its arguments and no shell in between.
+    /// A word that holds `/` is that path, relative to the working directory of the call; any other is looked up
+    /// in the `PATH` the child receives. The child is given the word as its own name.
+    Argv,
 }
 
 impl Program {
-    /// The name the program is looked up by.
+    /// The name the program is looked up by. [`Program::Argv`] is looked up by the first argument of a call and
+    /// has no name of its own: it answers `argv`.
     pub fn name(self) -> &'static str {
         match self {
             Self::Git => "git",
             Self::Shell => "/bin/sh",
             Self::Winter => "winter",
+            Self::Argv => "argv",
         }
     }
 }
@@ -48,8 +54,22 @@ pub enum Stdin {
     Inherit,
 }
 
-/// One start of a program: its arguments, the subcommand first, its working directory, how long it may run, and
-/// the variables it is given beyond the environment of the invocation.
+/// The process group a child is started in, which decides what is killed when it is not waited for to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// The group of this process. A kill reaches the child and its direct children, as `ps` lists them.
+    Inherit,
+    /// A new group that the child leads. A kill reaches the whole group, and a signal the terminal sends to the
+    /// group of this process does not reach the child.
+    Own,
+    /// The group of this process. A kill reaches the child alone, and none of its descendants.
+    Shared,
+}
+
+/// One start of a program: its arguments, its working directory, how long it may run, the variables it is given
+/// beyond the environment of the invocation, its process group, and whether an interrupt ends it. The first
+/// argument of [`Program::Argv`] names the program; the arguments of every other [`Program`] are what that program
+/// is given, the command line first for the shell.
 #[derive(Debug, Clone, Copy)]
 pub struct Call<'a> {
     pub program: Program,
@@ -64,6 +84,12 @@ pub struct Call<'a> {
     pub remove: &'a [&'a OsStr],
     /// Inheritance requires the adapter's invocation-level permission as well.
     pub stdin: Stdin,
+    /// The process group the child is started in, which decides what a kill reaches.
+    pub group: Group,
+    /// With a value, the call defers the interrupt from before the start until the child is reaped, and kills
+    /// what [`Call::group`] says once one is pending. The caller then reads [`Interrupts::pending`]. Only with
+    /// [`Group::Own`] or [`Group::Shared`].
+    pub interrupts: Option<&'a Interrupts>,
 }
 
 /// What a program that ran to its end wrote, and how it ended.
@@ -118,15 +144,26 @@ pub trait RunPrograms: Sync {
         Pacing::real()
     }
 
+    /// Whether the process has a controlling terminal, the fact a caller chooses the group of a call by.
+    fn has_controlling_terminal(&self) -> bool {
+        false
+    }
+
     /// Starts the program of `call` and waits for it, until its timeout when it has one. Its stdin follows `call`,
-    /// and its stdout and stderr are captured whole. A program that outlives its timeout is killed, with its
-    /// children, and ends as `Exit::Signal(9)` with the timeout line as its stderr. An error only when the
-    /// program cannot be started.
+    /// and its stdout and stderr are captured. A program that outlives its timeout is killed, as its
+    /// [`Group`] says, and ends as `Exit::Signal(9)` with the timeout line as its stderr. A program an interrupt
+    /// ends, under [`Call::interrupts`], ends as `Exit::Signal(9)` with what was captured of its streams. A
+    /// stream is captured whole when the program ends by itself; after a kill, what a surviving descendant has
+    /// yet to write is not waited for under [`Group::Own`] or [`Group::Shared`].
+    ///
+    /// An error when the program cannot be started or waited for, and one of kind `InvalidInput`, with nothing
+    /// started, for [`Program::Argv`] without arguments and for [`Call::interrupts`] with [`Group::Inherit`].
     fn run(&self, call: &Call<'_>) -> io::Result<Finished>;
 
     /// Delivers merged stdout and stderr live as byte lines, without newline delimiters. A final
     /// unterminated line is delivered too; bytes are not decoded. Completion retains code or signal.
-    /// Implementations without streaming return `Unsupported` without starting a program.
+    /// Implementations without streaming return `Unsupported` without starting a program. A stream has only
+    /// [`Group::Inherit`] and no [`Call::interrupts`]: any other call is `InvalidInput`, with nothing started.
     fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -158,6 +195,7 @@ pub struct OsPrograms {
     /// `PATH` as the snapshot holds it.
     path: Option<OsString>,
     inherit_stdin: bool,
+    has_controlling_terminal: bool,
 }
 
 impl OsPrograms {
@@ -170,12 +208,20 @@ impl OsPrograms {
             environment,
             path,
             inherit_stdin,
+            has_controlling_terminal: false,
         }
+    }
+
+    /// The same programs, which answer `has` for [`RunPrograms::has_controlling_terminal`].
+    pub fn with_controlling_terminal(mut self, has: bool) -> Self {
+        self.has_controlling_terminal = has;
+        self
     }
 
     /// The file `call` starts, by `executable`. The shell is `/bin/sh`. Git is searched for in the `PATH` of the
     /// snapshot, and `winter` in the `PATH` the child receives: that of `call.env` when it sets one, its last
-    /// when it sets several, else the snapshot's.
+    /// when it sets several, else the snapshot's. The file of [`Program::Argv`] is its first argument: that path
+    /// when it holds `/`, else the file of that name in the `PATH` of the composed environment of the child.
     fn locate(&self, call: &Call<'_>, executable: &dyn Fn(&Path) -> bool) -> io::Result<PathBuf> {
         let path = match call.program {
             Program::Shell => return Ok(PathBuf::from(call.program.name())),
@@ -186,6 +232,7 @@ impl OsPrograms {
                 .rfind(|(name, _)| *name == OsStr::new("PATH"))
                 .map(|&(_, value)| value)
                 .or(self.path.as_deref()),
+            Program::Argv => return self.locate_argv(call, executable),
         };
         let name = call.program.name();
         find_program(name, path, call.cwd, executable).ok_or_else(|| {
@@ -194,6 +241,24 @@ impl OsPrograms {
                 format!("no executable file named {name} in a directory of PATH"),
             )
         })
+    }
+
+    /// The error of a name that is not found is that of the operating system alone: it holds neither the word
+    /// nor a path, since a word may hold a value that is not to be shown.
+    fn locate_argv(
+        &self,
+        call: &Call<'_>,
+        executable: &dyn Fn(&Path) -> bool,
+    ) -> io::Result<PathBuf> {
+        let Some(&word) = call.args.first() else {
+            return Err(invalid("an argument vector names no program"));
+        };
+        if word.as_bytes().contains(&b'/') {
+            return Ok(call.cwd.join(word));
+        }
+        let environment = self.composed(call);
+        let path = environment.get(OsStr::new("PATH")).map(OsString::as_os_str);
+        find_program(word, path, call.cwd, executable).ok_or_else(|| Errno::NOENT.into())
     }
 
     /// The whole environment the child of `call` receives: that of the invocation, with git's message locale
@@ -216,11 +281,22 @@ impl OsPrograms {
 
     fn command(&self, call: &Call<'_>) -> io::Result<std::process::Command> {
         let mut command = std::process::Command::new(self.locate(call, &is_executable)?);
-        if call.program == Program::Shell {
-            command.arg("-c");
+        let args = match (call.program, call.args) {
+            (Program::Argv, [word, rest @ ..]) => {
+                command.arg0(word);
+                rest
+            }
+            (Program::Shell, args) => {
+                command.arg("-c");
+                args
+            }
+            (_, args) => args,
+        };
+        if call.group == Group::Own {
+            command.process_group(0);
         }
         command
-            .args(call.args)
+            .args(args)
             .current_dir(call.cwd)
             .env_clear()
             .envs(self.composed(call))
@@ -250,37 +326,60 @@ fn child_environment<'s>(
 }
 
 impl RunPrograms for OsPrograms {
+    fn has_controlling_terminal(&self) -> bool {
+        self.has_controlling_terminal
+    }
+
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        if call.interrupts.is_some() && call.group == Group::Inherit {
+            return Err(invalid(
+                "a call that defers the interrupt needs a group of its own or a shared one",
+            ));
+        }
         let name = call.program.name();
-        let mut child = self
-            .command(call)?
+        let mut command = self.command(call)?;
+        // Released on every way out, after the child is reaped.
+        let _deferral = call.interrupts.map(Deferral::of);
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = call.timeout.map(|timeout| Instant::now() + timeout);
         let mut pipes = Pipes::of(&mut child);
-        let waited = pipes
-            .wait_for_close(deadline)
-            .and_then(|expired| match (expired, deadline) {
-                (false, Some(deadline)) => wait_for_exit(&mut child, deadline),
-                (expired, _) => Ok(expired),
-            });
-        let expired = match waited {
-            Ok(expired) => expired,
+        let waited =
+            pipes
+                .wait_for_close(deadline, call.interrupts)
+                .and_then(|waited| match waited {
+                    Waited::Ended if deadline.is_some() || call.interrupts.is_some() => {
+                        wait_for_exit(&mut child, deadline, call.interrupts)
+                    }
+                    waited => Ok(waited),
+                });
+        let waited = match waited {
+            Ok(waited) => waited,
             Err(error) => {
-                self.kill_tree(&mut child, call.cwd);
+                self.kill(&mut child, call);
                 let _ = child.wait();
                 return Err(error);
             }
         };
-        if let (true, Some(timeout)) = (expired, call.timeout) {
-            self.kill_tree(&mut child, call.cwd);
-            pipes.read_to_end();
+        if waited != Waited::Ended {
+            self.kill(&mut child, call);
+            match call.group {
+                Group::Inherit => pipes.read_to_end(),
+                // A descendant that survives the kill, outside the group or sharing that of this process, may
+                // hold the pipes for as long as it lives: only what they hold now is taken.
+                Group::Own | Group::Shared => pipes.read_ready(),
+            }
             let _ = child.wait();
+            let stderr = match (waited, call.timeout) {
+                (Waited::Expired, Some(timeout)) => timeout_line(call, timeout).into_bytes(),
+                _ => pipes.stderr,
+            };
             return Ok(Finished {
                 exit: Exit::Signal(9),
                 stdout: pipes.stdout,
-                stderr: timeout_line(call, timeout).into_bytes(),
+                stderr,
             });
         }
         let status = child.wait()?;
@@ -301,6 +400,11 @@ impl RunPrograms for OsPrograms {
     }
 
     fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        if call.group != Group::Inherit || call.interrupts.is_some() {
+            return Err(invalid(
+                "a streamed call takes neither a group nor the interrupt",
+            ));
+        }
         let (mut reader, writer) = io::pipe()?;
         let mut child = self
             .command(call)?
@@ -310,7 +414,8 @@ impl RunPrograms for OsPrograms {
         let deadline = call.timeout.map(|timeout| Instant::now() + timeout);
         let result = stream_lines(&mut reader, deadline, line).and_then(|expired| {
             match (expired, deadline) {
-                (false, Some(deadline)) => wait_for_exit(&mut child, deadline),
+                (false, Some(deadline)) => wait_for_exit(&mut child, Some(deadline), None)
+                    .map(|waited| waited == Waited::Expired),
                 (expired, _) => Ok(expired),
             }
         });
@@ -346,10 +451,7 @@ fn stream_lines(
             }
             return Ok(true);
         }
-        let timeout = remaining.map(|remaining| Timespec {
-            tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
-            tv_nsec: i64::from(remaining.subsec_nanos()),
-        });
+        let timeout = remaining.map(timespec);
         let mut fds = [PollFd::new(&*reader, PollFlags::IN)];
         match poll(&mut fds, timeout.as_ref()) {
             Ok(0) => continue,
@@ -375,7 +477,45 @@ fn stream_lines(
     }
 }
 
+/// A call that was refused before anything was started.
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
+}
+
+/// One `defer` of the interrupt, answered when the value is dropped.
+struct Deferral<'a>(&'a Interrupts);
+
+impl<'a> Deferral<'a> {
+    fn of(interrupts: &'a Interrupts) -> Self {
+        interrupts.defer();
+        Self(interrupts)
+    }
+}
+
+impl Drop for Deferral<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 impl OsPrograms {
+    /// Sends SIGKILL to what the group of `call` says, for a child that is not yet reaped. A failed kill is
+    /// ignored.
+    fn kill(&self, child: &mut Child, call: &Call<'_>) {
+        match call.group {
+            Group::Inherit => self.kill_tree(child, call.cwd),
+            Group::Own => {
+                // The unreaped leader keeps the id of the group from being given to another.
+                let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+                // A leader that moved to another group is still killed, so that it can be reaped.
+                let _ = child.kill();
+            }
+            Group::Shared => {
+                let _ = child.kill();
+            }
+        }
+    }
+
     /// Kills a program that outlived its timeout, as GitPython's `kill_process` does: the direct children of
     /// `child` are listed with `ps --ppid <pid>`, then `child` is sent SIGKILL, then each of them. A missing
     /// `ps`, a failed listing, and a failed kill are ignored.
@@ -415,6 +555,32 @@ impl OsPrograms {
 /// How long a wait for a child to end sleeps between two looks at it.
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
+/// The longest a wait that watches for an interrupt goes between two looks for one, and the longest the read of
+/// what the pipes of a killed group hold goes on.
+const SLICE: Duration = Duration::from_millis(100);
+
+/// How a wait for a child stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waited {
+    /// What was waited for happened.
+    Ended,
+    /// The deadline passed first.
+    Expired,
+    /// An interrupt was pending first.
+    Interrupted,
+}
+
+fn pending(interrupts: Option<&Interrupts>) -> bool {
+    interrupts.is_some_and(Interrupts::pending)
+}
+
+fn timespec(duration: Duration) -> Timespec {
+    Timespec {
+        tv_sec: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(duration.subsec_nanos()),
+    }
+}
+
 /// The bytes read of a child's two streams so far, and the streams still open.
 struct Pipes {
     out: Option<std::process::ChildStdout>,
@@ -433,49 +599,75 @@ impl Pipes {
         }
     }
 
-    /// Reads whichever stream is ready until both are closed, or until `deadline` passes: then `true`. A poll
-    /// that is interrupted is entered again with the time that remains.
-    fn wait_for_close(&mut self, deadline: Option<Instant>) -> io::Result<bool> {
-        while self.out.is_some() || self.err.is_some() {
-            let remaining = match deadline {
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Ok(true);
-                    }
-                    Some(Timespec {
-                        tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
-                        tv_nsec: i64::from(remaining.subsec_nanos()),
-                    })
-                }
-                None => None,
-            };
-            let (out_ready, err_ready) = {
-                let mut fds = Vec::new();
-                if let Some(out) = &self.out {
-                    fds.push(PollFd::new(out, PollFlags::IN));
-                }
-                if let Some(err) = &self.err {
-                    fds.push(PollFd::new(err, PollFlags::IN));
-                }
-                match poll(&mut fds, remaining.as_ref()) {
-                    Ok(_) => {}
-                    Err(Errno::INTR) => continue,
-                    Err(errno) => return Err(errno.into()),
-                }
-                let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
-                let out_ready = self.out.is_some() && ready.next().unwrap_or(false);
-                let err_ready = self.err.is_some() && ready.next().unwrap_or(false);
-                (out_ready, err_ready)
-            };
-            if out_ready && read_some(self.out.as_mut(), &mut self.stdout)? {
-                self.out = None;
+    fn is_open(&self) -> bool {
+        self.out.is_some() || self.err.is_some()
+    }
+
+    /// Reads whichever stream is ready until both are closed, until `deadline` passes, or until one of
+    /// `interrupts` is pending.
+    fn wait_for_close(
+        &mut self,
+        deadline: Option<Instant>,
+        interrupts: Option<&Interrupts>,
+    ) -> io::Result<Waited> {
+        while self.is_open() {
+            if pending(interrupts) {
+                return Ok(Waited::Interrupted);
             }
-            if err_ready && read_some(self.err.as_mut(), &mut self.stderr)? {
-                self.err = None;
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|remaining| remaining.is_zero()) {
+                return Ok(Waited::Expired);
+            }
+            let wait = match (remaining, interrupts) {
+                (Some(remaining), Some(_)) => Some(remaining.min(SLICE)),
+                (None, Some(_)) => Some(SLICE),
+                (remaining, None) => remaining,
+            };
+            self.read_once(wait.map(timespec))?;
+        }
+        Ok(Waited::Ended)
+    }
+
+    /// Polls the open streams once, for at most `timeout`, and reads those that are ready: `false` when none was
+    /// within that time. A poll that is interrupted reads nothing and answers `true`.
+    fn read_once(&mut self, timeout: Option<Timespec>) -> io::Result<bool> {
+        let (out_ready, err_ready) = {
+            let mut fds = Vec::new();
+            if let Some(out) = &self.out {
+                fds.push(PollFd::new(out, PollFlags::IN));
+            }
+            if let Some(err) = &self.err {
+                fds.push(PollFd::new(err, PollFlags::IN));
+            }
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(_) => {}
+                Err(Errno::INTR) => return Ok(true),
+                Err(errno) => return Err(errno.into()),
+            }
+            let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
+            let out_ready = self.out.is_some() && ready.next().unwrap_or(false);
+            let err_ready = self.err.is_some() && ready.next().unwrap_or(false);
+            (out_ready, err_ready)
+        };
+        if out_ready && read_some(self.out.as_mut(), &mut self.stdout)? {
+            self.out = None;
+        }
+        if err_ready && read_some(self.err.as_mut(), &mut self.stderr)? {
+            self.err = None;
+        }
+        Ok(out_ready || err_ready)
+    }
+
+    /// Reads what the open streams hold now, without waiting for a writer, for at most [`SLICE`]. The read
+    /// errors are ignored: the child is dead.
+    fn read_ready(&mut self) {
+        let stop = Instant::now() + SLICE;
+        while self.is_open() && Instant::now() < stop {
+            if !matches!(self.read_once(Some(timespec(Duration::ZERO))), Ok(true)) {
+                break;
             }
         }
-        Ok(false)
     }
 
     /// Reads what is left of each open stream, until its end. The read errors are ignored: the child is dead.
@@ -508,27 +700,38 @@ fn read_some(stream: Option<&mut impl Read>, into: &mut Vec<u8>) -> io::Result<b
     }
 }
 
-/// Waits until `child` has ended or `deadline` passes: then `true`.
-fn wait_for_exit(child: &mut Child, deadline: Instant) -> io::Result<bool> {
+/// Waits until `child` has ended, until `deadline` passes, or until one of `interrupts` is pending.
+fn wait_for_exit(
+    child: &mut Child,
+    deadline: Option<Instant>,
+    interrupts: Option<&Interrupts>,
+) -> io::Result<Waited> {
     loop {
         if child.try_wait()?.is_some() {
-            return Ok(false);
+            return Ok(Waited::Ended);
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(true);
+        if pending(interrupts) {
+            return Ok(Waited::Interrupted);
         }
-        std::thread::sleep(EXIT_POLL.min(remaining));
+        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return Ok(Waited::Expired);
+        }
+        std::thread::sleep(remaining.map_or(EXIT_POLL, |remaining| EXIT_POLL.min(remaining)));
     }
 }
 
-/// What a timed-out call answers as its stderr, as GitPython words it: the whole seconds of the timeout.
+/// What a timed-out call answers as its stderr, as GitPython words it: the command and the whole seconds of the
+/// timeout. The command of [`Program::Argv`] is its arguments, the first of which names the program.
 fn timeout_line(call: &Call<'_>, timeout: Duration) -> String {
-    let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let program = (call.program != Program::Argv).then(|| call.program.name().into());
+    let words: Vec<_> = program
+        .into_iter()
+        .chain(call.args.iter().map(|arg| arg.to_string_lossy()))
+        .collect();
     format!(
-        "Timeout: the command \"{} {}\" did not complete in {} secs.",
-        call.program.name(),
-        args.join(" "),
+        "Timeout: the command \"{}\" did not complete in {} secs.",
+        words.join(" "),
         timeout.as_secs()
     )
 }
@@ -546,7 +749,7 @@ fn is_executable(path: &Path) -> bool {
 /// of the call, so an empty entry is that directory. Without a `PATH` the entries are those of
 /// [`DEFAULT_PATH`].
 pub(crate) fn find_program(
-    name: &str,
+    name: impl AsRef<Path>,
     path: Option<&OsStr>,
     cwd: &Path,
     executable: &dyn Fn(&Path) -> bool,
@@ -554,7 +757,7 @@ pub(crate) fn find_program(
     path.unwrap_or(OsStr::new(DEFAULT_PATH))
         .as_bytes()
         .split(|byte| *byte == b':')
-        .map(|entry| cwd.join(OsStr::from_bytes(entry)).join(name))
+        .map(|entry| cwd.join(OsStr::from_bytes(entry)).join(name.as_ref()))
         .find(|candidate| executable(candidate))
 }
 
@@ -723,6 +926,8 @@ mod tests {
             env,
             remove: &[],
             stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
         };
         let asked = RefCell::new(Vec::new());
         let found = programs.locate(&call, &|candidate| {
@@ -795,6 +1000,23 @@ mod tests {
     }
 
     #[test]
+    fn the_programs_answer_the_controlling_terminal_they_were_given() {
+        let programs = || OsPrograms::new(&virtual_snapshot(), false);
+
+        assert!(!programs().has_controlling_terminal());
+        assert!(
+            programs()
+                .with_controlling_terminal(true)
+                .has_controlling_terminal()
+        );
+        assert!(
+            !programs()
+                .with_controlling_terminal(false)
+                .has_controlling_terminal()
+        );
+    }
+
+    #[test]
     fn a_port_without_streaming_reports_unsupported() {
         struct CaptureOnly;
         impl RunPrograms for CaptureOnly {
@@ -810,7 +1032,10 @@ mod tests {
             env: &[],
             remove: &[],
             stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
         };
+        assert!(!CaptureOnly.has_controlling_terminal());
         assert_eq!(
             CaptureOnly
                 .stream(&call, &mut |_| unreachable!("no output"))

@@ -24,6 +24,7 @@ pub struct InProcess {
     stdin: Vec<u8>,
     stdout_is_terminal: bool,
     stderr_is_terminal: bool,
+    has_controlling_terminal: bool,
     interrupts: Interrupts,
 }
 
@@ -38,6 +39,7 @@ impl InProcess {
             stdin: Vec::new(),
             stdout_is_terminal: false,
             stderr_is_terminal: false,
+            has_controlling_terminal: false,
             interrupts: Interrupts::new(),
         }
     }
@@ -101,6 +103,12 @@ impl InProcess {
         self
     }
 
+    /// Makes the invocation one of a process that has a controlling terminal.
+    pub fn controlling_terminal(mut self) -> Self {
+        self.has_controlling_terminal = true;
+        self
+    }
+
     /// Runs the invocation with an in-memory stdout and stderr, and returns both as text.
     pub fn run(self) -> Ended {
         let mut stdout = Vec::new();
@@ -134,6 +142,7 @@ impl InProcess {
             stderr: &mut stderr,
             stdout_is_terminal: self.stdout_is_terminal,
             stderr_is_terminal: self.stderr_is_terminal,
+            has_controlling_terminal: self.has_controlling_terminal,
             interrupts: &self.interrupts,
             tracer: &tracer,
         });

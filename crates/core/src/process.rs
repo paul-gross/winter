@@ -68,6 +68,8 @@ pub struct Invocation<'a> {
     pub stderr: &'a mut dyn Write,
     pub stdout_is_terminal: bool,
     pub stderr_is_terminal: bool,
+    /// Whether the process has a controlling terminal, which the program port answers a caller.
+    pub has_controlling_terminal: bool,
     /// The interrupt state of the process, shared with the handler the host installed.
     pub interrupts: &'a Interrupts,
     /// The tracer of the host, which is told once which command the invocation runs.
@@ -79,10 +81,13 @@ pub struct Invocation<'a> {
 /// A process holds one value, which its interrupt handler and the library share. The handler calls
 /// [`Interrupts::note`] for every interrupt, before anything else. Until a command defers, the handler then ends
 /// the process itself. While one defers, the handler returns, and the command, once it has called
-/// [`Interrupts::release`], reads [`Interrupts::pending`] and ends the invocation when that is true.
+/// [`Interrupts::release`], reads [`Interrupts::pending`] and ends the invocation when that is true. A program-port
+/// call that is given the value defers and releases around its child on the command's behalf; the command still reads
+/// [`Interrupts::pending`] after the call.
 ///
 /// Every method is lock-free: it takes no lock and waits for nothing, so each may be called from a signal
 /// handler.
+#[derive(Debug)]
 pub struct Interrupts {
     /// How many calls of `defer` no `release` has answered yet.
     deferred: AtomicUsize,
@@ -159,7 +164,7 @@ struct DispatchAtRoot;
 /// [`run`] over the commands of `entries`: asks the parser, then acts on its answer.
 ///
 /// The one place that writes the help and the version line, builds the `Context`, with the programs of the
-/// operating system built once from the environment snapshot, and calls a command. Once a
+/// operating system built once from the environment snapshot and the invocation, and calls a command. Once a
 /// command name was resolved it writes one debug record that names the command path to the stderr handle and
 /// then announces that path to the tracer of the invocation, once and whatever the outcome. The working
 /// directory is read only for a command that is dispatched: when the invocation carries an error in its place,
@@ -176,6 +181,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         stderr,
         stdout_is_terminal,
         stderr_is_terminal,
+        has_controlling_terminal,
         interrupts,
         tracer,
     } = invocation;
@@ -215,7 +221,8 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                     return Termination::Internal(Box::new(InternalError::unexpected(error)));
                 }
             };
-            let programs = OsPrograms::new(&env, inherit_stdin);
+            let programs = OsPrograms::new(&env, inherit_stdin)
+                .with_controlling_terminal(has_controlling_terminal);
             let mut cx = Context {
                 cwd: &cwd,
                 env: &env,
@@ -267,6 +274,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             stderr: &mut stderr,
             stdout_is_terminal: false,
             stderr_is_terminal: false,
+            has_controlling_terminal: false,
             interrupts: &interrupts,
             tracer: &crate::trace::NoTrace,
         },
@@ -486,6 +494,59 @@ mod tests {
              | Log { threshold: Warning, switched: false }\n"
         );
         assert_eq!(stderr, "");
+    }
+
+    fn terminal_args(command: clap::Command) -> clap::Command {
+        command.about("Show what the programs answer for the controlling terminal")
+    }
+
+    fn terminal_run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
+        output::line(cx.out, &cx.programs.has_controlling_terminal().to_string())
+    }
+
+    static TERMINAL: Registration = Registration::Command {
+        args: terminal_args,
+        run: terminal_run,
+        hidden: false,
+    };
+
+    #[test]
+    fn the_programs_of_an_invocation_answer_its_controlling_terminal() {
+        let entries = [Entry {
+            path: &["terminal"],
+            file: "crates/core/src/commands/terminal.rs",
+            registration: &TERMINAL,
+        }];
+        for has_controlling_terminal in [true, false] {
+            let mut stdin: &[u8] = &[];
+            let mut stdout = Vec::new();
+            let interrupts = Interrupts::new();
+
+            let termination = run_with(
+                &entries,
+                Invocation {
+                    args: vec![OsString::from("terminal")],
+                    cwd: Ok(PathBuf::from("/")),
+                    env: ProcessEnv::from_vars([]),
+                    identity: Identity {
+                        program: "winter-workspace",
+                        version: "0.1.0",
+                    },
+                    stdin: &mut stdin,
+                    inherit_stdin: false,
+                    stdout: &mut stdout,
+                    stderr: &mut Vec::new(),
+                    stdout_is_terminal: false,
+                    stderr_is_terminal: false,
+                    has_controlling_terminal,
+                    interrupts: &interrupts,
+                    tracer: &crate::trace::NoTrace,
+                },
+            );
+
+            assert!(matches!(termination, Termination::Success));
+            assert_eq!(stdout, format!("{has_controlling_terminal}\n").into_bytes());
+        }
     }
 
     #[test]

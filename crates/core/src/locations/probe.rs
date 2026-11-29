@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::Counts;
 use crate::files::ReadFiles;
-use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
+use crate::programs::{Call, Exit, Finished, Group, Program, RunPrograms};
 use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
 use crate::workspace_files::without_dot_parts;
 
@@ -412,6 +412,8 @@ fn git<A: AsRef<OsStr>>(
             cwd,
             timeout: None,
             env: &[],
+            group: Group::Inherit,
+            interrupts: None,
         })
         .map_err(InternalError::unexpected)
 }

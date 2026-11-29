@@ -847,6 +847,7 @@ mod tests {
             stderr: &mut Vec::new(),
             stdout_is_terminal: false,
             stderr_is_terminal: false,
+            has_controlling_terminal: false,
             interrupts: &interrupts,
             tracer,
         });

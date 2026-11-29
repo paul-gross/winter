@@ -136,7 +136,9 @@ A command defers the interrupt, with `cx.interrupts.defer()`, only around a chil
 `cx.interrupts.pending()` after its `release`, never before, and when it is true ends the invocation: a pending
 interrupt always ends the invocation, and nothing clears `pending` within one. Every other command leaves the interrupt
 alone, and the handler of the binary ends the process at once. A process that started with SIGINT ignored has no
-handler, and there `pending` stays false.
+handler, and there `pending` stays false. A program-port call given `interrupts` defers and releases around its child on
+the command's behalf, which is how a command defers around a lookup's child; the command still reads `pending()` after
+the call, and ends the invocation when it is true.
 
 A command file names none of these:
 
