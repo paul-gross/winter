@@ -23,5 +23,6 @@ The `ws` commands act on feature environments and on the workspace that holds th
 - Read `winter-workspace context ws/push` to push worktrees to the branch each tracks on `origin`, and standalones.
 - Read `winter-workspace context ws/reset` to move the branch of each worktree to a ref.
 - Read `winter-workspace context ws/clean` to remove the untracked files of worktrees.
+- Read `winter-workspace context ws/restack` to replay a stack of dependent environment branches.
 - Read `winter-workspace context ws/update` to re-pin standalone repositories, or to freeze them where they are.
 - Read `winter-workspace context ws/fingerprint` to print the content digest of the workspace definition.

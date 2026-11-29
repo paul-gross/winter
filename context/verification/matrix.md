@@ -787,6 +787,262 @@ never delete their tree while they run. Archive evidence outside `$tree`, then r
 by `printf '%s\n' "$tree"` after checking it is the `manual-ws-init.*` directory created above. No installed binary,
 source checkout, real workspace, or service is changed.
 
+### `workspace:manual-ws-restack`
+
+Exercises preview, refusal, replay, and Git-mediated recovery through the built `ws restack` command. Use it when
+changing the command adapter, planning/execution integration, or recovery guidance. Component tests cover the automatic
+contract; this method checks the public command and actual history together. It needs Bash, Git, GNU `timeout`, and
+`jq`; no service is needed.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds `.winter/config.toml`.
+Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run; the fixture helper below
+creates a separate such workspace for each case. Complete the feature environment's provision baseline and repository bootstrap first. Run these blocks in
+order from the checkout, in one Bash shell without `set -e`; check every setup command succeeds. The binary runs only
+inside disposable workspaces, by absolute path. Never substitute an installed CLI, real remote, or existing worktree.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-restack.XXXXXX")
+mkdir -p "$tree"/{bin,home/.config,cache,tmp,git-template,remotes,evidence}
+evidence=$tree/evidence
+printf '[url "%s/remotes/"]\n\tinsteadOf = https://fixture.invalid/\n' "$tree" >"$tree/gitconfig"
+pin=(env -i "PATH=$tree/bin:$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache"
+  "TMPDIR=$tree/tmp" "GIT_CONFIG_GLOBAL=$tree/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  "GIT_TEMPLATE_DIR=$tree/git-template" "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  GIT_AUTHOR_DATE=2001-01-01T00:00:00+0000 GIT_COMMITTER_DATE=2001-01-01T00:00:00+0000
+  TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8 NO_COLOR=1 TERM=dumb COLUMNS=80 LINES=24 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" timeout --kill-after=5s 30s "$git_bin" "$@"; }
+commit() { g -C "$1" add . && g -C "$1" commit -qm "$2"; }
+fixture() {
+  local name=$1 mode=${2:-clean} repo src
+  ws=$tree/$name/workspace
+  mkdir -p "$ws"/{.winter,projects,lower,upper}
+  : >"$ws/.winter/config.toml"
+  for repo in first second later partial pinned; do
+    src=$tree/$name/seed-$repo
+    g init -q -b main "$src"
+    printf 'seed\n' >"$src/shared"
+    commit "$src" seed
+    g clone -q --bare "$src" "$tree/remotes/$name-$repo.git"
+    g clone -q "https://fixture.invalid/$name-$repo.git" "$ws/projects/$repo"
+    src=$ws/projects/$repo
+    printf 'old predecessor\n' >"$src/old-only"
+    commit "$src" old-main
+    g -C "$src" tag old-base
+    g -C "$src" worktree add -q -b lower "$ws/lower/$repo"
+    printf 'lower work\n' >"$ws/lower/$repo/lower-work"
+    if test "$mode" = conflict && test "$repo" = second; then
+      printf 'lower choice\n' >"$ws/lower/$repo/shared"
+    fi
+    commit "$ws/lower/$repo" lower-work
+    g -C "$src" branch --set-upstream-to=origin/main lower
+    if test "$repo" != partial; then
+      g -C "$src" worktree add -q -b upper "$ws/upper/$repo" lower
+      printf 'upper work\n' >"$ws/upper/$repo/upper-work"
+      commit "$ws/upper/$repo" upper-work
+      g -C "$src" branch --set-upstream-to=origin/main upper
+    fi
+    # Rewrite main while preserving the old-main reflog entry for fork-point.
+    g -C "$src" reset -q --hard origin/main
+    printf 'new predecessor\n' >"$src/new-only"
+    if test "$mode" = conflict && test "$repo" = second; then
+      printf 'main choice\n' >"$src/shared"
+    fi
+    commit "$src" new-main
+    printf '[[project_repository]]\nname = "%s"\nurl = "https://fixture.invalid/%s-%s.git"\n' \
+      "$repo" "$name" "$repo" >>"$ws/.winter/config.toml"
+    test "$repo" != pinned || printf 'pinned = true\n' >>"$ws/.winter/config.toml"
+  done
+}
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" timeout --kill-after=5s 30s "$binary" "$@") \
+    >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+snapshot() {
+  (cd "$ws" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum)
+}
+observe() {
+  local label=$1 repo env
+  snapshot >"$evidence/$label.files"
+  for repo in first second later partial pinned; do
+    g -C "$ws/projects/$repo" show-ref >"$evidence/$label.$repo.refs"
+    g -C "$ws/projects/$repo" config --local --list >"$evidence/$label.$repo.config"
+    for env in lower upper; do
+      test -d "$ws/$env/$repo" || continue
+      "${pin[@]}" GIT_OPTIONAL_LOCKS=0 timeout --kill-after=5s 30s "$git_bin" -C "$ws/$env/$repo" \
+        status --porcelain=v1 --untracked-files=all >"$evidence/$label.$env.$repo.status"
+      g -C "$ws/$env/$repo" log --format='%H %s' -6 >"$evidence/$label.$env.$repo.log"
+    done
+    g -C "$tree/remotes/${case_name}-$repo.git" show-ref >"$evidence/$label.$repo.remote"
+  done
+}
+```
+
+The child environment is the complete pinned environment from [testing.md](../standards/testing.md#the-pinned-environment),
+not additions to the caller's environment. Every remote is locally seeded. `fixture` makes independent Git directories,
+not copies of linked worktrees pointing into another fixture. The file snapshots include indexes, refs, reflogs,
+configuration, and worktree contents; `observe` adds readable tracking/status/history evidence without refreshing indexes.
+Exit 124 or 137 is a timeout and a failed exercise, never an expected command result.
+
+**Preview and dirty refusal.**
+
+```bash
+case_name=clean; fixture "$case_name"
+observe clean-before
+run preview-json ws restack upper lower main --dry-run --json
+run preview-text ws restack upper lower main --dry-run
+snapshot >"$evidence/preview-after.files"
+cmp "$evidence/clean-before.files" "$evidence/preview-after.files"
+jq -s -e 'length == 1 and (.[0] | keys == ["links"])' "$evidence/preview-json.stdout"
+printf 'dirty\n' >>"$ws/lower/second/shared"
+snapshot >"$evidence/dirty-before.files"
+run dirty-json ws restack upper lower main --json
+run dirty-text ws restack upper lower main
+snapshot >"$evidence/dirty-after.files"
+cmp "$evidence/dirty-before.files" "$evidence/dirty-after.files"
+# Restore only the edit made above, without refreshing the index.
+printf 'seed\n' >"$ws/lower/second/shared"
+```
+
+- Both previews exit 0. JSON has one document: `lower onto main` before `upper onto lower`, repositories in configuration
+  order, no pinned entry, and no outcome fields. Lower boundaries equal each repository's `old-base`; upper boundaries
+  equal its original `lower` tip. Participating sources are `fork-point`; upper/partial has null boundary and source.
+- Text says it is a plan with no change, shows the same links and boundary/source table, and uses `-` for skipped data.
+  Both `cmp` calls exit 0.
+- Both dirty runs exit 1. JSON contains only `refusals`, including `refused-dirty` for lower/second onto main, with
+  `repos: ["second"]` and null `element`. Text says no change and advises committing or stashing tracked changes.
+  There is no replay, even in first. Inspect both streams; JSON is not mixed with human rows.
+
+**Replay and repeat.**
+
+```bash
+run clean-run ws restack upper lower main --json
+observe clean-after
+run clean-repeat ws restack upper lower main
+observe clean-repeat
+for repo in first second later partial; do
+  for env in lower upper; do
+    test -d "$ws/$env/$repo" || continue
+    g -C "$ws/$env/$repo" symbolic-ref --short HEAD
+    g -C "$ws/$env/$repo" merge-base --is-ancestor main HEAD
+    cat "$ws/$env/$repo/lower-work" "$ws/$env/$repo/new-only"
+    test ! -e "$ws/$env/$repo/old-only"
+    test "$env" != upper || cat "$ws/$env/$repo/upper-work"
+  done
+done
+```
+
+Both invocations exit 0. The first document has every participating outcome `rebased`, upper/partial `skipped`,
+null conflict and failure, and empty `remaining.links` and `remaining.refusals`. `completed` lists the four lower
+repositories then the three upper repositories, each once. No `root` or `pred_ref` leaks into any document. Text repeat
+shows the same bottom-first tables, all participating outcomes `up-to-date`, and completion. Branch names remain their
+environment names. Logs show new main followed by lower work and, on upper, upper work; `old-only` is gone, `new-only`
+and dependent work remain. Status is clean. Compare before/after/repeat `.config` and `.remote` evidence with `cmp`;
+all are unchanged. Pinned refs, all pinned worktree bytes/indexes, and configuration bytes remain unchanged. Repeat refs
+match the first run's refs. Also use `fixture clean-text` and `run clean-text ws restack upper lower main` to inspect a
+fresh successful human report with `rebased`, not just the repeat's `up-to-date`.
+
+**Conflict and same-cut recovery.** Run this block twice, with `mode=json` and then `mode=text`. Each builds a fresh
+fixture so the text run observes the original conflict, not a refusal from an already paused worktree.
+
+```bash
+mode=json                         # repeat this entire block with mode=text
+case_name=conflict-$mode; fixture "$case_name" conflict
+observe "$case_name-before"
+args=(); test "$mode" != json || args=(--json)
+run "$case_name" ws restack upper lower main --cut old-base "${args[@]}"
+observe "$case_name-stopped"
+g -C "$ws/lower/second" rev-parse --git-path rebase-merge/stopped-sha
+g -C "$ws/lower/second" diff --name-only --diff-filter=U
+# Capture the rebase marker before resolving it.
+marker=$(g -C "$ws/lower/second" rev-parse --path-format=absolute --git-path rebase-merge/stopped-sha)
+cat "$marker" >"$evidence/$case_name.replayed-commit"
+printf 'resolved choice\n' >"$ws/lower/second/shared"
+g -C "$ws/lower/second" add shared
+(cd "$ws/lower/second" && "${pin[@]}" GIT_EDITOR=true timeout --kill-after=5s 30s \
+  "$git_bin" rebase --continue) >"$evidence/$case_name.continue.stdout" 2>"$evidence/$case_name.continue.stderr"
+printf '%s\n' "$?" >"$evidence/$case_name.continue.exit"
+run "$case_name-resumed" ws restack upper lower main --cut old-base "${args[@]}"
+observe "$case_name-resumed"
+```
+
+- Initial exit is 1. Lower/first completed `rebased`; lower/second is `conflict`, naming predecessor `main`, the original
+  lower/second commit (compare the saved log and marker), and exactly `["shared"]`. Failure is null. Later and partial
+  lower outcomes and participating upper outcomes are null; upper/partial stays skipped. `remaining.links` contains
+  the entire lower link, including completed first, then upper, in plan shape with no outcome fields; refusals is empty.
+  Lower sources are `cut`, upper sources `fork-point`.
+- Before resolution, compare later/partial lower and all upper HEADs, indexes, worktree contents/status to the saved
+  observations: none moved or changed. Shared repository refs may show completed lower/first moving; do not mistake
+  that for an upper worktree mutation.
+- Text includes the replayed commit, lower onto main, second, shared, and instructions to resolve with
+  `git rebase --continue` or abort with `git rebase --abort`, then rerun the same command with the same cut.
+- Continue and resume both exit 0. Lower/first and lower/second are `up-to-date`; later/partial lower and all
+  participating uppers complete. Conflict/failure are null and remaining is empty. Second's lower and upper contain
+  `resolved choice`, lower work, and new main; upper retains upper work. All branches are attached, worktrees clean,
+  and rebase directories absent. Compare tracking/configuration and remote refs before/after as in the clean case.
+
+**Ordinary write failure.** This is not a paused conflict:
+
+```bash
+case_name=locked; fixture "$case_name"
+lock=$(g -C "$ws/lower/second" rev-parse --path-format=absolute --git-path index.lock)
+test ! -e "$lock" || exit 1
+printf 'fixture-owned lock\n' >"$lock"
+observe locked-before
+run locked ws restack upper lower main --cut old-base --json
+observe locked-stopped
+test "$(cat "$lock")" = 'fixture-owned lock' || exit 1
+rm -- "$lock"                     # remove only the lock this fixture created
+run locked-resumed ws restack upper lower main --cut old-base --json
+observe locked-resumed
+```
+
+The first run exits 1 with conflict null, failure naming lower/second and the lock error, and completed lower/first
+`rebased`. Second and all unreached participating outcomes are null, not `conflict` or `skipped`. Remaining contains
+the entire lower link followed by upper. No rebase pause marker exists in second; its HEAD, index, and contents remain
+unchanged. Later lower and all upper worktrees are untouched, checked as in the conflict case. After removing that lock,
+the identical invocation exits 0 and retains first's completed work; inspect content/history and invariant
+configuration/remote evidence as above. Keep the lock case distinct from conflict resolution.
+
+**Discovery.** From any fixture, capture `run help ws restack --help`, `run context-ws context ws`, and
+`run context-restack context ws/restack`. All exit 0. Help exposes `ENV... BASE`, `--cut`, `--dry-run`, and `--json`;
+the group points to the served topic. Compare README and topic claims to the observed chain direction, bottom-first
+execution, participation and pinned exclusion, bottom-only cut, preview, and Git resolution/same-command rerun.
+Run `workspace:manual-registration` separately in its own scratch checkout when changing topic discovery.
+
+**Cold discovery/design probe, before push.** Give a fresh read-only agent only the target checkout path and the cue
+“Verify preview and recovery of a dependent branch-stack rewrite.” Retain its navigation and proposed exercise.
+Record **reached?** for `AGENTS.md` → `context/index.md` → `context/verification/index.md` → this method, separately
+from **behaved?** for proposing the absolute binary, isolated pinned local fixtures, preview preservation, and Git
+resolution with same-chain/BASE/cut rerun evidence. Correct context and repeat with a fresh agent if either is no.
+This probe does not replace executing the command.
+
+**Success.** All stated observations pass, and both cold-probe answers are yes.
+
+**Evidence and cleanup.** Retain exits, both streams, parsed single-document JSON, snapshots, history,
+rebase markers, comparisons, expected/observed results, and both probe answers under `workspace:manual-ws-restack`.
+A timeout fails the exercise: retain its tree, verify the timeout-owned children
+have ended, and do not continue recovery or delete files while they run. All invocations are foreground and bounded;
+never signal another environment's processes. Archive evidence outside `$tree`, then remove only the exact
+`manual-ws-restack.*` directory printed by `printf '%s\n' "$tree"` after checking it is the one created above.
+
 ### `workspace:manual-ws-prune`
 
 Exercises `ws prune` through the built binary: its preview, prompt, removals, retentions, and JSON. Use it when changing

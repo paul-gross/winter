@@ -143,6 +143,36 @@ pub enum Plan {
     Links { root: PathBuf, links: Vec<Link> },
 }
 
+/// The plan alone, or the plan and the report of its execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Restacked {
+    Refused(Vec<PlanRefusal>),
+    /// An unrefused dry run; nothing was written.
+    Planned(Vec<Link>),
+    Ran {
+        links: Vec<Link>,
+        report: execute::Report,
+    },
+}
+
+/// Plans afresh, then executes only an unrefused plan without `dry_run`. Planning errors and refusals
+/// leave every worktree untouched; a stopped execution keeps its original links and its report.
+pub(crate) fn run(
+    ports: &Ports<'_>,
+    start: &Path,
+    chain: &Chain,
+    dry_run: bool,
+) -> Result<Restacked, RestackError> {
+    match plan(ports, start, chain)? {
+        Plan::Refused(refusals) => Ok(Restacked::Refused(refusals)),
+        Plan::Links { links, .. } if dry_run => Ok(Restacked::Planned(links)),
+        Plan::Links { root, links } => {
+            let report = execute::execute(ports, &root, &links);
+            Ok(Restacked::Ran { links, report })
+        }
+    }
+}
+
 /// BASE and the cut as they read in one repository.
 struct Expanded<'w> {
     repo: &'w str,
@@ -984,5 +1014,41 @@ mod tests {
             matches!(result, Err(RestackError::Internal(_))),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn run_returns_refusals_without_execution_in_either_mode() {
+        let (files, programs) = (workspace_files(), Recorded::default());
+        for dry_run in [false, true] {
+            let result = run(
+                &ports(&files, &programs),
+                Path::new("/ws"),
+                &chained(&["upper", "upper"], None),
+                dry_run,
+            )
+            .expect("a refused run");
+            let Plan::Refused(expected) = inverted_order("upper", "upper", None) else {
+                unreachable!("the expected refusal");
+            };
+            assert_eq!(result, Restacked::Refused(expected));
+        }
+        assert!(programs.0.lock().expect("the calls").is_empty());
+    }
+
+    #[test]
+    fn run_propagates_planning_errors_in_either_mode() {
+        let files = workspace_files();
+        for dry_run in [false, true] {
+            let result = run(
+                &ports(&files, &CannotStart),
+                Path::new("/ws"),
+                &chained(&["upper", "main"], None),
+                dry_run,
+            );
+            assert!(
+                matches!(result, Err(RestackError::Internal(_))),
+                "{result:?}"
+            );
+        }
     }
 }
