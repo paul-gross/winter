@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use winter_workspace_core::{
@@ -16,6 +15,9 @@ use winter_workspace_test_support::{
 
 #[path = "support/programs.rs"]
 mod programs;
+#[path = "support/stand_in_git.rs"]
+#[allow(dead_code)]
+mod stand_in_git;
 
 const CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"]\n\
     base_port = 5000\nports_per_env = 10\n\n\
@@ -103,9 +105,9 @@ impl Fixture {
         fs::write(self.root.join(relative), content).expect("a file");
     }
 
-    /// Stashes a change to the `README` of `repository`.
-    fn stash(&self, repository: &str) {
-        self.write(&format!("{repository}/README"), "stashed\n");
+    /// Stashes `content` as a change to the `README` of `repository`; each content makes a stash of its own.
+    fn stash(&self, repository: &str, content: &str) {
+        self.write(&format!("{repository}/README"), content);
         self.git(repository, &["stash", "push", "--quiet"]);
     }
 
@@ -115,37 +117,11 @@ impl Fixture {
         self.git(worktree, &["push", "--quiet", "-u", "origin", &refspec]);
     }
 
-    /// Puts before the host's git a stand-in that notes the working directory and the arguments of each call,
-    /// runs `first`, and then runs the host's.
-    fn stand_in_git(&self, first: &str) {
-        let stub = self.tree.root().join("bin/git");
-        let calls = self.calls_file();
-        let text = format!(
-            "#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n\
-             printf '%s|%s\\n' \"$(pwd)\" \"$*\" >>'{}'\n{first}\nexec git \"$@\"\n",
-            calls.display()
-        );
-        fs::write(&stub, text).expect("a stand-in git");
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
-    }
-
-    fn calls_file(&self) -> PathBuf {
-        self.tree.root().join("git-calls")
-    }
-
     /// The directories below the root a `git status` was started in, sorted.
     fn status_calls(&self) -> Vec<String> {
-        let root = fs::canonicalize(&self.root).expect("the root");
-        let mut directories: Vec<String> = fs::read_to_string(self.calls_file())
-            .expect("the calls")
-            .lines()
-            .filter_map(|line| {
-                let (cwd, args) = line.split_once('|').expect("a call");
-                let cwd = PathBuf::from(cwd);
-                let below = cwd.strip_prefix(&root).unwrap_or(&cwd);
-                args.starts_with("status ")
-                    .then(|| below.display().to_string())
-            })
+        let mut directories: Vec<String> = stand_in_git::calls(&self.tree, &self.root)
+            .into_iter()
+            .filter_map(|(cwd, args)| args.starts_with("status ").then_some(cwd))
             .collect();
         directories.sort();
         directories
@@ -201,6 +177,14 @@ fn commit(message: &str, file: &str) -> CommitSpec {
     }
 }
 
+/// A stand-in git whose `status` fails in the directory that ends in `directory`.
+fn fail_status_in(fixture: &Fixture, directory: &str) {
+    stand_in_git::record(
+        &fixture.tree,
+        &format!("case \"$1 $(pwd)\" in status\\ */{directory}) echo broken >&2; exit 128;; esac"),
+    );
+}
+
 /// The `<env>/<repo>` of every worktree row, in order.
 fn rows(snapshot: &Snapshot) -> Vec<String> {
     snapshot
@@ -238,18 +222,30 @@ fn a_workspace_gives_its_environments_checkouts_and_workspace_level() {
         CONFIG.replace("name = \"lib\"\n", "name = \"lib\"\nextension = false\n")
     );
     let fixture = Fixture::of(&config);
-    // api: two commits no remote holds, one of them ahead of origin, and a stash.
+    let push = |name: &str, file: &str| {
+        fixture
+            .git_support()
+            .push_to_remote(name, &commit("elsewhere", file))
+            .expect("a commit");
+    };
+    // api: behind by two, ahead by one, dirty, a second local commit on a branch `HEAD` is not on, and two
+    // stashes.
+    push("api", "first.txt");
+    push("api", "second.txt");
+    fixture.git("projects/api", &["fetch", "--quiet", "origin"]);
+    fixture.git("projects/api", &["switch", "--quiet", "-c", "aside"]);
+    fixture.commit_locally("projects/api", "aside.txt");
+    fixture.git("projects/api", &["switch", "--quiet", "main"]);
     fixture.commit_locally("projects/api", "one.txt");
-    fixture.git("projects/api", &["branch", "--quiet", "aside"]);
-    fixture.stash("projects/api");
-    // lib: ahead, behind, dirty, a local commit, and a stash.
-    fixture
-        .git_support()
-        .push_to_remote("lib", &commit("elsewhere", "elsewhere.txt"))
-        .expect("a commit");
+    fixture.stash("projects/api", "one\n");
+    fixture.stash("projects/api", "two\n");
+    fixture.write("projects/api/new.txt", "new\n");
+    // lib: ahead by two, behind by one, dirty, two local commits, and a stash.
+    push("lib", "elsewhere.txt");
     fixture.git("lib", &["fetch", "--quiet", "origin"]);
     fixture.commit_locally("lib", "mine.txt");
-    fixture.stash("lib");
+    fixture.commit_locally("lib", "more.txt");
+    fixture.stash("lib", "stashed\n");
     fixture.write("lib/README", "changed\n");
     fixture.write("lib/new.txt", "new\n");
     fs::create_dir_all(fixture.root.join("projects/old")).expect("an undeclared directory");
@@ -291,9 +287,11 @@ fn a_workspace_gives_its_environments_checkouts_and_workspace_level() {
         [
             (
                 CheckoutRow {
+                    behind_origin: 2,
                     ahead_origin: 1,
-                    local_only_commits: 1,
-                    stashes: 1,
+                    dirty: 1,
+                    local_only_commits: 2,
+                    stashes: 2,
                     ..checkout("api")
                 },
                 Vec::new()
@@ -307,9 +305,9 @@ fn a_workspace_gives_its_environments_checkouts_and_workspace_level() {
         [
             CheckoutRow {
                 behind_origin: 1,
-                ahead_origin: 1,
+                ahead_origin: 2,
                 dirty: 2,
-                local_only_commits: 1,
+                local_only_commits: 2,
                 stashes: 1,
                 ..checkout("lib")
             },
@@ -430,9 +428,7 @@ fn an_absent_standalone_has_no_row_is_warned_and_exits_one_without_patterns() {
 #[test]
 fn a_failed_worktree_probe_ends_the_collection_after_the_other_probes_of_its_environment() {
     let fixture = Fixture::new();
-    fixture.stand_in_git(
-        "case \"$1 $(pwd)\" in status\\ */alpha/api) echo broken >&2; exit 128;; esac",
-    );
+    fail_status_in(&fixture, "alpha/api");
 
     let collected = fixture.collect(&[]);
 
@@ -483,7 +479,7 @@ fn collecting_leaves_every_file_and_ref_unchanged() {
     let fixture = Fixture::of(&format!("{CONFIG}ref = \"main\"\n"));
     fixture.publish("alpha/api", "feature");
     fixture.commit_locally("alpha/api", "one.txt");
-    fixture.stash("projects/api");
+    fixture.stash("projects/api", "stashed\n");
     fixture.write("alpha/web/README", "changed\n");
     fixture.write("lib/new.txt", "new\n");
     let refs = |repository: &str| {
@@ -539,4 +535,70 @@ fn a_configuration_that_does_not_parse_is_a_configuration_error() {
         "{:?}",
         collected.outcome
     );
+}
+
+#[test]
+fn a_recorded_index_places_its_environment() {
+    let fixture = Fixture::new();
+    fixture.write(".winter/state.toml", "[env_index]\nbeta = 7\n");
+
+    let collected = fixture.collect(&[]);
+
+    let beta = environment(collected.snapshot(), "beta");
+    assert_eq!((beta.index, beta.port_base), (7, 5070));
+}
+
+#[test]
+fn the_layout_counts_the_environments_present_before_the_patterns_filter_them() {
+    let fixture = Fixture::new();
+
+    let collected = fixture.collect(&["beta"]);
+
+    // Two project entries do not outnumber two environments; they would outnumber the one that is left.
+    assert_eq!(
+        collected.snapshot().dashboard,
+        (DashboardLayout::Auto, DashboardLayout::ReposAsColumns)
+    );
+}
+
+#[test]
+fn a_failed_probe_of_a_source_checkout_is_the_collection_error() {
+    let fixture = Fixture::new();
+    fail_status_in(&fixture, "projects/api");
+
+    let collected = fixture.collect(&[]);
+
+    assert_eq!(collected.collection_error(), "status probe failed for api");
+}
+
+#[test]
+fn the_stash_list_that_is_counted_shows_no_signature() {
+    let fixture = Fixture::new();
+    fixture.stash("projects/api", "stashed\n");
+    stand_in_git::record(&fixture.tree, "");
+
+    let collected = fixture.collect(&[]);
+
+    assert_eq!(collected.snapshot().projects[0].checkout.stashes, 1);
+    let listing = (
+        "projects/api".to_owned(),
+        "stash list --no-show-signature".to_owned(),
+    );
+    assert!(stand_in_git::calls(&fixture.tree, &fixture.root).contains(&listing));
+}
+
+#[test]
+fn an_environment_with_every_worktree_missing_is_kept_only_without_patterns() {
+    let fixture = Fixture::new();
+    for worktree in ["alpha/api", "alpha/web"] {
+        fs::remove_file(fixture.root.join(worktree).join(".git")).expect("a removal");
+    }
+
+    let every = fixture.collect(&[]);
+    let scoped = fixture.collect(&["alpha"]);
+
+    assert_eq!(environment(every.snapshot(), "alpha").worktrees, []);
+    assert_eq!(rows(every.snapshot()), ["beta/api", "beta/web"]);
+    assert_eq!(scoped.snapshot().environments, []);
+    assert_eq!(scoped.snapshot().unseen.missing_worktrees, 2);
 }

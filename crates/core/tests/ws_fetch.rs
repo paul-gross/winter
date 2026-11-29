@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -12,6 +12,8 @@ use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder}
 
 #[path = "support/in_process.rs"]
 mod in_process;
+#[path = "support/stand_in_git.rs"]
+mod stand_in_git;
 
 use in_process::{Ended, InProcess};
 
@@ -91,38 +93,17 @@ impl Fixture {
 
     /// Puts `script` before the host's git on the pinned `PATH`; `$PATH` in it no longer holds the stand-in.
     fn stand_in_git(&self, script: &str) {
-        let stub = self.tree.root().join("bin/git");
-        let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
-        fs::write(&stub, text).expect("a stand-in git");
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
+        stand_in_git::install(&self.tree, script);
     }
 
     /// A stand-in git that notes the working directory and the arguments of each call, then runs the host's.
     fn record_git(&self) {
-        let calls = self.calls_file();
-        self.stand_in_git(&format!(
-            "printf '%s|%s\\n' \"$(pwd)\" \"$*\" >>'{}'\nexec git \"$@\"",
-            calls.display()
-        ));
-    }
-
-    fn calls_file(&self) -> PathBuf {
-        self.tree.root().join("git-calls")
+        stand_in_git::record(&self.tree, "");
     }
 
     /// The calls noted so far, each as the directory below the root and the arguments.
     fn calls(&self) -> Vec<(String, String)> {
-        let root = fs::canonicalize(&self.root).expect("the root");
-        fs::read_to_string(self.calls_file())
-            .unwrap_or_default()
-            .lines()
-            .map(|line| {
-                let (cwd, args) = line.split_once('|').expect("a call");
-                let cwd = PathBuf::from(cwd);
-                let below = cwd.strip_prefix(&root).unwrap_or(&cwd);
-                (below.display().to_string(), args.to_owned())
-            })
-            .collect()
+        stand_in_git::calls(&self.tree, &self.root)
     }
 
     /// The directories `git fetch` was started in, sorted.

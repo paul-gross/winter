@@ -318,22 +318,13 @@ pub(crate) fn fetch(
     let mut missing_worktrees = Vec::new();
     if scope != Scope::Standalone {
         let registry = state_registry::read_in_order(ports.files, root)?;
-        let every = [Pattern {
-            env: "*".to_owned(),
-            repo: "*".to_owned(),
-        }];
-        let patterns = if patterns.is_empty() {
-            &every
-        } else {
-            patterns
-        };
         let selection = targets::select(
             ports.files,
             diagnostics,
             root,
             config,
             &registry,
-            patterns,
+            &targets::or_every(patterns),
             EnvRule::Present,
         )?;
         missing_worktrees = selection.missing;
