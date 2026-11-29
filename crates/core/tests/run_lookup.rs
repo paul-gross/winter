@@ -130,6 +130,18 @@ fn a_value_is_one_argument_and_runs_nothing() {
 }
 
 #[test]
+fn an_unquoted_reference_to_a_value_with_blanks_and_quotes_is_one_argument() {
+    let fixture = Fixture::new();
+    // Substituted before the split, the value would not tokenize.
+    let visible = pairs(&[("A", "x \"y' z")]);
+
+    assert_eq!(
+        fixture.value("printf '[%s]' ${A}", false, &visible),
+        "[x \"y' z]"
+    );
+}
+
+#[test]
 fn a_shell_entry_expands_the_variables_of_the_snapshot() {
     let fixture = Fixture::new();
     let home = fixture.tree.root().join("home");
