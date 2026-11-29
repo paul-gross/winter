@@ -10,7 +10,7 @@ use winter_workspace_core::{
     Call, CommandTracer, Exit, Finished, GitFailure, GitOperation, NoTrace, OsFiles, OsPrograms,
     PinPorts, ProcessEnv, Removed, RepoError, RepoMessage, RunPrograms, Selected, list, remove,
 };
-use winter_workspace_test_support::{CommitSpec, Git, PinnedEnv, TempTree};
+use winter_workspace_test_support::{CommitSpec, Git, PinnedEnv, TempTree, invoke};
 
 #[path = "support/failed_spans.rs"]
 mod failed_spans;
@@ -174,8 +174,22 @@ fn a_translated_locale_of_the_caller_does_not_change_what_is_read() {
     let mut fixture = fixture();
     fixture.write("new.txt");
     let mut env = fixture.tree.env();
-    env.set("LANG", "de_DE.UTF-8");
+    // The pinned `LC_ALL` would hide the other two, so it is translated too.
+    for name in ["LANG", "LC_ALL"] {
+        env.set(name, "de_DE.UTF-8");
+    }
     env.set("LANGUAGE", "de");
+    // Without a translation on the host nothing below could fail, so git is first seen to write one.
+    let mut unforced = fixture.tree.invocation(Path::new("/usr/bin/env"));
+    unforced.args = ["git", "clean", "-nd"].map(Into::into).to_vec();
+    unforced.cwd = fixture.path.clone();
+    unforced.env = env.clone();
+    let written = invoke(unforced).expect("host git").stdout;
+    let written = String::from_utf8_lossy(&written);
+    assert!(
+        written.contains("new.txt") && !written.contains("Would remove "),
+        "the host's git does not translate `clean` into de_DE: {written:?}"
+    );
     fixture.programs = under(&env);
 
     assert_eq!(fixture.list(), ["new.txt"]);
@@ -260,12 +274,26 @@ fn a_directory_that_is_no_repository_is_refused_and_nothing_is_removed() {
     assert!(fixture.holds("plain/new.txt"));
 }
 
-/// A program port whose every call succeeds with a line `git clean` does not write, and records the arguments
-/// and the variables it was given.
-#[derive(Default)]
-struct Unrecognised(Mutex<Vec<(String, String)>>);
+/// A program port whose every call ends with `code` and writes `stdout`, and records the arguments and the
+/// variables it was given.
+struct Answers {
+    code: i32,
+    stdout: &'static str,
+    calls: Mutex<Vec<(String, String)>>,
+}
 
-impl RunPrograms for Unrecognised {
+impl Answers {
+    fn new(code: i32, stdout: &'static str) -> Self {
+        let calls = Mutex::default();
+        Self {
+            code,
+            stdout,
+            calls,
+        }
+    }
+}
+
+impl RunPrograms for Answers {
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
         let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
         let env: Vec<_> = call
@@ -273,27 +301,31 @@ impl RunPrograms for Unrecognised {
             .iter()
             .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
             .collect();
-        let mut calls = self.0.lock().expect("the calls");
+        let mut calls = self.calls.lock().expect("the calls");
         calls.push((args.join(" "), env.join(" ")));
         Ok(Finished {
-            exit: Exit::Code(0),
-            stdout: b"Deleted notes.txt\n".to_vec(),
+            exit: Exit::Code(self.code),
+            stdout: self.stdout.into(),
             stderr: Vec::new(),
         })
+    }
+}
+
+fn ports_over<'p>(programs: &'p Answers, tracer: &'p dyn CommandTracer) -> PinPorts<'p> {
+    PinPorts {
+        files: &OsFiles,
+        writer: &OsFiles,
+        programs,
+        tracer,
     }
 }
 
 #[test]
 fn an_output_that_is_not_recognised_is_the_failure_of_both_calls() {
     let fixture = fixture();
-    let programs = Unrecognised::default();
+    let programs = Answers::new(0, "Deleted notes.txt\n");
     let spans = Failures::default();
-    let ports = PinPorts {
-        files: &OsFiles,
-        writer: &OsFiles,
-        programs: &programs,
-        tracer: &spans,
-    };
+    let ports = ports_over(&programs, &spans);
     let wt = selected(&fixture.path);
     let expected = RepoMessage::UnrecognisedClean {
         path: fixture.path.clone(),
@@ -308,7 +340,7 @@ fn an_output_that_is_not_recognised_is_the_failure_of_both_calls() {
     assert_eq!(repo_error(removed.failure).message, expected);
     let locale = "LC_ALL=C LANGUAGE=C LC_MESSAGES=C".to_owned();
     assert_eq!(
-        *programs.0.lock().expect("the calls"),
+        *programs.calls.lock().expect("the calls"),
         [
             ("clean -nd".to_owned(), locale.clone()),
             ("clean -fd".to_owned(), locale),
@@ -318,5 +350,28 @@ fn an_output_that_is_not_recognised_is_the_failure_of_both_calls() {
     assert_eq!(
         *spans.0.lock().expect("the failures"),
         [marked.clone(), marked]
+    );
+}
+
+#[test]
+fn a_listing_that_exits_non_zero_fails_whatever_it_named() {
+    let fixture = fixture();
+    let programs = Answers::new(1, "Would remove new.txt\n");
+    let spans = Failures::default();
+
+    let listed = list(&ports_over(&programs, &spans), &selected(&fixture.path));
+
+    let error = repo_error(listed.err());
+    assert_eq!(
+        error.message,
+        RepoMessage::GitFailure {
+            operation: GitOperation::Clean,
+            repo: "api".to_owned(),
+        }
+    );
+    assert_eq!(error.exit, Some(1));
+    assert_eq!(
+        *spans.0.lock().expect("the failures"),
+        [("git clean".to_owned(), "RepoError".to_owned())]
     );
 }
