@@ -14,6 +14,10 @@ pub(crate) mod checkout;
 pub(crate) mod clean;
 pub(crate) mod reset;
 
+pub(crate) use checkout::{
+    CheckoutReport, CheckoutResult, Previous, RepoCheckout, Step, Stop, checkout,
+};
+
 /// A rule of a history command that the invocation violates.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
