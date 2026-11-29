@@ -1,0 +1,45 @@
+---
+id: ws/push
+title: Push matched worktrees and standalones
+---
+
+`winter-workspace ws push [PATTERNS...]` pushes each matched worktree that has commits to `origin`, one repository at a
+time. A worktree that is not pinned goes to the branch its own configuration tracks on `origin`, with `git push -u origin
+HEAD:refs/heads/<branch>`; one that tracks nothing there fails with the advice to run `winter ws connect`. A pinned
+worktree is pushed with `git push origin`, which lands where its configuration says.
+
+A worktree has commits when it is ahead of the branch it tracks. One that is not pinned also has them when the branch it
+tracks is not there yet and it is ahead of `origin/<main>`, so a first push creates the branch. A worktree with nothing
+to push is reported up to date and runs no push.
+
+## Patterns and pinned worktrees
+
+A pattern is `<env>/<repo>`; a bare `<env>` means every repository of it, and no pattern means every worktree. Either
+half may be a glob. Quote a glob so the shell does not expand it.
+
+Pinned worktrees are left out by default: one with commits is reported as skipped. An environment where only such
+worktrees are selected is reported as skipped, and the run exits 1. `winter-workspace ws push --include-pinned` pushes
+them with the others, and `winter-workspace ws push --only-pinned` pushes them alone. The two cannot be given together.
+
+## The local copy
+
+After a push, the local branch of the same name in `projects/<repo>` is fast-forwarded when it matched the remote branch
+before the push, in the worktree that has it checked out if one does. It is skipped when it had moved on its own (`not in
+sync`), when that worktree has a changed tracked file (`dirty`), or when git fails (`ff failed`). A skip does not fail the
+run.
+
+## Standalones
+
+`winter-workspace ws push --standalone` pushes each standalone repository that is ahead of what it tracks, and takes no
+pattern and no pinned option. `winter-workspace ws push --all` pushes the matched worktrees and the standalones. A
+standalone whose declared `ref` is a tag or a commit is held and not pushed. One that tracks nothing fails.
+
+## Results
+
+The run exits 1 when a repository failed or has no upstream, or an environment was skipped, after the whole result is
+written. A target that is missing on disk is warned about and left out. Each push is bounded by `WINTER_GIT_TIMEOUT_S`
+and attempted again when its failure is transient.
+
+`--json` prints one document with `envs`, `standalone`, `skipped`, and `missing`. Each repository has `repo_name`,
+`pushed`, `commits`, `error`, `local_ff`, and `status`: `pushed`, `up_to_date`, `failed`, `no_upstream`,
+`skipped_pinned`, or `held_pin`.
