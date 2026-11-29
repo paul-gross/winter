@@ -87,6 +87,7 @@ pub use diagnostics::Diagnostics;
 pub use env_create::worktree::{
     EnvWorktree, head_branch, run as reconcile_worktree, set_upstream, setting, tracking,
 };
+pub use env_destroy::{Inventory, Options, destroy};
 pub use env_index::{
     Allocation, EnvIndexError, RegistryFinding, Reserved as ReservedSlot,
     allocate as allocate_index, findings,
@@ -100,7 +101,7 @@ pub use git::{
     GitFailure, Sha, branch_exists, checkout_branch, checkout_detached, clean, clone, common_dir,
     dirty, fetch, head, local_only, origin_url, pristine, push_default, set_config,
     set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
-    worktree_add, worktree_add_new, worktree_list,
+    worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};

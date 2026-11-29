@@ -338,6 +338,9 @@ mod tests {
             unreachable!("the registry only updates its file")
         }
 
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
         fn update(&self, _: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
             edit(None);
             Err(Error::from(ErrorKind::PermissionDenied))

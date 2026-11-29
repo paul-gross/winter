@@ -802,6 +802,9 @@ mod tests {
             self.0.lock().expect("the record").push(path.to_path_buf());
             Ok(())
         }
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
         fn update(&self, _: &Path, _: &mut Edit<'_>) -> io::Result<bool> {
             unreachable!()
         }

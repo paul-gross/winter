@@ -112,6 +112,10 @@ pub trait WriteFiles: Sync {
     /// Ancestor directories are followed; this operation provides neither confinement nor rollback.
     fn remove(&self, path: &Path) -> io::Result<()>;
 
+    /// Removes the directory `path`. It fails, removing nothing, unless `path` is a directory that holds
+    /// nothing: a symbolic link is no directory here, and a missing entry is an error.
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
+
     /// One read-modify-write of the file at `path`, and whether the file was replaced.
     ///
     /// `edit` is given the current bytes and decides the new ones. An exclusive advisory lock on the directory
@@ -274,6 +278,10 @@ impl WriteFiles for OsFiles {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir(path)
     }
 
     fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
@@ -584,6 +592,27 @@ mod tests {
         assert!(OsFiles.create_dir_all(&file).is_err());
         assert!(OsFiles.create_dir_all(&file.join("child")).is_err());
         assert_eq!(std::fs::read(file).expect("unchanged file"), b"kept");
+    }
+
+    #[test]
+    fn an_empty_directory_removal_refuses_whatever_holds_an_entry_and_removes_nothing() {
+        let tree = TempTree::new().expect("an isolated tree");
+        let path = tree.root().join("held");
+        std::fs::create_dir_all(&path).expect("a directory");
+        std::fs::write(path.join("file"), b"kept").expect("a file");
+        assert!(OsFiles.remove_empty_dir(&path).is_err());
+        assert_eq!(std::fs::read(path.join("file")).expect("kept"), b"kept");
+        assert!(OsFiles.remove_empty_dir(&path.join("file")).is_err());
+
+        std::fs::remove_file(path.join("file")).expect("emptied");
+        let link = tree.root().join("link");
+        std::os::unix::fs::symlink(&path, &link).expect("a link");
+        assert!(OsFiles.remove_empty_dir(&link).is_err());
+        assert!(path.is_dir() && link.is_symlink());
+
+        OsFiles.remove_empty_dir(&path).expect("an empty directory");
+        assert!(!path.exists());
+        assert!(OsFiles.remove_empty_dir(&path).is_err());
     }
 
     #[test]

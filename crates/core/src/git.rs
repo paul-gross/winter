@@ -43,6 +43,7 @@ const SHOW_REF_SPAN: &str = "git show-ref";
 const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
+const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
 
 /// The one attribute of a span: the name of the repository the operation works on.
 pub(crate) const REPO_ATTRIBUTE: &str = "winter.repo";
@@ -564,6 +565,28 @@ fn add_worktree(
     let mut span = tracer.operation(WORKTREE_ADD_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let operation = GitOperation::WorktreeAdd;
     succeeded(programs, repo, source, operation, args, &mut *span).map(drop)
+}
+
+/// Removes the worktree at `location` from the repository of the source checkout at `source`, its directory
+/// with it: `git worktree remove [--force] <location>`. The branch of the worktree stays.
+///
+/// Without `force`, git refuses a worktree it sees a change in, and a locked one it refuses either way.
+pub fn worktree_remove(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    location: &Path,
+    force: bool,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(WORKTREE_REMOVE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
+    if force {
+        args.push(OsStr::new("--force"));
+    }
+    args.push(location.as_os_str());
+    let operation = GitOperation::WorktreeRemove;
+    succeeded(programs, repo, source, operation, &args, &mut *span).map(drop)
 }
 
 /// The paths of the worktrees registered in the repository of the source checkout at `source`, its own among
