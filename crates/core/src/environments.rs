@@ -38,7 +38,7 @@ pub(crate) fn present(
         .filter(|name| seen.insert(name.as_str()));
 
     let recorded: BTreeMap<String, i64> = registry.iter().cloned().collect();
-    let slots = env_index::slot_count(config.ports.envs_per_workspace);
+    let slots = env_index::saturating_u32(config.ports.envs_per_workspace);
     let mut found = Vec::new();
     for name in candidates {
         let directory = root.join(name);

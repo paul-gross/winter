@@ -52,7 +52,7 @@ pub(crate) fn lookup(
         };
     }
     let index =
-        position.unwrap_or_else(|| suggested(name, count(aliases.len()), envs_per_workspace));
+        position.unwrap_or_else(|| suggested(name, HashBand::new(aliases, envs_per_workspace)));
     IndexAnswer {
         index,
         source: IndexSource::Suggested,
@@ -182,32 +182,23 @@ pub fn allocate(
             None => Ok(Allocation::Recorded { index }),
         };
     }
-    probe(name, count(aliases.len()), envs_per_workspace, registry)
-        .map(|index| Allocation::New { index })
+    let band = HashBand::new(aliases, envs_per_workspace);
+    probe(name, band, registry).map(|index| Allocation::New { index })
 }
 
-/// The first slot of the hash band that `registry` records for no name, from the hash slot of `name` onwards.
-fn probe(
-    name: &str,
-    aliases: i64,
-    envs_per_workspace: u32,
-    registry: &[(String, i64)],
-) -> Result<i64, EnvIndexError> {
-    let first = aliases + 2;
-    let last = i64::from(envs_per_workspace);
-    let band_size = last - aliases - 1;
+/// The first slot of `band` that `registry` records for no name, from the hash slot of `name` onwards.
+fn probe(name: &str, band: HashBand, registry: &[(String, i64)]) -> Result<i64, EnvIndexError> {
     let taken: BTreeSet<i64> = registry.iter().map(|&(_, index)| index).collect();
-    let start = suggested(name, aliases, envs_per_workspace);
+    let start = suggested(name, band);
     let mut candidate = start;
     while taken.contains(&candidate) {
-        candidate = first + (candidate - first + 1) % band_size;
+        candidate = band.slot(candidate - band.first + 1);
         if candidate == start {
-            let slot = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
             return Err(EnvIndexError::BandFull {
                 name: name.to_owned(),
-                band_size: slot(band_size),
-                first: slot(first),
-                last: envs_per_workspace,
+                band_size: saturating_u32(band.size),
+                first: saturating_u32(band.first),
+                last: saturating_u32(band.first + band.size - 1),
             });
         }
     }
@@ -285,19 +276,41 @@ fn reserved_slot(index: i64, aliases: &[String]) -> Option<Reserved> {
     })
 }
 
-/// The slot of the hash band that `name` hashes to: the first two bytes of the SHA-1 of its UTF-8 bytes, as
-/// a big-endian integer, modulo the size of the band, counted from the first slot of the band.
-fn suggested(name: &str, aliases: i64, envs_per_workspace: u32) -> i64 {
-    let digest = Sha1::digest(name.as_bytes());
-    let hash = u16::from_be_bytes([digest[0], digest[1]]);
-    let band_size = i64::from(envs_per_workspace) - aliases - 1;
-    (aliases + 2) + i64::from(hash) % band_size
+/// The hash band of a layout, `N + 2 ..= M`.
+#[derive(Clone, Copy)]
+struct HashBand {
+    first: i64,
+    size: i64,
 }
 
-/// `envs_per_workspace` as the `u32` the lookup takes. A band wider than the 65536 values of the hash gives
-/// every name the slot a still wider band gives it, so a count beyond `u32` is the largest `u32`.
-pub(crate) fn slot_count(envs_per_workspace: i64) -> u32 {
-    u32::try_from(envs_per_workspace).unwrap_or(u32::MAX)
+impl HashBand {
+    fn new(aliases: &[String], envs_per_workspace: u32) -> Self {
+        let first = count(aliases.len()) + 2;
+        Self {
+            first,
+            size: i64::from(envs_per_workspace) - first + 1,
+        }
+    }
+
+    /// The slot `offset` places past the first, wrapping at the end of the band.
+    fn slot(self, offset: i64) -> i64 {
+        self.first + offset % self.size
+    }
+}
+
+/// The slot of `band` that `name` hashes to: the first two bytes of the SHA-1 of its UTF-8 bytes, as a
+/// big-endian integer, counted from the first slot of the band and wrapped at its end.
+fn suggested(name: &str, band: HashBand) -> i64 {
+    let digest = Sha1::digest(name.as_bytes());
+    let hash = u16::from_be_bytes([digest[0], digest[1]]);
+    band.slot(i64::from(hash))
+}
+
+/// `value`, a slot or a count of slots, as a `u32`; one beyond `u32` is the largest `u32`. A band wider than
+/// the 65536 values of the hash gives every name the slot a still wider band gives it, so the lookup takes
+/// `envs_per_workspace` through this.
+pub(crate) fn saturating_u32(value: i64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }
 
 fn count(length: usize) -> i64 {
@@ -680,6 +693,8 @@ mod tests {
             ("zero", 0),
             ("third", 9),
             ("other-a", 6),
+            ("below", -3),
+            ("third-a", 6),
         ]);
 
         let found = findings(&aliases(), ENVS, &registry);
@@ -699,6 +714,10 @@ mod tests {
                 RegistryFinding::OutOfRange {
                     name: name("zero"),
                     index: 0
+                },
+                RegistryFinding::OutOfRange {
+                    name: name("below"),
+                    index: -3
                 },
                 RegistryFinding::ReservedSlot {
                     name: name("squatter"),
@@ -730,7 +749,7 @@ mod tests {
                 },
                 RegistryFinding::Shared {
                     index: 6,
-                    names: vec![name("pair-a"), name("other-a")]
+                    names: vec![name("pair-a"), name("other-a"), name("third-a")]
                 },
             ]
         );

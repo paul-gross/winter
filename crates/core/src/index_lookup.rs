@@ -21,7 +21,7 @@ pub(crate) fn answer(
     let workspace = config_load::load(files, start)?;
     let registry = state_registry::read(files, &workspace.root)?;
     let ports = &workspace.config.ports;
-    let envs_per_workspace = env_index::slot_count(ports.envs_per_workspace);
+    let envs_per_workspace = env_index::saturating_u32(ports.envs_per_workspace);
     Ok(env_index::lookup(
         name,
         &ports.env_aliases,
