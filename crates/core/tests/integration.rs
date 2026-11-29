@@ -758,22 +758,6 @@ fn a_conflicting_rebase_under_a_branch_lock_ends_back_on_its_branch() {
     assert_eq!(f.git(&["status", "--porcelain"]), "");
 }
 
-#[test]
-fn a_lock_does_not_abort_a_rebase_that_was_already_in_progress() {
-    let f = fixture();
-    f.diverge();
-    let paused = Git::new(&f.tree)
-        .expect("git")
-        .run(&f.repo, &["rebase", "--exec", "false", TARGET]);
-    assert!(paused.is_err(), "the rebase stops at the failing command");
-    f.write(".git/index.lock", "");
-
-    let (answer, _) = f.integrate_at(&f.repo, "main", Fallback::NoFf, false);
-
-    assert!(matches!(answer, Err(GitFailure::Repo(_))), "{answer:?}");
-    assert!(f.repo.join(".git/rebase-merge").exists());
-}
-
 /// A checkout one commit behind a target that adds `theirs.txt`, and changes `a.txt` too when `overlapping`,
 /// with an uncommitted change to `a.txt`.
 fn behind_and_dirty(overlapping: bool) -> Fixture {
@@ -904,56 +888,123 @@ fn a_reattach_that_fails_after_a_conflict_is_an_abort_failure() {
     assert_eq!(error.subcommand.as_deref(), Some("symbolic-ref"));
 }
 
-#[test]
-fn a_merge_already_in_progress_is_never_aborted() {
-    for (fallback, autostash) in [
-        (Fallback::None, false),
-        (Fallback::Merge, false),
-        (Fallback::Rebase, false),
-        (Fallback::NoFf, false),
-        (Fallback::Merge, true),
-    ] {
+/// Every way of integrating: each fallback, without and with autostash.
+const EVERY_WAY: [(Fallback, bool); 8] = [
+    (Fallback::None, false),
+    (Fallback::None, true),
+    (Fallback::Merge, false),
+    (Fallback::Merge, true),
+    (Fallback::Rebase, false),
+    (Fallback::Rebase, true),
+    (Fallback::NoFf, false),
+    (Fallback::NoFf, true),
+];
+
+/// Integrates `target` every way into a checkout `start` has left with an operation in progress, which the file
+/// `marker` of the git directory shows, and asserts that no merge or rebase ran and nothing changed.
+fn assert_left_alone(marker: &str, target: &str, start: impl Fn(&Fixture)) {
+    for (fallback, autostash) in EVERY_WAY {
         let f = fixture();
-        f.conflict();
-        let merge = Git::new(&f.tree)
-            .expect("git")
-            .run(&f.repo, &["merge", TARGET]);
-        assert!(merge.is_err(), "the merge conflicts");
-        f.write("a.txt", "resolved\n");
-        f.git(&["add", "a.txt"]);
+        start(&f);
+        let state = || {
+            [
+                f.head(),
+                f.git(&["status", "--porcelain"]),
+                f.git(&["ls-files", "--stage"]),
+                f.git(&["stash", "list"]),
+                f.read("a.txt"),
+            ]
+        };
+        let before = state();
 
-        let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, autostash);
+        let (answer, err) = f.integrate_at(&f.repo, target, fallback, autostash);
 
-        let answer = answer.expect("an outcome");
-        assert!(
-            !matches!(answer, Integrated::AbortFailed { .. }),
-            "{fallback:?}: {answer:?}"
+        let way = format!("{marker}: {fallback:?}, autostash {autostash}");
+        assert_eq!(
+            answer.expect("an outcome"),
+            Integrated::DirtyBlocked,
+            "{way}"
         );
-        assert!(f.repo.join(".git/MERGE_HEAD").exists(), "{fallback:?}");
-        assert_eq!(f.read("a.txt"), "resolved\n", "{fallback:?}");
+        assert_eq!(err, "", "{way}");
+        assert!(f.repo.join(".git").join(marker).exists(), "{way}");
+        assert_eq!(state(), before, "{way}");
+        let moves = ["git merge", "git rebase"];
+        assert!(
+            !f.span_names().iter().any(|name| moves.contains(&&**name)),
+            "{way}"
+        );
     }
 }
 
+/// Runs git in the checkout, for a command that is to stop with a non-zero exit.
+fn stops(f: &Fixture, args: &[&str]) {
+    let ran = Git::new(&f.tree).expect("git").run(&f.repo, args);
+    assert!(ran.is_err(), "{args:?} stops");
+}
+
+fn resolve(f: &Fixture) {
+    f.write("a.txt", "resolved\n");
+    f.git(&["add", "a.txt"]);
+}
+
 #[test]
-fn a_rebase_already_in_progress_is_never_aborted() {
-    for fallback in [Fallback::None, Fallback::Merge, Fallback::Rebase] {
-        let f = fixture();
+fn a_merge_already_in_progress_is_left_alone() {
+    assert_left_alone("MERGE_HEAD", TARGET, |f| {
         f.conflict();
-        let rebase = Git::new(&f.tree)
-            .expect("git")
-            .run(&f.repo, &["rebase", TARGET]);
-        assert!(rebase.is_err(), "the rebase conflicts");
+        stops(f, &["merge", TARGET]);
+    });
+    assert_left_alone("MERGE_HEAD", TARGET, |f| {
+        f.conflict();
+        stops(f, &["merge", TARGET]);
+        resolve(f);
+    });
+    assert_left_alone("MERGE_HEAD", TARGET, |f| {
+        f.diverge();
+        f.git(&["merge", "--no-commit", TARGET]);
+    });
+}
 
-        let (answer, _) = f.integrate_at(&f.repo, "main", fallback, false);
-
-        let answer = answer.expect("an outcome");
-        assert!(
-            !matches!(answer, Integrated::AbortFailed { .. }),
-            "{fallback:?}: {answer:?}"
+#[test]
+fn a_rebase_already_in_progress_is_left_alone() {
+    assert_left_alone("rebase-merge", "main", |f| {
+        f.conflict();
+        stops(f, &["rebase", TARGET]);
+    });
+    assert_left_alone("rebase-merge", "main", |f| {
+        f.conflict();
+        stops(f, &["rebase", TARGET]);
+        resolve(f);
+    });
+    // Stopped with nothing conflicted, onto a target that conflicts with `HEAD`.
+    assert_left_alone("rebase-merge", TARGET, |f| {
+        f.conflict();
+        stops(
+            f,
+            &["rebase", "--force-rebase", "--exec", "false", "HEAD~1"],
         );
-        assert!(f.repo.join(".git/rebase-merge").exists(), "{fallback:?}");
-        assert_ne!(f.git(&["ls-files", "-u"]), "", "{fallback:?}");
-    }
+    });
+}
+
+#[test]
+fn a_cherry_pick_or_a_revert_already_in_progress_is_left_alone() {
+    assert_left_alone("CHERRY_PICK_HEAD", TARGET, |f| {
+        f.conflict();
+        stops(f, &["cherry-pick", TARGET]);
+        resolve(f);
+    });
+    // A sequence of two picks, its first resolved and committed.
+    assert_left_alone("sequencer", TARGET, |f| {
+        f.conflict();
+        f.commit(TARGET, "b.txt", "b\n");
+        stops(f, &["cherry-pick", "target~1", TARGET]);
+        resolve(f);
+        f.git(&["commit", "--quiet", "--no-edit"]);
+    });
+    assert_left_alone("REVERT_HEAD", TARGET, |f| {
+        f.commit(TARGET, "b.txt", "b\n");
+        f.commit("main", "a.txt", "two\n");
+        f.git(&["revert", "--no-commit", "HEAD"]);
+    });
 }
 
 #[test]

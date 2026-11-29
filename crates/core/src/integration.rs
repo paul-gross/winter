@@ -1,7 +1,7 @@
 //! The integration of one checkout onto a target ref: a fast-forward, the fallback asked for, the checks of an
 //! autostash, what a refused call means, and the abort of a conflict.
 //!
-//! It fetches nothing. A non-zero exit of git is an outcome, except where a lock another process holds stops a
+//! It fetches nothing, and runs no merge or rebase in a checkout that already has an operation in progress. A non-zero exit of git is an outcome, except where a lock another process holds stops a
 //! merge or a rebase: that is a repo error, after what the call had started is undone.
 
 use std::ffi::OsString;
@@ -66,7 +66,8 @@ pub enum Integrated {
     },
     /// The target names no commit.
     MissingRef,
-    /// Git refused before starting, for local changes.
+    /// Git refused before starting, for local changes; or an operation was already in progress, and no merge or
+    /// rebase ran.
     DirtyBlocked,
     /// With autostash, git refused before saving the changes, or the saved changes could not be re-applied.
     AutostashFailed {
@@ -88,8 +89,6 @@ pub enum AutostashStep {
 
 /// What a checkout held before a move.
 struct Before {
-    /// Whether a merge or a rebase was already in progress, which is not the move's to undo.
-    standing: bool,
     head: Option<Sha>,
     /// The branch `HEAD` was on before a rebase; `None` when it was detached, and for every other move.
     branch: Option<OsString>,
@@ -124,8 +123,10 @@ impl Ran {
 /// where that is refused, `fallback`. With `autostash`, git saves the changes of the checkout around every merge
 /// and rebase.
 ///
-/// No merge or rebase this call started is left in progress, save one whose abort failed, and one already in
-/// progress is never aborted. With `autostash`, saved changes a call left neither in the checkout nor in the
+/// Where a merge, a rebase, a cherry-pick, or a revert is already in progress, no merge or rebase runs and the
+/// answer is [`Integrated::DirtyBlocked`]: git can end such an operation, or leave a new one beside it.
+///
+/// No merge or rebase this call started is left in progress, save one whose abort failed. With `autostash`, saved changes a call left neither in the checkout nor in the
 /// stash are put back; changes of this call that stay in the stash are [`Integrated::AutostashFailed`] with
 /// [`AutostashStep::Restore`].
 ///
@@ -157,6 +158,12 @@ pub fn integrate(
         return Ok(Integrated::MissingRef);
     }
     let commits = flow.commits(diagnostics)?;
+    if fallback == Fallback::NoFf && commits == 0 {
+        return Ok(Integrated::UpToDate);
+    }
+    if flow.occupied()? {
+        return Ok(Integrated::DirtyBlocked);
+    }
 
     if fallback != Fallback::NoFf {
         let ran = flow.run_move(Move::FastForward)?;
@@ -179,7 +186,6 @@ pub fn integrate(
         Fallback::None => return flow.diverged(diagnostics),
         Fallback::Merge => Move::Merge,
         Fallback::Rebase => Move::Rebase,
-        Fallback::NoFf if commits == 0 => return Ok(Integrated::UpToDate),
         Fallback::NoFf => Move::NoFf,
     };
     let ran = flow.run_move(step)?;
@@ -247,7 +253,6 @@ impl Flow<'_> {
     /// Reads what the checkout holds, then runs `step` onto the target.
     fn run_move(&self, step: Move) -> Result<Ran, GitFailure> {
         let before = Before {
-            standing: self.in_progress()?,
             head: self.git.head()?,
             branch: if step == Move::Rebase {
                 self.git.branch()?
@@ -267,19 +272,27 @@ impl Flow<'_> {
         Ok(Ran { step, call, before })
     }
 
+    /// Whether the checkout holds an operation that a merge or rebase of this call must not run beside.
+    fn occupied(&self) -> Result<bool, GitFailure> {
+        // A sequence of several picks or reverts keeps its directory between one commit and the next.
+        Ok(self.in_progress()?
+            || self.git.id_of("CHERRY_PICK_HEAD")?.is_some()
+            || self.git.id_of("REVERT_HEAD")?.is_some()
+            || self.has_directory("sequencer")?)
+    }
+
     /// Whether a merge or a rebase is in progress in the checkout.
     fn in_progress(&self) -> Result<bool, GitFailure> {
         if self.git.id_of("MERGE_HEAD")?.is_some() {
             return Ok(true);
         }
-        for name in ["rebase-merge", "rebase-apply"] {
-            if let Some(directory) = self.git.git_path(name)?
-                && self.ports.files.is_dir(&directory)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(self.has_directory("rebase-merge")? || self.has_directory("rebase-apply")?)
+    }
+
+    /// Whether the git directory of the checkout holds the directory `name`.
+    fn has_directory(&self, name: &str) -> Result<bool, GitFailure> {
+        let directory = self.git.git_path(name)?;
+        Ok(directory.is_some_and(|directory| self.ports.files.is_dir(&directory)))
     }
 
     /// [`Integrated::AutostashFailed`] when a move that exited 0 left the saved changes unapplied: git exits 0
@@ -314,7 +327,7 @@ impl Flow<'_> {
         if locked(&ran.call.finished) {
             return self.stopped_by_lock(diagnostics, ran).map(Some);
         }
-        if !ran.before.standing && self.in_progress()? {
+        if self.in_progress()? {
             return self.conflicted(diagnostics, ran).map(Some);
         }
         // A fast-forward the history does not allow was refused for that, whatever the working tree holds.
@@ -344,21 +357,19 @@ impl Flow<'_> {
         diagnostics: &mut Diagnostics<'_>,
         ran: &Ran,
     ) -> Result<Integrated, GitFailure> {
-        if !ran.before.standing {
-            // Whether the abort worked is read from the checkout: under the lock, git can exit non-zero from an
-            // abort that did.
+        // Whether the abort worked is read from the checkout: under the lock, git can exit non-zero from an abort
+        // that did.
+        if self.in_progress()? {
+            let abort = self.git.abort(ran.step)?;
             if self.in_progress()? {
-                let abort = self.git.abort(ran.step)?;
-                if self.in_progress()? {
-                    return Ok(self.abort_failed(&abort));
-                }
-                if let Some(error) = self.reattach(ran)? {
-                    return Ok(Integrated::AbortFailed { error });
-                }
+                return Ok(self.abort_failed(&abort));
             }
-            if let Some(error) = self.restore_tree(ran)? {
+            if let Some(error) = self.reattach(ran)? {
                 return Ok(Integrated::AbortFailed { error });
             }
+        }
+        if let Some(error) = self.restore_tree(ran)? {
+            return Ok(Integrated::AbortFailed { error });
         }
         if self.put_back_autostash(diagnostics, ran)? {
             return Ok(self.restore_failed(ran));
