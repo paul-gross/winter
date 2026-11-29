@@ -17,7 +17,6 @@ use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 #[path = "support/programs.rs"]
 mod programs;
 #[path = "support/spans.rs"]
-#[allow(dead_code)]
 mod spans;
 use spans::Spans;
 
@@ -576,6 +575,105 @@ fn a_held_lock_is_a_repo_error_with_gits_cause_and_never_diverged() {
         assert!(cause.contains("index.lock': File exists"), "{cause}");
         assert_eq!(f.head(), before);
     }
+}
+
+/// Integrates under a lock on `lock`, which git meets only after it has started, and asserts that the lock is
+/// the answer and that the checkout is as it was. Then lifts the lock and answers what a second try does.
+fn stopped_midway(f: &Fixture, lock: &str, fallback: Fallback, autostash: bool) -> Integrated {
+    f.commit("main", "kept.txt", "kept\n");
+    if autostash {
+        f.write("kept.txt", "mine\n");
+    }
+    let before = f.head();
+    let status = f.git(&["status", "--porcelain"]);
+    f.write(lock, "");
+
+    let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, autostash);
+
+    let case = format!("{lock} {fallback:?} autostash {autostash}");
+    let Err(GitFailure::Repo(error)) = answer else {
+        panic!("{case}: {answer:?}");
+    };
+    assert_eq!(
+        error.message,
+        RepoMessage::GitFailure {
+            operation: GitOperation::Integrate,
+            repo: REPO.to_owned(),
+        }
+    );
+    let cause = error.stderr.expect("git's cause");
+    assert!(cause.contains(".lock': File exists"), "{case}: {cause}");
+    f.assert_nothing_in_progress(&f.repo);
+    assert_eq!(
+        f.git(&["symbolic-ref", "HEAD"]),
+        "refs/heads/main",
+        "{case}"
+    );
+    assert_eq!(f.head(), before, "{case}");
+    assert_eq!(f.git(&["status", "--porcelain"]), status, "{case}");
+    assert_eq!(f.git(&["stash", "list"]), "", "{case}");
+
+    fs::remove_file(f.repo.join(lock)).expect("the lock");
+    f.ran.set(false);
+    f.integrate(fallback, autostash)
+}
+
+#[test]
+fn a_ref_lock_met_midway_leaves_nothing_in_progress_and_a_second_try_integrates() {
+    for (lock, fallback) in [
+        (".git/refs/heads/main.lock", Fallback::Merge),
+        (".git/refs/heads/main.lock", Fallback::NoFf),
+        (".git/refs/heads/main.lock", Fallback::Rebase),
+        (".git/HEAD.lock", Fallback::Merge),
+        (".git/HEAD.lock", Fallback::NoFf),
+    ] {
+        for autostash in [false, true] {
+            let f = fixture();
+            f.diverge();
+
+            let retried = stopped_midway(&f, lock, fallback, autostash);
+
+            let expected = if fallback == Fallback::Rebase {
+                Integrated::Rebased { commits: 1 }
+            } else {
+                Integrated::Merged { commits: 1 }
+            };
+            assert_eq!(retried, expected, "{lock} {fallback:?}");
+            assert_eq!(f.read("theirs.txt"), "theirs\n");
+        }
+    }
+}
+
+#[test]
+fn a_conflicting_rebase_under_a_branch_lock_ends_back_on_its_branch() {
+    let f = fixture();
+    f.conflict();
+    let before = f.head();
+    f.write(".git/refs/heads/main.lock", "");
+
+    let answer = f.integrate(Fallback::Rebase, false);
+
+    assert_eq!(answer, diverged(1, 1));
+    f.assert_nothing_in_progress(&f.repo);
+    assert_eq!(f.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(f.head(), before);
+    assert_eq!(f.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_lock_does_not_abort_a_rebase_that_was_already_in_progress() {
+    let f = fixture();
+    f.diverge();
+    let paused = Git::new(&f.tree)
+        .expect("git")
+        .run(&f.repo, &["rebase", "--exec", "false", TARGET]);
+    assert!(paused.is_err(), "the rebase stops at the failing command");
+    f.write(".git/index.lock", "");
+
+    let (answer, _) = f.integrate_at(&f.repo, "main", Fallback::NoFf, false);
+
+    assert!(matches!(answer, Err(GitFailure::Repo(_))), "{answer:?}");
+    assert!(f.repo.join(".git/rebase-merge").exists());
 }
 
 #[test]

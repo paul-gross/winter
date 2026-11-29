@@ -1,10 +1,10 @@
 //! The integration of one checkout onto a target ref: a fast-forward, the fallback asked for, the checks of an
 //! autostash, what a refused call means, and the abort of a conflict.
 //!
-//! It fetches nothing. A non-zero exit of git is an outcome, except where a lock another process holds refuses a
-//! merge or a rebase: that is a repo error.
+//! It fetches nothing. A non-zero exit of git is an outcome, except where a lock another process holds stops a
+//! merge or a rebase: that is a repo error, after what the call had started is undone.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
@@ -112,13 +112,25 @@ impl Move {
     }
 }
 
+/// One run of a [`Move`]: what git did, and what stood before it.
+struct Ran<'a> {
+    step: Move,
+    args: Vec<&'a str>,
+    finished: Finished,
+    /// Whether a merge or a rebase was already in progress, which is not this run's to undo.
+    standing: bool,
+    /// The ref `HEAD` was on before a rebase; `None` when it was detached, and for every other move.
+    branch: Option<OsString>,
+}
+
 /// Integrates `target` into the checkout at `path`, the checkout of the repository `repo`: a fast-forward, and
 /// where that is refused, `fallback`. With `autostash`, git saves the changes of the checkout around every merge
-/// and rebase. No merge or rebase is left in progress, save one whose abort failed.
+/// and rebase. No merge or rebase this call started is left in progress, save one whose abort failed.
 ///
 /// A count git cannot give is a warning through `diagnostics`, and reads as 0.
 ///
-/// Fails when a lock another process holds refuses a merge or a rebase, and when git cannot be started.
+/// Fails when a lock another process holds stops a merge or a rebase, and when git cannot be started. A merge or
+/// rebase the lock stopped midway is aborted first; one that cannot be undone is [`Integrated::AbortFailed`].
 pub fn integrate(
     ports: &Ports<'_>,
     diagnostics: &mut Diagnostics<'_>,
@@ -148,9 +160,9 @@ pub fn integrate(
 
     if fallback != Fallback::NoFf {
         let head = flow.head()?;
-        let (finished, args) = flow.run_move(Move::FastForward)?;
-        if finished.exit == Exit::Code(0) {
-            if let Some(failed) = flow.unrestored(stash.as_deref(), &finished, &args)? {
+        let ran = flow.run_move(Move::FastForward)?;
+        if ran.finished.exit == Exit::Code(0) {
+            if let Some(failed) = flow.unrestored(stash.as_deref(), &ran)? {
                 return Ok(failed);
             }
             return Ok(if flow.head()? == head {
@@ -159,7 +171,7 @@ pub fn integrate(
                 Integrated::FastForwarded { commits }
             });
         }
-        if let Some(ended) = flow.refused(diagnostics, Move::FastForward, &finished, &args)? {
+        if let Some(ended) = flow.refused(diagnostics, &ran)? {
             return Ok(ended);
         }
     }
@@ -171,9 +183,9 @@ pub fn integrate(
         Fallback::NoFf if commits == 0 => return Ok(Integrated::UpToDate),
         Fallback::NoFf => Move::NoFf,
     };
-    let (finished, args) = flow.run_move(step)?;
-    if finished.exit == Exit::Code(0) {
-        if let Some(failed) = flow.unrestored(stash.as_deref(), &finished, &args)? {
+    let ran = flow.run_move(step)?;
+    if ran.finished.exit == Exit::Code(0) {
+        if let Some(failed) = flow.unrestored(stash.as_deref(), &ran)? {
             return Ok(failed);
         }
         return Ok(if step == Move::Rebase {
@@ -182,7 +194,7 @@ pub fn integrate(
             Integrated::Merged { commits }
         });
     }
-    match flow.refused(diagnostics, step, &finished, &args)? {
+    match flow.refused(diagnostics, &ran)? {
         Some(ended) => Ok(ended),
         None => flow.diverged(diagnostics),
     }
@@ -278,25 +290,43 @@ impl<'a> Flow<'a> {
         Ok(Integrated::Diverged { ahead, behind })
     }
 
-    /// Runs `step` onto the target, and answers it with the arguments it was run with. A refusal for a held lock
-    /// is the repo error.
-    fn run_move(&self, step: Move) -> Result<(Finished, Vec<&'a str>), GitFailure> {
+    /// Runs `step` onto the target.
+    fn run_move(&self, step: Move) -> Result<Ran<'a>, GitFailure> {
+        // A fast-forward starts neither a merge nor a rebase, so nothing about it is ever undone.
+        let standing = step != Move::FastForward && self.in_progress()?;
+        let branch = if step == Move::Rebase {
+            self.branch()?
+        } else {
+            None
+        };
         let mut args = vec![step.subcommand()];
         args.extend(self.autostash.then_some("--autostash"));
         args.extend(step.flag());
         args.push(self.target);
         let finished = self.observe(step.span(), &args, locked)?;
-        if locked(&finished) {
-            return Err(GitFailure::Repo(self.error(
-                &finished,
-                GitOperation::Integrate,
-                &args,
-            )));
-        }
-        Ok((finished, args))
+        Ok(Ran {
+            step,
+            args,
+            finished,
+            standing,
+            branch,
+        })
     }
 
-    fn error(&self, finished: &Finished, operation: GitOperation, args: &[&str]) -> Box<RepoError> {
+    /// The ref `HEAD` is on, `None` when it is detached.
+    fn branch(&self) -> Result<Option<OsString>, GitFailure> {
+        let args = ["symbolic-ref", "--quiet", "HEAD"];
+        Ok(self
+            .read(git::SYMBOLIC_REF_SPAN, &args)?
+            .map(OsString::from_vec))
+    }
+
+    fn error<A: AsRef<OsStr>>(
+        &self,
+        finished: &Finished,
+        operation: GitOperation,
+        args: &[A],
+    ) -> Box<RepoError> {
         git::call_error(finished, self.repo, self.path, operation, args)
     }
 
@@ -305,8 +335,7 @@ impl<'a> Flow<'a> {
     fn unrestored(
         &self,
         stash: Option<&[u8]>,
-        finished: &Finished,
-        args: &[&str],
+        ran: &Ran<'_>,
     ) -> Result<Option<Integrated>, GitFailure> {
         if !self.autostash {
             return Ok(None);
@@ -319,37 +348,111 @@ impl<'a> Flow<'a> {
         }
         Ok(Some(Integrated::AutostashFailed {
             step: AutostashStep::Restore,
-            error: self.error(finished, GitOperation::Integrate, args),
+            error: self.error(&ran.finished, GitOperation::Integrate, &ran.args),
         }))
     }
 
-    /// What a refused `step` ends the integration as; `None` leaves it to what follows the step: the fallback
-    /// after a fast-forward, else a divergence.
+    /// What a refused run ends the integration as; `None` leaves it to what follows the step: the fallback after
+    /// a fast-forward, else a divergence. A run a held lock stopped is the repo error.
     fn refused(
         &self,
         diagnostics: &mut Diagnostics<'_>,
-        step: Move,
-        finished: &Finished,
-        args: &[&str],
+        ran: &Ran<'_>,
     ) -> Result<Option<Integrated>, GitFailure> {
+        if locked(&ran.finished) {
+            return self.stopped_by_lock(ran).map(Some);
+        }
         if self.in_progress()? {
-            return self.abort(diagnostics, step).map(Some);
+            return self.conflicted(diagnostics, ran).map(Some);
         }
         // A fast-forward the history does not allow was refused for that, whatever the working tree holds.
-        if step == Move::FastForward && !self.head_is_behind()? {
+        if ran.step == Move::FastForward && !self.head_is_behind()? {
             return Ok(None);
         }
         if self.autostash {
             return Ok(Some(Integrated::AutostashFailed {
                 step: AutostashStep::Save,
-                error: self.error(finished, GitOperation::Integrate, args),
+                error: self.error(&ran.finished, GitOperation::Integrate, &ran.args),
             }));
         }
-        let stderr = String::from_utf8_lossy(&finished.stderr);
+        let stderr = String::from_utf8_lossy(&ran.finished.stderr);
         let untracked = UNTRACKED_IN_THE_WAY
             .iter()
             .any(|text| stderr.contains(text));
         Ok((untracked || self.dirty()?).then_some(Integrated::DirtyBlocked))
+    }
+
+    /// Undoes what a run stopped by a held lock had started, and answers the repo error of the run. Git can meet
+    /// a lock on a ref after it has begun a merge or a rebase. Whether the abort worked is read from the
+    /// checkout: under the lock, git can exit non-zero from an abort that did.
+    fn stopped_by_lock(&self, ran: &Ran<'_>) -> Result<Integrated, GitFailure> {
+        if ran.step != Move::FastForward && !ran.standing && self.in_progress()? {
+            let (finished, args) = self.abort(ran.step)?;
+            if self.in_progress()? {
+                return Ok(Integrated::AbortFailed {
+                    error: self.error(&finished, GitOperation::Abort, &args),
+                });
+            }
+            if let Some(error) = self.reattach(ran)? {
+                return Ok(Integrated::AbortFailed { error });
+            }
+        }
+        Err(GitFailure::Repo(self.error(
+            &ran.finished,
+            GitOperation::Integrate,
+            &ran.args,
+        )))
+    }
+
+    /// Aborts the merge or rebase that conflicted.
+    fn conflicted(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        ran: &Ran<'_>,
+    ) -> Result<Integrated, GitFailure> {
+        let (finished, args) = self.abort(ran.step)?;
+        if finished.exit != Exit::Code(0) {
+            return Ok(Integrated::AbortFailed {
+                error: self.error(&finished, GitOperation::Abort, &args),
+            });
+        }
+        if let Some(error) = self.reattach(ran)? {
+            return Ok(Integrated::AbortFailed { error });
+        }
+        self.diverged(diagnostics)
+    }
+
+    /// Runs the abort that undoes `step`, and answers it with the arguments it was run with.
+    fn abort(&self, step: Move) -> Result<(Finished, [&'static str; 2]), GitFailure> {
+        let args = [step.subcommand(), "--abort"];
+        let finished = self.observe(step.span(), &args, |finished| {
+            finished.exit != Exit::Code(0)
+        })?;
+        Ok((finished, args))
+    }
+
+    /// Puts `HEAD` back on the branch a rebase left, where its abort did not: with a lock on the branch, git
+    /// restores the tree, leaves `HEAD` detached, and exits 0. Only `HEAD` is written. Answers the error of a
+    /// write git refused.
+    fn reattach(&self, ran: &Ran<'_>) -> Result<Option<Box<RepoError>>, GitFailure> {
+        let Some(branch) = &ran.branch else {
+            return Ok(None);
+        };
+        if self.branch()?.is_some() {
+            return Ok(None);
+        }
+        let args = [OsStr::new("symbolic-ref"), OsStr::new("HEAD"), branch];
+        let finished = git::observed(
+            self.ports.programs,
+            self.ports.tracer,
+            git::SYMBOLIC_REF_SPAN,
+            self.repo,
+            self.path,
+            &args,
+            |finished| finished.exit != Exit::Code(0),
+        )?;
+        Ok((finished.exit != Exit::Code(0))
+            .then(|| self.error(&finished, GitOperation::Abort, &args)))
     }
 
     /// Whether a merge or a rebase is in progress in the checkout.
@@ -370,23 +473,6 @@ impl<'a> Flow<'a> {
             }
         }
         Ok(false)
-    }
-
-    fn abort(
-        &self,
-        diagnostics: &mut Diagnostics<'_>,
-        step: Move,
-    ) -> Result<Integrated, GitFailure> {
-        let args = [step.subcommand(), "--abort"];
-        let finished = self.observe(step.span(), &args, |finished| {
-            finished.exit != Exit::Code(0)
-        })?;
-        if finished.exit == Exit::Code(0) {
-            return self.diverged(diagnostics);
-        }
-        Ok(Integrated::AbortFailed {
-            error: self.error(&finished, GitOperation::Abort, &args),
-        })
     }
 
     fn head_is_behind(&self) -> Result<bool, GitFailure> {
