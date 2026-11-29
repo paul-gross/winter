@@ -3,6 +3,7 @@
 //!
 //! No program is started.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -123,6 +124,18 @@ pub fn parse(pattern: &str) -> Result<Pattern, SelectionError> {
         env: env.to_owned(),
         repo: repo.to_owned(),
     })
+}
+
+/// `patterns`, or the one pattern that matches every worktree when there is none.
+pub(crate) fn or_every(patterns: &[Pattern]) -> Cow<'_, [Pattern]> {
+    if patterns.is_empty() {
+        Cow::Owned(vec![Pattern {
+            env: "*".to_owned(),
+            repo: "*".to_owned(),
+        }])
+    } else {
+        Cow::Borrowed(patterns)
+    }
 }
 
 /// The pattern each of `patterns` spells, in order; the first that [`parse`] refuses is the error.

@@ -308,8 +308,9 @@ struct NoMatch {
 ///
 /// Every worktree of every environment present is probed, at most [`STATUS_PROBES`] of one environment at once,
 /// and `patterns` filter the rows; with none, every worktree is matched. A worktree or standalone that is not
-/// there is warned through `diagnostics` and counted in [`Snapshot::unseen`], as is a standalone whose state
-/// cannot be read. `failed_refreshes` is carried into [`Unseen`] as given.
+/// there is warned through `diagnostics`, as is a standalone whose state cannot be read. [`Snapshot::unseen`]
+/// counts those standalones and the missing worktrees `patterns` match, not a missing worktree they leave out.
+/// `failed_refreshes` is carried into [`Unseen`] as given.
 ///
 /// A workspace that is not found or does not load is [`StatusError::Config`]. Every later failure, `patterns`
 /// that match no worktree among them, is [`StatusError::Collection`]; the first probe of a worktree to fail, by
@@ -374,21 +375,13 @@ fn gather(
     let drift = drift::detect(ports.files, root, &config.project_repositories)?;
     let present = environments::present(ports.files, root, config, &registry)?;
 
-    let every = [Pattern {
-        env: "*".to_owned(),
-        repo: "*".to_owned(),
-    }];
     let selection = targets::select(
         ports.files,
         diagnostics,
         root,
         config,
         &registry,
-        if patterns.is_empty() {
-            &every
-        } else {
-            patterns
-        },
+        &targets::or_every(patterns),
         EnvRule::Present,
     )?;
     if !patterns.is_empty() && selection.worktrees.is_empty() && selection.missing.is_empty() {
