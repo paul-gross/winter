@@ -1,6 +1,7 @@
 //! `Nesting` against a stand-in `winter` in the `bin/` of an isolated tree: the refusals made before a child
-//! starts, the status read that verifies a child, and the state read from it.
+//! starts, the status read that verifies a child, the state read from it, and the commands run in it.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,8 @@ use winter_workspace_test_support::TempTree;
 const STATUS_CALL: &str = "ws status --json";
 
 /// An outer workspace at `ws/` of a tree and the nested one at `ws/alpha/child`, with a stand-in `winter` that
-/// notes each start and writes the document and ends as the test last set.
+/// notes each start. A status read writes the document and ends as the test last set; any other call also notes
+/// each of its arguments apart and runs what the test last set for a command.
 struct Fixture {
     tree: TempTree,
     own: PathBuf,
@@ -32,6 +34,10 @@ fn fixture() -> Fixture {
         "#!/bin/sh\n\
          printf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >>'{calls}/winter'\n\
          env >'{calls}/winter-env'\n\
+         if [ \"$*\" != '{STATUS_CALL}' ]; then\n\
+         printf '[%s]\\n' \"$@\" >'{calls}/winter-args'\n\
+         . '{root}/command'\n\
+         fi\n\
          cat '{root}/document'\n\
          echo ' the child says why ' >&2\n\
          . '{root}/ending'\n",
@@ -45,6 +51,7 @@ fn fixture() -> Fixture {
         .expect("a stand-in winter");
     fixture.writes(&document(&fixture.child));
     fixture.ends("exit 0");
+    fixture.commands("exit 0");
     fixture
 }
 
@@ -68,7 +75,22 @@ impl Fixture {
         fs::write(self.tree.root().join("document"), text).expect("the document");
     }
 
-    /// How the stand-in ends, as a line of shell.
+    /// What the stand-in does when started for anything but a status read, as shell that ends it.
+    fn commands(&self, script: &str) {
+        fs::write(self.tree.root().join("command"), script).expect("the command");
+    }
+
+    /// The lines `run` of `args` in the child delivers, and the returncode it answers.
+    fn run(&self, nesting: &Nesting<'_>, args: &[&str]) -> (Vec<String>, i32) {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let mut lines = Vec::new();
+        let code = nesting
+            .run(&self.child, &args, &mut |line| lines.push(line.to_owned()))
+            .expect("a run");
+        (lines, code)
+    }
+
+    /// How the status read of the stand-in ends, as a line of shell.
     fn ends(&self, line: &str) {
         fs::write(self.tree.root().join("ending"), line).expect("the ending");
     }
@@ -594,4 +616,124 @@ fn the_child_is_given_the_chain_and_nothing_of_the_enclosing_workspace() {
     assert_eq!(value("VIRTUAL_ENV"), None);
     assert_eq!(value("PATH"), Some(pinned_path.as_str()));
     assert_eq!(value("WINTER_LOG_LEVEL"), Some("debug"));
+}
+
+#[test]
+fn a_run_verifies_then_starts_the_child_once_with_the_arguments_as_given() {
+    let fixture = fixture();
+    let env = fixture.env(&[(CHAIN, "/outer"), ("WINTER_ENV", "alpha")]);
+    let args = ["ws", "destroy", "a b;c", "$HOME"];
+
+    fixture.nested(&env, |nesting| fixture.run(nesting, &args));
+
+    assert_eq!(
+        fixture.starts(),
+        [
+            fixture.status_start(),
+            format!("{}|{}", fixture.child.display(), args.join(" ")),
+        ]
+    );
+    let read = |file: &str| {
+        fs::read_to_string(fixture.tree.root().join("calls").join(file))
+            .expect("what the stand-in noted")
+    };
+    assert_eq!(read("winter-args"), "[ws]\n[destroy]\n[a b;c]\n[$HOME]\n");
+    let seen = read("winter-env");
+    let chain = format!("{CHAIN}=/outer:{}", fixture.own.display());
+    assert!(seen.lines().any(|line| line == chain), "{seen}");
+    assert!(
+        !seen.lines().any(|line| line.starts_with("WINTER_ENV=")),
+        "{seen}"
+    );
+}
+
+#[test]
+fn a_run_delivers_both_streams_in_order_and_answers_how_the_child_ended() {
+    let fixture = fixture();
+    let env = fixture.env(&[]);
+    let output =
+        "echo one\necho two >&2\necho\nprintf 'bad \\377 byte\\n'\necho three\nprintf tail >&2\n";
+
+    for (ending, expected) in [("exit 0", 0), ("exit 3", 3), ("kill -KILL $$", -9)] {
+        fixture.commands(&format!("{output}{ending}"));
+
+        let (lines, code) = fixture.nested(&env, |nesting| fixture.run(nesting, &["ws", "init"]));
+
+        assert_eq!(
+            lines,
+            ["one", "two", "", "bad \u{fffd} byte", "three", "tail"],
+            "{ending}"
+        );
+        assert_eq!(code, expected, "{ending}");
+    }
+}
+
+#[test]
+fn a_run_of_a_verified_root_starts_no_second_status_read() {
+    let fixture = fixture();
+    let env = fixture.env(&[]);
+
+    fixture.nested(&env, |nesting| {
+        nesting.ensure_verified(&fixture.child).expect("verified");
+        fixture.run(nesting, &["ws", "init"]);
+        fixture.run(nesting, &["service", "down", "workspace"]);
+    });
+
+    let child = fixture.child.display();
+    assert_eq!(
+        fixture.starts(),
+        [
+            fixture.status_start(),
+            format!("{child}|ws init"),
+            format!("{child}|service down workspace"),
+        ]
+    );
+}
+
+#[test]
+fn a_run_of_a_root_that_does_not_verify_starts_the_status_read_alone() {
+    let fixture = fixture();
+    fixture.writes(&document(&fixture.own));
+
+    let error = fixture
+        .nested(&fixture.env(&[]), |nesting| {
+            nesting.run(&fixture.child, &[OsStr::new("ws")], &mut |line| {
+                panic!("no line: {line}")
+            })
+        })
+        .expect_err("a refusal");
+
+    assert_eq!(
+        error.message,
+        RepoMessage::NestedRootMismatch {
+            root: fixture.child.clone(),
+            reported: Some(fixture.own.display().to_string()),
+        }
+    );
+    assert_eq!(fixture.starts(), [fixture.status_start()]);
+}
+
+#[test]
+fn a_run_whose_child_cannot_be_started_names_the_command() {
+    let fixture = fixture();
+    let env = fixture.env(&[]);
+
+    let error = fixture
+        .nested(&env, |nesting| {
+            nesting.ensure_verified(&fixture.child).expect("verified");
+            fs::remove_file(fixture.tree.root().join("bin/winter")).expect("no stand-in");
+            let args = ["ws", "init"].map(OsStr::new);
+            nesting.run(&fixture.child, &args, &mut |line| panic!("no line: {line}"))
+        })
+        .expect_err("a failure");
+
+    assert!(
+        matches!(
+            &error.message,
+            RepoMessage::NestedNotStarted { command, root, .. }
+                if command == "winter ws init" && *root == fixture.child
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.cwd.as_deref(), Some(fixture.child.as_path()));
 }

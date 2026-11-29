@@ -130,7 +130,7 @@ pub(super) fn dashboard_layout(merged: &Table) -> Result<DashboardLayout, Config
 /// A slot takes one string or an array of them: items that are not strings or are empty are dropped, and a
 /// provider named again is kept once, at its first place. A slot left with no provider is dropped. A slot
 /// name is not checked.
-pub(super) fn capabilities(merged: &Table) -> Vec<(String, Vec<String>)> {
+pub(crate) fn capabilities(merged: &Table) -> Vec<(String, Vec<String>)> {
     let Some(table) = table_at(merged, "capabilities") else {
         return Vec::new();
     };
