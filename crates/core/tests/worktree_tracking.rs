@@ -1,10 +1,9 @@
 //! The reads and the write of a worktree's tracking, run against the host's git in fixture repositories.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use winter_workspace_core::{
-    GitFailure, GitOperation, OsPrograms, ProcessEnv, RepoMessage, head_branch, set_upstream,
-    setting, tracking,
+    GitFailure, GitOperation, OsPrograms, RepoMessage, head_branch, set_upstream, setting, tracking,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -12,6 +11,12 @@ use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 #[allow(dead_code)]
 mod spans;
 use spans::Spans;
+
+#[path = "support/failures.rs"]
+mod failures;
+#[path = "support/programs.rs"]
+mod programs;
+use failures::failed_operation;
 
 struct Fixture {
     tree: TempTree,
@@ -34,12 +39,7 @@ fn fixture() -> Fixture {
     git.clone_remote("origin", &clone).expect("a clone");
     git.run(&clone, &["branch", "--unset-upstream"])
         .expect("no upstream");
-    let env = tree.env();
-    let variables = env.variables();
-    let programs = OsPrograms::new(
-        &ProcessEnv::from_vars(variables.map(|(name, value)| (name.to_owned(), value.to_owned()))),
-        false,
-    );
+    let programs = programs::pinned(&tree);
     Fixture {
         tree,
         programs,
@@ -93,6 +93,19 @@ fn head_branch_is_the_branch_head_is_on_and_none_when_detached() {
 
     assert_eq!(f.head(), None);
     assert_eq!(f.tracking(), None);
+}
+
+#[test]
+fn a_tag_named_like_the_branch_changes_neither_its_name_nor_its_upstream() {
+    let f = fixture();
+    f.git(&["tag", "--no-sign", "main"]);
+
+    f.set_upstream("origin/main").expect("an upstream");
+
+    assert_eq!(f.head().as_deref(), Some("main"));
+    assert_eq!(f.tracking().as_deref(), Some("origin/main"));
+    assert_eq!(f.git(&["config", "branch.main.remote"]), "origin");
+    assert_eq!(f.git(&["config", "branch.main.merge"]), "refs/heads/main");
 }
 
 #[test]
@@ -196,16 +209,17 @@ fn a_write_git_refuses_is_an_upstream_write_failure() {
 }
 
 #[test]
-fn the_reads_of_a_directory_that_is_no_repository_are_tracking_read_failures() {
+fn outside_a_repository_head_branch_and_tracking_fail_and_setting_finds_no_key() {
     let f = fixture();
     let plain = f.tree.root().join("plain");
     std::fs::create_dir(&plain).expect("a directory");
     let spans = Spans::default();
-    let read = |path: &Path| tracking(&f.programs, &spans, "api", path).map(|_| ());
 
-    let expected = RepoMessage::GitFailure {
-        operation: GitOperation::Tracking,
-        repo: "api".to_owned(),
-    };
-    assert_eq!(message(read(&plain)), expected);
+    let head = head_branch(&f.programs, &spans, "api", &plain);
+    let tracked = tracking(&f.programs, &spans, "api", &plain);
+    let value = setting(&f.programs, &spans, "api", &plain, "branch.main.remote");
+
+    assert_eq!(failed_operation(head), GitOperation::Tracking);
+    assert_eq!(failed_operation(tracked), GitOperation::Tracking);
+    assert_eq!(value.expect("an answer"), None);
 }

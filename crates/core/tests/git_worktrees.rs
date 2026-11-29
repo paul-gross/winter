@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
-    GitFailure, GitOperation, OsFiles, OsPrograms, ProcessEnv, RepoMessage, branch_exists,
-    common_dir, worktree_add, worktree_add_new, worktree_list,
+    GitOperation, OsFiles, OsPrograms, branch_exists, common_dir, worktree_add, worktree_add_new,
+    worktree_list,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -13,6 +13,12 @@ use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 #[allow(dead_code)]
 mod spans;
 use spans::Spans;
+
+#[path = "support/failures.rs"]
+mod failures;
+#[path = "support/programs.rs"]
+mod programs;
+use failures::failed_operation;
 
 struct Fixture {
     tree: TempTree,
@@ -32,12 +38,7 @@ fn fixture() -> Fixture {
         .expect("a remote");
     let source = tree.root().join("source");
     git.clone_remote("origin", &source).expect("a clone");
-    let env = tree.env();
-    let variables = env.variables();
-    let programs = OsPrograms::new(
-        &ProcessEnv::from_vars(variables.map(|(name, value)| (name.to_owned(), value.to_owned()))),
-        false,
-    );
+    let programs = programs::pinned(&tree);
     Fixture {
         tree,
         programs,
@@ -54,16 +55,6 @@ impl Fixture {
 
     fn at(&self, name: &str) -> PathBuf {
         self.tree.root().join(name)
-    }
-}
-
-fn failed_operation<T: std::fmt::Debug>(answer: Result<T, GitFailure>) -> GitOperation {
-    match answer {
-        Err(GitFailure::Repo(error)) => match error.message {
-            RepoMessage::GitFailure { operation, .. } => operation,
-            other => panic!("another message: {other:?}"),
-        },
-        other => panic!("no repo error: {other:?}"),
     }
 }
 
@@ -96,6 +87,12 @@ fn worktree_add_new_branches_from_the_local_main_branch_with_no_upstream() {
         &f.source,
         &["commit", "--quiet", "--allow-empty", "-m", "local"],
     );
+    // `HEAD` is off `main`, so only the base can put the new branch there.
+    f.git(&f.source, &["checkout", "--quiet", "-b", "other"]);
+    f.git(
+        &f.source,
+        &["commit", "--quiet", "--allow-empty", "-m", "other"],
+    );
     let location = f.at("alpha");
     let spans = Spans::default();
 
@@ -124,7 +121,7 @@ fn worktree_add_new_branches_from_the_local_main_branch_with_no_upstream() {
 fn worktree_add_checks_out_an_existing_local_branch() {
     let f = fixture();
     f.git(&f.source, &["branch", "alpha"]);
-    let location = f.at("alpha");
+    let location = f.at("elsewhere");
     let spans = Spans::default();
 
     worktree_add(&f.programs, &spans, "api", &f.source, &location, "alpha").expect("a worktree");
