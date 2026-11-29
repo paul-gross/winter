@@ -84,6 +84,14 @@ pub enum Action {
     WorktreeRemoved,
     /// The location is `<root>/<env>`.
     EnvRemoved,
+    /// The location is `<root>/<env>/<repo>`.
+    WouldRemoveWorktree,
+    /// The location is `<root>/<env>`.
+    WouldRemoveEnv,
+    /// `detail`: the names, sorted and joined by `, `, of what the environment directory would still hold.
+    WouldKeepEnv,
+    /// `detail`: `/<env>/`, the pattern of the block. The location is the workspace exclude file.
+    WouldRemoveWorkspaceExclude,
     /// `detail`: what became of the index of an environment whose directory was already gone.
     EnvMissing,
     /// `detail`: the names, sorted and joined by `, `, of what the environment directory still holds.
@@ -107,6 +115,10 @@ impl Action {
             Self::WorktreeParked => "worktree_parked",
             Self::WorktreeRemoved => "worktree_removed",
             Self::EnvRemoved => "env_removed",
+            Self::WouldRemoveWorktree => "would_remove_worktree",
+            Self::WouldRemoveEnv => "would_remove_env",
+            Self::WouldKeepEnv => "would_keep_env",
+            Self::WouldRemoveWorkspaceExclude => "would_remove_workspace_exclude",
             Self::EnvMissing => "env_missing",
             Self::EnvKept => "env_kept",
         }
@@ -204,6 +216,20 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 }
                 Action::WorktreeRemoved => (Stdout, format!("worktree removed at {location}")),
                 Action::EnvRemoved => (Stdout, format!("env directory removed at {location}")),
+                Action::WouldRemoveWorktree => {
+                    (Stdout, format!("would remove worktree at {location}"))
+                }
+                Action::WouldRemoveEnv => {
+                    (Stdout, format!("would remove env directory at {location}"))
+                }
+                Action::WouldKeepEnv => (
+                    Stdout,
+                    format!("would keep {location}, which would still hold: {detail}"),
+                ),
+                Action::WouldRemoveWorkspaceExclude => (
+                    Stdout,
+                    format!("would strip workspace exclude block: {detail}"),
+                ),
                 Action::EnvMissing => (Stdout, format!("env directory already gone: {detail}")),
                 Action::EnvKept => (
                     Stderr,
@@ -677,6 +703,13 @@ mod tests {
             (Action::WorktreeParked, "worktree_parked"),
             (Action::WorktreeRemoved, "worktree_removed"),
             (Action::EnvRemoved, "env_removed"),
+            (Action::WouldRemoveWorktree, "would_remove_worktree"),
+            (Action::WouldRemoveEnv, "would_remove_env"),
+            (Action::WouldKeepEnv, "would_keep_env"),
+            (
+                Action::WouldRemoveWorkspaceExclude,
+                "would_remove_workspace_exclude",
+            ),
             (Action::EnvMissing, "env_missing"),
             (Action::EnvKept, "env_kept"),
         ] {
@@ -700,6 +733,10 @@ mod tests {
             Action::WorktreeParked,
             Action::WorktreeRemoved,
             Action::EnvRemoved,
+            Action::WouldRemoveWorktree,
+            Action::WouldRemoveEnv,
+            Action::WouldKeepEnv,
+            Action::WouldRemoveWorkspaceExclude,
             Action::EnvMissing,
             Action::EnvKept,
         ] {
@@ -763,6 +800,26 @@ mod tests {
                 Action::EnvRemoved,
                 Stdout,
                 "env directory removed at /w/alpha/api",
+            ),
+            (
+                Action::WouldRemoveWorktree,
+                Stdout,
+                "would remove worktree at /w/alpha/api",
+            ),
+            (
+                Action::WouldRemoveEnv,
+                Stdout,
+                "would remove env directory at /w/alpha/api",
+            ),
+            (
+                Action::WouldKeepEnv,
+                Stdout,
+                "would keep /w/alpha/api, which would still hold: d",
+            ),
+            (
+                Action::WouldRemoveWorkspaceExclude,
+                Stdout,
+                "would strip workspace exclude block: d",
             ),
             (Action::EnvMissing, Stdout, "env directory already gone: d"),
             (

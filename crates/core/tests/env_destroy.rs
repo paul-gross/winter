@@ -1,5 +1,5 @@
 //! `destroy` against the host's git in fixture workspaces: what one teardown removes, what refuses it, what it
-//! keeps, and what is left to a re-run.
+//! keeps, what is left to a re-run, and what its dry run reports.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use winter_workspace_core::{
     Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
@@ -120,10 +121,32 @@ impl Fixture {
         self.destroy_with(force, &OsFiles, &OsFiles, &mut |_| Ok(()))
     }
 
+    fn preview(&self, force: bool) -> Ran {
+        let options = Options {
+            force,
+            dry_run: true,
+        };
+        self.run(options, &OsFiles, &ReadOnly, &mut |_| Ok(()))
+    }
+
     /// Tears down `alpha` through the file ports given; `on` sees each event as the sink gets it.
     fn destroy_with(
         &self,
         force: bool,
+        files: &dyn ReadFiles,
+        writer: &dyn WriteFiles,
+        on: &mut dyn FnMut(&InitEvent) -> Result<(), Termination>,
+    ) -> Ran {
+        let options = Options {
+            force,
+            dry_run: false,
+        };
+        self.run(options, files, writer, on)
+    }
+
+    fn run(
+        &self,
+        options: Options,
         files: &dyn ReadFiles,
         writer: &dyn WriteFiles,
         on: &mut dyn FnMut(&InitEvent) -> Result<(), Termination>,
@@ -149,7 +172,7 @@ impl Fixture {
                 &mut diagnostics,
                 &workspace,
                 "alpha",
-                Options { force },
+                options,
                 &mut |event, _| {
                     events.push(event.clone());
                     on(event)
@@ -178,6 +201,36 @@ impl Fixture {
             action,
             detail: detail.to_owned(),
         }
+    }
+
+    fn would_remove(&self, project: &str) -> InitEvent {
+        let relative = format!("alpha/{project}");
+        self.action(project, &relative, Action::WouldRemoveWorktree, "")
+    }
+
+    fn would_strip(&self) -> InitEvent {
+        self.action(
+            "alpha",
+            ".git/info/exclude",
+            Action::WouldRemoveWorkspaceExclude,
+            "/alpha/",
+        )
+    }
+
+    /// Every file of the workspace outside git's own, the exclude file, the state, and what each source
+    /// checkout holds of worktrees and branches.
+    fn everything(&self) -> ((BTreeMap<PathBuf, Found>, String, String), Vec<String>) {
+        let sources = PROJECTS
+            .iter()
+            .flat_map(|name| {
+                let source = self.path("projects").join(name);
+                [
+                    self.git(&source, &["worktree", "list", "--porcelain"]),
+                    self.git(&source, &["for-each-ref"]),
+                ]
+            })
+            .collect();
+        (self.untouched(), sources)
     }
 
     fn removed(&self, project: &str) -> InitEvent {
@@ -1021,4 +1074,242 @@ fn a_directory_that_cannot_be_listed_after_the_removals_fails_the_target_and_the
     assert!(f.path("alpha").is_dir());
     assert_eq!(f.exclude(), STRIPPED);
     assert!(!f.recorded());
+}
+
+/// A file port that takes no write: a dry run asks for none.
+struct ReadOnly;
+
+impl WriteFiles for ReadOnly {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        panic!("a directory made at {}", path.display())
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        panic!("removed {}", path.display())
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        panic!("removed {}", path.display())
+    }
+    fn update<'e>(
+        &self,
+        path: &Path,
+        _: &mut (dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'e),
+    ) -> io::Result<bool> {
+        panic!("updated {}", path.display())
+    }
+}
+
+/// The programs of the host, with the arguments of every call kept.
+struct Recording(OsPrograms, Arc<Mutex<Vec<String>>>);
+
+impl RunPrograms for Recording {
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
+        self.1.lock().expect("the calls").push(args.join(" "));
+        self.0.run(call)
+    }
+}
+
+#[test]
+fn the_preview_of_a_clean_environment_lists_the_removals_and_changes_nothing() {
+    let mut f = fixture();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    f.programs = Box::new(Recording(programs::pinned(&f.tree), Arc::clone(&calls)));
+    let before = f.everything();
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, true);
+    assert_eq!(
+        ran.events,
+        target(
+            true,
+            vec![
+                f.would_remove("api"),
+                f.would_remove("web"),
+                f.action("alpha", "alpha", Action::WouldRemoveEnv, ""),
+                f.would_strip(),
+            ]
+        )
+    );
+    assert_eq!(ran.stderr, "");
+    assert_eq!(f.everything(), before);
+    let calls = calls.lock().expect("the calls");
+    assert!(
+        calls.iter().any(|call| call.starts_with("worktree list")),
+        "{calls:?}"
+    );
+    for call in calls.iter() {
+        assert!(
+            !call.starts_with("worktree remove") && !call.starts_with("config"),
+            "{calls:?}"
+        );
+    }
+}
+
+#[test]
+fn the_preview_of_an_environment_with_a_stray_file_names_what_would_keep_it() {
+    let f = fixture();
+    fs::write(f.path("alpha/notes"), "mine\n").expect("a file");
+    fs::create_dir(f.path("alpha/.cache")).expect("a directory");
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, true);
+    assert_eq!(
+        ran.events,
+        target(
+            true,
+            vec![
+                f.would_remove("api"),
+                f.would_remove("web"),
+                f.action("alpha", "alpha", Action::WouldKeepEnv, ".cache, notes"),
+                f.would_strip(),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_dirty_worktree_refuses_the_preview_unless_forced() {
+    let f = fixture();
+    fs::write(f.path("alpha/web/untracked"), "work\n").expect("a change");
+    let before = f.everything();
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, false);
+    assert_eq!(
+        ran.events,
+        target(
+            false,
+            vec![error(
+                "alpha",
+                "refusing to destroy — dirty worktrees: web. Re-run with --force to bypass."
+            )]
+        )
+    );
+
+    let forced = f.preview(true);
+
+    assert_ended(&forced, true);
+    assert!(forced.events.contains(&f.would_remove("web")));
+    assert_eq!(f.everything(), before);
+}
+
+#[test]
+fn the_preview_of_a_missing_env_directory_names_the_release_and_keeps_the_record() {
+    let f = fixture();
+    fs::remove_dir_all(f.path("alpha")).expect("the environment");
+    let before = f.everything();
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, true);
+    assert_eq!(
+        ran.events,
+        target(
+            true,
+            vec![f.action(
+                "alpha",
+                "alpha",
+                Action::EnvMissing,
+                "index 1 would be released"
+            )]
+        )
+    );
+    assert_eq!(f.everything(), before);
+}
+
+#[test]
+fn an_exclude_file_that_cannot_be_located_fails_the_preview() {
+    let f = fixture();
+    fs::rename(f.path(".git"), f.path("moved.git")).expect("set aside");
+    fs::write(f.path(".git"), "gitdir: /nonexistent\n").expect("a broken git file");
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, false);
+    let failed = errors(&ran);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "alpha");
+    assert!(
+        failed[0].1.starts_with("workspace exclude — "),
+        "{failed:?}"
+    );
+    assert!(ran.events.contains(&f.would_remove("api")));
+}
+
+#[test]
+fn an_exclude_file_that_is_no_text_fails_the_preview_as_it_fails_the_teardown() {
+    let f = fixture();
+    let file = f.path(".git/info/exclude");
+    fs::write(&file, [0xff, b'\n']).expect("bytes that are no text");
+
+    let ran = f.preview(false);
+
+    assert_ended(&ran, false);
+    let path = file.display();
+    assert_eq!(
+        errors(&ran),
+        [(
+            "alpha",
+            format!("{path} — the exclude file {path} is not UTF-8").as_str()
+        )]
+    );
+}
+
+#[test]
+fn a_preview_names_no_strip_where_there_is_no_block() {
+    for absent in [".git/info/exclude", ".git", "the block"] {
+        let f = fixture();
+        match absent {
+            ".git" => fs::remove_dir_all(f.path(absent)).expect("removed"),
+            "the block" => {
+                fs::write(f.path(".git/info/exclude"), STRIPPED).expect("the exclude file");
+            }
+            _ => fs::remove_file(f.path(absent)).expect("removed"),
+        }
+
+        let ran = f.preview(false);
+
+        assert_ended(&ran, true);
+        assert_eq!(
+            ran.events,
+            target(
+                true,
+                vec![
+                    f.would_remove("api"),
+                    f.would_remove("web"),
+                    f.action("alpha", "alpha", Action::WouldRemoveEnv, ""),
+                ]
+            ),
+            "{absent}"
+        );
+    }
+}
+
+#[test]
+fn an_env_directory_that_cannot_be_listed_for_the_leftovers_fails_the_preview() {
+    let f = fixture();
+    let files = ListedOnce(f.path("alpha"), AtomicUsize::new(0));
+    let options = Options {
+        force: false,
+        dry_run: true,
+    };
+
+    let ran = f.run(options, &files, &ReadOnly, &mut |_| Ok(()));
+
+    assert_ended(&ran, false);
+    assert_eq!(
+        errors(&ran),
+        [(
+            "alpha",
+            format!(
+                "cannot list the env directory {}: no listing",
+                f.path("alpha").display()
+            )
+            .as_str()
+        )]
+    );
+    assert!(ran.events.contains(&f.would_strip()), "{:?}", ran.events);
 }

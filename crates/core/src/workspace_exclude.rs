@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::config_model::AdoptExtensions;
 use crate::files::{ReadFiles, WriteFiles};
 use crate::git::{self, GitFailure};
-use crate::managed_block::{Markers, Position, blocks, replace_or_insert, strip};
+use crate::managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
 use crate::ports::Ports;
 use crate::programs::RunPrograms;
 use crate::termination::InternalError;
@@ -122,18 +122,41 @@ pub fn write_block(
     Ok(written.then_some(file))
 }
 
-/// Why [`remove_block`] could not say that the block is gone.
+/// Why [`find_block`] or [`remove_block`] could not answer for a block.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum RemoveBlockError {
+pub(crate) enum BlockError {
     #[error("the exclude file could not be located")]
     Locate(GitFailure),
-    /// The file could not be updated, or is not UTF-8 and keeps its bytes.
+    /// The file could not be read or updated, or is not UTF-8 and keeps its bytes.
     #[error("{} — {cause}", .file.display())]
-    Update {
+    File {
         file: PathBuf,
         #[source]
         cause: io::Error,
     },
+}
+
+/// The exclude file of the workspace at `root` when it holds the block `name`. `None` where
+/// [`remove_block`] would have nothing to strip. Nothing is written.
+pub(crate) fn find_block(
+    ports: &Ports<'_>,
+    root: &Path,
+    name: &str,
+) -> Result<Option<PathBuf>, BlockError> {
+    let located =
+        locate(ports.programs, ports.tracer, ports.files, root).map_err(BlockError::Locate)?;
+    let Located::File(file) = located else {
+        return Ok(None);
+    };
+    let content = ports.files.read(&file).and_then(|bytes| {
+        String::from_utf8(bytes.unwrap_or_default()).map_err(|_| not_utf8(&file))
+    });
+    match content {
+        Ok(content) => {
+            Ok((shape(&content, &Markers::exclude(name)) != Shape::Absent).then_some(file))
+        }
+        Err(cause) => Err(BlockError::File { file, cause }),
+    }
 }
 
 /// Strips the block `name` from the exclude file of the workspace at `root`, and answers the file when it
@@ -144,9 +167,9 @@ pub(crate) fn remove_block(
     ports: &Ports<'_>,
     root: &Path,
     name: &str,
-) -> Result<Option<PathBuf>, RemoveBlockError> {
-    let located = locate(ports.programs, ports.tracer, ports.files, root)
-        .map_err(RemoveBlockError::Locate)?;
+) -> Result<Option<PathBuf>, BlockError> {
+    let located =
+        locate(ports.programs, ports.tracer, ports.files, root).map_err(BlockError::Locate)?;
     let Located::File(file) = located else {
         return Ok(None);
     };
@@ -157,7 +180,7 @@ pub(crate) fn remove_block(
     let markers = Markers::exclude(name);
     match update_text(ports.writer, &file, &mut |content| strip(content, &markers)) {
         Ok(written) => Ok(written.then_some(file)),
-        Err(cause) => Err(RemoveBlockError::Update { file, cause }),
+        Err(cause) => Err(BlockError::File { file, cause }),
     }
 }
 
@@ -294,13 +317,14 @@ fn update_text(
         (next != content).then(|| next.into_bytes())
     })?;
     if unreadable {
-        let path = file.to_path_buf();
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            ExcludeNotUtf8 { path },
-        ));
+        return Err(not_utf8(file));
     }
     Ok(written)
+}
+
+fn not_utf8(file: &Path) -> io::Error {
+    let path = file.to_path_buf();
+    io::Error::new(io::ErrorKind::InvalidData, ExcludeNotUtf8 { path })
 }
 
 fn internal(error: io::Error) -> GitFailure {
