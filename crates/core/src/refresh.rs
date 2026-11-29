@@ -21,7 +21,8 @@ use crate::process::ProcessEnv;
 use crate::state_registry;
 use crate::targets::{self, Missing, Pattern, SelectError, Selected};
 use crate::termination::{
-    ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, SelectionError, Termination,
+    ConfigError, EnvNameError, GitOperation, InternalError, RepoError, RepoMessage, SelectionError,
+    Termination,
 };
 use crate::workspace_files::{PROJECTS_DIR, location};
 
@@ -105,7 +106,8 @@ pub(crate) fn source_sync(
     check_checkout(ports, repo, source)?;
     git::fetch(programs, tracer, env, diagnostics, repo, source)?;
 
-    let head = git::symbolic_head(programs, tracer, repo, source)?;
+    let operation = GitOperation::Tracking;
+    let head = git::symbolic_head(programs, tracer, repo, source, operation)?;
     if head
         .as_deref()
         .is_none_or(|branch| branch.as_encoded_bytes() != main_branch.as_bytes())

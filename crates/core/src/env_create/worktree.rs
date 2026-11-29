@@ -305,7 +305,7 @@ pub fn head_branch(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    Ok(symbolic_head(programs, tracer, repo, path)?.map(text))
+    Ok(symbolic_head(programs, tracer, repo, path, GitOperation::Tracking)?.map(text))
 }
 
 /// The value of `key` in the git configuration the checkout at `path` reads, every scope merged; `None` when it
@@ -352,7 +352,7 @@ pub fn set_upstream(
             return Err(refusal(message, path));
         }
     };
-    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
+    let Some(head) = symbolic_head(programs, tracer, repo, path, GitOperation::Tracking)? else {
         let message = RepoMessage::HeadDetached {
             name: repo.to_owned(),
             path: path.to_path_buf(),

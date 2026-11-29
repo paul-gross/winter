@@ -111,6 +111,7 @@ pub use history::HistoryError;
 pub use history::checkout::CheckoutError as HistoryCheckoutError;
 pub use history::clean::CleanError;
 pub use history::reset::ResetError;
+pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};

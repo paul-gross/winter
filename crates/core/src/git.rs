@@ -520,6 +520,50 @@ pub(crate) fn verified(
         .then(|| String::from_utf8_lossy(&finished.stdout).trim().to_owned()))
 }
 
+/// The id `rev` names in the checkout at `path`, `None` when git answers a non-zero exit: `git rev-parse
+/// --verify --quiet`.
+///
+/// Git takes a full object id as it is written, without looking for the object. A caller that needs the object
+/// asks for `<rev>^{commit}`.
+pub(crate) fn quiet_verified(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    rev: &OsStr,
+) -> Result<Option<Sha>, GitFailure> {
+    let _span = tracer.operation(REV_PARSE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["rev-parse", "--verify", "--quiet"].map(OsStr::new);
+    let finished = run(programs, path, &[args[0], args[1], args[2], rev])?;
+    Ok((finished.exit == Exit::Code(0))
+        .then(|| String::from_utf8_lossy(&finished.stdout).trim().to_owned()))
+}
+
+/// The number of commits reachable from `from` and not from `excluded`, in the checkout at `path`: `git
+/// rev-list --count <from> ^<excluded>`.
+///
+/// A non-zero exit, as for a ref that does not exist, is an error of `operation`, and an output that is no
+/// number is an internal failure: neither reads as zero.
+pub(crate) fn count_beyond(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    operation: GitOperation,
+    from: &str,
+    excluded: &str,
+) -> Result<u64, GitFailure> {
+    let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let excluded = format!("^{excluded}");
+    let args = ["rev-list", "--count", from, &excluded];
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    let output = String::from_utf8_lossy(&finished.stdout);
+    output.trim().parse().map_err(|_| {
+        let message = format!("git rev-list --count answered no number: {output:?}");
+        GitFailure::Internal(Box::new(InternalError::unexpected(message)))
+    })
+}
+
 /// Resets the local branch `branch` to `origin/<branch>`, tracking it, and checks it out. Commits only the
 /// local branch held are left to the reflog.
 pub fn checkout_branch(
@@ -835,13 +879,29 @@ pub(crate) fn tracking(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
+    let operation = GitOperation::Tracking;
+    let Some(head) = symbolic_head(programs, tracer, repo, path, operation)? else {
         return Ok(None);
     };
+    let upstream = configured_upstream(programs, tracer, repo, path, operation, &head)?;
+    Ok(upstream.map(|upstream| upstream.to_string_lossy().into_owned()))
+}
+
+/// What the configuration has the branch `head` of the checkout at `path` track, as `<remote>/<branch>`, with
+/// every byte kept; `None` when the branch lacks its remote or its merge ref. A failed read is an error of
+/// `operation`.
+pub(crate) fn configured_upstream(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    operation: GitOperation,
+    head: &OsStr,
+) -> Result<Option<OsString>, GitFailure> {
     let read = |name| {
-        let key = branch_key(&head, name);
+        let key = branch_key(head, name);
         let args = [OsStr::new("--get"), key.as_os_str()];
-        config_get(programs, tracer, repo, path, GitOperation::Tracking, &args)
+        config_get(programs, tracer, repo, path, operation, &args)
     };
     let (remote, merge) = (read("remote")?, read("merge")?);
     let (Some(remote), Some(merge)) = (remote, merge) else {
@@ -850,19 +910,20 @@ pub(crate) fn tracking(
     let merge = merge.as_encoded_bytes();
     let branch = merge.strip_prefix(b"refs/heads/").unwrap_or(merge);
     let upstream = [remote.as_encoded_bytes(), b"/", branch].concat();
-    Ok(Some(String::from_utf8_lossy(&upstream).into_owned()))
+    Ok(Some(OsString::from_vec(upstream)))
 }
 
 /// The name, below `refs/heads/`, of the branch the `HEAD` of the checkout at `path` is on, with every byte
 /// kept; `None` when `HEAD` is detached.
 ///
 /// The full ref is read: git's short form of it is `heads/<branch>` where a tag has the name of the branch.
-/// Exit 1 is how git says `HEAD` is detached. Any other non-zero exit is an error.
+/// Exit 1 is how git says `HEAD` is detached. Any other non-zero exit is an error of `operation`.
 pub(crate) fn symbolic_head(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
     path: &Path,
+    operation: GitOperation,
 ) -> Result<Option<OsString>, GitFailure> {
     let mut span = tracer.operation(SYMBOLIC_REF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let args = ["symbolic-ref", "--quiet", "HEAD"];
@@ -870,7 +931,6 @@ pub(crate) fn symbolic_head(
     if finished.exit == Exit::Code(1) {
         return Ok(None);
     }
-    let operation = GitOperation::Tracking;
     let finished = ended(finished, repo, path, operation, &args, &mut *span)?;
     let reference = line(finished.stdout).into_vec();
     let name = reference.strip_prefix(b"refs/heads/").unwrap_or(&reference);

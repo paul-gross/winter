@@ -158,6 +158,7 @@ impl CheckoutGit<'_> {
             self.tracer,
             self.repo,
             self.path,
+            GitOperation::Tracking,
         ))
     }
 
