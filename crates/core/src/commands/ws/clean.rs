@@ -277,7 +277,7 @@ fn closing(
             "stopped on {}/{}: {}",
             failure.env, failure.repo, failure.message
         ));
-        if !params.dry_run {
+        if !params.dry_run && total > 0 {
             lines.push("the paths listed above are gone for good".to_owned());
         }
         let unattempted: Vec<String> = failure
@@ -424,6 +424,25 @@ mod tests {
                 "stopped on alpha/web: git said no",
                 "the paths listed above are gone for good",
                 "not reached: alpha/lib",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stopped_run_that_removed_no_path_does_not_say_that_any_is_gone() {
+        let failure = CleanFailure {
+            env: "alpha".to_owned(),
+            repo: "api".to_owned(),
+            message: "git said no".to_owned(),
+            unattempted: Vec::new(),
+        };
+
+        assert_eq!(
+            run_text(&["alpha", "--force"], &[row("api", &[])], Some(&failure)),
+            [
+                "removed 0 path(s) from 0 worktree(s)",
+                "stopped on alpha/api: git said no",
+                "not reached: none",
             ]
         );
     }
