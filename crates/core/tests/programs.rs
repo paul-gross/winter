@@ -2,7 +2,6 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use winter_workspace_core::{Call, Exit, OsPrograms, ProcessEnv, Program, RunPrograms, Stdin};
@@ -297,8 +296,8 @@ fn with_stub_git(body: &str) -> (TempTree, OsPrograms) {
     let bin = tree.root().join("bin");
     std::fs::create_dir_all(&bin).expect("a bin directory");
     let git = bin.join("git");
-    std::fs::write(&git, format!("#!/bin/sh\n{body}\n")).expect("a stub");
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    tree.executable(&git, &format!("#!/bin/sh\n{body}\n"))
+        .expect("a stub");
     let programs = OsPrograms::new(
         &ProcessEnv::from_vars(
             tree.env()
@@ -337,9 +336,8 @@ fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
         let bin = tree.root().join(directory);
         std::fs::create_dir_all(&bin).expect("a bin directory");
         let winter = bin.join("winter");
-        std::fs::write(&winter, format!("#!/bin/sh\nprintf '%s' '{directory}'\n")).expect("a stub");
-        std::fs::set_permissions(&winter, std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
+        tree.executable(&winter, &format!("#!/bin/sh\nprintf '%s' '{directory}'\n"))
+            .expect("a stub");
         bin.into_os_string()
     };
     // `bin/` of a tree is first on its pinned `PATH`.

@@ -6,19 +6,10 @@
 #![allow(dead_code, reason = "each test target uses part of the module")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+pub use winter_workspace_test_support::stand_in_git as install;
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
-
-/// Puts `script` before the host's git on the pinned `PATH` of `tree`; `$PATH` in it no longer holds the
-/// stand-in.
-pub fn install(tree: &TempTree, script: &str) {
-    let stub = tree.root().join("bin/git");
-    let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
-    fs::write(&stub, text).expect("a stand-in git");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
-}
 
 /// Installs a stand-in that notes the working directory and the arguments of each call, runs `first`, and then
 /// runs the host's git.

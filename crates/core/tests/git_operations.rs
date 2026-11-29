@@ -1,7 +1,6 @@
 //! The git operations over the program port, run against the host's git in fixture repositories.
 
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -387,12 +386,12 @@ fn fetch_with_stub(
     std::fs::create_dir_all(&bin).expect("a bin directory");
     let count = f.tree.root().join("count");
     let stub = bin.join("git");
-    std::fs::write(
-        &stub,
-        format!("#!/bin/sh\necho x >> '{}'\n{body}\n", count.display()),
-    )
-    .expect("a stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    f.tree
+        .executable(
+            &stub,
+            &format!("#!/bin/sh\necho x >> '{}'\n{body}\n", count.display()),
+        )
+        .expect("a stub");
     let programs = Instant {
         programs: OsPrograms::new(&env_of(f, Some(timeout)), false),
         started: AtomicUsize::new(0),
