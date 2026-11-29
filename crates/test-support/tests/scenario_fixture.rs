@@ -859,6 +859,16 @@ fn write_bits(directory: &Path) -> u32 {
     metadata.permissions().mode() & 0o222
 }
 
+/// Makes the read-only directories of a built fixture writable when dropped, so that a test that fails still
+/// removes its tree. Declared after the tree, it is dropped before it.
+struct Restored<'a>(&'a Scenario, &'a TempTree);
+
+impl Drop for Restored<'_> {
+    fn drop(&mut self) {
+        let _ = restore_writable(self.0, self.1);
+    }
+}
+
 #[test]
 fn a_read_only_directory_loses_its_write_permission_after_the_dirty_files_until_it_is_restored() {
     let written = Written::new("[fixture]\nread_only = [\"locked\"]\n")
@@ -868,12 +878,13 @@ fn a_read_only_directory_loses_its_write_permission_after_the_dirty_files_until_
 
     let tree = build(&scenario).expect("the fixture builds");
 
+    let _restored = Restored(&scenario, &tree);
     let locked = tree.workspace_dir().join("locked");
-    let built = (write_bits(&locked), entries(&locked));
-    // Restored before anything that can fail: a locked tree is not removed.
+    assert_eq!(write_bits(&locked), 0);
+    assert_eq!(entries(&locked), ["kept", "late"]);
+
     restore_writable(&scenario, &tree).expect("the directory is made writable");
-    assert_eq!(built.0, 0);
-    assert_eq!(built.1, ["kept", "late"]);
+
     assert_eq!(write_bits(&locked) & 0o200, 0o200);
 }
 
@@ -898,4 +909,65 @@ fn a_read_only_path_that_is_no_directory_of_the_workspace_changes_the_mode_of_no
         }
         assert_eq!(write_bits(&outside), kept, "{refused_path}");
     }
+}
+
+#[test]
+fn a_read_only_link_that_lands_in_a_git_directory_is_malformed() {
+    let fixture = format!(
+        "[fixture]\nread_only = [\"gitlink\"]\n{REMOTE}\n[[fixture.checkout]]\nremote = \"alpha\"\n\
+         path = \"projects/alpha\"\n"
+    );
+    let written =
+        Written::new(&fixture).link("files/gitlink", Path::new("<ROOT>/ws/projects/alpha/.git"));
+    let scenario = written.scenario();
+    let tree = TempTree::new().expect("an isolated tree");
+    let _restored = Restored(&scenario, &tree);
+
+    let error = build_in(&scenario, &tree).expect_err("the build fails");
+
+    assert_malformed(&error, "read_only");
+    let git_directory = tree.workspace_dir().join("projects/alpha/.git");
+    assert_eq!(write_bits(&git_directory) & 0o200, 0o200);
+}
+
+#[test]
+fn restoring_passes_over_a_listed_path_that_is_no_longer_a_directory_of_the_workspace() {
+    let written = Written::new("[fixture]\nread_only = [\"gone\", \"file\", \"linked\"]\n")
+        .file("files/gone/held", b"held\n")
+        .file("files/file/held", b"held\n")
+        .file("files/linked/held", b"held\n");
+    let scenario = written.scenario();
+    let tree = build(&scenario).expect("the fixture builds");
+    let _restored = Restored(&scenario, &tree);
+    let workspace = tree.workspace_dir();
+    let locked = |path: &Path| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).expect("its mode");
+    };
+    // Each is moved aside, still read-only, and something else takes its place.
+    for name in ["gone", "file", "linked"] {
+        std::fs::rename(
+            workspace.join(name),
+            workspace.join(format!("{name}-moved")),
+        )
+        .expect("the directory is moved");
+    }
+    let file = workspace.join("file");
+    std::fs::write(&file, "a file\n").expect("the file");
+    locked(&file);
+    let elsewhere = tree.root().join("cache/elsewhere");
+    std::fs::create_dir(&elsewhere).expect("a directory beside the workspace");
+    locked(&elsewhere);
+    std::os::unix::fs::symlink(&elsewhere, workspace.join("linked")).expect("the link");
+
+    let outcome = restore_writable(&scenario, &tree);
+
+    let kept = [write_bits(&file), write_bits(&elsewhere)];
+    // The directories moved aside are no listed path, and the tree is removed only once they are writable.
+    for path in ["gone-moved", "file-moved", "linked-moved"] {
+        let path = workspace.join(path);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    }
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).expect("its mode");
+    outcome.expect("nothing of what is passed over is an error");
+    assert_eq!(kept, [0, 0]);
 }

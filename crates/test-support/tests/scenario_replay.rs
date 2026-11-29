@@ -716,8 +716,13 @@ fn a_replay_of_a_scenario_with_a_read_only_directory_removes_its_tree_whether_it
 
 #[test]
 fn a_replay_where_trees_are_kept_keeps_the_tree_of_a_failed_scenario_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = Root::new();
-    root.recorded(&["a-cmd/one", "a-cmd/two"]);
+    root.recorded(&["a-cmd/one"]);
+    root.describe("a-cmd/two", "[fixture]\nread_only = [\"locked\"]\n", "");
+    root.file("a-cmd/two/files/locked/held", "held\n");
+    root.record("a-cmd/two");
     root.differ("a-cmd/two");
     let trees = root.host.root().join("tmp/trees");
     std::fs::create_dir_all(&trees).expect("a directory inside the tree");
@@ -750,6 +755,15 @@ fn a_replay_where_trees_are_kept_keeps_the_tree_of_a_failed_scenario_alone() {
         .map(|entry| entry.expect("an entry").path())
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
+    // Made writable before anything else can fail, so that this test's own tree is removed.
+    let locked = kept[0].join("ws/locked");
+    let mode = std::fs::metadata(&locked)
+        .expect("the directory")
+        .permissions()
+        .mode();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode | 0o200))
+        .expect("its mode");
+    assert_ne!(mode & 0o200, 0, "{mode:o}");
     assert!(kept[0].join("ws/made.txt").is_file());
     let named = format!(
         "  a-cmd/two: kept the isolated tree {}\n",
