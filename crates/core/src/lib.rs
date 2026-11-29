@@ -89,6 +89,7 @@ pub use env_index::{
 };
 pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
+pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
     GitFailure, Sha, checkout_branch, checkout_detached, clean, clone, dirty, fetch, head,
