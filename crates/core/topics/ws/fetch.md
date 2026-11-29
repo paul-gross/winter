@@ -16,7 +16,9 @@ A matched worktree that is missing on disk, or is no git repository, is warned a
 ## Standalones
 
 `winter-workspace ws fetch --standalone` fetches each standalone repository and fast-forwards nothing; it takes no
-pattern. `winter-workspace ws fetch --all` does both. The two options cannot be given together.
+pattern. `winter-workspace ws fetch --all` does both. The two options cannot be given together. A standalone that is
+missing or is plainly no repository is warned about and left out; one that has a repository's files and that git still
+does not accept, such as one with a damaged `HEAD`, fails.
 
 ## Results
 
