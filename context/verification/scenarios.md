@@ -94,6 +94,10 @@ What to know when writing one:
   fixture: after the fixture's git calls and, at record, after the reference was asked for its version.
 - A `[[stub]]` is read by the format, and the runner captures no program calls: a scenario that has one is refused at
   record and fails at replay.
+- The runner puts no `winter` on a step's `PATH` for a nested workspace, so a child call that gets past its refusal fails
+  to start, and can end with the same events, exit code, and state as the refusal. Where the error text is relaxed or not
+  compared, a scenario cannot tell the two apart. Which refusal was made, and that no child ran, are proved by crate
+  tests, as those of `crates/cli/tests/nested.rs`.
 - `message_text` lists JSON pointers, in which `*` stands for any one key or index. A string at such a pointer still has
   to be a string, and its text is not compared: name there a message inside JSON output that the binary words
   differently.
