@@ -74,8 +74,9 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   the binary's tracer are the exception, because tracing never changes how an invocation ends: one raised while
   `crates/cli/src/trace.rs` builds the exporter and opens the span is caught there and leaves tracing unavailable; one
   raised on the export thread, which ends and exports the span, is caught on that thread and is a failed export; and one
-  raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. No library code
-  outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
+  raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. A panic of a worker
+  of `crates/core/src/fan_out.rs` reaches that file as the result of joining the worker, and it answers the same
+  internal failure once every other worker has finished. No library code outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
   failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
   debug assertions.
 
