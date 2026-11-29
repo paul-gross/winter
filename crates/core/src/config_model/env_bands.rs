@@ -88,7 +88,13 @@ fn band(env: &Table, name: &str) -> Result<Vec<EnvVar>, ConfigError> {
 
 /// The value of the entry `key`: a string is a literal as written, an integer and a float are the literal of
 /// their decimal string, and a table is a command entry. A value of any other type is refused with its type.
+///
+/// A key that is no variable name is refused before the value is looked at.
 fn env_value(key: &str, value: &Value) -> Result<EnvValue, EnvVarFault> {
+    if !is_variable_name(key) {
+        return Err(EnvVarFault::InvalidKey);
+    }
+
     match value {
         Value::String(text) => Ok(EnvValue::Literal(text.clone())),
         Value::Integer(number) => Ok(EnvValue::Literal(number.to_string())),
@@ -100,6 +106,14 @@ fn env_value(key: &str, value: &Value) -> Result<EnvValue, EnvVarFault> {
             })
         }
     }
+}
+
+/// Whether `key` matches `^[A-Za-z_][A-Za-z0-9_]*$`.
+fn is_variable_name(key: &str) -> bool {
+    key.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && key
+            .chars()
+            .all(|next| next.is_ascii_alphanumeric() || next == '_')
 }
 
 /// The command entry `entry` declares under `key`.
@@ -481,6 +495,60 @@ mod tests {
                 fields: vec!["Shell".to_owned(), "cwd".to_owned(), "timeout".to_owned()],
             }
         );
+    }
+
+    #[test]
+    fn a_key_that_is_no_variable_name_is_an_invalid_key_in_every_band() {
+        for band in ["workspace", "feature", "alpha"] {
+            for key in ["A-B", "1A", "A.B", "", "\u{e9}", "A\u{e9}"] {
+                for entry in ["\"x\"", "{ command = \"print-token\" }"] {
+                    let error = refusal_of(&format!("[env.{band}.vars]\n\"{key}\" = {entry}\n"));
+
+                    assert!(
+                        matches!(
+                            &error,
+                            ConfigError::EnvVar { band: held_band, key: held, fault: EnvVarFault::InvalidKey }
+                                if held_band == band && held == key
+                        ),
+                        "{band} {key:?} {entry}: {error:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_that_is_a_variable_name_is_read() {
+        let bands = bands_of("[env.workspace.vars]\n_A = \"1\"\na1 = \"2\"\n_ = \"3\"\n");
+
+        assert_eq!(
+            bands.workspace,
+            [literal("_A", "1"), literal("a1", "2"), literal("_", "3")]
+        );
+    }
+
+    #[test]
+    fn an_invalid_key_is_reported_before_any_other_fault_of_its_entry() {
+        for entry in [
+            "true",
+            "{ command = \"print-token\", timeout = 5 }",
+            "{ format = \"yaml\" }",
+        ] {
+            for key in ["A-B", "WINTER_A-B"] {
+                let error = refusal_of(&format!("[env.feature.vars]\n{key} = {entry}\n"));
+
+                assert!(
+                    matches!(
+                        error,
+                        ConfigError::EnvVar {
+                            fault: EnvVarFault::InvalidKey,
+                            ..
+                        }
+                    ),
+                    "{key} {entry}: {error:?}"
+                );
+            }
+        }
     }
 
     #[test]
