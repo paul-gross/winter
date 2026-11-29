@@ -100,9 +100,9 @@ event through `Results::event` and a human row of stdout through `Results::line`
 the one exception to "the command file writes none": the sink writes it through `diagnostics::notice`, because it is a
 row of the command's own result and not a notice of the domain. `ws update` uses it for the row of a pin error and the
 row of a run that had errors. For `ws init`, `bootstrap::text` is the shared renderer: it returns a `TextStream` and
-row, or no row for a successful command completion. Failed targets, repository errors, and non-zero command
-completions are stderr rows; the sink writes them through `diagnostics::notice`, and stdout rows through
-`Results::line`. JSON events still go through `Results::event`, including successful command completions. Every other
+row, or no row for a successful command completion. Failed targets, repository errors, non-zero command
+completions, and the warnings of a detached or parked worktree are stderr rows; the sink writes them through
+`diagnostics::notice`, and stdout rows through `Results::line`. JSON events still go through `Results::event`, including successful command completions. Every other
 line on stderr of such a run is still written by the entry.
 An `Err` from the sink is the ending of the invocation, which the entry hands back for the command file to return.
 
