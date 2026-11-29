@@ -1,25 +1,37 @@
 //! The creation and reconciliation of feature environments: the environment's index, its directory and
-//! self-exclude block, and one worktree per project, run on reconciliation's scheduler.
+//! self-exclude block, and one worktree per project, run on reconciliation's scheduler. With them, the discovery of
+//! the environments that exist and the reconciliation of the workspace with every one of them.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::bootstrap::{self, Action, BootstrapError, Emit, InitEvent, InitSink, Message};
+use crate::bootstrap::{
+    self, Action, BootstrapError, Emit, InitError, InitEvent, InitSink, Message,
+};
 use crate::config_load;
-use crate::config_model::Workspace;
-use crate::diagnostics::Diagnostics;
+use crate::config_model::{Workspace, WorkspaceConfig};
+use crate::diagnostics::{self, Diagnostics, Record};
 use crate::env_index;
 use crate::env_name::{self, Reserved};
-use crate::git::GitFailure;
+use crate::git::{self, GitFailure};
+use crate::logging::Level;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::state_registry;
-use crate::termination::{ConfigError, EnvNameError, RepoMessage, Termination};
+use crate::termination::{
+    ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, Termination,
+};
 use crate::workspace_files::{PROJECTS_DIR, STATE_FILE};
 
 pub(crate) mod worktree;
 
-/// A failure that ends the run before the environment's target begins.
+/// The origin of the records of the registry findings.
+const FINDINGS_ORIGIN: &str = "env_index";
+/// The origin of the records of the registrations that discovery skips.
+const DISCOVERY_ORIGIN: &str = "env_create";
+
+/// A failure that ends the run before an environment's target begins.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EnvInitError {
     #[error("{0}")]
@@ -29,6 +41,29 @@ pub(crate) enum EnvInitError {
     /// The name is that of the workspace service scope, which as a target has a refusal of its own.
     #[error("{0}")]
     Refused(#[source] BootstrapError),
+    /// A git call of discovery failed.
+    #[error("{0}")]
+    Repo(#[source] Box<RepoError>),
+    #[error("{0}")]
+    Internal(#[source] Box<InternalError>),
+}
+
+impl From<GitFailure> for EnvInitError {
+    fn from(failure: GitFailure) -> Self {
+        match failure {
+            GitFailure::Repo(error) => Self::Repo(error),
+            GitFailure::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+impl From<InitError> for EnvInitError {
+    fn from(error: InitError) -> Self {
+        match error {
+            InitError::Config(error) => Self::Config(error),
+            InitError::Internal(error) => Self::Internal(error),
+        }
+    }
 }
 
 fn config_error(error: ConfigError) -> EnvInitError {
@@ -61,6 +96,127 @@ pub(crate) fn init_env(
         name,
         sink,
     ))
+}
+
+/// Reconciles the workspace found from `start`, and then every environment [`discover`] finds in it.
+///
+/// The configuration is loaded and the env index registry read before the workspace is reconciled. One warning for
+/// each finding on the registry follows the workspace part. Every environment found is attempted, whatever the
+/// workspace part or an earlier environment reported, and the run succeeds when all of them did. A sink that
+/// refuses an event stops the run with the ending it gave.
+pub(crate) fn init_all(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    sink: &mut InitSink<'_>,
+) -> Result<RunEnd, EnvInitError> {
+    let workspace = config_load::load(ports.files, start).map_err(config_error)?;
+    let registry =
+        state_registry::read_in_order(ports.files, &workspace.root).map_err(config_error)?;
+    let mut success = match bootstrap::reconcile(ports, env, diagnostics, start, sink)? {
+        RunEnd::Completed { success } => success,
+        stopped @ RunEnd::Stopped(_) => return Ok(stopped),
+    };
+    warn_findings(diagnostics, &workspace.config, &registry);
+    for name in discover(ports, diagnostics, &workspace)? {
+        match reconcile_env(ports, env, diagnostics, &workspace, &name, sink) {
+            RunEnd::Completed {
+                success: reconciled,
+            } => success &= reconciled,
+            stopped @ RunEnd::Stopped(_) => return Ok(stopped),
+        }
+    }
+    Ok(RunEnd::Completed { success })
+}
+
+/// Writes one warning for each finding on the env index registry, whose entries are in file order.
+pub(crate) fn warn_findings(
+    diagnostics: &mut Diagnostics<'_>,
+    config: &WorkspaceConfig,
+    registry: &[(String, i64)],
+) {
+    let slots = env_index::saturating_u32(config.ports.envs_per_workspace);
+    for finding in env_index::findings(&config.ports.env_aliases, slots, registry) {
+        warn(diagnostics, FINDINGS_ORIGIN, &finding.to_string());
+    }
+}
+
+fn warn(diagnostics: &mut Diagnostics<'_>, origin: &str, message: &str) {
+    diagnostics::record(
+        diagnostics.err,
+        diagnostics.log,
+        &Record {
+            level: Level::Warning,
+            origin,
+            message,
+            only_when_switched: false,
+        },
+    );
+}
+
+/// The names, sorted and without repeats, of the environments that hold a worktree registered in the source
+/// checkout of the first project. Without a project or that checkout there is none.
+///
+/// A registration counts when it lies two levels below the root, as `<root>/<env>/<dir>`. One whose environment
+/// directory is gone, or whose name addresses no environment, is warned about and skipped. Nothing is created,
+/// recorded, or removed.
+pub(crate) fn discover(
+    ports: &Ports<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    workspace: &Workspace,
+) -> Result<Vec<String>, GitFailure> {
+    let Some(project) = workspace.config.project_repositories.first() else {
+        return Ok(Vec::new());
+    };
+    let repo = &project.common.name;
+    let source = workspace.root.join(PROJECTS_DIR).join(repo);
+    if !ports.files.exists(&source) {
+        return Ok(Vec::new());
+    }
+    let root = ports.files.resolve(&workspace.root);
+    let own = ports.files.resolve(&source);
+    let reserved = Reserved::of(&workspace.config);
+    let mut names = BTreeSet::new();
+    for path in git::worktree_list(ports.programs, ports.tracer, repo, &source)? {
+        let resolved = ports.files.resolve(&path);
+        if resolved == own {
+            continue;
+        }
+        let Some(directory) = resolved.parent() else {
+            continue;
+        };
+        if directory
+            .parent()
+            .is_none_or(|above| ports.files.resolve(above) != root)
+        {
+            continue;
+        }
+        let Some(name) = directory.file_name() else {
+            continue;
+        };
+        // A name that is not text addresses no environment, and its lossy form would address another.
+        let Some(name) = name.to_str() else {
+            let message = format!(
+                "worktree registration {} names an env whose name is not UTF-8: skipped",
+                path.display()
+            );
+            warn(diagnostics, DISCOVERY_ORIGIN, &message);
+            continue;
+        };
+        if !ports.files.is_dir(directory) {
+            let message = format!(
+                "worktree registration {} names env {name}, whose directory is gone: not recreated",
+                path.display()
+            );
+            warn(diagnostics, DISCOVERY_ORIGIN, &message);
+        } else if let Err(fault) = env_name::check(name, &reserved) {
+            warn(diagnostics, DISCOVERY_ORIGIN, &fault.to_string());
+        } else {
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names.into_iter().collect())
 }
 
 /// Reconciles the environment `name`, which has passed [`env_name::check`], as one target.

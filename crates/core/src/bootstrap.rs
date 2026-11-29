@@ -141,6 +141,8 @@ pub enum BootstrapError {
         "'workspace' is a reserved service scope and cannot be used as a feature environment name"
     )]
     WorkspaceTarget,
+    #[error("`ws init` takes a TARGET or `--all`, not both")]
+    TargetWithAll,
 }
 
 /// A failure before reconciliation can start.

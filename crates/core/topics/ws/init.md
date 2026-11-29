@@ -1,12 +1,13 @@
 ---
 id: ws/init
-title: Reconcile the workspace or one feature environment
+title: Reconcile the workspace, one feature environment, or everything
 ---
 
 Run `winter-workspace ws init` from an existing workspace to reconcile its declared source checkouts and standalone
 repositories. `winter-workspace ws init <env>` creates or reconciles one feature environment, as
-[One feature environment](#one-feature-environment) describes. `--json` prints one event per line as it happens, rather
-than human rows. No `--all` option is accepted.
+[One feature environment](#one-feature-environment) describes, and `winter-workspace ws init --all` reconciles the
+workspace and then every environment it finds, as [Every environment](#every-environment) describes. `--json` prints one
+event per line as it happens, rather than human rows.
 
 ## Order and effects
 
@@ -56,6 +57,24 @@ failure does not stop another's, and no step is rolled back.
 Success means each step above succeeded. It claims nothing about the environment's dependencies, resources, data, or
 services being ready beyond what the configured commands did.
 
+## Every environment
+
+`--all` takes no target: given both, the command exits 1 and nothing is read or written. It loads the configuration and
+reads `.winter/state.toml` before changing anything, then:
+
+1. Reconciles the workspace, as [Order and effects](#order-and-effects) describes.
+2. Warns on stderr of each fault in the environment index registry: an index out of range or on an alias's slot, an
+   alias off its position, an index two environments share. A fault changes no exit code.
+3. Finds the environments from the worktrees registered in the source checkout of the first declared project, each at
+   `<root>/<env>/<dir>`. Without that project or checkout it finds none, and an environment that holds no worktree of it
+   is not found. A registration whose directory is gone is warned about and not recreated. One whose name no environment
+   can have is warned about and skipped.
+4. Reconciles each environment found, in name order, as [One feature environment](#one-feature-environment) describes,
+   recording an index for one that has none.
+
+Every environment found is attempted, whatever failed before it. The command exits 1 when the workspace part or any
+environment failed. It removes no branch, worktree, or directory of an environment.
+
 ## Repeat and recover
 
 A repeat verifies existing checkouts instead of cloning them again, keeps unchanged managed exclude files unchanged,
@@ -68,8 +87,8 @@ Exit code 0 means reconciliation succeeded. A refused name and configuration, al
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-Neither form creates a workspace, prunes checkouts, provisions resources, starts services, projects extensions or
-skills, runs extension hooks, or reconciles nested workspaces. Bare reconciliation does not reconcile feature
+No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extensions or skills,
+runs extension hooks, or reconciles nested workspaces. Bare reconciliation does not reconcile feature
 environments, and maintains the workspace skill exclude block, not the projected skills themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.
