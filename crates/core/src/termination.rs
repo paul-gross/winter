@@ -1082,7 +1082,7 @@ pub enum RepoMessage {
     NestedUnreadable { env: String, repos: Vec<String> },
     /// `entries` name what holds the unpushed work.
     #[error(
-        "refusing to destroy — unpushed work in nested workspaces: {}. It would be deleted with the worktree; push it from the nested workspace to keep it, or re-run with --force to delete it.",
+        "refusing to destroy — unpushed work in nested workspaces: {}. It would be deleted with the worktree; to keep it, commit and push it or move it out of the worktree first, or re-run with --force to delete it.",
         listed(.entries)
     )]
     NestedUnpushed { env: String, entries: Vec<String> },
@@ -3186,8 +3186,8 @@ mod tests {
                     entries: vec!["api (nested: a)".into(), "web (nested: b)".into()],
                 },
                 "refusing to destroy — unpushed work in nested workspaces: api (nested: a), web (nested: b). \
-                 It would be deleted with the worktree; push it from the nested workspace to keep it, or re-run \
-                 with --force to delete it.",
+                 It would be deleted with the worktree; to keep it, commit and push it or move it out of the \
+                 worktree first, or re-run with --force to delete it.",
             ),
         ];
         for (message, text) in cases {

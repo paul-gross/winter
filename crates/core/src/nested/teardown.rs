@@ -1,7 +1,8 @@
 //! What the destruction of an environment reads of the nested workspaces it holds before it removes anything:
 //! the state of each child, and the work in them that the removal would delete.
 //!
-//! [`audit`] reads, through a status read of each child, and nothing else is run in one. [`losses`] is pure.
+//! [`audit`] learns what each child holds from its status read, and runs nothing else in one. [`losses`] is
+//! pure.
 
 use std::path::PathBuf;
 

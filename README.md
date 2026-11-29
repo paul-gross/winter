@@ -82,8 +82,10 @@ skipped, and the first failure stops the run with exit code 1, keeping what was 
 `ws destroy PATTERNS...` tears down the feature environments the patterns name or match, one at a time: it removes each
 project's worktree, the environment directory when nothing else is in it, the environment's exclude block, and its
 port-offset index. Branches stay in the source checkouts, and whatever else the environment directory holds stays. It
-refuses an environment whose worktrees hold uncommitted work, and with more than one pattern or any glob it asks first:
-`--force` does not ask and removes uncommitted work, `--dry-run` only reports, and `--json` prints one event per line.
+refuses an environment whose worktrees hold uncommitted work, or whose nested workspaces hold uncommitted or unpushed
+work, and with more than one pattern or any glob it asks first: `--force` does not ask and removes that work,
+`--dry-run` only reports, and `--json` prints one event per line. A nested workspace that cannot be read keeps its
+environment, with `--force` too.
 It exits 1 when any environment failed. Like the other mutating commands, it must only be exercised in the scratch
 locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/destroy`.
 

@@ -29,8 +29,8 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 
 - `--force` does not ask, tears down a worktree that has uncommitted work, or whose nested workspace holds uncommitted
   or unpushed work, and gives git its own `--force`. That work is lost.
-- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing. Without `--force` it
-  refuses a dirty environment, and one whose nested workspaces hold work or cannot be read, as the real run would.
+- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing. It refuses as the real run
+  would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment or nested work.
 - `--json` prints one event per line as it happens. It does not skip the question: when the command asks, the question
   is plain text ahead of the first event, so pair it with `--force` or `--dry-run`, or name one environment, to read
   events alone.
@@ -39,9 +39,11 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 
 Before anything is removed, the status of every nested workspace in the environment (a worktree of a project declared
 `nested = true`) is read with `winter ws status --json` in it. Without `--force`, work that the removal would delete
-keeps the environment: a child environment with uncommitted work is listed among the dirty worktrees as
-`<repo> (nested: <envs>)`, and unpushed work, or local work the child does not report, is refused as
-`<repo> (nested: <where>)`. Push that work from the nested workspace to keep it.
+keeps the environment. A child environment with uncommitted work is listed among the dirty worktrees as
+`<repo> (nested: <envs>)`. A second refusal, `<repo> (nested: <where>)`, names the unpushed work of the child's
+environments, and what the child's source checkouts and standalones hold: uncommitted changes, which are not in the
+dirty list, commits ahead of `origin` or local only, stashes, and any of these whose state the child does not report.
+To keep such work, commit and push it, or move it out of the worktree.
 
 A nested workspace that cannot be read keeps the environment, with `--force` too. Its error says why; the others are
 still read.

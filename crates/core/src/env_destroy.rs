@@ -42,7 +42,8 @@ use crate::workspace_files::PROJECTS_DIR;
 /// What the caller of [`destroy`] approved.
 #[derive(Clone, Copy)]
 pub struct Options {
-    /// Dirty worktrees do not refuse the target, and git is given its own `--force`.
+    /// Dirty worktrees and the work of nested workspaces do not refuse the target, and git is given its own
+    /// `--force`. A nested workspace that cannot be read refuses it all the same.
     pub force: bool,
     /// What the teardown would do is reported instead of done: nothing is removed, stripped, or released.
     pub dry_run: bool,
@@ -438,7 +439,6 @@ impl Target<'_, '_, '_> {
         let mut events = Vec::new();
         let audit = teardown::audit(self.nesting, &nested, &mut |event| events.push(event));
         for event in events {
-            self.success &= !matches!(event, InitEvent::RepoError { .. });
             self.emit(event)?;
         }
         match audit {
