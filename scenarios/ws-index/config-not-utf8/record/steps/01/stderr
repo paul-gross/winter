@@ -60,6 +60,6 @@ Traceback (most recent call last):
   File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/tomllib_config_file_reader.py", line 21, in load
     return tomllib.load(f)
            ~~~~~~~~~~~~^^^
-  File "/home/pgross/.local/share/uv/python/cpython-3.14.6-linux-x86_64-gnu/lib/python3.14/tomllib/_parser.py", line 136, in load
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/tomllib/_parser.py", line 136, in load
     s = b.decode()
 UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte

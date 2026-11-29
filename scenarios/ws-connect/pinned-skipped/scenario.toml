@@ -1,0 +1,51 @@
+summary = "Connect leaves a pinned worktree unconnected and lists it as skipped."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "notes.txt" = "web notes\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+
+[[fixture.remote]]
+name = "lib"
+
+[[fixture.remote.commit]]
+message = "Initial lib"
+files = { "README.md" = "lib fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second lib"
+files = { "notes.txt" = "lib notes\n" }
+
+[[fixture.checkout]]
+remote = "lib"
+path = "projects/lib"
+
+[[fixture.worktree]]
+checkout = "projects/lib"
+path = "alpha/lib"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["ws", "connect", "alpha", "feature/search", "--json"]
+stdout = "json"
+
+# failed and unattempted are decision:parallel-workspaces/partial-execution; missing is decision:parallel-workspaces/target-selection
+[deviation]
+decision = "decision:parallel-workspaces/coordinated-git/pinned-skips"

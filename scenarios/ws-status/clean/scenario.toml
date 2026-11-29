@@ -1,0 +1,55 @@
+summary = "Status of a clean workspace lists its environment with nothing ahead, behind, or changed."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "notes.txt" = "web notes\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second api"
+files = { "notes.txt" = "api notes\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[fixture.git]]
+cwd = "alpha/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/main"]
+
+[[step]]
+args = ["ws", "status", "--json"]
+stdout = "json"

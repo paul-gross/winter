@@ -819,7 +819,7 @@ fn the_reference_of_the_checkout_is_the_pinned_commit() {
 
     let reference = Reference::load(&root).expect("reference.toml is read");
 
-    assert_eq!(reference.commit, "b57b020e99e10a04d8bb621d0b03ddb2c983a090");
+    assert_eq!(reference.commit, "127cdf297685cfc06bd175f8cd9a9bff6799662a");
     assert_eq!(reference.commit.len(), 40);
 }
 

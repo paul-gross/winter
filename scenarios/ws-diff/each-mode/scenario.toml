@@ -1,0 +1,50 @@
+summary = "Diff shows the unstaged, the staged, and the branch changes of a worktree, each in its own mode."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n", "guide.txt" = "web guide\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "notes.txt" = "web notes\n" }
+
+[[fixture.remote.commit]]
+message = "Feature web"
+files = { "feature.txt" = "web feature\nweb feature detail\n" }
+branch = "feature"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["merge", "--quiet", "--ff-only", "origin/feature"]
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["rm", "--quiet", "guide.txt"]
+
+[[step]]
+args = ["ws", "diff", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["ws", "diff", "--staged", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["ws", "diff", "--branch", "--json"]
+stdout = "json"
+
+[deviation]
+decision = "decision:parallel-workspaces/target-selection"

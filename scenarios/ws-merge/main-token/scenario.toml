@@ -1,0 +1,52 @@
+summary = "Merging {main} fast-forwards each worktree to the local main branch of its own repository."
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second web"
+files = { "notes.txt" = "web notes\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main~1"
+
+[[fixture.remote]]
+name = "api"
+default_branch = "trunk"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "Second api"
+files = { "notes.txt" = "api notes\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "trunk~1"
+
+[[step]]
+args = ["ws", "merge", "{main}", "alpha", "--json"]
+stdout = "json-lines"
+
+[[compare.fan_out]]
+types = ["repo_merged"]
+key = "/repo"

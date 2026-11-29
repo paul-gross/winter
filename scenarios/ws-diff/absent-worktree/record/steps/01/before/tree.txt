@@ -1,0 +1,23 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/web.git
+d ws
+d ws/.winter
+f - 19fbda0cb166530576d128dc00e2bbaed8c9f197 ws/.winter/config.toml
+d ws/alpha
+d ws/alpha/web
+f - 5778fd4c2860b4c68d9d76a3b8f7cd441c3f2662 ws/alpha/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/alpha/web/README.md
+f - 4d54b67ce0b710acedfd7d86954abd18df36d643 ws/alpha/web/notes.txt
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
+f - e1f852d641101f91e257b6bb80d3429e8ee3eace ws/projects/api/notes.txt
+d ws/projects/web
+d ws/projects/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/projects/web/README.md
+f - 3a1cc0773990297ecda98ac5980e10c5e294292b ws/projects/web/notes.txt
