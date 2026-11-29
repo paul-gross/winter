@@ -1,0 +1,16 @@
+unexpected error reconciling env alpha: <ROOT>/ws/alpha/api
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 236, in reconcile_env
+    success = self._reconcile_env_body(name, reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 278, in _reconcile_env_body
+    inferred_upstream = self._infer_env_upstream(ready_repos, env_root, name)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 659, in _infer_env_upstream
+    upstream = self._git_repo.get_tracking_branch(worktree_path, repo_name=repo.name, env=env_name)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/internal/git_operation.py", line 51, in traced
+    return opener(adapter, *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/internal/gitpython_repository.py", line 132, in get_tracking_branch
+    with git.Repo(str(path)) as r:
+         ~~~~~~~~^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/git/repo/base.py", line 288, in __init__
+    raise InvalidGitRepositoryError(epath)
+git.exc.InvalidGitRepositoryError: <ROOT>/ws/alpha/api

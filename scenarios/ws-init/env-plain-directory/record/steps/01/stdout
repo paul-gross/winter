@@ -1,0 +1,4 @@
+{"type": "target_started", "target": "alpha"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/alpha/"}
+{"type": "repo_error", "repo": "alpha", "error": "unexpected error (InvalidGitRepositoryError): <ROOT>/ws/alpha/api"}
+{"type": "target_completed", "target": "alpha", "success": false}

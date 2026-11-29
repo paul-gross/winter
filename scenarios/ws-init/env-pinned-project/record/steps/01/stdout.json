@@ -1,0 +1,6 @@
+{"target":"alpha","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/alpha/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/ws/alpha/web","repo":"web","type":"repo_action"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/ws/alpha/lib","repo":"lib","type":"repo_action"}
+{"action":"pinned_tracking_set","detail":"origin/main, push.default=upstream","location":"<ROOT>/ws/alpha/lib","repo":"lib","type":"repo_action"}
+{"success":true,"target":"alpha","type":"target_completed"}

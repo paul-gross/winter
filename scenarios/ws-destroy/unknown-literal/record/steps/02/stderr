@@ -1,0 +1,3 @@
+destroy_env: env directory not found at <ROOT>/ws/ghost
+[ghost] ERROR: env directory not found at <ROOT>/ws/ghost
+✗ ghost failed

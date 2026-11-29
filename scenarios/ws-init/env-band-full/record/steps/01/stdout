@@ -1,0 +1,3 @@
+{"type": "target_started", "target": "gamma"}
+{"type": "repo_error", "repo": "gamma", "error": "unexpected error (IndexError): Cannot allocate index for env 'gamma': all 1 slots in the hash band (4..4) are occupied"}
+{"type": "target_completed", "target": "gamma", "success": false}

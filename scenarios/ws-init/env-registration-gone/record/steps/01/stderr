@@ -1,0 +1,3 @@
+git worktree add failed at <ROOT>/ws/alpha/web — git worktree add <ROOT>/ws/alpha/web alpha (cwd=<ROOT>/ws/projects/web exit=128) Preparing worktree (checking out 'alpha')
+fatal: '<ROOT>/ws/alpha/web' is a missing but already registered worktree;
+use 'add -f' to override, or 'prune' or 'remove' to clear

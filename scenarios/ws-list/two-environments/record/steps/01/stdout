@@ -1,0 +1,36 @@
+[
+  {
+    "environment": {
+      "workspace": {
+        "root_path": "<ROOT>/ws",
+        "service_prefix": "winter",
+        "main_branch": "main",
+        "base_port": 4000,
+        "ports_per_env": 20
+      },
+      "name": "alpha",
+      "index": 1,
+      "path": "<ROOT>/ws/alpha"
+    },
+    "feature_branch": "feature/one",
+    "distinct_remote_count": 1,
+    "extensions": {}
+  },
+  {
+    "environment": {
+      "workspace": {
+        "root_path": "<ROOT>/ws",
+        "service_prefix": "winter",
+        "main_branch": "main",
+        "base_port": 4000,
+        "ports_per_env": 20
+      },
+      "name": "beta",
+      "index": 2,
+      "path": "<ROOT>/ws/beta"
+    },
+    "feature_branch": "feature/two",
+    "distinct_remote_count": 1,
+    "extensions": {}
+  }
+]

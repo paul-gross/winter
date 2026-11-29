@@ -1,0 +1,4 @@
+{"target":"alpha","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/alpha/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"error":"not a worktree of the project","repo":"api","type":"repo_error"}
+{"success":false,"target":"alpha","type":"target_completed"}

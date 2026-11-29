@@ -1,0 +1,9 @@
+→ .
+[.] provision_teardown_started data
+[.] provision_subtarget_started
+[.] provision_no_handlers
+[.] provision_subtarget_started
+[.] provision_no_handlers
+[.] provision_teardown_finished ok
+[.] env directory removed at <ROOT>/ws
+✓ . done

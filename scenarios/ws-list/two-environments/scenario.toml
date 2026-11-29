@@ -1,0 +1,87 @@
+summary = "Each environment is listed with its index, path, and the feature branch its worktrees follow."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "feature/one on api"
+branch = "feature/one"
+files = { "feature.txt" = "feature/one\n" }
+
+[[fixture.remote.commit]]
+message = "feature/two on api"
+branch = "feature/two"
+files = { "feature.txt" = "feature/two\n" }
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "feature/one on web"
+branch = "feature/one"
+files = { "feature.txt" = "feature/one\n" }
+
+[[fixture.remote.commit]]
+message = "feature/two on web"
+branch = "feature/two"
+files = { "feature.txt" = "feature/two\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "beta/api"
+branch = "beta"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "beta/web"
+branch = "beta"
+start = "main"
+
+[[fixture.git]]
+cwd = "alpha/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/one"]
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/one"]
+
+[[fixture.git]]
+cwd = "beta/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/two"]
+
+[[fixture.git]]
+cwd = "beta/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/two"]
+
+[[step]]
+args = ["ws", "list", "--json"]
+stdout = "json"

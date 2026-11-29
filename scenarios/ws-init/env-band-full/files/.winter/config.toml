@@ -1,0 +1,6 @@
+# slots 1 and 2 are the aliases and 3 is the buffer, so the band is slot 4 alone, which `other` holds
+envs_per_workspace = 4
+env_aliases = ["one", "two"]
+
+[[project_repository]]
+name = "api"

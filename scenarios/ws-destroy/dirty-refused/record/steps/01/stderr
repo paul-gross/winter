@@ -1,0 +1,3 @@
+destroy_env: refusing — dirty worktrees in alpha: api
+[alpha] ERROR: refusing to destroy — dirty worktrees: api. Re-run with --force to bypass.
+✗ alpha failed

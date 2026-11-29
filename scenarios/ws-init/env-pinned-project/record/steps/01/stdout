@@ -1,0 +1,6 @@
+{"type": "target_started", "target": "alpha"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/alpha/"}
+{"type": "repo_action", "repo": "web", "location": "<ROOT>/ws/alpha/web", "action": "worktree_created", "detail": ""}
+{"type": "repo_action", "repo": "lib", "location": "<ROOT>/ws/alpha/lib", "action": "worktree_created", "detail": ""}
+{"type": "repo_action", "repo": "lib", "location": "<ROOT>/ws/alpha/lib", "action": "pinned_tracking_set", "detail": "origin/main, push.default=upstream"}
+{"type": "target_completed", "target": "alpha", "success": true}
