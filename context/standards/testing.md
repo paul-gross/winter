@@ -32,7 +32,8 @@ Choose the lowest tier that can make the claim:
   parsed as JSON, `Ended::events` asserts an exit code, an empty stderr, and whole lines on stdout, and answers each
   line parsed as JSON, and `Ended::wrote_nothing` asserts an empty stdout, an empty stderr, and an exit code, and
   answers the `Termination`. `Ended::assert_succeeded` asserts a success and `Ended::assert_reported` a run whose result
-  carries a failure, each whatever was written. A test file never builds an `Invocation` itself. A test that needs a
+  carries a failure, each whatever was written. The scaffold's `parsed` answers each line of a stdout as JSON, for a run
+  whose ending is asserted on its own. A test file never builds an `Invocation` itself. A test that needs a
   stdout of its own, such as one that fails, keeps that writer in its file and hands it to `run_with_stdout`. When the
   behaviour reads or writes files or git state, the test builds a fixture workspace with `TempTree`, `Git`, and
   `WorkspaceBuilder`; the library's manifest declares the support package as a dev-dependency once a component test uses

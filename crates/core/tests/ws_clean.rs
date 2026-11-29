@@ -15,7 +15,7 @@ mod in_process;
 #[path = "support/stand_in_git.rs"]
 mod stand_in_git;
 
-use in_process::{Ended, InProcess};
+use in_process::{Ended, InProcess, parsed};
 
 const CONFIG: &str = "\
 env_aliases = [\"alpha\", \"beta\"]
@@ -136,13 +136,6 @@ fn repo(env: &str, repo: &str, paths: &[&str]) -> Value {
 
 fn completed(total: usize) -> Value {
     json!({"type": "clean_completed", "success": true, "total": total})
-}
-
-fn parsed(stdout: &str) -> Vec<Value> {
-    stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("a line of JSON"))
-        .collect()
 }
 
 fn assert_aborted(ended: &Ended, subject: &str) {
@@ -360,6 +353,90 @@ fn a_worktrees_paths_are_on_stdout_before_the_next_worktree_is_cleaned() {
 }
 
 #[test]
+fn a_worktrees_text_listing_is_written_before_the_next_worktree_is_cleaned() {
+    let fixture = Fixture::littered();
+    stand_in_git::record(&fixture.tree, "");
+    let mut removals_at_each_listing = Vec::new();
+    let mut stdout = Watching {
+        seen: String::new(),
+        on_write: |text: &str| {
+            if text.starts_with("alpha/") {
+                removals_at_each_listing.push(fixture.removals());
+            }
+        },
+    };
+
+    let ended = fixture
+        .invocation(&["alpha/api", "alpha/web", "--force"])
+        .run_with_stdout(&mut stdout);
+
+    ended.assert_success("a forced run");
+    drop(stdout);
+    assert_eq!(
+        removals_at_each_listing,
+        [
+            vec!["alpha/api".to_owned()],
+            vec!["alpha/api".to_owned(), "alpha/web".to_owned()]
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_under_a_force_removes_nothing() {
+    let fixture = Fixture::littered();
+    let before = snapshot(&fixture.root);
+    stand_in_git::record(&fixture.tree, "");
+
+    let events = fixture
+        .clean(&["alpha", "--force", "--dry-run", "--json"])
+        .events(0, "a forced dry run");
+
+    assert_eq!(
+        events,
+        [
+            started(true),
+            repo("alpha", "api", &API_PATHS),
+            repo("alpha", "web", &["web.txt"]),
+            repo("alpha", "lib", &[]),
+            completed(4),
+        ]
+    );
+    assert!(fixture.removals().is_empty());
+    assert_eq!(snapshot(&fixture.root), before);
+}
+
+#[test]
+fn a_dry_run_whose_second_listing_fails_stops_without_saying_anything_is_gone() {
+    let fixture = Fixture::littered();
+    let before = snapshot(&fixture.root);
+    let listed = fixture.tree.root().join("web-listed");
+    // The first listing of `alpha/web` is git's own, and the one after it fails.
+    stand_in_git::record(
+        &fixture.tree,
+        &format!(
+            "case \"$(pwd) $*\" in */alpha/web*'clean -nd')\n\
+             if test -e '{0}'; then echo broken >&2; exit 128; fi\n\
+             : >'{0}' ;;\n\
+             esac",
+            listed.display()
+        ),
+    );
+
+    let ended = fixture.clean(&["alpha", "--dry-run"]);
+
+    ended.assert_reported("a failed second listing");
+    let out = &ended.stdout;
+    assert!(
+        out.contains("would remove 3 path(s) from 1 worktree(s)\n"),
+        "{out}"
+    );
+    assert!(out.contains("stopped on alpha/web: "), "{out}");
+    assert!(out.ends_with("not reached: alpha/lib\n"), "{out}");
+    assert!(!out.contains("gone for good"), "{out}");
+    assert_eq!(snapshot(&fixture.root), before);
+}
+
+#[test]
 fn a_file_created_after_the_question_is_removed_and_named() {
     let fixture = Fixture::littered();
     let late = fixture.root.join("alpha/api/late.txt");
@@ -561,9 +638,12 @@ fn an_inherited_git_dir_does_not_turn_the_removal_on_another_repository() {
         )
         .expect("the git directory");
 
+    let work_tree = fixture.root.join("beta/web");
+
     let ended = fixture
         .invocation(&["alpha/web", "--force"])
         .env("GIT_DIR", git_dir.trim_end())
+        .env("GIT_WORK_TREE", work_tree.to_str().expect("a UTF-8 path"))
         .run();
 
     ended.assert_success("an inherited GIT_DIR");

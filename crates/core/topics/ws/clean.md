@@ -43,8 +43,13 @@ with nothing untracked, `Nothing to clean`.
 - `clean_completed` with `success` and `total`, and, when the run stopped, `failure` with `env`, `repo`, `message`, and
   `unattempted`.
 
-Worktrees are cleaned one at a time. When git fails on one, the run stops there: the paths listed for it and for those
-before it are gone for good, and those after it are not touched. Fix the cause, then run again.
+Every worktree is listed first. When git fails on one in that listing, the command ends with git's error alone, and
+nothing is removed.
+
+Worktrees are then cleaned one at a time. When git fails on one, the run stops there and reports it and the worktrees
+not reached, which are not touched: the paths listed for it and for those before it are gone for good. Under
+`--dry-run` a failure of the second listing stops the run the same way, and nothing is gone. Fix the cause, then run
+again.
 
 The exit code is 0 when every worktree was cleaned, or listed, and 1 on a failure or a declined question; unsupported
 arguments exit 2.

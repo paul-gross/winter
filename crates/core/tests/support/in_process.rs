@@ -241,6 +241,14 @@ impl Ended {
     }
 }
 
+/// Each line of `text` parsed as JSON, for a stdout whose ending the test asserts on its own.
+#[track_caller]
+pub fn parsed(text: &str) -> Vec<Value> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("a line of JSON"))
+        .collect()
+}
+
 /// The tracer of the scaffold: it keeps the command path it is told, and fails when it is told a second one.
 #[derive(Default)]
 struct Recording {

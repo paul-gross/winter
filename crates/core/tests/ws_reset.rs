@@ -16,7 +16,7 @@ mod in_process;
 #[path = "support/stand_in_git.rs"]
 mod stand_in_git;
 
-use in_process::{Ended, InProcess};
+use in_process::{Ended, InProcess, parsed};
 
 const CONFIG: &str = "\
 env_aliases = [\"alpha\", \"beta\"]
@@ -495,12 +495,6 @@ fn an_unknown_ref_token_is_refused_before_any_git_call() {
 
 /// Each line of `text` parsed as JSON.
 #[track_caller]
-fn parsed(text: &str) -> Vec<Value> {
-    text.lines()
-        .map(|line| serde_json::from_str(line).expect("a line of JSON"))
-        .collect()
-}
-
 #[test]
 fn a_hard_reset_of_two_asks_first_and_a_no_or_the_end_of_input_moves_nothing() {
     let question = "This will hard-reset 2 worktree(s): alpha/api, alpha/web\nContinue? [y/N]: ";
