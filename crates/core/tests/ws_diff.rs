@@ -22,9 +22,10 @@ name = \"web\"
 ";
 
 const BINARY: &[u8] = b"\0\x01\x02";
+const LINES: &[u8] = b"1\n2\n3\n4\n5\n6\n7\n8\n";
 
 /// A workspace of the projects of `CONFIG`, each with a clean worktree in `alpha` and in `beta` that holds the
-/// files `a`, `b`, `two words`, and the binary `blob`.
+/// files `a`, `b`, `two words`, the eight-line `lines`, and the binary `blob`.
 struct Fixture {
     tree: TempTree,
     root: PathBuf,
@@ -41,7 +42,7 @@ impl Fixture {
                 ("two words", b"one\n"),
             ]
             .into_iter()
-            .chain([("blob", BINARY)])
+            .chain([("blob", BINARY), ("lines", LINES)])
             .map(|(name, content)| (name.to_owned(), content.to_vec()))
             .collect(),
             ..CommitSpec::default()
@@ -73,6 +74,27 @@ impl Fixture {
 
     fn write(&self, file: &str, content: &[u8]) {
         std::fs::write(self.root.join(file), content).expect("a written file");
+    }
+
+    /// The `--no-headers` output of `args`, byte for byte, applied from the directory of `beta`.
+    fn applied_to_beta(&self, args: &[&str]) {
+        let mut patch = Vec::new();
+        let ended = InProcess::new(&[&["ws", "diff", "--no-headers"], args].concat())
+            .cwd(&self.root)
+            .pinned(&self.tree.env())
+            .run_with_stdout(&mut patch);
+        assert!(
+            matches!(ended.termination, Termination::Success),
+            "{:?}: {}",
+            ended.termination,
+            ended.stderr
+        );
+        self.write("applied.patch", &patch);
+        self.git("beta", &["apply", "../applied.patch"]);
+    }
+
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.root.join(file)).ok()
     }
 
     fn commit(&self, worktree: &str, file: &str, content: &[u8]) {
@@ -283,5 +305,184 @@ fn both_modes_or_an_unknown_environment_are_refused() {
                 if matches!(**error, CommandError::Selection(SelectionError::UnknownEnv { .. }))
         ),
         "{unknown:?}"
+    );
+}
+
+/// A pure rename of `a` and a rename of `lines` with one line changed, staged in `alpha/api`.
+fn renamed() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.git("alpha/api", &["mv", "a", "moved"]);
+    fixture.git("alpha/api", &["mv", "lines", "edited"]);
+    fixture.write("alpha/api/edited", &[LINES, b"9\n"].concat());
+    fixture.git("alpha/api", &["add", "edited"]);
+    fixture
+}
+
+#[track_caller]
+fn renames_arrived_in_beta(fixture: &Fixture) {
+    assert_eq!(fixture.read("beta/api/a"), None);
+    assert_eq!(fixture.read("beta/api/lines"), None);
+    assert_eq!(fixture.read("beta/api/moved"), Some(b"one\n".to_vec()));
+    assert_eq!(
+        fixture.read("beta/api/edited"),
+        Some([LINES, b"9\n"].concat())
+    );
+}
+
+#[test]
+fn a_staged_rename_applies_from_the_environment_directory_and_counts_once() {
+    let fixture = renamed();
+    // A file of the same name at the top of the environment is no part of the repository's rename.
+    fixture.write("beta/a", b"unrelated\n");
+
+    let document = fixture.diff(&["alpha", "--staged", "--json"]);
+    fixture.applied_to_beta(&["alpha", "--staged"]);
+
+    assert_eq!(
+        document.document("ws diff")["results"][0]["repos"],
+        json!([counted("api", 2, 1, 0)])
+    );
+    renames_arrived_in_beta(&fixture);
+    assert_eq!(fixture.read("beta/a"), Some(b"unrelated\n".to_vec()));
+}
+
+#[test]
+fn a_committed_rename_applies_from_the_environment_directory() {
+    let fixture = renamed();
+    fixture.git("alpha/api", &["commit", "--quiet", "-m", "rename"]);
+
+    fixture.applied_to_beta(&["alpha", "--branch"]);
+
+    renames_arrived_in_beta(&fixture);
+}
+
+#[test]
+fn a_partly_staged_file_gives_each_mode_its_own_change() {
+    let fixture = Fixture::new();
+    fixture.write("alpha/api/a", b"staged\n");
+    fixture.git("alpha/api", &["add", "a"]);
+    fixture.write("alpha/api/a", b"staged\nunstaged\n");
+
+    let staged = fixture.diff(&["alpha", "--staged"]);
+    let unstaged = fixture.diff(&["alpha"]);
+
+    let staged = written(&staged);
+    assert!(staged.contains("-one\n+staged\n"), "{staged}");
+    assert!(!staged.contains("unstaged"), "{staged}");
+    let unstaged = written(&unstaged);
+    assert!(unstaged.contains(" staged\n+unstaged\n"), "{unstaged}");
+    assert!(!unstaged.contains("-one"), "{unstaged}");
+}
+
+#[test]
+fn a_name_git_quotes_and_a_file_that_is_no_utf_8_apply_byte_for_byte() {
+    let fixture = Fixture::new();
+    fixture.write("alpha/api/ta\tb \u{e9}", b"quoted\n");
+    fixture.write("alpha/api/a", b"caf\xe9\r\n");
+    fixture.git("alpha/api", &["add", "--all"]);
+
+    fixture.applied_to_beta(&["alpha", "--staged"]);
+
+    assert_eq!(
+        fixture.read("beta/api/ta\tb \u{e9}"),
+        Some(b"quoted\n".to_vec())
+    );
+    assert_eq!(fixture.read("beta/api/a"), Some(b"caf\xe9\r\n".to_vec()));
+}
+
+#[test]
+fn the_settings_of_the_user_neither_change_the_patch_nor_hide_a_change() {
+    let fixture = Fixture::new();
+    for (key, value) in [
+        ("color.ui", "always"),
+        ("diff.external", "true"),
+        ("diff.shout.textconv", "echo converted"),
+        ("diff.context", "0"),
+        ("diff.noprefix", "true"),
+    ] {
+        fixture.git("alpha/api", &["config", key, value]);
+    }
+    std::fs::create_dir_all(fixture.root.join("projects/api/.git/info")).expect("a directory");
+    fixture.write("projects/api/.git/info/attributes", b"lines diff=shout\n");
+    fixture.write("alpha/api/lines", &[LINES, b"9\n"].concat());
+
+    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+    fixture.applied_to_beta(&["alpha"]);
+
+    assert_eq!(
+        document["results"][0]["repos"],
+        json!([counted("api", 1, 1, 0)])
+    );
+    assert_eq!(
+        fixture.read("beta/api/lines"),
+        Some([LINES, b"9\n"].concat())
+    );
+    let patch = fixture.read("applied.patch").expect("a patch");
+    assert!(patch.starts_with(b"diff --git a/api/lines b/api/lines\n"));
+    assert!(!patch.contains(&0x1b));
+}
+
+#[test]
+fn an_unmerged_path_is_shown_and_counted_as_one_file() {
+    let fixture = Fixture::new();
+    fixture.git("alpha/api", &["checkout", "--quiet", "-b", "other"]);
+    fixture.commit("alpha/api", "a", b"theirs\n");
+    fixture.git("alpha/api", &["checkout", "--quiet", "alpha"]);
+    fixture.commit("alpha/api", "a", b"ours\n");
+    let git = Git::new(&fixture.tree).expect("git");
+    git.run(&fixture.root.join("alpha/api"), &["merge", "other"])
+        .expect_err("a conflict");
+
+    let ended = fixture.diff(&["alpha"]);
+    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+
+    let text = written(&ended);
+    assert!(text.starts_with("=== api ===\ndiff --cc a\n"), "{text}");
+    assert_eq!(document["results"][0]["repos"][0]["files_changed"], 1);
+}
+
+#[test]
+fn a_file_touched_and_not_changed_is_no_diff_and_the_index_is_not_written() {
+    let fixture = Fixture::new();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(fixture.root.join("alpha/api/a"))
+        .expect("a file");
+    file.set_modified(std::time::UNIX_EPOCH).expect("a time");
+    let index = "projects/api/.git/worktrees/api/index";
+    let before = fixture.read(index).expect("an index");
+
+    let ended = fixture.diff(&["alpha"]);
+    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+
+    assert_eq!(written(&ended), "");
+    assert_eq!(document["results"], json!([]));
+    assert_eq!(fixture.read(index), Some(before));
+}
+
+#[test]
+fn the_drift_notice_is_written_before_the_selection_refuses() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.root.join("projects/undeclared")).expect("a directory");
+
+    let diffed = fixture.diff(&["alpha"]);
+    let refused = fixture.diff(&["nope"]);
+
+    assert!(
+        matches!(diffed.termination, Termination::Success),
+        "{:?}",
+        diffed.termination
+    );
+    assert_eq!(diffed.stdout, "");
+    assert!(
+        diffed.stderr.contains("undeclared") && diffed.stderr.lines().count() == 1,
+        "{}",
+        diffed.stderr
+    );
+    assert_eq!(refused.stderr, diffed.stderr);
+    assert!(
+        matches!(refused.termination, Termination::Command(_)),
+        "{:?}",
+        refused.termination
     );
 }

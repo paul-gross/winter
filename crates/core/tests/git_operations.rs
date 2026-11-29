@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
     Call, CommandTracer, Diagnostics, Finished, GitFailure, GitOperation, Log, OsFiles, OsPrograms,
-    Pacing, ProcessEnv, RepoMessage, RunPrograms, checkout_branch, checkout_detached, clean, clone,
-    dirty, fetch, head, local_only, origin_url, pristine, set_config, stash_pop, stash_push,
-    stashed, toplevel, tree, verify,
+    Pacing, ProcessEnv, RepoMessage, RunPrograms, ahead_of_main, checkout_branch,
+    checkout_detached, clean, clone, dirty, fetch, head, local_only, origin_url, pristine,
+    set_config, stash_pop, stash_push, stashed, toplevel, tree, verify,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -784,4 +784,34 @@ fn clone_takes_a_url_that_starts_with_a_dash_as_a_url() {
     };
     let stderr = error.stderr.expect("what git said");
     assert!(stderr.contains("'--no-checkout'"), "{stderr}");
+}
+
+#[test]
+fn the_commits_ahead_of_a_main_branch_are_counted_and_an_absent_one_gives_zero() {
+    let f = fixture();
+    f.git()
+        .commit(&f.clone, &commit("two", "b.txt", "b\n"))
+        .expect("a commit");
+
+    for (main, ahead) in [("main", 1), ("absent", 0)] {
+        let counted = ahead_of_main(&f.programs, &Spans::default(), "api", &f.clone, main);
+
+        assert_eq!(counted.expect("a count"), ahead, "{main}");
+    }
+}
+
+#[test]
+fn a_count_ahead_that_fails_against_a_main_branch_that_resolves_is_a_repo_error() {
+    let f = fixture();
+    // A `HEAD` that names no commit, which has no history to count.
+    f.out(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    let failures = Failures::default();
+
+    let answer = ahead_of_main(&f.programs, &failures, "api", &f.clone, "main");
+
+    assert_eq!(failed_operation(answer), GitOperation::BranchAheadProbe);
+    assert_eq!(
+        *failures.0.lock().expect("the failures"),
+        [("git rev-list".to_owned(), "RepoError".to_owned())]
+    );
 }

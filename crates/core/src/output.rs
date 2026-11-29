@@ -22,7 +22,12 @@ pub(crate) fn line(out: &mut dyn Write, line: &str) -> Termination {
 
 /// Writes `text` to `out` as it stands, in one `write_all`, and returns how the invocation ends on that write.
 pub(crate) fn text(out: &mut dyn Write, text: &str) -> Termination {
-    ending(out.write_all(text.as_bytes()))
+    bytes(out, text.as_bytes())
+}
+
+/// [`text`], for a result that holds the bytes of files and so need not be UTF-8.
+pub(crate) fn bytes(out: &mut dyn Write, bytes: &[u8]) -> Termination {
+    ending(out.write_all(bytes))
 }
 
 /// Writes `document` to `out` as one line of JSON, and returns how the invocation ends on that write.
@@ -255,6 +260,16 @@ mod tests {
         assert_eq!(written.lines().count(), 1, "{written:?}");
         let parsed: serde_json::Value = serde_json::from_str(&written).expect("a JSON document");
         assert_eq!(parsed, value());
+    }
+
+    #[test]
+    fn bytes_that_are_no_utf_8_reach_the_handle_unchanged_in_one_write() {
+        let mut out = Counting::default();
+
+        let termination = bytes(&mut out, b"caf\xe9\n");
+
+        assert!(matches!(termination, Termination::Success));
+        assert_eq!(out.writes, [b"caf\xe9\n".to_vec()]);
     }
 
     #[test]

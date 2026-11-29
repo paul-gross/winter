@@ -160,7 +160,7 @@ pub enum UsageRule {
     AutostashWithFreeze,
 }
 
-/// A selection pattern a command refuses.
+/// A selection a command refuses: a pattern, or a combination of the modes it selects by.
 #[derive(Debug, thiserror::Error)]
 pub enum SelectionError {
     #[error("empty pattern is not allowed")]
