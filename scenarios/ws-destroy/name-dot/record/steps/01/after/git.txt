@@ -1,0 +1,21 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    refs/heads/main
+refs
+    refs/heads/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api

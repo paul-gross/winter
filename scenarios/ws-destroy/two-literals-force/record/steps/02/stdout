@@ -1,0 +1,5 @@
+→ beta
+[winter] workspace excludes updated: /beta/
+[api] worktree created at <ROOT>/ws/beta/api
+[web] worktree created at <ROOT>/ws/beta/web
+✓ beta done

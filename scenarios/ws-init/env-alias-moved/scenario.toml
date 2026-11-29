@@ -1,0 +1,22 @@
+summary = "An alias recorded off its position is reported as moved before it takes its position."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["ws", "init", "alpha", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:parallel-workspaces/environment-lifecycle/allocation-policy"

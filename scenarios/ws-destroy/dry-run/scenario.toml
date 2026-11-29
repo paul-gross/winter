@@ -1,0 +1,32 @@
+summary = "A dry run of a destroy changes nothing."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[step]]
+args = ["ws", "init", "alpha"]
+
+[[step]]
+args = ["ws", "destroy", "alpha", "--dry-run"]

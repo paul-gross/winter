@@ -1,0 +1,22 @@
+summary = "A new name with every slot of the band recorded is refused before its directory is created."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[compare]
+message_text = ["/error"]
+
+[[step]]
+args = ["ws", "init", "gamma", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:parallel-workspaces/environment-lifecycle/allocation-policy"

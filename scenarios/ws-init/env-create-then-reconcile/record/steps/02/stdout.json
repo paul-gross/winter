@@ -1,0 +1,4 @@
+{"target":"alpha","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/alpha/api","repo":"api","type":"repo_action"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/alpha/web","repo":"web","type":"repo_action"}
+{"success":true,"target":"alpha","type":"target_completed"}

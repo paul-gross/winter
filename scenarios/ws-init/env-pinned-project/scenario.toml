@@ -1,0 +1,34 @@
+summary = "A pinned worktree of a new environment tracks origin's main branch and pushes to it; an unpinned one gets no upstream."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote]]
+name = "lib"
+
+[[fixture.remote.commit]]
+message = "Initial lib"
+files = { "README.md" = "lib fixture\n" }
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.checkout]]
+remote = "lib"
+path = "projects/lib"
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "alpha", "--json"]
+stdout = "json-lines"

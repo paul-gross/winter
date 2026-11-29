@@ -1,0 +1,4 @@
+{"type": "target_started", "target": "alpha"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/alpha/"}
+{"type": "repo_action", "repo": "api", "location": "<ROOT>/ws/alpha/api", "action": "worktree_created", "detail": ""}
+{"type": "target_completed", "target": "alpha", "success": true}

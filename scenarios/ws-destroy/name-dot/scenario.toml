@@ -1,0 +1,24 @@
+summary = "The name . is refused and the workspace is left as it was."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["ws", "destroy", "."]
+
+[deviation]
+decision = "decision:parallel-workspaces/environment-lifecycle/env-name-grammar"

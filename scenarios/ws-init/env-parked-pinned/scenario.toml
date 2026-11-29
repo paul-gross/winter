@@ -1,0 +1,28 @@
+summary = "A pinned worktree on another branch is reported as parked and that branch's tracking is not written."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "lib"
+
+[[fixture.remote.commit]]
+message = "Initial lib"
+files = { "README.md" = "lib fixture\n" }
+
+[[fixture.checkout]]
+remote = "lib"
+path = "projects/lib"
+
+[[fixture.worktree]]
+checkout = "projects/lib"
+path = "alpha/lib"
+branch = "scratch"
+start = "main"
+
+[[step]]
+args = ["ws", "init", "alpha", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:parallel-workspaces/environment-lifecycle/head-state"

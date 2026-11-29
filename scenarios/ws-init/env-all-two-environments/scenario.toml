@@ -1,0 +1,52 @@
+summary = "Reconciling everything finds both environments from the first project's worktrees adds their missing worktrees, and leaves one holding only another project's worktree alone."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "beta/api"
+branch = "beta"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "gamma/web"
+branch = "gamma"
+start = "main"
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--all", "--json"]
+stdout = "json-lines"

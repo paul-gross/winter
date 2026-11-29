@@ -1,0 +1,65 @@
+summary = "A worktree added on an existing local branch keeps that branch's tracking."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote.commit]]
+message = "feature/one on api"
+branch = "feature/one"
+files = { "feature.txt" = "feature/one\n" }
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.remote.commit]]
+message = "feature/two on web"
+branch = "feature/two"
+files = { "feature.txt" = "feature/two\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.git]]
+cwd = "projects/api"
+args = ["branch", "--quiet", "alpha", "main"]
+
+[[fixture.git]]
+cwd = "projects/api"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/one", "alpha"]
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["branch", "--quiet", "--set-upstream-to=origin/feature/two"]
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "alpha", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:parallel-workspaces/environment-lifecycle/reused-branch-tracking"

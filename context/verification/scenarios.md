@@ -80,6 +80,11 @@ What to know when writing one:
   or a directory inside it, never `.git` or anything under it; a path that breaks this is malformed. The runner and the
   record command make them writable again before a tree is removed or kept. Permissions do not bind root, so such a
   scenario holds only for another user.
+- A fixture can remove a path through a git alias, which needs `workspace_git = true`: two `[[fixture.git]]` calls,
+  `["config", "alias.drop", "!rm -rf alpha"]` then `["drop"]`, as in `ws-init/env-registration-gone`. Nothing checks the
+  shell command of an alias, so each path it names must be relative and stay inside the workspace.
+- A `ws destroy` step keeps `text` stdout: the reference reports provision teardown in its JSON even with no handler
+  declared, and the binary runs no provision teardown yet, so the two streams cannot agree.
 - A step's `stdout` is `text` (the default), `json`, or `json-lines`. Only the last two are compared.
 - Every path is relative and stays inside the tree: `cwd` and the fixture paths under `<ROOT>/ws`, `stdin` a regular
   file of the scenario directory. No step argument and no `env` value starts with `/`; a value names a path through

@@ -1,0 +1,6 @@
+[[project_repository]]
+name = "web"
+
+[[project_repository]]
+name = "lib"
+pinned = true

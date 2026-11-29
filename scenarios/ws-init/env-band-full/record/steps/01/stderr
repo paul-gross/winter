@@ -1,0 +1,20 @@
+unexpected error reconciling env gamma: Cannot allocate index for env 'gamma': all 1 slots in the hash band (4..4) are occupied
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 236, in reconcile_env
+    success = self._reconcile_env_body(name, reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 258, in _reconcile_env_body
+    EnvIndexAllocator(self._registry).allocate(
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        name,
+        ^^^^^
+        self._config.env_aliases,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+        self._config.envs_per_workspace,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/env_index.py", line 240, in allocate
+    raise IndexError(
+    ...<2 lines>...
+    )
+IndexError: Cannot allocate index for env 'gamma': all 1 slots in the hash band (4..4) are occupied
