@@ -19,8 +19,11 @@ use crate::termination::{ConfigError, ConfigValue, RepoKind, RepoRef, TypedKey, 
 /// read.
 pub(crate) const REPOSITORY_ARRAYS: [(RepoKind, &str); 2] = [
     (RepoKind::Project, "project_repository"),
-    (RepoKind::Standalone, "standalone_repository"),
+    (RepoKind::Standalone, STANDALONE_ARRAY),
 ];
+
+/// The top-level key of the array of standalone repository entries.
+const STANDALONE_ARRAY: &str = "standalone_repository";
 
 /// A workspace an invocation works in: its root and its validated configuration.
 #[derive(Debug, Clone, PartialEq)]

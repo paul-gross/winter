@@ -71,26 +71,6 @@ fn write(path: &Path, content: &str) {
     std::fs::write(path, content).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-/// Writes `content` to `path` as a file that can be started at once: the test process writes a file
-/// beside it, and `/bin/cp`, a child of its own under the environment of `host`, makes `path` from that.
-///
-/// The process that starts a file must never have had it open for writing. A test thread that starts a
-/// child duplicates every descriptor of the process until that child is another program, and a file some
-/// process holds open for writing is not started: `Text file busy`. The descriptor `path` is written
-/// through exists only in `/bin/cp`, which has ended when this returns.
-fn executable(host: &TempTree, path: &Path, content: &str) {
-    let mut source = path.as_os_str().to_owned();
-    source.push(".text");
-    let source = PathBuf::from(source);
-    write(&source, content);
-    let mut copy = host.invocation(Path::new("/bin/cp"));
-    copy.args = vec![source.clone().into(), path.into()];
-    let copied = invoke(copy).expect("a copy");
-    assert_eq!(copied.exit, Exit::Code(0), "{copied:?}");
-    std::fs::remove_file(&source).expect("the file beside it is removed");
-    std::fs::set_permissions(path, Permissions::from_mode(0o755)).expect("an executable file");
-}
-
 /// Every file under `directory` with its bytes, by its path from `directory`.
 fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -182,7 +162,7 @@ impl Stage {
                 git.init(&host.root().join(repository), "main")
                     .expect("the repository of the scenarios");
             }
-            executable(&host, &stand_in, &script);
+            host.executable(&stand_in, &script).expect("an executable");
             write(&checkout.join("tracked.txt"), "tracked\n");
             write(&checkout.join(".gitignore"), "ignored/\n");
             let spec = CommitSpec {
@@ -260,7 +240,9 @@ impl Stage {
             text(&log),
             text(&directory_of_git().join("git"))
         );
-        executable(&self.host, &directory.join("git"), &script);
+        self.host
+            .executable(&directory.join("git"), &script)
+            .expect("an executable");
         log
     }
 
@@ -493,7 +475,10 @@ fn a_reference_the_first_winter_on_the_path_links_to_is_refused() {
 fn a_reference_that_is_not_the_first_winter_on_the_path_is_not_refused_for_it() {
     let stage = Stage::new("");
     let first = stage.outside().join("first");
-    executable(&stage.host, &first.join("winter"), "#!/bin/sh\nexit 0\n");
+    stage
+        .host
+        .executable(&first.join("winter"), "#!/bin/sh\nexit 0\n")
+        .expect("an executable");
     let path =
         std::env::join_paths([first, stage.checkout.join("bin"), directory_of_git()]).unwrap();
 
@@ -506,7 +491,10 @@ fn a_reference_that_is_not_the_first_winter_on_the_path_is_not_refused_for_it() 
 fn a_reference_with_no_git_entry_above_it_is_refused() {
     let stage = Stage::new("");
     let loose = stage.outside().join("loose/bin/winter");
-    executable(&stage.host, &loose, &stage.script);
+    stage
+        .host
+        .executable(&loose, &stage.script)
+        .expect("an executable");
 
     let outcome = stage.run_with(&[ID], directory_of_git().as_os_str(), Some(&loose));
 
@@ -519,7 +507,10 @@ fn a_checkout_under_a_directory_whose_name_holds_a_space_is_refused() {
     let checkout = stage.outside().join("with space/checkout");
     std::fs::create_dir_all(checkout.join(".git")).unwrap();
     let spaced = checkout.join("bin/winter");
-    executable(&stage.host, &spaced, &stage.script);
+    stage
+        .host
+        .executable(&spaced, &stage.script)
+        .expect("an executable");
 
     let outcome = stage.run_with(&[ID], directory_of_git().as_os_str(), Some(&spaced));
 
@@ -911,7 +902,10 @@ fn a_run_whose_reference_cannot_be_spawned_reads_the_checkout_once() {
     let (recorder, log) = stage.recording_git();
     // A file git does not track, so the checkout is as its commit has it.
     let unspawned = stage.checkout.join("bin/unspawned");
-    executable(&stage.host, &unspawned, "#!/no/such/interpreter\n");
+    stage
+        .host
+        .executable(&unspawned, "#!/no/such/interpreter\n")
+        .expect("an executable");
 
     let outcome = stage.run_with(&[ID], recorder.as_os_str(), Some(&unspawned));
 
@@ -1075,7 +1069,10 @@ fn a_comparison_rule_that_relaxes_nothing_is_reported_as_a_malformed_scenario() 
 fn a_reference_that_does_not_tell_its_version_is_refused_and_the_checkout_is_read_again() {
     let stage = Stage::new("");
     let silent = stage.checkout.join("bin/silent");
-    executable(&stage.host, &silent, "#!/bin/sh\nexit 3\n");
+    stage
+        .host
+        .executable(&silent, "#!/bin/sh\nexit 3\n")
+        .expect("an executable");
     let (recorder, log) = stage.recording_git();
 
     let outcome = stage.run_with(
@@ -1317,7 +1314,10 @@ fn a_record_that_cannot_be_put_back_is_kept_beside_its_place_and_named() {
         text(&stage.dir(ID)),
         text(&directory_of_git().join("git"))
     );
-    executable(&stage.host, &closing.join("git"), &script);
+    stage
+        .host
+        .executable(&closing.join("git"), &script)
+        .expect("an executable");
 
     let outcome = stage.run_with(
         &["--rerecord", ID],

@@ -8,13 +8,11 @@
 //! file there; every other stand-in writes no file. The scenarios of the repository are read and never written, and no test starts the
 //! tool that made their records.
 
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use winter_workspace_test_support::TempTree;
 use winter_workspace_test_support::scenario::compare::{Difference, Dimension};
 use winter_workspace_test_support::scenario::runner::{ReplayOptions, ReplayReport, replay_all};
-use winter_workspace_test_support::{Exit, TempTree, invoke};
 
 /// The scenarios root of the repository.
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
@@ -204,7 +202,9 @@ impl Copied {
             printed.to_str().expect("a path that is text")
         );
         let stand_in = directory.join(format!("stand-in-{}", self.written));
-        executable(&self.host, &stand_in, &script);
+        self.host
+            .executable(&stand_in, &script)
+            .expect("an executable");
         let options = ReplayOptions {
             executable: stand_in,
             scenarios_root: self.root.clone(),
@@ -213,26 +213,6 @@ impl Copied {
         };
         replay_all(&options, &mut Vec::new())
     }
-}
-
-/// Writes `content` to `path` as a file that can be started at once: the test process writes a file
-/// beside it, and `/bin/cp`, a child of its own under the environment of `host`, makes `path` from that.
-///
-/// The process that starts a file must never have had it open for writing. A test thread that starts a
-/// child duplicates every descriptor of the process until that child is another program, and a file some
-/// process holds open for writing is not started: `Text file busy`. The descriptor `path` is written
-/// through exists only in `/bin/cp`, which has ended when this returns.
-fn executable(host: &TempTree, path: &Path, content: &str) {
-    let mut source = path.as_os_str().to_owned();
-    source.push(".text");
-    let source = PathBuf::from(source);
-    std::fs::write(&source, content).expect("the text is written");
-    let mut copy = host.invocation(Path::new("/bin/cp"));
-    copy.args = vec![source.clone().into(), path.into()];
-    let copied = invoke(copy).expect("a copy");
-    assert_eq!(copied.exit, Exit::Code(0), "{copied:?}");
-    std::fs::remove_file(&source).expect("the file beside it is removed");
-    std::fs::set_permissions(path, Permissions::from_mode(0o755)).expect("an executable file");
 }
 
 /// The differences of the scenario `id`, which is the one `report` holds and which failed.

@@ -86,6 +86,10 @@ in. Its path is canonical and made only of the characters `A-Z a-z 0-9 / . _ -`.
 | `git-template/`          | Empty; `GIT_TEMPLATE_DIR`                                           |
 | `gitconfig`              | `GIT_CONFIG_GLOBAL`                                                 |
 
+A test writes a program it will start, a stand-in, with `TempTree::executable`, never with a write and a change of mode
+of its own: a file the test process had open for writing can fail to start with `Text file busy` while other test
+threads start children. The helper refuses, as an I/O error, a path that is not below an entry of the root.
+
 The tree is created in the system temporary directory, or in the directory `WINTER_TEST_TMPDIR` names. Creation fails,
 creating nothing, when that directory or one above it holds `.winter/config.toml`, holds `.git`, or is a git directory;
 the error names the entry found. So no walk upward from inside a tree reaches a real workspace or a real repository. On
@@ -139,7 +143,8 @@ onto another.
 
 Every path a helper takes is checked before the helper has any effect, with symbolic links resolved. Until every path of
 a call has passed, no file is written or removed, no directory is made, and git is not started. A path that fails is
-`GitError::Unconfined`, naming it. The workspace builder's writes are held to the same check.
+`GitError::Unconfined`, naming it, or from `TempTree::executable` an I/O error. The workspace builder's writes are held
+to the same check.
 
 The helpers guarantee that a fixture built from honest inputs has no effect outside its tree, on the top-level entries
 of its tree, or on the network, and they refuse the escapes their documentation lists: the type `Git` in

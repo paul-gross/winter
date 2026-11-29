@@ -4,8 +4,8 @@
 use toml::{Table, Value};
 
 use super::{
-    LoadMode, Nested, ProjectRepository, REPOSITORY_ARRAYS, RepositoryCommon, StandaloneRepository,
-    config_value, is_empty_form, string, strings,
+    LoadMode, Nested, ProjectRepository, REPOSITORY_ARRAYS, RepositoryCommon, STANDALONE_ARRAY,
+    StandaloneRepository, config_value, is_empty_form, string, strings,
 };
 use crate::termination::{
     ConfigError, EntryIdent, NestedExcludedKey, NestedOnlyKey, PathField, RepoKind, RepoRef,
@@ -58,20 +58,29 @@ pub(super) fn repositories(
 /// that declares no repository is passed over, and a key of another type is as if absent.
 pub(crate) fn standalone_checkouts(merged: &Table) -> impl Iterator<Item = (&str, &str)> {
     merged
-        .get("standalone_repository")
+        .get(STANDALONE_ARRAY)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|element| {
-            let text = |field: &str| {
-                element
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-            };
-            let name = text("name").or_else(|| text("url").map(name_from_url))?;
-            Some((name, text("path").unwrap_or_default()))
+        .filter_map(Value::as_table)
+        .filter_map(|entry| {
+            let name = declared_name(entry)?;
+            Some((name, text(entry, "path").unwrap_or_default()))
         })
+}
+
+/// The string under `field`, when `table` holds a non-empty one.
+fn text<'t>(table: &'t Table, field: &str) -> Option<&'t str> {
+    table
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
+/// The name of the repository `table` declares: its `name`, and without one the name its `url` gives. None
+/// when it declares no repository, each of the two being absent, empty, or no string.
+fn declared_name(table: &Table) -> Option<&str> {
+    text(table, "name").or_else(|| text(table, "url").map(name_from_url))
 }
 
 /// One element of a repository array that declares a repository: a table with a name or a URL.
@@ -98,16 +107,11 @@ impl<'t> Entry<'t> {
         let Value::Table(table) = element else {
             return Ok(None);
         };
-        let text = |field: &str| {
-            table
-                .get(field)
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-        };
+        let (name, url) = (text(table, "name"), text(table, "url"));
         let owner = RepoRef {
             kind,
-            label: text("name")
-                .or_else(|| text("url"))
+            label: name
+                .or(url)
                 .map_or_else(|| format!("#{position}"), str::to_owned),
         };
         for (field, key) in [("name", TypedKey::Name), ("url", TypedKey::Url)] {
@@ -115,8 +119,7 @@ impl<'t> Entry<'t> {
                 string(value, key, Some(&owner))?;
             }
         }
-        let (name, url) = (text("name"), text("url"));
-        Ok((name.is_some() || url.is_some()).then_some(Self {
+        Ok(declared_name(table).is_some().then_some(Self {
             table,
             owner,
             name,
@@ -126,8 +129,7 @@ impl<'t> Entry<'t> {
 
     /// The name of the repository: `name`, and without one the name its URL gives.
     fn resolved_name(&self) -> &'t str {
-        self.name
-            .unwrap_or_else(|| name_from_url(self.url.unwrap_or_default()))
+        declared_name(self.table).unwrap_or_default()
     }
 
     /// Records the name of this standalone entry in `seen`, and refuses it with

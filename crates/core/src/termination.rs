@@ -1115,8 +1115,9 @@ pub enum RepoMessage {
         root: PathBuf,
         reported: Option<String>,
     },
-    /// `path` is a configuration file of the nested workspace.
-    #[error("nested workspace config {} is not valid TOML: {cause}", .path.display())]
+    /// `path` is a configuration file of the nested workspace that could not be read, is not valid TOML, or
+    /// holds a value the other file cannot be layered over; `cause` tells which.
+    #[error("nested workspace config {} cannot be loaded: {cause}", .path.display())]
     NestedConfigUnreadable { path: PathBuf, cause: String },
     /// `cause` is the text of the error that kept the command from starting.
     #[error("`{command}` could not start in {}", .root.display())]
@@ -2742,7 +2743,7 @@ mod tests {
                     path: root.join(".winter/config.toml"),
                     cause: "expected `=`".into(),
                 },
-                "nested workspace config /ws/alpha/child/.winter/config.toml is not valid TOML: expected `=`",
+                "nested workspace config /ws/alpha/child/.winter/config.toml cannot be loaded: expected `=`",
             ),
         ];
         for (message, text) in cases {

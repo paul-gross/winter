@@ -39,8 +39,10 @@ fn fixture() -> Fixture {
         root = fixture.tree.root().display(),
     );
     let stand_in = fixture.tree.root().join("bin/winter");
-    fs::write(&stand_in, script).expect("a stand-in winter");
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("an executable");
+    fixture
+        .tree
+        .executable(&stand_in, &script)
+        .expect("a stand-in winter");
     fixture.writes(&document(&fixture.child));
     fixture.ends("exit 0");
     fixture
@@ -85,6 +87,16 @@ impl Fixture {
     }
 
     fn nested<T>(&self, env: &ProcessEnv, work: impl FnOnce(&Nesting<'_>) -> T) -> T {
+        self.nested_from(&self.own, env, work)
+    }
+
+    /// As [`Fixture::nested`], with the invocation's workspace root spelled `own`.
+    fn nested_from<T>(
+        &self,
+        own: &Path,
+        env: &ProcessEnv,
+        work: impl FnOnce(&Nesting<'_>) -> T,
+    ) -> T {
         let programs = OsPrograms::new(env, false);
         let ports = PinPorts {
             files: &OsFiles,
@@ -92,7 +104,7 @@ impl Fixture {
             programs: &programs,
             tracer: &NoTrace,
         };
-        work(&Nesting::new(&ports, env, &self.own))
+        work(&Nesting::new(&ports, env, own))
     }
 
     /// Each start of the stand-in: its working directory and its arguments.
@@ -328,15 +340,76 @@ fn the_read_of_a_state_verifies_and_a_failed_read_does_not() {
 
     fixture.nested(&env, |nesting| {
         fixture.ends("exit 2");
-        nesting
+        let error = nesting
             .ensure_verified(&fixture.child)
             .expect_err("a failure");
+        assert!(
+            matches!(error.message, RepoMessage::NestedStatusFailed { .. }),
+            "{error:?}"
+        );
         fixture.ends("exit 0");
         nesting.state(&fixture.child).expect("a state");
         nesting.ensure_verified(&fixture.child).expect("verified");
     });
 
     assert_eq!(fixture.starts().len(), 2);
+}
+
+#[test]
+fn a_rejected_document_leaves_the_root_unverified() {
+    let fixture = fixture();
+    let env = fixture.env(&[]);
+    let mismatch = document(&fixture.own);
+    let mut partial = document(&fixture.child);
+    partial["projects"] = json!({});
+
+    for rejected in [mismatch, partial] {
+        fixture.writes(&rejected);
+        let before = fixture.starts().len();
+
+        fixture.nested(&env, |nesting| {
+            let first = nesting
+                .ensure_verified(&fixture.child)
+                .expect_err("a refusal");
+            let second = nesting
+                .ensure_verified(&fixture.child)
+                .expect_err("a refusal again");
+            assert_eq!(first, second);
+        });
+
+        assert_eq!(fixture.starts().len(), before + 2, "{rejected}");
+    }
+}
+
+#[test]
+fn an_own_root_reached_through_a_link_is_resolved() {
+    let fixture = fixture();
+    let link = fixture.tree.root().join("home/own");
+    symlink(&fixture.own, &link).expect("a link");
+
+    let env = fixture.env(&[(CHAIN, &fixture.own.display().to_string())]);
+    let error = fixture
+        .nested_from(&link, &env, |nesting| {
+            nesting.ensure_verified(&fixture.child)
+        })
+        .expect_err("a refusal");
+    assert_eq!(
+        error.message,
+        RepoMessage::OwnRootOnChain {
+            own: fixture.own.clone(),
+            root: fixture.child.clone(),
+        }
+    );
+
+    fixture
+        .nested_from(&link, &fixture.env(&[]), |nesting| {
+            nesting.ensure_verified(&fixture.child)
+        })
+        .expect("verified");
+    let seen = fs::read_to_string(fixture.tree.root().join("calls/winter-env"))
+        .expect("the environment of the stand-in");
+    let chain = format!("{CHAIN}={}", fixture.own.display());
+    assert!(seen.lines().any(|line| line == chain), "{seen}");
 }
 
 #[test]
@@ -433,6 +506,54 @@ fn a_child_config_file_that_cannot_be_read_fails_the_state() {
         );
         assert_eq!(error.cwd.as_deref(), Some(fixture.child.as_path()));
     }
+}
+
+#[test]
+fn a_child_config_file_without_read_permission_fails_the_state() {
+    let fixture = fixture();
+    let path = fixture.child.join(".winter/config.local.toml");
+    fs::write(&path, "").expect("the local file");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("closed");
+
+    let error = fixture
+        .nested(&fixture.env(&[]), |nesting| nesting.state(&fixture.child))
+        .expect_err("a refusal");
+
+    assert!(
+        matches!(
+            &error.message,
+            RepoMessage::NestedConfigUnreadable { path: named, cause }
+                if *named == path && cause.contains("denied")
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn child_config_files_that_cannot_be_layered_fail_the_state() {
+    let fixture = fixture();
+    let shared = fixture.child.join(".winter/config.toml");
+    fs::write(&shared, "git = 'x'\n").expect("the shared file");
+    fs::write(fixture.child.join(".winter/config.local.toml"), "[git]\n").expect("the local file");
+
+    let error = fixture
+        .nested(&fixture.env(&[]), |nesting| nesting.state(&fixture.child))
+        .expect_err("a refusal");
+
+    assert!(
+        matches!(
+            &error.message,
+            RepoMessage::NestedConfigUnreadable { path, .. } if *path == shared
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().starts_with(&format!(
+            "nested workspace config {} cannot be loaded: ",
+            shared.display()
+        )),
+        "{error}"
+    );
 }
 
 #[test]
