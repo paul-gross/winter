@@ -1540,6 +1540,64 @@ state >"$evidence/state.before"
 `g -C "$tree/remote.git" show-ref | cmp - "$evidence/remote.before"` exits 0. Keep the evidence under
 `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
+### `workspace:manual-ws-clean`
+
+Exercises `ws clean` through the built binary: what it removes and keeps, its preview and prompt, its refusal of a bare
+`--json`, a run that stops, and its results. Use it when changing the selection it makes, the listing, the removal, its
+results, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
+binary against disposable repositories. It needs `jq`, and a user other than root.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so and says what it makes; run it, and
+then this, in the same shell:
+
+```bash
+printf '*.log\n' >"$ws/alpha/api/.gitignore"
+g -C "$ws/alpha/api" add .gitignore && g -C "$ws/alpha/api" commit -qm ignore
+mkdir -p "$ws/alpha/api/build" "$ws/alpha/api/empty" "$ws/beta/api/locked"
+for file in alpha/api/scratch.txt alpha/api/build/out.txt alpha/api/keep.log alpha/web/web.txt alpha/docs/docs.txt \
+  beta/api/gone.txt beta/api/locked/held.txt beta/web/kept.txt; do
+  printf 'content\n' >"$ws/$file"
+done
+printf 'edited\n' >"$ws/alpha/api/README"
+chmod 0555 "$ws/beta/api/locked"
+state() {
+  local at
+  for at in alpha/api alpha/web alpha/docs beta/api beta/web; do
+    printf '%s\n' "$at"
+    g -C "$ws/$at" status --porcelain=v1 --ignored -uall
+    g -C "$ws/$at" diff HEAD
+    (cd "$ws/$at" && find . -name .git -prune -o -print | sort)
+  done
+}
+state >"$evidence/state.before"
+```
+
+1. **Dry run.** `run dry ws clean alpha --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, `alpha/api (3)`
+   with `build/`, `empty/`, and `scratch.txt`, `alpha/web (1)` with `web.txt`, a line that says nothing was removed, no
+   mention of `keep.log` or `docs`, and a `state` equal to `state.before`.
+2. **JSON refused.** `run bare ws clean alpha --json </dev/null`. Expect exit 1, zero stdout bytes, a stderr that names
+   `--force` and `--dry-run`, and an unchanged `state`.
+3. **Declined.** `run declined ws clean alpha < <(printf 'n\n')` and `run ended ws clean alpha </dev/null`. Each exits
+   1 with `aborted` on stderr and a stdout that lists every path per worktree, says the removal cannot be undone, and
+   ends with `Continue? [y/N]: `. `state` is unchanged.
+4. **One worktree still asks.** `run one ws clean alpha/web </dev/null`. Expect exit 1, the prompt, and an unchanged
+   `state`.
+5. **Forced, JSON.** `run forced ws clean alpha --force --json </dev/null`. Expect exit 0, empty stderr, and every
+   stdout line parsing with `jq -c .`: `clean_started` with `dry_run` false, `repo_clean` for `api` with its three
+   paths and for `web`, and `clean_completed` with `success` true and `total` 4. The untracked content of `alpha/api`
+   and `alpha/web` is gone; `alpha/api/keep.log`, the edit of `alpha/api/README`, and `alpha/docs/docs.txt` remain.
+6. **Nothing to clean, and nothing matched.** `run empty ws clean alpha --force` exits 0 with `Nothing to clean` and no
+   prompt. `run nomatch ws clean 'alpha/nomatch*'` exits 0 with `No worktrees matched: alpha/nomatch*`.
+7. **Stopped.** `run stopped ws clean beta --force </dev/null`. Expect exit 1, a `beta/api` listing that names
+   `gone.txt`, a stdout that says it stopped on `beta/api` with git's message, that the listed paths are gone for good,
+   and that `beta/web` was not reached; `beta/web/kept.txt` remains. Afterwards `chmod 0755 "$ws/beta/api/locked"`.
+
+**Success.** Every step has the stated exit, streams, and state; and after step 7,
+`g -C "$tree/remote.git" show-ref | cmp - "$evidence/remote.before"` exits 0. Keep the evidence under
+`$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
+
 ### `workspace:manual-ws-checkout`
 
 Exercises `ws checkout` through the built binary: what it moves and tracks, its refusals, `--force` and `--new`, a run

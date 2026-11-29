@@ -27,6 +27,7 @@ it does with agent files that are already there.
 `ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
 there.
 `ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
+`ws clean` removes the untracked files and directories of the worktrees of that workspace.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws pull` does that too, and moves the branches of its worktrees and standalones, may stash their changes, and writes
 its lock.
@@ -127,6 +128,14 @@ kept, pinned worktrees are never moved, and each moved worktree's previous commi
 the ones already moved stay moved and the rest are not attempted. It exits 1 on a refusal or a failure. Like the other
 mutating commands, it must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read
 `winter-workspace context ws/reset`.
+
+`ws clean PATTERNS...` removes the untracked files and directories of each matched worktree, as `git clean -fd` does:
+ignored files stay, pinned worktrees are never cleaned, and nothing removed can be brought back. It first lists every
+path and asks, for one worktree too; `--force` does not ask, `--dry-run` only lists, and `--json` needs one of the two.
+Worktrees are cleaned one at a time, each reported as it is done, and the report says what was removed, a file created
+after the question included. When git fails on one, the run stops, names what is gone and which worktrees were not
+reached, and exits 1. Like the other mutating commands, it must only be exercised in the scratch locations permitted by
+[AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/clean`.
 
 `ws status [PATTERNS]...` shows the git state of every matched worktree, every worktree when no pattern is given, and
 of the source checkouts, standalones, drift, and orphans of the whole workspace. It changes nothing and fetches nothing

@@ -95,7 +95,8 @@ Logic that two commands share lives in a domain module, never under `commands/`.
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
 A domain entry that reports each step of a run as it is reached takes an event sink, a closure its command file builds
-over `output::Results`. The sink is called once per event with the `Diagnostics` of the entry. It writes a `--json`
+over `output::Results`. The sink is called once per event, with the `Diagnostics` of the entry where it has a row for
+stderr to write. It writes a `--json`
 event through `Results::event` and a human row of stdout through `Results::line`. A human row that belongs on stderr is
 the one exception to "the command file writes none": the sink writes it through `diagnostics::notice`, because it is a
 row of the command's own result and not a notice of the domain. `ws update` uses it for the row of a pin error and the
@@ -123,7 +124,7 @@ refresh of the exclude blocks as `ws init` does, through `bootstrap::text`, or t
 Where the domain entry decides, because its contract has one call select, ask by rules of its own, and change, the
 command file hands it a closure that asks and makes that one call. The entry calls the closure after the selection and
 before it changes anything, and hands back its `Err` as the ending: `ws destroy` calls `env_destroy::run`, and
-`ws reset` calls `history::reset::run`. The closure
+`ws reset` calls `history::reset::run`, and `ws clean` calls `history::clean::run`. The closure
 writes what is about to happen through `output::Results` and asks through `confirm::confirm`. It and the event sink both
 write stdout, so the command file holds the handle once and each borrows it only while it writes.
 
@@ -277,6 +278,13 @@ without having sent `Started` had nothing to merge.
 `Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`:
 a refused run, and one git failed part way, complete without success. Its closure asks as that of `ws destroy` does,
 and its sink buffers the rows of the text table until the run completes.
+
+`history::clean::run` fails with `CleanError`, only before anything is removed: `Config` becomes `Termination::Config`,
+`EnvName` and `Selection` become `Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes
+`Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`: a run git failed
+part way completes without success. Its closure asks as that of `ws destroy` does. Its sink takes no `Diagnostics` and
+buffers nothing: each worktree's paths are written as their event arrives, and every text row, those of a stopped run
+included, goes to stdout.
 
 `status::run` fails with `StatusError`, whose variants `Config` and `Collection` become `Termination::Config` and
 `Termination::StatusCollection`, each box as it is; a refusal of the fetch it runs first is among the collection errors.

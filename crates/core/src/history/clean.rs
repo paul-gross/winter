@@ -1,12 +1,22 @@
 //! The removal of the untracked content of each selected worktree, as `ws clean` does.
+//!
+//! What would be removed is listed first, so that it can be asked about; the worktrees are then cleaned one at
+//! a time, and each is reported as its call returns. Nothing removed can be brought back.
 
+use std::path::Path;
+
+use crate::diagnostics::Diagnostics;
+use crate::env_selection::EnvRule;
 use crate::git::{self, GitFailure};
+use crate::load_select;
 use crate::locations;
+use crate::pins::outcome::rendered;
+use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::programs::Exit;
-use crate::targets::Selected;
+use crate::targets::{Missing, Pattern, SelectError, Selected};
 use crate::termination::{
-    ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, SelectionError,
+    ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, SelectionError, Termination,
 };
 
 /// Why `ws clean` ended before anything was removed.
@@ -25,6 +35,250 @@ pub enum CleanError {
     /// A git could not be started, or a candidate directory could not be listed.
     #[error(transparent)]
     Internal(Box<InternalError>),
+}
+
+impl From<ConfigError> for CleanError {
+    fn from(error: ConfigError) -> Self {
+        Self::Config(Box::new(error))
+    }
+}
+
+impl From<InternalError> for CleanError {
+    fn from(error: InternalError) -> Self {
+        Self::Internal(Box::new(error))
+    }
+}
+
+impl From<SelectError> for CleanError {
+    fn from(error: SelectError) -> Self {
+        match error {
+            SelectError::EnvName(error) => Self::EnvName(error),
+            SelectError::Selection(error) => Self::Selection(error),
+            SelectError::Internal(error) => error.into(),
+        }
+    }
+}
+
+impl From<GitFailure> for CleanError {
+    fn from(failure: GitFailure) -> Self {
+        match failure {
+            GitFailure::Repo(error) => Self::Repo(error),
+            GitFailure::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+/// The paths of one worktree: removed, or, before a removal and under a dry run, to be removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RepoClean {
+    pub env: String,
+    pub repo: String,
+    /// Each as git printed it.
+    pub paths: Vec<String>,
+}
+
+/// Where a run stopped, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CleanFailure {
+    pub env: String,
+    pub repo: String,
+    /// The repo error's message and git's stderr, or what could not be read of its output.
+    pub message: String,
+    /// The environment and repository of every target not reached.
+    pub unattempted: Vec<(String, String)>,
+}
+
+/// What a listing found, or what a run did.
+#[derive(Clone, Debug)]
+pub(crate) struct CleanReport {
+    pub dry_run: bool,
+    /// The matched worktrees that are not there, each warned by the selection.
+    pub missing: Vec<(Selected, Missing)>,
+    /// One for each target reached, in order, those without a path included. None when nothing matched.
+    pub repos: Vec<RepoClean>,
+    pub failure: Option<CleanFailure>,
+}
+
+impl CleanReport {
+    /// The number of paths of every worktree together.
+    pub(crate) fn total(&self) -> usize {
+        self.repos.iter().map(|repo| repo.paths.len()).sum()
+    }
+}
+
+/// One step of a run, as it is reached.
+#[derive(Debug)]
+pub(crate) enum CleanEvent<'r> {
+    Started {
+        dry_run: bool,
+        /// The matched worktrees that are not there.
+        missing: &'r [(Selected, Missing)],
+    },
+    Repo(&'r RepoClean),
+    Completed {
+        total: usize,
+        /// The run succeeded when there is none.
+        failure: Option<&'r CleanFailure>,
+    },
+}
+
+/// The command's sink, called once per event as it is reached. An `Err` stops the run at once.
+pub(crate) type CleanSink<'s> = dyn FnMut(&CleanEvent<'_>) -> Result<(), Termination> + 's;
+
+/// What [`remove`] would remove from each of `targets`, removing nothing. The first listing that fails ends
+/// it.
+pub(crate) fn preview(ports: &Ports<'_>, targets: &[Selected]) -> Result<CleanReport, CleanError> {
+    let repos = targets
+        .iter()
+        .map(|target| Ok(repo_clean(target, list(ports, target)?)))
+        .collect::<Result<_, GitFailure>>()?;
+    Ok(CleanReport {
+        dry_run: true,
+        missing: Vec::new(),
+        repos,
+        failure: None,
+    })
+}
+
+/// Removes the untracked content of each of `targets`, in order, or only lists it again under `dry_run`. Each
+/// target's paths go to `sink` once its call returns, before the next target's call.
+///
+/// The first target whose call fails is the report's failure, holds the paths git named before it failed, and
+/// ends the run: those after it are not touched. An `Err` of `sink` stops the run at once.
+pub(crate) fn clean(
+    ports: &Ports<'_>,
+    targets: &[Selected],
+    dry_run: bool,
+    sink: &mut CleanSink<'_>,
+) -> Result<CleanReport, Termination> {
+    let mut report = CleanReport {
+        dry_run,
+        missing: Vec::new(),
+        repos: Vec::new(),
+        failure: None,
+    };
+    for (position, target) in targets.iter().enumerate() {
+        let Removed { paths, failure } = if dry_run {
+            match list(ports, target) {
+                Ok(paths) => Removed {
+                    paths,
+                    failure: None,
+                },
+                Err(failure) => Removed {
+                    paths: Vec::new(),
+                    failure: Some(failure),
+                },
+            }
+        } else {
+            remove(ports, target)
+        };
+        let row = repo_clean(target, paths);
+        sink(&CleanEvent::Repo(&row))?;
+        report.repos.push(row);
+        if let Some(failure) = failure {
+            report.failure = Some(CleanFailure {
+                env: target.env.clone(),
+                repo: target.repo.clone(),
+                message: match failure {
+                    GitFailure::Repo(error) => rendered(&error),
+                    GitFailure::Internal(error) => error.to_string(),
+                },
+                unattempted: targets[position + 1..]
+                    .iter()
+                    .map(|target| (target.env.clone(), target.repo.clone()))
+                    .collect(),
+            });
+            break;
+        }
+    }
+    Ok(report)
+}
+
+fn repo_clean(target: &Selected, paths: Vec<String>) -> RepoClean {
+    RepoClean {
+        env: target.env.clone(),
+        repo: target.repo.clone(),
+        paths,
+    }
+}
+
+/// Removes the untracked content of each non-pinned worktree `patterns` select, in the workspace found from
+/// `start`.
+///
+/// The drift notice of the workspace is written first. Every target is listed before any is cleaned, and a
+/// listing that fails ends the run. With something to remove, and neither `force` nor `dry_run`, the listing is
+/// handed to `confirm`, whose `Err` ends the run with nothing removed. The targets are then cleaned as
+/// [`clean`] does, every one of them, also one the listing showed empty: what is removed is what is there at
+/// the removal. A listing without a path removes nothing.
+///
+/// An `Err` of `confirm` or of `sink` stops the run, with nothing removed after it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the one call of a command: its ports, inputs, and the two callbacks it owns"
+)]
+pub(crate) fn run(
+    ports: &Ports<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    patterns: &[Pattern],
+    force: bool,
+    dry_run: bool,
+    confirm: &mut dyn FnMut(&CleanReport) -> Result<(), Termination>,
+    sink: &mut CleanSink<'_>,
+) -> Result<RunEnd, CleanError> {
+    let selection = load_select::load_and_select::<CleanError>(
+        ports.files,
+        diagnostics,
+        start,
+        patterns,
+        EnvRule::Named,
+    )?;
+    let targets: Vec<Selected> = selection
+        .worktrees
+        .into_iter()
+        .filter(|worktree| !worktree.pinned)
+        .collect();
+    let mut listed = preview(ports, &targets)?;
+    listed.dry_run = dry_run;
+    listed.missing = selection.missing;
+    if listed.total() > 0
+        && !force
+        && !dry_run
+        && let Err(ending) = confirm(&listed)
+    {
+        return Ok(RunEnd::Stopped(ending));
+    }
+    Ok(match reported(ports, &targets, &listed, sink) {
+        Ok(success) => RunEnd::Completed { success },
+        Err(ending) => RunEnd::Stopped(ending),
+    })
+}
+
+/// The events of a run past its question. Answers whether the run succeeded.
+fn reported(
+    ports: &Ports<'_>,
+    targets: &[Selected],
+    listed: &CleanReport,
+    sink: &mut CleanSink<'_>,
+) -> Result<bool, Termination> {
+    sink(&CleanEvent::Started {
+        dry_run: listed.dry_run,
+        missing: &listed.missing,
+    })?;
+    let (total, failure) = if listed.total() == 0 {
+        for row in &listed.repos {
+            sink(&CleanEvent::Repo(row))?;
+        }
+        (0, None)
+    } else {
+        let done = clean(ports, targets, listed.dry_run, sink)?;
+        (done.total(), done.failure)
+    };
+    sink(&CleanEvent::Completed {
+        total,
+        failure: failure.as_ref(),
+    })?;
+    Ok(failure.is_none())
 }
 
 /// The start of a line of `git clean -nd` that names what would be removed.
