@@ -968,6 +968,98 @@ pub enum RepoMessage {
         path: PathBuf,
         failed: Vec<String>,
     },
+    /// `own` is the workspace this invocation resolved; `root` is the nested workspace it was to run.
+    #[error(
+        "this winter resolved workspace {}, which an enclosing nested call already runs in; refusing to run the nested workspace at {} from it",
+        .own.display(),
+        .root.display()
+    )]
+    OwnRootOnChain { own: PathBuf, root: PathBuf },
+    #[error(
+        "nested workspace at {} is already being run by an enclosing winter call; refusing to re-enter it",
+        .root.display()
+    )]
+    RootOnChain { root: PathBuf },
+    #[error(
+        "nested workspace at {} has no .winter/config.toml; refusing to run winter there",
+        .root.display()
+    )]
+    NoNestedConfig { root: PathBuf },
+    #[error("`winter ws status --json` failed in the nested workspace at {}", .root.display())]
+    NestedStatusFailed { root: PathBuf },
+    /// `cause` is the text of the error that kept the output from being read.
+    #[error(
+        "`winter ws status --json` in the nested workspace at {} did not write JSON: {cause}",
+        .root.display()
+    )]
+    NestedStatusNotJson { root: PathBuf, cause: String },
+    /// `detail` names the field and what it held.
+    #[error(
+        "`winter ws status --json` in the nested workspace at {} wrote an unexpected document: {detail}",
+        .root.display()
+    )]
+    NestedStatusShape { root: PathBuf, detail: String },
+    /// `reported` is `None` when the status document names no workspace root.
+    #[error(
+        "winter in {} resolved {}, not the nested workspace; refusing to run it",
+        .root.display(),
+        resolved(.reported)
+    )]
+    NestedRootMismatch {
+        root: PathBuf,
+        reported: Option<String>,
+    },
+    /// `path` is a configuration file of the nested workspace.
+    #[error("nested workspace config {} is not valid TOML: {cause}", .path.display())]
+    NestedConfigUnreadable { path: PathBuf, cause: String },
+    /// `cause` is the text of the error that kept the command from starting.
+    #[error("`{command}` could not start in {}", .root.display())]
+    NestedNotStarted {
+        command: String,
+        root: PathBuf,
+        cause: String,
+    },
+    /// The ports the nested workspace of `repo` needs for `env` exceed its slice of the env band. `used` is that
+    /// need and `available` the size of the slice; `per_env` is the nested workspace's `ports_per_env`;
+    /// `outer_ports_per_env` is split into `slices`; `raise_to` is the outer `ports_per_env` that would fit;
+    /// `envs_fit` is the `envs` setting that would fit, `None` when none would.
+    #[error(
+        "nested workspace {} needs {used} ports for env {} ((envs_per_workspace + 1) x ports_per_env of {per_env}), but its slice of the outer env band holds only {available} (outer ports_per_env of {outer_ports_per_env} split into {slices} equal slices, the first for the parent's own services). Raise the outer `ports_per_env` to at least {raise_to}{}",
+        repr(.repo),
+        repr(.env),
+        delegation_alternative(*.envs_fit)
+    )]
+    DelegationRefused {
+        repo: String,
+        env: String,
+        used: i64,
+        available: i64,
+        per_env: i64,
+        outer_ports_per_env: i64,
+        slices: i64,
+        raise_to: i64,
+        envs_fit: Option<i64>,
+    },
+    #[error("nested `{command}` exited with code {returncode}")]
+    NestedCommandFailed { command: String, returncode: i32 },
+}
+
+/// The workspace a nested `winter` resolved, as a root mismatch names it.
+fn resolved(reported: &Option<String>) -> String {
+    match reported {
+        Some(root) => format!("workspace {root}"),
+        None => "no workspace".to_owned(),
+    }
+}
+
+/// How a refused delegation ends: the second remedy, beside raising the outer `ports_per_env`.
+fn delegation_alternative(envs_fit: Option<i64>) -> String {
+    match envs_fit {
+        Some(envs) => {
+            format!(", or set `envs = {envs}` or fewer on its [[project_repository]] entry.")
+        }
+        None => ", or lower the nested workspace's `ports_per_env`.".to_owned(),
+    }
 }
 
 /// What a checkout's `remote.origin.url` is, as the end of an origin mismatch.
@@ -2332,6 +2424,120 @@ mod tests {
         for (message, text) in cases {
             assert_eq!(message.to_string(), text);
         }
+    }
+
+    #[test]
+    fn each_nested_refusal_renders_the_specs_wording() {
+        let root = PathBuf::from("/ws/alpha/child");
+        let cases = [
+            (
+                RepoMessage::OwnRootOnChain {
+                    own: "/ws".into(),
+                    root: root.clone(),
+                },
+                "this winter resolved workspace /ws, which an enclosing nested call already runs in; refusing to run the nested workspace at /ws/alpha/child from it",
+            ),
+            (
+                RepoMessage::RootOnChain { root: root.clone() },
+                "nested workspace at /ws/alpha/child is already being run by an enclosing winter call; refusing to re-enter it",
+            ),
+            (
+                RepoMessage::NoNestedConfig { root: root.clone() },
+                "nested workspace at /ws/alpha/child has no .winter/config.toml; refusing to run winter there",
+            ),
+            (
+                RepoMessage::NestedRootMismatch {
+                    root: root.clone(),
+                    reported: Some("/ws".into()),
+                },
+                "winter in /ws/alpha/child resolved workspace /ws, not the nested workspace; refusing to run it",
+            ),
+            (
+                RepoMessage::NestedRootMismatch {
+                    root: root.clone(),
+                    reported: None,
+                },
+                "winter in /ws/alpha/child resolved no workspace, not the nested workspace; refusing to run it",
+            ),
+            (
+                RepoMessage::NestedNotStarted {
+                    command: "winter ws init".into(),
+                    root,
+                    cause: "no such file".into(),
+                },
+                "`winter ws init` could not start in /ws/alpha/child",
+            ),
+            (
+                RepoMessage::NestedCommandFailed {
+                    command: "winter ws init".into(),
+                    returncode: 2,
+                },
+                "nested `winter ws init` exited with code 2",
+            ),
+        ];
+        for (message, text) in cases {
+            assert_eq!(message.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn each_nested_read_failure_names_where_and_what() {
+        let root = PathBuf::from("/ws/alpha/child");
+        let cases = [
+            (
+                RepoMessage::NestedStatusFailed { root: root.clone() },
+                "`winter ws status --json` failed in the nested workspace at /ws/alpha/child",
+            ),
+            (
+                RepoMessage::NestedStatusNotJson {
+                    root: root.clone(),
+                    cause: "expected value at line 1".into(),
+                },
+                "`winter ws status --json` in the nested workspace at /ws/alpha/child did not write JSON: expected value at line 1",
+            ),
+            (
+                RepoMessage::NestedStatusShape {
+                    root: root.clone(),
+                    detail: "projects is {}; expected array".into(),
+                },
+                "`winter ws status --json` in the nested workspace at /ws/alpha/child wrote an unexpected document: projects is {}; expected array",
+            ),
+            (
+                RepoMessage::NestedConfigUnreadable {
+                    path: root.join(".winter/config.toml"),
+                    cause: "expected `=`".into(),
+                },
+                "nested workspace config /ws/alpha/child/.winter/config.toml is not valid TOML: expected `=`",
+            ),
+        ];
+        for (message, text) in cases {
+            assert_eq!(message.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_refused_delegation_names_the_ports_and_the_remedies() {
+        let refused = |envs_fit| RepoMessage::DelegationRefused {
+            repo: "child".into(),
+            env: "alpha".into(),
+            used: 100,
+            available: 60,
+            per_env: 20,
+            outer_ports_per_env: 120,
+            slices: 2,
+            raise_to: 200,
+            envs_fit,
+        };
+        let shared = "nested workspace 'child' needs 100 ports for env 'alpha' ((envs_per_workspace + 1) x ports_per_env of 20), but its slice of the outer env band holds only 60 (outer ports_per_env of 120 split into 2 equal slices, the first for the parent's own services). Raise the outer `ports_per_env` to at least 200";
+
+        assert_eq!(
+            refused(Some(1)).to_string(),
+            format!("{shared}, or set `envs = 1` or fewer on its [[project_repository]] entry.")
+        );
+        assert_eq!(
+            refused(None).to_string(),
+            format!("{shared}, or lower the nested workspace's `ports_per_env`.")
+        );
     }
 
     #[test]

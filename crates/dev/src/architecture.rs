@@ -74,7 +74,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 29] = [
+const COMMAND_FILE_NAMES: [&str; 30] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -100,6 +100,7 @@ const COMMAND_FILE_NAMES: [&str; 29] = [
     "checkout::",
     "env_selection",
     "worktree::",
+    "nested::",
     // The file formats.
     "toml::",
     "toml_edit",
@@ -1480,7 +1481,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_twenty_nine() {
+    fn the_names_no_command_file_may_hold_are_these_thirty() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1506,6 +1507,7 @@ mod tests {
                 "checkout::",
                 "env_selection",
                 "worktree::",
+                "nested::",
                 "toml::",
                 "toml_edit",
                 "writeln!",
@@ -1560,6 +1562,18 @@ fn run() {
                     "{COMMAND_FILE}:3: `worktree::` is not named in a command file; it belongs to a domain module"
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_command_file_that_names_a_nested_workspace_item_is_reported() {
+        let source = "fn run() {\n    nested::run();\n}\n";
+
+        assert_eq!(
+            rendered(&command_file_names(COMMAND_FILE, source)),
+            [format!(
+                "{COMMAND_FILE}:2: `nested::` is not named in a command file; it belongs to a domain module"
+            )]
         );
     }
 
