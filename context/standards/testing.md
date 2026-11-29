@@ -136,6 +136,10 @@ resolved.
 `WorkspaceBuilder` builds a fixture workspace under `ws/` from literal inputs: configuration files, remotes, project
 clones, environment worktrees, and optionally a root repository.
 
+`rooted_workspace` builds the common case of it in a tree of its own: a root repository, a configuration, and a seeded
+project for each name given. `workspace_path`, `read_workspace_file`, and `workspace_git` take a path relative to the
+workspace directory, and `stand_in_git` writes a script that comes before the host's git on the pinned `PATH`.
+
 `StackedEnvs`, in `crates/test-support/src/stacked.rs`, is a tree that holds a workspace with the environments `lower`
 and `upper` of each project, and the commits that stack one on the other, for the tests of what moves one environment
 onto another.

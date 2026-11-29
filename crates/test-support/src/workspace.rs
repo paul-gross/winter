@@ -1,5 +1,7 @@
 //! The workspace builder: a fixture workspace under the workspace directory of a tree, from literal inputs.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use crate::git::{CommitSpec, Git, GitError};
@@ -152,4 +154,48 @@ impl<'t> WorkspaceBuilder<'t> {
         }
         Ok(Workspace { root })
     }
+}
+
+/// A tree whose workspace is a repository, with the configuration `config` and a seeded source checkout of each
+/// of `sources`. Panics when it cannot be built.
+pub fn rooted_workspace(config: &str, sources: &[&str]) -> TempTree {
+    let tree = TempTree::new().expect("isolated tree");
+    let mut builder = WorkspaceBuilder::new(&tree)
+        .config(config)
+        .root_repository("");
+    for name in sources {
+        builder = builder.seeded_project(name, &[]);
+    }
+    builder.build().expect("workspace");
+    tree
+}
+
+/// The path `relative` of the workspace directory of `tree`.
+pub fn workspace_path(tree: &TempTree, relative: &str) -> PathBuf {
+    tree.workspace_dir().join(relative)
+}
+
+/// The text of the file `relative` of the workspace directory. Panics when it cannot be read.
+pub fn read_workspace_file(tree: &TempTree, relative: &str) -> String {
+    fs::read_to_string(workspace_path(tree, relative)).expect("fixture file")
+}
+
+/// What `git <args>` writes in the directory `relative` of the workspace directory, trimmed. Panics when git
+/// fails.
+pub fn workspace_git(tree: &TempTree, relative: &str, args: &[&str]) -> String {
+    Git::new(tree)
+        .expect("git")
+        .run(&workspace_path(tree, relative), args)
+        .expect("fixture git")
+        .trim()
+        .to_owned()
+}
+
+/// Puts a stand-in `git` that runs `script` before the host's git on the pinned `PATH`; `$PATH` in the script
+/// no longer holds the stand-in. Panics when it cannot be written.
+pub fn stand_in_git(tree: &TempTree, script: &str) {
+    let stub = tree.root().join("bin/git");
+    let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
+    fs::write(&stub, text).expect("a stand-in git");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
 }

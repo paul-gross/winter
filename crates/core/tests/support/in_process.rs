@@ -14,7 +14,7 @@ use serde_json::Value;
 use winter_workspace_core::{
     CommandTracer, Identity, Interrupts, Invocation, ProcessEnv, Termination, TraceLog, run,
 };
-use winter_workspace_test_support::PinnedEnv;
+use winter_workspace_test_support::{PinnedEnv, TempTree};
 
 /// One invocation of the library, over handles the scaffold owns.
 pub struct InProcess {
@@ -40,6 +40,13 @@ impl InProcess {
             stderr_is_terminal: false,
             interrupts: Interrupts::new(),
         }
+    }
+
+    /// An invocation of `args` in the workspace directory of `tree`, under the whole pinned environment.
+    pub fn in_tree(tree: &TempTree, args: &[&str]) -> Self {
+        Self::new(args)
+            .cwd(&tree.workspace_dir())
+            .pinned(&tree.env())
     }
 
     /// The same invocation for arguments that need not be text.
