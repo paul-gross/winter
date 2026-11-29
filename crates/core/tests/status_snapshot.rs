@@ -16,7 +16,6 @@ use winter_workspace_test_support::{
 #[path = "support/programs.rs"]
 mod programs;
 #[path = "support/stand_in_git.rs"]
-#[allow(dead_code)]
 mod stand_in_git;
 
 const CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"]\n\

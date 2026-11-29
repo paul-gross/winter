@@ -8,10 +8,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::config_load;
+use crate::config_model::Workspace;
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::fan_out::{Group, Message, REMOTE_TASKS, fan_out};
+use crate::files::ReadFiles;
 use crate::git::{self, GitFailure};
 use crate::logging::Level;
 use crate::pins::outcome::rendered;
@@ -126,7 +128,9 @@ pub(crate) fn source_sync(
     }
 
     let before = git::head(programs, tracer, repo, source)?;
-    git::fast_forward_source(programs, tracer, repo, source, main_branch)?;
+    let target = format!("origin/{main_branch}");
+    let operation = GitOperation::SourceSync;
+    git::fast_forward(programs, tracer, repo, source, &target, operation)?;
     let commits = match git::source_commits_since(programs, tracer, repo, source, &before) {
         Ok(commits) => commits,
         Err(GitFailure::Repo(error)) => {
@@ -290,6 +294,68 @@ impl Task {
     }
 }
 
+/// What a command of a [`Scope`] reaches in the workspace it loaded.
+pub(crate) struct Reach {
+    pub workspace: Workspace,
+    /// The selected worktrees that are there, those of an environment next to each other.
+    pub worktrees: Vec<Selected>,
+    pub missing_worktrees: Vec<(Selected, Missing)>,
+    /// The name and path of each standalone that is there.
+    pub standalones: Vec<(String, PathBuf)>,
+    pub missing_standalones: Vec<(String, Missing)>,
+}
+
+/// The start `ws fetch` and `ws push` share: loads the workspace of `start`, writes the drift notice, selects
+/// the worktrees of `patterns` among the environments present, every one when there is no pattern, and finds
+/// the standalones, each as `scope` says. A missing target is warned. The failure is that of the caller's entry.
+pub(crate) fn reach<E>(
+    files: &dyn ReadFiles,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    patterns: &[Pattern],
+    scope: Scope,
+) -> Result<Reach, E>
+where
+    E: From<ConfigError> + From<InternalError> + From<SelectError>,
+{
+    let workspace = config_load::load(files, start)?;
+    let root = &workspace.root;
+    let config = &workspace.config;
+    let drift = drift::detect(files, root, &config.project_repositories)?;
+    if let Some(line) = drift::notice_line(&drift) {
+        diagnostics::notice(diagnostics.err, &line);
+    }
+
+    let (mut worktrees, mut missing_worktrees) = (Vec::new(), Vec::new());
+    if scope != Scope::Standalone {
+        let registry = state_registry::read_in_order(files, root)?;
+        let selection = targets::select(
+            files,
+            diagnostics,
+            root,
+            config,
+            &registry,
+            &targets::or_every(patterns),
+            EnvRule::Present,
+        )?;
+        worktrees = selection.worktrees;
+        missing_worktrees = selection.missing;
+    }
+    let (mut standalones, mut missing_standalones) = (Vec::new(), Vec::new());
+    if scope != Scope::Project {
+        let found = targets::standalones(files, diagnostics, root, config);
+        standalones = found.present;
+        missing_standalones = found.missing;
+    }
+    Ok(Reach {
+        workspace,
+        worktrees,
+        missing_worktrees,
+        standalones,
+        missing_standalones,
+    })
+}
+
 /// Refreshes, once each, the projects of the worktrees `patterns` select, every worktree when there is none, and
 /// fetches the standalones, as `scope` says.
 ///
@@ -306,51 +372,32 @@ pub(crate) fn fetch(
     scope: Scope,
     sink: &mut FetchSink<'_>,
 ) -> Result<RunEnd, RefreshError> {
-    let workspace = config_load::load(ports.files, start)?;
+    let Reach {
+        workspace,
+        worktrees,
+        missing_worktrees,
+        standalones,
+        missing_standalones,
+    } = reach::<RefreshError>(ports.files, diagnostics, start, patterns, scope)?;
     let root = &workspace.root;
-    let config = &workspace.config;
-    let drift = drift::detect(ports.files, root, &config.project_repositories)?;
-    if let Some(line) = drift::notice_line(&drift) {
-        diagnostics::notice(diagnostics.err, &line);
-    }
 
     let mut tasks = Vec::new();
-    let mut missing_worktrees = Vec::new();
-    if scope != Scope::Standalone {
-        let registry = state_registry::read_in_order(ports.files, root)?;
-        let selection = targets::select(
-            ports.files,
-            diagnostics,
-            root,
-            config,
-            &registry,
-            &targets::or_every(patterns),
-            EnvRule::Present,
-        )?;
-        missing_worktrees = selection.missing;
-        let mut seen = BTreeSet::new();
-        for worktree in selection.worktrees {
-            if seen.insert(worktree.repo.clone()) {
-                let relative = Path::new(PROJECTS_DIR).join(&worktree.repo);
-                tasks.push(Task::Project {
-                    source: location(root, &relative),
-                    repo: worktree.repo,
-                    main_branch: worktree.main_branch,
-                });
-            }
+    let mut seen = BTreeSet::new();
+    for worktree in worktrees {
+        if seen.insert(worktree.repo.clone()) {
+            let relative = Path::new(PROJECTS_DIR).join(&worktree.repo);
+            tasks.push(Task::Project {
+                source: location(root, &relative),
+                repo: worktree.repo,
+                main_branch: worktree.main_branch,
+            });
         }
     }
-    let mut missing_standalones = Vec::new();
-    if scope != Scope::Project {
-        let standalones = targets::standalones(ports.files, diagnostics, root, config);
-        missing_standalones = standalones.missing;
-        tasks.extend(
-            standalones
-                .present
-                .into_iter()
-                .map(|(name, path)| Task::Standalone { name, path }),
-        );
-    }
+    tasks.extend(
+        standalones
+            .into_iter()
+            .map(|(name, path)| Task::Standalone { name, path }),
+    );
 
     if !missing_worktrees.is_empty() || !missing_standalones.is_empty() {
         let event = FetchEvent::TargetsMissing {

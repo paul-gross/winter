@@ -1,10 +1,15 @@
-//! A stand-in git before the host's on the pinned `PATH` of a tree, and the calls it notes.
+//! A stand-in git before the host's on the pinned `PATH` of a tree, the calls it notes, and the repository
+//! around a workspace that a git searching upward would act on.
+//!
+//! A component test file declares it with `#[path = "support/stand_in_git.rs"] mod stand_in_git;`.
+
+#![allow(dead_code, reason = "each test target uses part of the module")]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use winter_workspace_test_support::TempTree;
+use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
 /// Puts `script` before the host's git on the pinned `PATH` of `tree`; `$PATH` in it no longer holds the
 /// stand-in.
@@ -45,4 +50,31 @@ pub fn calls(tree: &TempTree, root: &Path) -> Vec<(String, String)> {
 
 fn calls_file(tree: &TempTree) -> PathBuf {
     tree.root().join("git-calls")
+}
+
+/// Makes the workspace `root` a repository on `main` that follows the remote `root` of the tree and is level
+/// with it: what a git that searched upward from a broken checkout would act on.
+pub fn enclose(tree: &TempTree, root: &Path) {
+    let git = Git::new(tree).expect("git");
+    let scratch = tree.root().join("enclosing");
+    git.init(&scratch, "main").expect("a repository");
+    fs::rename(scratch.join(".git"), root.join(".git")).expect("a rename");
+    let first = CommitSpec {
+        message: "root".to_owned(),
+        files: vec![("root.txt".to_owned(), b"root\n".to_vec())],
+        ..CommitSpec::default()
+    };
+    git.commit(root, &first).expect("a commit");
+    let remote = git
+        .bare_remote("root", "main", &[])
+        .expect("a remote")
+        .display()
+        .to_string();
+    git.run(root, &["remote", "add", "origin", &remote])
+        .expect("a remote of the root");
+    git.run(
+        root,
+        &["push", "--quiet", "--set-upstream", "origin", "main"],
+    )
+    .expect("a push");
 }

@@ -378,22 +378,7 @@ fn a_missing_source_checkout_fails_its_project_while_another_succeeds() {
 /// that searched upward from a broken checkout would fetch into and fast-forward. Answers its `HEAD` and its
 /// `origin/main`.
 fn enclose(fixture: &Fixture) -> [String; 2] {
-    let git = fixture.git_support();
-    let scratch = fixture.tree.root().join("enclosing");
-    git.init(&scratch, "main").expect("a repository");
-    fs::rename(scratch.join(".git"), fixture.root.join(".git")).expect("a rename");
-    git.commit(&fixture.root, &commit("root", "root.txt"))
-        .expect("a commit");
-    let remote = git
-        .bare_remote("root", "main", &[])
-        .expect("a remote")
-        .display()
-        .to_string();
-    fixture.git(".", &["remote", "add", "origin", &remote]);
-    fixture.git(
-        ".",
-        &["push", "--quiet", "--set-upstream", "origin", "main"],
-    );
+    stand_in_git::enclose(&fixture.tree, &fixture.root);
     fixture.push("root");
     [fixture.head("."), fixture.origin_main(".")]
 }
