@@ -25,6 +25,9 @@ use spans::Spans;
 mod programs;
 
 const STATE: &str = "[env_index]\nalpha = 1\n";
+/// The exclude file of the workspace, holding the block of `alpha`.
+const EXCLUDES: &str =
+    "user-line\n\n# >>> winter-dir/alpha (managed by winter)\n/alpha/\n# <<< winter-dir/alpha\n";
 
 /// The projects of the workspace; every one but `api` is nested.
 const PROJECTS: [&str; 3] = ["api", "child", "other"];
@@ -60,6 +63,8 @@ fn fixture() -> Fixture {
             .env_worktree("alpha", name);
     }
     let root = builder.config(&config).build().expect("a workspace").root;
+    fs::create_dir_all(root.join(".git/info")).expect("info/");
+    fs::write(root.join(".git/info/exclude"), EXCLUDES).expect("the exclude file");
     let documents = tree.root().join("documents");
     fs::create_dir(&documents).expect("documents/");
     let exits = tree.root().join("exits");
@@ -267,6 +272,10 @@ impl Fixture {
     /// Every file of the workspace outside git's own.
     fn files(&self) -> std::collections::BTreeMap<PathBuf, Found> {
         snapshot_outside_git(&self.root)
+    }
+
+    fn exclude(&self) -> String {
+        fs::read_to_string(self.root.join(".git/info/exclude")).expect("the exclude file")
     }
 
     /// The working directory and arguments of each start of the stand-in.
@@ -584,7 +593,8 @@ fn each_child_env_is_destroyed_and_the_services_stopped_before_anything_is_remov
     assert!(last_return < removal, "{:?}", ran.calls);
 }
 
-/// Asserts that `ran` failed with `errors` and removed nothing.
+/// Asserts that `ran` failed with `errors`, and that every worktree, file, the exclude block, and the index
+/// stay.
 fn assert_kept(
     f: &Fixture,
     ran: &Ran,
@@ -594,6 +604,8 @@ fn assert_kept(
     assert!(!ran.success, "{:?}", ran.events);
     assert_eq!(ran.errors(), errors);
     assert_eq!(&f.files(), before);
+    // The snapshot leaves out git's own files; the index is in the state file, which it holds.
+    assert_eq!(f.exclude(), EXCLUDES);
     assert!(
         !ran.calls
             .iter()
@@ -711,6 +723,7 @@ fn a_sink_that_fails_during_a_phase_stops_the_run_before_the_next_one() {
         ["child|ws destroy a", "child|ws destroy b"]
     );
     assert_eq!(f.files(), before);
+    assert_eq!(f.exclude(), EXCLUDES);
     assert!(
         !calls.iter().any(|call| call.starts_with("worktree remove")),
         "{calls:?}"

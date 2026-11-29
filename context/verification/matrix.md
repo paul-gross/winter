@@ -1133,14 +1133,23 @@ rewrite them.
     printf '[capabilities]\nservice = "tmux"\n' >"$ws/eta/api/.winter/config.toml"
     echo 0 >"$tree/service.exit"
     echo 1 >"$tree/destroy.exit"
+    kept() {
+      {
+        test -d "$ws/eta/api" && echo worktree
+        grep -qx '# >>> winter-dir/eta (managed by winter)' "$ws/.git/info/exclude" && echo block
+        grep -q '^eta = ' "$ws/.winter/state.toml" && echo index
+      } >"$evidence/$1.kept"
+    }
     : >"$evidence/winter.calls"
     run retire-env ws destroy eta --force </dev/null
     cp "$evidence/winter.calls" "$evidence/retire-env.calls"
+    kept retire-env
     echo 0 >"$tree/destroy.exit"
     echo 1 >"$tree/service.exit"
     : >"$evidence/winter.calls"
     run retire-service ws destroy eta --force </dev/null
     cp "$evidence/winter.calls" "$evidence/retire-service.calls"
+    kept retire-service
     echo 0 >"$tree/service.exit"
     : >"$evidence/winter.calls"
     run retire ws destroy eta --json </dev/null
@@ -1153,8 +1162,8 @@ rewrite them.
       destroy — a nested env could not be destroyed; keeping the env.`; its calls are `ws status --json` and
       `ws destroy beta --force`, with no `service down`.
     - `retire-service`: exit 1; stderr says `aborting destroy — a nested workspace's services could not be stopped;
-      keeping the env.`; its calls end with `ws destroy beta --force` and `service down workspace`. `eta/api` stood
-      after `retire-env` and after this run.
+      keeping the env.`; its calls end with `ws destroy beta --force` and `service down workspace`.
+    - `retire-env.kept` and `retire-service.kept` each hold the lines `worktree`, `block`, and `index`.
     - `retire`: exit 0; its calls end with `ws destroy beta` and `service down workspace`; its stdout, read with
       `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
       `worktree_removed`; `eta/` is gone.
