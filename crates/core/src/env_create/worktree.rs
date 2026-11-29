@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::bootstrap::{Action, InitEvent, checkout};
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::git::{
-    GitFailure, branch_exists, common_dir, config_get, config_write, push_default,
+    GitFailure, branch_exists, branch_key, common_dir, config_get, config_write, push_default,
     registers_worktree, set_push_default_upstream, symbolic_head, toplevel, worktree_add,
     worktree_add_new,
 };
@@ -392,15 +392,6 @@ fn value(
 ) -> Result<Option<OsString>, GitFailure> {
     let args = [OsStr::new("--get"), key];
     config_get(programs, tracer, repo, path, GitOperation::Tracking, &args)
-}
-
-/// `branch.<head>.<name>`.
-fn branch_key(head: &OsStr, name: &str) -> OsString {
-    let mut key = OsString::from("branch.");
-    key.push(head);
-    key.push(".");
-    key.push(name);
-    key
 }
 
 fn text(value: OsString) -> String {

@@ -41,6 +41,7 @@ const REV_LIST_SPAN: &str = "git rev-list";
 const LS_FILES_SPAN: &str = "git ls-files";
 const SHOW_REF_SPAN: &str = "git show-ref";
 const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
+const BRANCH_SPAN: &str = "git branch";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
@@ -773,6 +774,49 @@ pub fn set_push_default_upstream(
 ) -> Result<(), GitFailure> {
     let args = ["--local", PUSH_DEFAULT, "upstream"].map(OsStr::new);
     config_write(programs, tracer, repo, path, GitOperation::Config, &args)
+}
+
+/// `branch.<head>.<name>`, with every byte of `head` kept.
+pub(crate) fn branch_key(head: &OsStr, name: &str) -> OsString {
+    let mut key = OsString::from("branch.");
+    key.push(head);
+    key.push(".");
+    key.push(name);
+    key
+}
+
+/// The remote the branch `head` of the checkout at `path` has configured; `None` when it has none.
+pub(crate) fn upstream_remote(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    head: &OsStr,
+) -> Result<Option<OsString>, GitFailure> {
+    let key = branch_key(head, "remote");
+    let args = [OsStr::new("--get"), key.as_os_str()];
+    config_get(
+        programs,
+        tracer,
+        repo,
+        path,
+        GitOperation::UpstreamProbe,
+        &args,
+    )
+}
+
+/// Removes the upstream of the branch `head` of the checkout at `path`. Git refuses a branch that has none.
+pub(crate) fn unset_upstream(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    head: &OsStr,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(BRANCH_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = [OsStr::new("branch"), OsStr::new("--unset-upstream"), head];
+    let operation = GitOperation::UnsetUpstream;
+    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
 }
 
 /// The git directory whose `info/exclude` the checkout at `path` reads, absolute, as git names it.

@@ -2,6 +2,8 @@
 //!
 //! The parser has already refused a command line that lacks a required argument, so a command file reads such
 //! a value through [`required`] and never builds a usage error for its absence.
+//!
+//! A command whose one variadic positional ends in an operand of its own splits it off with [`split_last`].
 
 use clap::ArgMatches;
 
@@ -12,6 +14,32 @@ use crate::termination::{InternalError, Termination};
 #[error("the parsed arguments hold no value for '{id}'")]
 struct MissingArgument {
     id: String,
+}
+
+/// Why the last operand could not be split off the tokens of a variadic positional.
+#[derive(Debug, thiserror::Error)]
+pub enum SplitError {
+    /// The tokens hold no pattern before the last operand, or no last operand.
+    #[error("missing PATTERNS or {operand}: give at least one pattern, then {operand}")]
+    TooFew { operand: &'static str },
+    #[error("{operand} is empty")]
+    EmptyLast { operand: &'static str },
+}
+
+/// `tokens` split into the patterns and the last token, the operand named `operand`.
+///
+/// Fewer than two tokens are refused first, and then an empty last token.
+pub(crate) fn split_last<'t, 'v>(
+    tokens: &'t [&'v String],
+    operand: &'static str,
+) -> Result<(&'t [&'v String], &'v str), SplitError> {
+    let Some((last, patterns)) = tokens.split_last().filter(|(_, rest)| !rest.is_empty()) else {
+        return Err(SplitError::TooFew { operand });
+    };
+    if last.is_empty() {
+        return Err(SplitError::EmptyLast { operand });
+    }
+    Ok((patterns, last.as_str()))
 }
 
 /// The value of the argument `id`, which the node's parser requires or defaults.
@@ -95,6 +123,35 @@ mod tests {
         );
         assert_eq!(termination.exit_code(), 1);
         termination.diagnostic().expect("a diagnostic")
+    }
+
+    #[test]
+    fn the_last_token_is_split_off_the_patterns() {
+        let tokens = ["alpha", "beta/*", "feat/x"].map(str::to_owned);
+        let tokens: Vec<&String> = tokens.iter().collect();
+
+        let (patterns, last) = split_last(&tokens, "REF").expect("a split");
+
+        assert_eq!(patterns, ["alpha", "beta/*"].map(str::to_owned).each_ref());
+        assert_eq!(last, "feat/x");
+    }
+
+    #[test]
+    fn one_token_is_refused_before_an_empty_last_one_and_each_names_the_operand() {
+        let refused = |tokens: &[&str]| {
+            let owned: Vec<String> = tokens.iter().map(|token| (*token).to_owned()).collect();
+            let tokens: Vec<&String> = owned.iter().collect();
+            split_last(&tokens, "REF").expect_err("a refusal")
+        };
+
+        for tokens in [&["alpha"][..], &[""], &[]] {
+            let error = refused(tokens);
+            assert!(matches!(error, SplitError::TooFew { .. }), "{error:?}");
+            assert!(error.to_string().contains("REF"), "{error}");
+        }
+        let error = refused(&["alpha", ""]);
+        assert!(matches!(error, SplitError::EmptyLast { .. }), "{error:?}");
+        assert_eq!(error.to_string(), "REF is empty");
     }
 
     #[test]

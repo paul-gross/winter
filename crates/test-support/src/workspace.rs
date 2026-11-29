@@ -86,6 +86,20 @@ impl<'t> WorkspaceBuilder<'t> {
         self
     }
 
+    /// The project `name`, cloned from a remote of one commit, with a worktree in each of `envs`.
+    pub fn seeded_project(mut self, name: &str, envs: &[&str]) -> Self {
+        let seed = CommitSpec {
+            message: "seed".to_owned(),
+            files: vec![("README".to_owned(), b"x\n".to_vec())],
+            ..CommitSpec::default()
+        };
+        self = self.remote(name, vec![seed]).project(name);
+        for env in envs {
+            self = self.env_worktree(env, name);
+        }
+        self
+    }
+
     /// The worktree `<env>/<project>` of the project `project`, on the new branch `env` made from
     /// `origin/main`.
     pub fn env_worktree(mut self, env: &str, project: &str) -> Self {

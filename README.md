@@ -23,6 +23,7 @@ it does with agent files that are already there.
 `repo add` and `repo remove` edit the workspace configuration it finds at or above the working directory, and
 `ws update` fetches, resets branches, stashes, and writes the lock of the workspace it finds there, and, with `--freeze`, its configuration.
 `ws prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
+`ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
@@ -53,6 +54,12 @@ with no `.git`. This command never removes retained material: delete it by hand.
 `--dry-run` only lists, `--force` does not ask, and `--json` needs one of the two. Once the removals ran it exits 0,
 even when one of them failed, so read its lines. Ignored files go with a removed clone. Read `winter-workspace context
 ws/prune`.
+
+`ws connect PATTERNS... FEATURE_BRANCH` makes each matched worktree follow that branch of `origin` and sets
+`push.default=upstream`, so a plain `git push` reaches it; `ws disconnect PATTERNS...` removes the upstream again. A
+pattern is `<env>/<repo>`, and a bare `<env>` means all of its repositories. Both write git configuration only: nothing
+is fetched, and the branch need not exist yet. Pinned worktrees are skipped, and the first failed write stops the run
+with exit code 1, keeping what was already written. Read `winter-workspace context ws/connect`.
 
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace

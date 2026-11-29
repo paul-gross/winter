@@ -384,3 +384,30 @@ fn the_root_repository_records_a_project_it_does_not_exclude_as_the_commit_its_h
         "{recorded}"
     );
 }
+
+#[test]
+fn a_seeded_project_is_a_clone_with_a_worktree_in_each_env_and_a_setting_reads_empty_when_unset() {
+    let tree = TempTree::new().expect("an isolated tree");
+
+    let root = WorkspaceBuilder::new(&tree)
+        .seeded_project("api", &["alpha", "beta"])
+        .build()
+        .expect("a workspace")
+        .root;
+
+    let git = Git::new(&tree).expect("git");
+    for env in ["alpha", "beta"] {
+        let worktree = root.join(env).join("api");
+        assert!(worktree.join("README").is_file(), "{env}");
+        assert_eq!(
+            git.setting(&worktree, "branch.nope.remote")
+                .expect("a read"),
+            ""
+        );
+    }
+    let source = root.join("projects/api");
+    assert_eq!(
+        git.setting(&source, "branch.main.remote").expect("a read"),
+        "origin"
+    );
+}

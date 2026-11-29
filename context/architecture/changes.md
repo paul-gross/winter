@@ -90,7 +90,8 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   `cx.programs` as well when it starts a program, and `cx.tracer` when it opens an operation span. For a domain entry
   that reports on stderr, the file builds a `Diagnostics` from `cx.err` and `cx.log` and hands it to that call. The
   entry writes its notices and records through it, and the command file writes none, except through the event sink
-  described below;
+  described below, and except the rows of its own text result that belong on stderr, written after the result of a
+  command that prints one document, as `ws connect` and `ws disconnect` do for a failed worktree;
 - the mapping of that call's typed outcome to a `Termination`;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
