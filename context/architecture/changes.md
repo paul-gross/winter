@@ -117,6 +117,12 @@ domain entry before the question, which only reads, and one after it, which chan
 and then `prune::prune`. Its sink writes a refresh of the exclude blocks as `ws init` does, through `bootstrap::text`,
 or through `bootstrap::document` under `--json`.
 
+Where the question depends on what the one entry selects, the command file instead hands the entry a closure that asks,
+and makes that one call. The entry calls it after the selection and before it changes anything, and hands back its
+`Err` as the ending: `ws destroy` calls `env_destroy::run`. The closure writes what is about to happen through
+`output::Results` and asks through `confirm::confirm`. It and the event sink both write stdout, so the command file
+holds the handle once and each borrows it only while it writes.
+
 A command file does not spell its own command path as a string literal. The path follows from where the file is, and
 reaches `run` as `cx.invoked`, with the usage of the node.
 
@@ -239,6 +245,11 @@ becomes `Termination::Config`, its error boxed already, and `EnvName` and `Refus
 `tracking::connect` and `tracking::disconnect` fail with `TrackingError`: `Config` becomes `Termination::Config`,
 `EnvName` and `Selection` become `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise they
 answer a `TrackingRun`: once its result is written, a stopped run becomes `Termination::Reported`.
+
+`env_destroy::run` fails with `DestroyError`, only before its question: `Config` and `Internal` become
+`Termination::Config` and `Termination::Internal`, and `EnvName` and `Selection` become `Termination::Command`.
+Otherwise it answers `Destroyed`: the command file writes the line `NoMatch` carries, and maps the `RunEnd` of `Ran` as
+for `bootstrap::reconcile`.
 
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
