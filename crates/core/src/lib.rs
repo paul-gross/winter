@@ -91,6 +91,7 @@ pub use env_index::{
 pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
+pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
     GitFailure, Sha, branch_exists, checkout_branch, checkout_detached, clean, clone, common_dir,
