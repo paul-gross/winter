@@ -1,7 +1,7 @@
 //! The refresh of source checkouts and what follows it: the entries `ws fetch` and `ws pull` call, the refresh
-//! of one project through its source checkout, the read of what a checkout tracks, and the `--json` lines and
-//! human rows of a fetch's events. It also owns what `ws merge`, `ws pull`, and `ws push` share with `ws fetch`:
-//! the start of a run, and the refusal of a checkout git does not take for its own work tree.
+//! of one project through its source checkout, the read of what a checkout tracks, and the writing of a fetch's
+//! events as `--json` lines or human rows. It also owns what `ws merge`, `ws pull`, and `ws push` share with
+//! `ws fetch`: the start of a run, and the refusal of a checkout git does not take for its own work tree.
 //!
 //! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. It moves no
 //! feature worktree and no standalone; a pull then integrates each selected one.
@@ -25,6 +25,7 @@ use crate::git::{self, GitFailure};
 pub(crate) use crate::integration::{AutostashStep, Fallback};
 use crate::integration::{Integrated, integrate};
 use crate::logging::{Level, Log};
+use crate::output;
 use crate::pins::PinError;
 use crate::pins::advance::{Advanced, IntegrateCheckout, Integration, PullMode, advance};
 use crate::pins::outcome::{PinResult, rendered};
@@ -291,8 +292,32 @@ impl From<SelectError> for RefreshError {
     }
 }
 
+/// Writes one event of a fetch as every command that runs one shows it: under `json` its lines through
+/// `results`, and otherwise its row, through `results` or, for a row of stderr, as a notice.
+pub(crate) fn write_event(
+    results: &mut output::Results<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    json: bool,
+    event: &FetchEvent,
+) -> Result<(), Termination> {
+    if json {
+        for document in event_documents(event) {
+            results.event(&document)?;
+        }
+        return Ok(());
+    }
+    match event_row(event) {
+        Some(EventRow::Out(line)) => results.line(&line),
+        Some(EventRow::Err(line)) => {
+            diagnostics::notice(diagnostics.err, &line);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
 /// The `--json` lines of one event.
-pub(crate) fn event_documents(event: &FetchEvent) -> Vec<Value> {
+fn event_documents(event: &FetchEvent) -> Vec<Value> {
     match event {
         FetchEvent::TargetsMissing {
             worktrees,
@@ -323,14 +348,14 @@ pub(crate) fn event_documents(event: &FetchEvent) -> Vec<Value> {
 
 /// One human line of an event, and the stream it belongs on. Neither holds its last newline.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum EventRow {
+enum EventRow {
     Out(String),
     Err(String),
 }
 
 /// The human line of one event; the missing targets have none, since each was already warned. The line of a
 /// completion starts with a newline, which gives the blank line before it.
-pub(crate) fn event_row(event: &FetchEvent) -> Option<EventRow> {
+fn event_row(event: &FetchEvent) -> Option<EventRow> {
     Some(match event {
         FetchEvent::TargetsMissing { .. } => return None,
         FetchEvent::Started => EventRow::Out("→ fetching".to_owned()),

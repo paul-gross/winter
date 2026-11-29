@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
+
 use crate::bootstrap::{self, BootstrapError, InitEvent};
 use crate::config_load;
 use crate::config_model::Workspace;
@@ -66,6 +68,17 @@ pub struct Orphan {
     pub retained: Option<Retained>,
     /// What a removal compares the tree against.
     pub scanned: Scanned,
+}
+
+/// The members every JSON document gives of `orphan`. Whether it is safe to remove, and why not, are the caller's:
+/// a document of a removal says what became of it.
+pub(crate) fn orphan_document(orphan: &Orphan, safe_to_remove: bool, notes: &str) -> Value {
+    json!({
+        "kind": orphan.kind.wire_name(),
+        "path": orphan.path.to_string_lossy(),
+        "safe_to_remove": safe_to_remove,
+        "notes": notes,
+    })
 }
 
 /// What the scan saw of a candidate's place.

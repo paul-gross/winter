@@ -129,8 +129,9 @@ mutating commands, it must only be exercised in the scratch locations permitted 
 `ws status [PATTERNS]...` shows the git state of every matched worktree, every worktree when no pattern is given, and
 of the source checkouts, standalones, drift, and orphans of the whole workspace. It changes nothing and fetches nothing
 unless `--fetch` is given, which runs the project fetch of `ws fetch` first. `--json` prints one document of
-`schema_version` 1. It exits 0 when there is nothing to report, 1 when there is, and 2 when the state cannot be
-gathered. Read `winter-workspace context ws/status`.
+`schema_version` 1. It exits 0 when there is nothing to report; 1 when there is, and when a pattern is of the wrong shape
+or the configuration does not load; and 2 when the state cannot otherwise be gathered. Read
+`winter-workspace context ws/status`.
 
 `ws diff [PATTERNS]...` prints one unified diff across the matched worktrees, every one of them when no pattern is
 given: the unstaged changes, the staged ones with `--staged`, or with `--branch` the commits since `HEAD` left

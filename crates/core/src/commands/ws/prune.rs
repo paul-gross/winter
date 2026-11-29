@@ -183,13 +183,8 @@ fn document(scan: &Scan, pruned: Option<&Pruned>) -> serde_json::Value {
                     Some(Removal::Skipped(skipped)) => (false, skipped.notes(), "skipped", None),
                     Some(Removal::Error(cause)) => (true, "", "error", Some(cause)),
                 };
-            let mut entry = serde_json::json!({
-                "kind": orphan.kind.wire_name(),
-                "path": orphan.path.display().to_string(),
-                "safe_to_remove": safe,
-                "notes": notes,
-                "action": action,
-            });
+            let mut entry = prune::orphan_document(orphan, safe, notes);
+            entry["action"] = serde_json::Value::from(action);
             if let Some(cause) = error {
                 entry["error"] = serde_json::Value::from(cause.as_str());
             }

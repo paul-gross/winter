@@ -4,11 +4,11 @@ use clap::{Arg, ArgAction, ArgMatches};
 
 use crate::arguments;
 use crate::context::Context;
-use crate::diagnostics::{self, Diagnostics};
+use crate::diagnostics::Diagnostics;
 use crate::output;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::refresh::{self, EventRow, FetchEvent, RefreshError, Scope};
+use crate::refresh::{self, FetchEvent, RefreshError, Scope};
 use crate::registry::Registration;
 use crate::targets::{self, Pattern};
 use crate::termination::{CommandError, Termination};
@@ -94,20 +94,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let mut started = false;
     let mut sink = |event: &FetchEvent, diagnostics: &mut Diagnostics<'_>| {
         started |= matches!(event, FetchEvent::Started);
-        if json {
-            for document in refresh::event_documents(event) {
-                results.event(&document)?;
-            }
-            return Ok(());
-        }
-        match refresh::event_row(event) {
-            Some(EventRow::Out(line)) => results.line(&line),
-            Some(EventRow::Err(line)) => {
-                diagnostics::notice(diagnostics.err, &line);
-                Ok(())
-            }
-            None => Ok(()),
-        }
+        refresh::write_event(&mut results, diagnostics, json, event)
     };
     let ended = refresh::fetch(
         &ports,

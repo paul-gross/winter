@@ -401,7 +401,9 @@ pub(crate) enum StatusEnd {
 /// called. An `Err` of the sink ends the fetch, and nothing is collected.
 ///
 /// A workspace that is not found or does not load is [`StatusError::Config`], whether the fetch or the collection
-/// meets it. Any other failure of the fetch is [`StatusError::Collection`].
+/// meets it. Any other failure of the fetch is [`StatusError::Collection`]. A state registry that cannot be read
+/// is a configuration error to the fetch and so [`StatusError::Config`] with `fetch`, while without it the
+/// collection meets it, as [`StatusError::Collection`].
 pub(crate) fn run(
     ports: &Ports<'_>,
     env: &ProcessEnv,
@@ -462,7 +464,14 @@ pub(crate) fn document(snapshot: &Snapshot) -> Value {
         })
         .collect();
     let standalones: Vec<Value> = snapshot.standalones.iter().map(checkout_document).collect();
-    let orphans: Vec<Value> = workspace.orphans.iter().map(orphan_document).collect();
+    let orphans: Vec<Value> = workspace
+        .orphans
+        .iter()
+        .map(|orphan| {
+            let notes = orphan.retained.map_or("", |retained| retained.notes());
+            prune::orphan_document(orphan, orphan.retained.is_none(), notes)
+        })
+        .collect();
     let pins: Vec<Value> = workspace.standalone_pins.iter().map(pin_document).collect();
     json!({
         "schema_version": SCHEMA_VERSION,
@@ -529,15 +538,6 @@ fn checkout_document(row: &CheckoutRow) -> Value {
         "dirty": row.dirty,
         "local_only_commits": row.local_only_commits,
         "stashes": row.stashes,
-    })
-}
-
-fn orphan_document(orphan: &Orphan) -> Value {
-    json!({
-        "kind": orphan.kind.wire_name(),
-        "path": orphan.path.to_string_lossy(),
-        "safe_to_remove": orphan.retained.is_none(),
-        "notes": orphan.retained.map_or("", |retained| retained.notes()),
     })
 }
 
@@ -1016,7 +1016,7 @@ fn resolved_layout(configured: DashboardLayout, envs: usize, projects: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prune::{Entry, OrphanKind, Scanned};
+    use crate::prune::{Entry, OrphanKind, Retained, Scanned};
 
     fn checkout() -> CheckoutRow {
         CheckoutRow::zeros("api")
@@ -1240,6 +1240,188 @@ mod tests {
         assert_eq!(
             document["dashboard"],
             json!({"configured_layout": "auto", "resolved_layout": "list"})
+        );
+    }
+
+    /// A snapshot in which no two numbers of a row are equal, with drift of every kind and an orphan that may be
+    /// removed beside one that stays.
+    fn distinct() -> Snapshot {
+        let checkout = |repo: &str, branch: Option<&str>, first: u64| CheckoutRow {
+            repo: repo.to_owned(),
+            branch: branch.map(str::to_owned),
+            behind_origin: first,
+            ahead_origin: first + 1,
+            dirty: first + 2,
+            local_only_commits: first + 3,
+            stashes: first + 4,
+        };
+        let orphan = |kind, path: &str, retained| Orphan {
+            kind,
+            path: PathBuf::from(path),
+            block: None,
+            retained,
+            scanned: Scanned {
+                parent: PathBuf::from("/ws"),
+                entry: Entry::Link,
+            },
+        };
+        Snapshot {
+            environments: vec![EnvRow {
+                name: "alpha".to_owned(),
+                index: 3,
+                port_base: 4060,
+                feature_branch: Some("topic".to_owned()),
+                worktrees: vec![Probed {
+                    unborn: false,
+                    row: WorktreeRow {
+                        repo: "api".to_owned(),
+                        branch: Some("work".to_owned()),
+                        upstream: Some("origin/topic".to_owned()),
+                        ahead: 1,
+                        behind: 2,
+                        tracking_ahead: 3,
+                        tracking_behind: 4,
+                        tracking_ref_present: true,
+                        staged: 5,
+                        unstaged: 6,
+                        untracked: 7,
+                        dirty: 8,
+                        last_commit_subject: Some("subject".to_owned()),
+                        pinned: true,
+                        main_branch: "trunk".to_owned(),
+                    },
+                }],
+            }],
+            projects: vec![ProjectRow {
+                checkout: checkout("web", Some("side"), 1),
+                drift: vec!["one".to_owned(), "two".to_owned()],
+            }],
+            standalones: vec![
+                checkout("lib", None, 10),
+                CheckoutRow {
+                    dirty: 1,
+                    stashes: 1,
+                    ..CheckoutRow::zeros("one")
+                },
+            ],
+            workspace: WorkspaceLevel {
+                root_path: PathBuf::from("/ws"),
+                extensions: vec!["ext".to_owned()],
+                orphans: vec![
+                    orphan(OrphanKind::BrokenSymlink, "/ws/link", None),
+                    orphan(OrphanKind::ProjectClone, "/ws/old", Some(Retained::Dirty)),
+                ],
+                drift_missing: vec!["gone".to_owned()],
+                drift_undeclared: vec!["extra".to_owned()],
+                standalone_pins: vec![PinSnapshot {
+                    name: "lib".to_owned(),
+                    r#ref: "v1".to_owned(),
+                    kind: Some(RefKind::Tag),
+                    locked_commit: Some("locked".to_owned()),
+                    config_ref_drift: true,
+                    head_drift: false,
+                    head_commit: Some("head".to_owned()),
+                }],
+            },
+            dashboard: (DashboardLayout::Auto, DashboardLayout::ReposAsRows),
+            unseen: Unseen {
+                missing_worktrees: 0,
+                missing_standalones: 0,
+                failed_standalones: 0,
+                failed_refreshes: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn the_document_gives_every_value_under_its_own_key() {
+        assert_eq!(
+            document(&distinct()),
+            json!({
+                "schema_version": 1,
+                "environments": [{
+                    "name": "alpha", "index": 3, "port_base": 4060, "feature_branch": "topic",
+                    "worktrees": [{
+                        "repo": "api", "branch": "work", "upstream": "origin/topic", "ahead": 1,
+                        "behind": 2, "tracking_ahead": 3, "tracking_behind": 4, "tracking_ref_present": true,
+                        "staged": 5, "unstaged": 6, "untracked": 7, "dirty": 8,
+                        "last_commit_subject": "subject", "pinned": true, "main_branch": "trunk",
+                    }],
+                    "extensions": {},
+                }],
+                "projects": [{
+                    "repo": "web", "branch": "side", "behind_origin": 1, "ahead_origin": 2, "dirty": 3,
+                    "local_only_commits": 4, "stashes": 5, "drift": ["one", "two"],
+                }],
+                "standalones": [
+                    {
+                        "repo": "lib", "branch": null, "behind_origin": 10, "ahead_origin": 11, "dirty": 12,
+                        "local_only_commits": 13, "stashes": 14,
+                    },
+                    {
+                        "repo": "one", "branch": null, "behind_origin": 0, "ahead_origin": 0, "dirty": 1,
+                        "local_only_commits": 0, "stashes": 1,
+                    },
+                ],
+                "workspace": {
+                    "root_path": "/ws",
+                    "extensions": ["ext"],
+                    "orphans": [
+                        {"kind": "broken_symlink", "path": "/ws/link", "safe_to_remove": true, "notes": ""},
+                        {
+                            "kind": "project_clone", "path": "/ws/old", "safe_to_remove": false,
+                            "notes": "uncommitted or untracked changes",
+                        },
+                    ],
+                    "drift_missing": ["gone"],
+                    "drift_undeclared": ["extra"],
+                    "standalone_pins": [{
+                        "name": "lib", "ref": "v1", "kind": "tag", "locked_commit": "locked",
+                        "config_ref_drift": true, "head_drift": false, "head_commit": "head",
+                    }],
+                },
+                "dashboard": {"configured_layout": "auto", "resolved_layout": "repos-as-rows"},
+            })
+        );
+    }
+
+    #[test]
+    fn the_text_gives_every_section_its_cells_and_marks_the_orphan_that_stays() {
+        let lines: Vec<String> = text(&distinct())
+            .lines()
+            .map(|line| {
+                let indent = line.len() - line.trim_start().len();
+                let words: Vec<&str> = line.split_whitespace().collect();
+                format!("{}{}", " ".repeat(indent), words.join(" "))
+            })
+            .collect();
+
+        assert_eq!(
+            lines,
+            [
+                "Env: alpha",
+                "Branch: topic",
+                "",
+                "REPO BRANCH UPSTREAM SYNC DIRTY",
+                "api work origin/topic +1, -2 8 files",
+                "",
+                "Projects:",
+                "REPO BRANCH SYNC DRIFT",
+                "web side +2, -1, 4 local-only, 5 stashes one; two",
+                "",
+                "Standalones:",
+                "REPO BRANCH SYNC DIRTY",
+                "lib - +11, -10, 13 local-only, 14 stashes 12 files",
+                "one - 1 stash 1 file",
+                "",
+                "Workspace:",
+                "  missing: gone",
+                "  undeclared: extra",
+                "  orphans: 2",
+                "      broken_symlink /ws/link",
+                "    ! project_clone /ws/old",
+                "",
+            ]
         );
     }
 

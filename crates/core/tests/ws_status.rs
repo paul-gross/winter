@@ -472,6 +472,28 @@ fn a_configuration_that_does_not_parse_is_the_configuration_error() {
     }
 }
 
+#[test]
+fn a_state_registry_that_does_not_parse_is_a_collection_error_and_under_a_fetch_a_configuration_error()
+ {
+    let fixture = Fixture::new();
+    fixture.write(".winter/state.toml", "[[");
+
+    let plain = fixture.status(&[]);
+    let fetching = fixture.status(&["--fetch"]);
+
+    assert!(
+        matches!(plain.termination, Termination::StatusCollection(_)),
+        "{:?}",
+        plain.termination
+    );
+    assert!(
+        matches!(fetching.termination, Termination::Config(_)),
+        "{:?}",
+        fetching.termination
+    );
+    assert_eq!((plain.stdout.as_str(), fetching.stdout.as_str()), ("", ""));
+}
+
 /// A stdout that refuses every write, counting the writes it is asked for.
 struct Refusing(usize);
 
