@@ -351,7 +351,11 @@ fn confined(
 }
 
 /// Writes the workspace's git identity, when it has one, to the repository's own configuration.
-fn identity(ports: &Ports<'_>, declared: &Declared<'_>, c: &Checkout<'_>) -> Result<(), Cause> {
+pub(crate) fn identity(
+    ports: &Ports<'_>,
+    declared: &Declared<'_>,
+    c: &Checkout<'_>,
+) -> Result<(), Cause> {
     let Some(identity) = declared.identity else {
         return Ok(());
     };
@@ -375,7 +379,7 @@ fn identity(ports: &Ports<'_>, declared: &Declared<'_>, c: &Checkout<'_>) -> Res
 const EXCLUDES_HEADING: &str = "# winter-managed";
 
 /// Appends the repository's exclude entries that its exclude file does not hold yet. Nothing is ever removed.
-fn excludes(
+pub(crate) fn excludes(
     ports: &Ports<'_>,
     c: &Checkout<'_>,
     emit: &mut dyn FnMut(InitEvent),
@@ -530,7 +534,7 @@ fn command_environment(env: &ProcessEnv, nested: bool) -> CommandEnvironment {
 }
 
 /// Runs the repository's commands in order through the shell, in its location, up to the first that fails.
-fn commands(
+pub(crate) fn commands(
     ports: &Ports<'_>,
     env: &ProcessEnv,
     c: &Checkout<'_>,
