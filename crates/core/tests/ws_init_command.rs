@@ -515,3 +515,40 @@ fn invalid_configuration_fails_before_any_event_or_mutation() {
     assert_eq!(ended.stdout, "");
     assert_eq!(snapshot(&tree.workspace_dir()), before);
 }
+
+#[test]
+fn a_nested_project_command_sees_no_spelling_of_the_virtual_environment_on_its_path() {
+    let shown = "printf 'path=%s venv=%s\\\\n' \\\"$PATH\\\" \\\"${VIRTUAL_ENV-unset}\\\"";
+    let config = format!(
+        "[[project_repository]]\nname = 'api'\nurl = 'https://fixture.invalid/api.git'\n\
+         nested = true\ncmd = [\"{shown}\"]\n\
+         [[project_repository]]\nname = 'healthy'\nurl = 'https://fixture.invalid/healthy.git'\n\
+         cmd = [\"{shown}\"]\n"
+    );
+    let tree = fixture(&config, true, false);
+    let pinned = tree
+        .env()
+        .variables()
+        .find_map(|(name, value)| (name == "PATH").then(|| value.to_str().expect("UTF-8")))
+        .expect("a pinned PATH")
+        .to_owned();
+    let venv = tree.root().join("venv");
+    let venv = venv.to_str().expect("a UTF-8 tree path");
+    let path = format!("{venv}/./bin:{venv}/bin/:{pinned}");
+
+    let rows = invocation(&tree, &["ws", "init", "--json"])
+        .env("VIRTUAL_ENV", venv)
+        .env("PATH", &path)
+        .run()
+        .events(0, "ws init");
+
+    for (repo, line) in [
+        ("api", format!("path={pinned} venv=unset")),
+        ("healthy", format!("path={path} venv={venv}")),
+    ] {
+        assert!(
+            rows.contains(&json!({"type":"cmd_output_line","repo":repo,"line":line})),
+            "{rows:?}"
+        );
+    }
+}

@@ -5,13 +5,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent};
 use crate::config_model::{GitIdentity, ProjectRepository, StandaloneRepository};
 use crate::files::ReadFiles;
 use crate::git::{self, GitFailure};
+use crate::nested;
 use crate::pins::PinError;
 use crate::pins::materialize::materialize;
 use crate::pins::outcome::rendered;
@@ -495,8 +496,7 @@ struct CommandEnvironment {
 }
 
 /// The environment of a repository's commands, from the invocation's. A nested project's commands also see
-/// nothing that ties them to the enclosing workspace: its `WINTER_*` variables but the logging and tracing
-/// ones, and its virtual environment.
+/// nothing that ties them to the enclosing workspace, as [`nested::scrubbed`] gives it.
 fn command_environment(env: &ProcessEnv, nested: bool) -> CommandEnvironment {
     let mut environment = CommandEnvironment {
         remove: Vec::new(),
@@ -508,28 +508,9 @@ fn command_environment(env: &ProcessEnv, nested: bool) -> CommandEnvironment {
     if !nested {
         return environment;
     }
-    environment.remove = env
-        .names()
-        .filter(|name| {
-            let name = name.as_bytes();
-            name.starts_with(b"WINTER_")
-                && name != b"WINTER_LOG_LEVEL"
-                && !name.starts_with(b"WINTER_OTEL_")
-        })
-        .map(OsStr::to_owned)
-        .collect();
-    environment.remove.push("VIRTUAL_ENV".into());
-    if let (Some(virtual_env), Some(path)) = (env.get("VIRTUAL_ENV"), env.get("PATH")) {
-        let dropped = Path::new(virtual_env).join("bin");
-        let kept: Vec<&[u8]> = path
-            .as_bytes()
-            .split(|byte| *byte == b':')
-            .filter(|entry| *entry != dropped.as_os_str().as_bytes())
-            .collect();
-        environment
-            .set
-            .push(("PATH".into(), OsString::from_vec(kept.join(&b':'))));
-    }
+    let scrub = nested::scrubbed(env);
+    environment.remove = scrub.remove;
+    environment.set.extend(scrub.env);
     environment
 }
 
