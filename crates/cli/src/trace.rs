@@ -294,6 +294,19 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
         Box::new(Operation { span })
     }
 
+    /// The context of the command span as the W3C trace-context propagator injects it, when that span is open
+    /// and recording. An empty `tracestate`, which the propagator writes for a span without one, is `None`.
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        let (_, context) = self.operation_parent()?;
+        let mut carrier = HashMap::<String, String>::new();
+        TraceContextPropagator::new().inject_context(&context, &mut carrier);
+        let traceparent = carrier.remove("traceparent")?;
+        let tracestate = carrier
+            .remove("tracestate")
+            .filter(|state| !state.is_empty());
+        Some((traceparent, tracestate))
+    }
+
     /// Builds the exporter and the provider and opens the command span, when tracing is on. A tracer that is
     /// unavailable keeps `log` for its record, and so does one whose exporter cannot be built, or whose
     /// building panics: the panic is caught here and leaves tracing unavailable, with its message as the cause.
@@ -336,8 +349,8 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
 }
 
 impl<E: SpanExporter + 'static> Tracer<E> {
-    /// The tracer and the context an operation span starts under, when the command span is open and
-    /// recording.
+    /// The tracer and the context an operation span starts under, which is that of the command span, when
+    /// that span is open and recording.
     fn operation_parent(&self) -> Option<(opentelemetry_sdk::trace::SdkTracer, Context)> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let State::Open { provider, span, .. } = &*state else {
@@ -1103,6 +1116,41 @@ mod tests {
         assert_eq!(written, "");
         assert_eq!(probe.built.load(Ordering::SeqCst), 1);
         assert_eq!(probe.handed.spans(), []);
+    }
+
+    #[test]
+    fn a_child_context_names_the_recording_command_span() {
+        let probe = probe(TraceSettings::On(on()), Exporter::Records);
+        assert_eq!(probe.tracer.child_context(), None);
+
+        announce(&probe.tracer, Logging::Unswitched);
+        let context = probe.tracer.child_context();
+        finished(&probe.tracer, None);
+
+        let span = probe.handed.span().span_context;
+        assert_eq!(
+            context,
+            Some((
+                format!("00-{}-{}-01", span.trace_id(), span.span_id()),
+                None
+            ))
+        );
+        assert_eq!(probe.tracer.child_context(), None);
+    }
+
+    #[test]
+    fn a_command_span_that_is_not_recording_or_not_built_gives_no_child_context() {
+        let unsampled = TraceConfig {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00".to_owned()),
+            ..on()
+        };
+        for settings in [TraceSettings::On(unsampled), TraceSettings::Off] {
+            let probe = probe(settings.clone(), Exporter::Records);
+
+            announce(&probe.tracer, Logging::Unswitched);
+
+            assert_eq!(probe.tracer.child_context(), None, "{settings:?}");
+        }
     }
 
     #[test]

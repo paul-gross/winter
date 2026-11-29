@@ -135,6 +135,13 @@ pub trait CommandTracer: Sync {
         let _ = (name, attributes);
         Box::new(Unrecorded)
     }
+
+    /// The W3C trace context a child process continues: the `traceparent`, and the `tracestate` when there is
+    /// one. It is that of the command span, which parents every operation span. `None` with tracing off or the
+    /// command span not recording. The default body answers `None`.
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        None
+    }
 }
 
 /// An open operation span. Dropping it ends the span.
@@ -881,6 +888,11 @@ mod tests {
             config_with(RESOURCE_ATTRIBUTES, b"service.name=%20").resource,
             pairs(&[("service.name", " ")])
         );
+    }
+
+    #[test]
+    fn a_tracer_that_does_not_answer_a_child_context_gives_none() {
+        assert_eq!(NoTrace.child_context(), None);
     }
 
     #[test]
