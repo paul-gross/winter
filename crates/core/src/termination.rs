@@ -1086,6 +1086,12 @@ pub enum RepoMessage {
         listed(.entries)
     )]
     NestedUnpushed { env: String, entries: Vec<String> },
+    #[error("aborting destroy — a nested env could not be destroyed; keeping the env.")]
+    NestedEnvNotDestroyed { env: String },
+    #[error(
+        "aborting destroy — a nested workspace's services could not be stopped; keeping the env."
+    )]
+    NestedServicesNotStopped { env: String },
     /// `own` is the workspace this invocation resolved; `root` is the nested workspace it was to run.
     #[error(
         "this winter resolved workspace {}, which an enclosing nested call already runs in; refusing to run the nested workspace at {} from it",
@@ -3188,6 +3194,18 @@ mod tests {
                 "refusing to destroy — unpushed work in nested workspaces: api (nested: a), web (nested: b). \
                  It would be deleted with the worktree; to keep it, commit and push it or move it out of the \
                  worktree first, or re-run with --force to delete it.",
+            ),
+            (
+                RepoMessage::NestedEnvNotDestroyed {
+                    env: "alpha".into(),
+                },
+                "aborting destroy — a nested env could not be destroyed; keeping the env.",
+            ),
+            (
+                RepoMessage::NestedServicesNotStopped {
+                    env: "alpha".into(),
+                },
+                "aborting destroy — a nested workspace's services could not be stopped; keeping the env.",
             ),
         ];
         for (message, text) in cases {

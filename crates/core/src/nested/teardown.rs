@@ -1,10 +1,13 @@
-//! What the destruction of an environment reads of the nested workspaces it holds before it removes anything:
-//! the state of each child, the work in them that the removal would delete, and what a dry run says the removal
-//! would do in them.
+//! What the destruction of an environment does to the nested workspaces it holds before it removes anything:
+//! reads each child and the work in it that the removal would delete, destroys each child environment, and
+//! stops the workspace services of each child; or, in a dry run, says what it would destroy and stop.
 //!
 //! [`audit`] learns what each child holds from its status read, and runs nothing else in one. [`losses`] is
 //! pure. [`preview`] reports from what was audited and from each child's configuration, and runs nothing.
+//! [`retire_envs`] and [`stop_services`] make one child call at a time, because a child's teardown removes
+//! files.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent};
@@ -12,6 +15,10 @@ use crate::config_model::ProjectRepository;
 use crate::nested::Nesting;
 use crate::nested::state::NestedState;
 use crate::pins::outcome::rendered;
+use crate::termination::RepoMessage;
+
+/// The arguments that stop the workspace services of a child, the subcommand first.
+const SERVICE_DOWN: [&str; 3] = ["service", "down", "workspace"];
 
 /// One nested workspace of an environment, as its status read found it.
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +27,31 @@ pub(crate) struct Child<'c> {
     /// The worktree of `project` in the environment.
     pub root: PathBuf,
     pub state: NestedState,
+}
+
+/// The options of the teardown that each child environment's destroy is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Forwarded {
+    pub force: bool,
+    pub strict: bool,
+    pub provision_teardown: bool,
+}
+
+impl Forwarded {
+    /// The arguments of the destroy of the child environment `env`, the subcommand first.
+    fn destroy_args(self, env: &str) -> Vec<&str> {
+        let mut args = vec!["ws", "destroy", env];
+        if self.force {
+            args.push("--force");
+        }
+        if self.strict {
+            args.push("--strict");
+        }
+        if !self.provision_teardown {
+            args.push("--no-provision-teardown");
+        }
+        args
+    }
 }
 
 /// What reading every child came to.
@@ -137,11 +169,328 @@ pub(crate) fn preview(
     read
 }
 
+/// Destroys each environment of each of `children` with the child's own `ws destroy`, in order, every one
+/// attempted. What happens is handed to `sink` as it happens. Answers whether every one was destroyed.
+pub(crate) fn retire_envs(
+    nesting: &Nesting<'_>,
+    children: &[Child<'_>],
+    forwarded: Forwarded,
+    sink: &mut dyn FnMut(InitEvent),
+) -> bool {
+    let mut retired = true;
+    for child in children {
+        let repo = &child.project.common.name;
+        for env in &child.state.envs {
+            let env = &env.name;
+            let destroyed = call(
+                nesting,
+                child,
+                &format!("winter ws destroy {env}"),
+                &forwarded.destroy_args(env),
+                &format!("nested env {env}"),
+                sink,
+            );
+            if destroyed {
+                sink(action(
+                    repo,
+                    &child.root.join(env),
+                    Action::NestedEnvDestroyed,
+                    env.clone(),
+                ));
+            }
+            retired &= destroyed;
+        }
+    }
+    retired
+}
+
+/// Stops the workspace services of each of `children` that binds a service, in order, every one attempted.
+/// What happens is handed to `sink` as it happens. Answers whether every one that had to stop did.
+pub(crate) fn stop_services(
+    nesting: &Nesting<'_>,
+    children: &[Child<'_>],
+    sink: &mut dyn FnMut(InitEvent),
+) -> bool {
+    const CONTEXT: &str = "nested workspace services";
+    let command = format!("winter {}", SERVICE_DOWN.join(" "));
+    let mut stopped = true;
+    for child in children {
+        let repo = &child.project.common.name;
+        match nesting.binds_service(&child.root) {
+            // `service down` fails where no provider is bound.
+            Ok(false) => {}
+            Ok(true) => {
+                if call(nesting, child, &command, &SERVICE_DOWN, CONTEXT, sink) {
+                    sink(action(
+                        repo,
+                        &child.root,
+                        Action::NestedServicesStopped,
+                        String::new(),
+                    ));
+                } else {
+                    stopped = false;
+                }
+            }
+            Err(error) => {
+                sink(InitEvent::RepoError {
+                    repo: repo.clone(),
+                    error: format!("{CONTEXT} — {}", rendered(&error)),
+                });
+                stopped = false;
+            }
+        }
+    }
+    stopped
+}
+
+/// Runs `winter` with `args` in `child`, between the start and the completion of `command`, with its lines as
+/// they arrive. Answers whether it exited 0. A call that cannot be made has no completion, and its error
+/// follows `context`.
+fn call(
+    nesting: &Nesting<'_>,
+    child: &Child<'_>,
+    command: &str,
+    args: &[&str],
+    context: &str,
+    sink: &mut dyn FnMut(InitEvent),
+) -> bool {
+    let repo = &child.project.common.name;
+    sink(InitEvent::CmdStarted {
+        repo: repo.clone(),
+        command: command.to_owned(),
+    });
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    let run = nesting.run(&child.root, &args, &mut |line| {
+        sink(InitEvent::CmdOutputLine {
+            repo: repo.clone(),
+            line: line.to_owned(),
+        });
+    });
+    let returncode = match run {
+        Ok(returncode) => returncode,
+        Err(error) => {
+            sink(InitEvent::RepoError {
+                repo: repo.clone(),
+                error: format!("{context} — {}", rendered(&error)),
+            });
+            return false;
+        }
+    };
+    sink(InitEvent::CmdCompleted {
+        repo: repo.clone(),
+        command: command.to_owned(),
+        returncode,
+    });
+    if returncode == 0 {
+        return true;
+    }
+    let message = RepoMessage::NestedCommandFailed {
+        command: command.to_owned(),
+        returncode,
+    };
+    sink(InitEvent::RepoError {
+        repo: repo.clone(),
+        error: message.to_string(),
+    });
+    false
+}
+
+fn action(repo: &str, location: &Path, action: Action, detail: String) -> InitEvent {
+    InitEvent::RepoAction {
+        repo: repo.to_owned(),
+        location: location.display().to_string(),
+        action,
+        detail,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::Mutex;
+
     use super::*;
     use crate::config_model::RepositoryCommon;
+    use crate::files::{MemoryFiles, OsFiles};
     use crate::nested::state::NestedEnv;
+    use crate::ports::Ports;
+    use crate::process::ProcessEnv;
+    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::trace::NoTrace;
+
+    /// When each child call starts and ends, the status reads left out. A status read answers a document that
+    /// reports the directory it runs in as its root.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+
+    /// Ports whose status read answers and whose other calls cannot be started.
+    struct Unstartable;
+
+    impl RunPrograms for Unstartable {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            Recording::default().run(call)
+        }
+
+        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+            Err(io::Error::other("no winter"))
+        }
+    }
+
+    impl Recording {
+        fn note(&self, entry: String) {
+            self.0.lock().expect("the calls").push(entry);
+        }
+    }
+
+    impl RunPrograms for Recording {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let document = serde_json::json!({
+                "schema_version": 1, "workspace": {"root_path": call.cwd},
+                "environments": [], "projects": [], "standalones": [],
+            });
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: document.to_string().into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+            let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
+            let called = format!("{}: {}", call.cwd.display(), args.join(" "));
+            self.note(format!("start {called}"));
+            self.note(format!("end {called}"));
+            Ok(Exit::Code(0))
+        }
+    }
+
+    #[test]
+    fn each_forwarded_option_is_appended_to_the_destroy_of_a_child_env() {
+        let all = Forwarded {
+            force: true,
+            strict: true,
+            provision_teardown: false,
+        };
+        assert_eq!(
+            all.destroy_args("a"),
+            [
+                "ws",
+                "destroy",
+                "a",
+                "--force",
+                "--strict",
+                "--no-provision-teardown"
+            ]
+        );
+        let none = Forwarded {
+            force: false,
+            strict: false,
+            provision_teardown: true,
+        };
+        assert_eq!(none.destroy_args("a"), ["ws", "destroy", "a"]);
+    }
+
+    #[test]
+    fn a_child_call_that_cannot_be_made_has_no_completion_and_names_what_it_was_for() {
+        let files = MemoryFiles::default()
+            .with(
+                "/ws/alpha/web/.winter/config.toml",
+                b"[capabilities]\nservice = \"tmux\"\n",
+            )
+            .with("/ws/alpha/api/.winter/config.toml", b"not toml");
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &Unstartable,
+            tracer: &NoTrace,
+        };
+        let snapshot = ProcessEnv::from_vars([]);
+        let nesting = Nesting::new(&ports, &snapshot, Path::new("/ws"));
+        let [web, api] = ["web", "api"].map(project);
+        let children = [
+            child(&web, vec![env("a", &[], &[])], &[]),
+            child(&api, Vec::new(), &[]),
+        ];
+        let forwarded = Forwarded {
+            force: false,
+            strict: false,
+            provision_teardown: true,
+        };
+        let mut events = Vec::new();
+
+        assert!(!retire_envs(&nesting, &children, forwarded, &mut |event| {
+            events.push(event);
+        }));
+        assert!(!stop_services(&nesting, &children, &mut |event| {
+            events.push(event);
+        }));
+
+        let rows: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                InitEvent::CmdStarted { repo, command } => format!("{repo} $ {command}"),
+                InitEvent::RepoError { repo, error } => {
+                    let context = error.split_once(" — ").map_or("", |(context, _)| context);
+                    format!("{repo} error: {context}")
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "web $ winter ws destroy a",
+                "web error: nested env a",
+                "web $ winter service down workspace",
+                "web error: nested workspace services",
+                "api error: nested workspace services",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_child_call_ends_before_the_next_starts() {
+        let bound = b"[capabilities]\nservice = \"tmux\"\n";
+        let files = MemoryFiles::default()
+            .with("/ws/alpha/web/.winter/config.toml", bound)
+            .with("/ws/alpha/api/.winter/config.toml", bound);
+        let programs = Recording::default();
+        // Neither phase writes anything, so the writer is never called.
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &programs,
+            tracer: &NoTrace,
+        };
+        let snapshot = ProcessEnv::from_vars([]);
+        let nesting = Nesting::new(&ports, &snapshot, Path::new("/ws"));
+        let [web, api] = ["web", "api"].map(project);
+        let two = vec![env("a", &[], &[]), env("b", &[], &[])];
+        let children = [
+            child(&web, two, &[]),
+            child(&api, vec![env("a", &[], &[])], &[]),
+        ];
+        let forwarded = Forwarded {
+            force: false,
+            strict: false,
+            provision_teardown: true,
+        };
+
+        assert!(retire_envs(&nesting, &children, forwarded, &mut |_| {}));
+        assert!(stop_services(&nesting, &children, &mut |_| {}));
+
+        let expected: Vec<String> = [
+            "/ws/alpha/web: ws destroy a",
+            "/ws/alpha/web: ws destroy b",
+            "/ws/alpha/api: ws destroy a",
+            "/ws/alpha/web: service down workspace",
+            "/ws/alpha/api: service down workspace",
+        ]
+        .iter()
+        .flat_map(|called| [format!("start {called}"), format!("end {called}")])
+        .collect();
+        assert_eq!(*programs.0.lock().expect("the calls"), expected);
+    }
 
     fn project(name: &str) -> ProjectRepository {
         ProjectRepository {

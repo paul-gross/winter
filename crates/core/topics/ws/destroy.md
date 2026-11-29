@@ -28,7 +28,8 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 ## Options
 
 - `--force` does not ask, tears down a worktree that has uncommitted work, or whose nested workspace holds uncommitted
-  or unpushed work, and gives git its own `--force`. That work is lost.
+  or unpushed work, gives git its own `--force`, and passes `--force` to the destroy of each nested environment. That
+  work is lost.
 - `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing. It refuses as the real run
   would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment or nested work.
   Ahead of the worktrees, it names each nested environment that would be destroyed and each nested workspace whose
@@ -50,6 +51,12 @@ To keep such work, commit and push it, or move it out of the worktree.
 
 A nested workspace that cannot be read keeps the environment, with `--force` too. Its error says why; the others are
 still read.
+
+After the refusals, and before anything is removed, each nested workspace is retired, one command at a time. Each of its
+environments is destroyed by its own `winter ws destroy <env>`, with `--force` when `--force` was given, and every one is
+attempted. When all of them succeed, `winter service down workspace` runs in each nested workspace that binds a service.
+A failure of either keeps the environment, its exclude block, and its index, with `--force` too. What a nested workspace
+has already destroyed or stopped stays so.
 
 ## What is removed and what stays
 

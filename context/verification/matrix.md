@@ -992,10 +992,10 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-destroy`
 
-Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
-nested audit, and nested preview. Use it when changing the selection, the confirmation, the teardown, or the command
-wiring. Component tests cover the same contract automatically; this exercise checks the built binary against disposable
-repositories. It needs `jq`.
+Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
+JSON, nested audit, nested preview, and nested retirement. Use it when changing the selection, the confirmation, the
+teardown, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
+binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
@@ -1115,8 +1115,52 @@ rewrite them.
     same for `gamma`, `would stop nested workspace services` at `eta/api`, and `would remove worktree`. A `snapshot`
     equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`.
 
+11. **Nested retirement.** Replace the stand-in with one that answers by command, report one clean child environment
+    `beta`, and give the nested workspace a service provider:
+
+    ```bash
+    cat >"$tree/bin/winter" <<EOF
+    #!/bin/sh
+    printf '%s\n' "\$*" >>"$evidence/winter.calls"
+    case "\$1 \$2" in
+      'ws status') cat "$tree/status.json" ;;
+      'ws destroy') exit "\$(cat "$tree/destroy.exit")" ;;
+      'service down') exit "\$(cat "$tree/service.exit")" ;;
+    esac
+    EOF
+    printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[{"repo":"lib","dirty":0,"ahead":0,"tracking_ahead":0,"upstream":"origin/beta","tracking_ref_present":true}]}],"projects":[],"standalones":[]}' \
+      "$ws/eta/api" >"$tree/status.json"
+    printf '[capabilities]\nservice = "tmux"\n' >"$ws/eta/api/.winter/config.toml"
+    echo 0 >"$tree/service.exit"
+    echo 1 >"$tree/destroy.exit"
+    : >"$evidence/winter.calls"
+    run retire-env ws destroy eta --force </dev/null
+    cp "$evidence/winter.calls" "$evidence/retire-env.calls"
+    echo 0 >"$tree/destroy.exit"
+    echo 1 >"$tree/service.exit"
+    : >"$evidence/winter.calls"
+    run retire-service ws destroy eta --force </dev/null
+    cp "$evidence/winter.calls" "$evidence/retire-service.calls"
+    echo 0 >"$tree/service.exit"
+    : >"$evidence/winter.calls"
+    run retire ws destroy eta --json </dev/null
+    cp "$evidence/winter.calls" "$evidence/retire.calls"
+    ```
+
+    Expect:
+
+    - `retire-env`: exit 1; stderr says ``nested `winter ws destroy beta` exited with code 1`` and then `aborting
+      destroy — a nested env could not be destroyed; keeping the env.`; its calls are `ws status --json` and
+      `ws destroy beta --force`, with no `service down`.
+    - `retire-service`: exit 1; stderr says `aborting destroy — a nested workspace's services could not be stopped;
+      keeping the env.`; its calls end with `ws destroy beta --force` and `service down workspace`. `eta/api` stood
+      after `retire-env` and after this run.
+    - `retire`: exit 0; its calls end with `ws destroy beta` and `service down workspace`; its stdout, read with
+      `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
+      `worktree_removed`; `eta/` is gone.
+
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
-environment or in `projects/`; and after step 9, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
+environment or in `projects/`; and after step 11, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
 exits 0.
 Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 

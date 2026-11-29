@@ -1,6 +1,6 @@
 //! `destroy` of an environment that holds nested workspaces, against the host's git and a stand-in `winter`
-//! that answers each status read: what refuses the teardown, what `force` does and does not bypass, what a dry
-//! run previews, and what is run in a child.
+//! that answers each status read and each retiring command: what refuses the teardown, what `force` does and
+//! does not bypass, what a dry run previews, and what is run in a child.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use winter_workspace_core::{
     Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
-    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, destroy, load_workspace,
+    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, Termination, destroy, load_workspace,
 };
 use winter_workspace_test_support::{
     CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot_outside_git,
@@ -62,13 +62,19 @@ fn fixture() -> Fixture {
     let root = builder.config(&config).build().expect("a workspace").root;
     let documents = tree.root().join("documents");
     fs::create_dir(&documents).expect("documents/");
+    let exits = tree.root().join("exits");
+    fs::create_dir(&exits).expect("exits/");
     let script = format!(
         "#!/bin/sh\n\
          here=$(pwd -P)\n\
          printf '%s|%s\\n' \"$here\" \"$*\" >>'{calls}/winter'\n\
-         cat '{documents}'/\"${{here##*/}}\"\n",
+         if test \"$*\" = 'ws status --json'; then exec cat '{documents}'/\"${{here##*/}}\"; fi\n\
+         echo \"ran $*\"\n\
+         code='{exits}'/\"${{here##*/}} $1 $2 $3\"\n\
+         if test -f \"$code\"; then exit \"$(cat \"$code\")\"; fi\n",
         calls = tree.root().join("calls").display(),
         documents = documents.display(),
+        exits = exits.display(),
     );
     tree.executable(&tree.root().join("bin/winter"), &script)
         .expect("a stand-in winter");
@@ -79,7 +85,8 @@ fn fixture() -> Fixture {
     fixture
 }
 
-/// The arguments of every program call, in order, a `winter` call marked as one.
+/// The arguments of every program call, in order, a `winter` call marked as one, and the return of each
+/// streamed `winter` call.
 struct Recording(OsPrograms, Arc<Mutex<Vec<String>>>);
 
 impl Recording {
@@ -106,9 +113,16 @@ impl RunPrograms for Recording {
 
     fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
         self.note(call);
-        self.0.stream(call, line)
+        let exit = self.0.stream(call, line);
+        if matches!(call.program, Program::Winter) {
+            self.1.lock().expect("the calls").push(RETURNED.to_owned());
+        }
+        exit
     }
 }
+
+/// The entry of [`Recording`] for a `winter` call that has ended.
+const RETURNED: &str = "returned";
 
 struct Ran {
     events: Vec<InitEvent>,
@@ -157,6 +171,28 @@ impl Fixture {
     }
 
     fn destroy(&self, force: bool, dry_run: bool) -> Ran {
+        let mut events = Vec::new();
+        let (end, calls) = self.destroy_into(force, dry_run, &mut |event| {
+            events.push(event.clone());
+            Ok(())
+        });
+        let RunEnd::Completed { success } = end else {
+            panic!("{end:?}: {events:?}");
+        };
+        Ran {
+            events,
+            success,
+            calls,
+        }
+    }
+
+    /// The ending of a teardown whose events go to `sink`, with every program call it made.
+    fn destroy_into(
+        &self,
+        force: bool,
+        dry_run: bool,
+        sink: &mut dyn FnMut(&InitEvent) -> Result<(), Termination>,
+    ) -> (RunEnd, Vec<String>) {
         let env = ProcessEnv::from_vars(
             self.tree
                 .env()
@@ -178,7 +214,6 @@ impl Fixture {
             err: &mut stderr,
             log: Log::DEFAULT,
         };
-        let mut events = Vec::new();
         let end = destroy(
             &ports,
             &env,
@@ -186,20 +221,47 @@ impl Fixture {
             &workspace,
             "alpha",
             Options { force, dry_run },
-            &mut |event, _| {
-                events.push(event.clone());
-                Ok(())
-            },
+            &mut |event, _| sink(event),
         );
-        let RunEnd::Completed { success } = end else {
-            panic!("{end:?}: {events:?}");
-        };
         let calls = calls.lock().expect("the calls").clone();
-        Ran {
-            events,
-            success,
-            calls,
-        }
+        (end, calls)
+    }
+
+    /// Gives the nested project `name` a service provider, in a local configuration git ignores.
+    fn binds_service(&self, name: &str) {
+        let exclude = self
+            .root
+            .join("projects")
+            .join(name)
+            .join(".git/info/exclude");
+        fs::create_dir_all(exclude.parent().expect("info/")).expect("info/");
+        fs::write(exclude, "/.winter/config.local.toml\n").expect("the exclude file");
+        let local = self
+            .root
+            .join("alpha")
+            .join(name)
+            .join(".winter/config.local.toml");
+        fs::write(local, "[capabilities]\nservice = 'tmux'\n").expect("the local configuration");
+    }
+
+    /// Makes the stand-in exit 1 from the command `command` in the nested project `name`.
+    fn fails(&self, name: &str, command: &str) {
+        let path = self
+            .tree
+            .root()
+            .join("exits")
+            .join(format!("{name} {command}"));
+        fs::write(path, "1").expect("the exit code");
+    }
+
+    /// The stand-in's starts other than status reads, each as `<project>|<arguments>`.
+    fn retiring_starts(&self) -> Vec<String> {
+        let alpha = format!("{}/", self.root.join("alpha").display());
+        self.starts()
+            .iter()
+            .filter(|start| !start.ends_with("|ws status --json"))
+            .map(|start| start.replacen(&alpha, "", 1))
+            .collect()
     }
 
     /// Every file of the workspace outside git's own.
@@ -338,7 +400,7 @@ fn the_work_of_the_environment_and_of_its_children_are_refused_together() {
 }
 
 #[test]
-fn force_removes_an_environment_whose_children_hold_work_and_destroys_no_child_env() {
+fn force_destroys_the_child_envs_that_hold_work_and_its_preview_destroys_none() {
     for changes in [json!({"dirty": 1}), json!({"ahead": 1, "upstream": null})] {
         let f = fixture();
         f.holds("child", env(changes.clone()), json!([]));
@@ -347,13 +409,14 @@ fn force_removes_an_environment_whose_children_hold_work_and_destroys_no_child_e
 
         assert!(preview.success, "{changes}: {:?}", preview.events);
         assert_eq!(preview.errors(), []);
+        assert_eq!(preview.winter_calls(), ["winter ws status --json"; 2]);
 
         let ran = f.destroy(true, false);
 
         assert!(ran.success, "{changes}: {:?}", ran.events);
         assert_eq!(ran.errors(), []);
         assert!(!f.root.join("alpha").exists(), "{changes}");
-        assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(f.retiring_starts(), ["child|ws destroy beta --force"]);
     }
 }
 
@@ -431,8 +494,12 @@ fn every_child_is_read_before_anything_is_destroyed_or_removed() {
 
     assert!(ran.success, "{:?}", ran.events);
     assert_eq!(
-        f.starts(),
+        f.starts()[..2],
         [f.status_start("child"), f.status_start("other")]
+    );
+    assert_eq!(
+        f.retiring_starts(),
+        ["child|ws destroy beta", "other|ws destroy beta"]
     );
     let position = |wanted: &str| ran.calls.iter().position(|call| call.starts_with(wanted));
     let last_read = ran
@@ -441,8 +508,213 @@ fn every_child_is_read_before_anything_is_destroyed_or_removed() {
         .rposition(|call| call == "winter ws status --json")
         .expect("a status read");
     let removal = position("worktree remove").expect("a removal");
-    assert!(last_read < removal, "{:?}", ran.calls);
-    assert_eq!(position("winter ws destroy"), None, "{:?}", ran.calls);
+    let first_destroy = position("winter ws destroy").expect("a child destroy");
+    assert!(last_read < first_destroy, "{:?}", ran.calls);
+    assert!(first_destroy < removal, "{:?}", ran.calls);
+}
+
+/// The status of a child that holds the clean environments `a` and `b`.
+fn clean_envs_a_and_b() -> Value {
+    json!([
+        {"name": "a", "worktrees": [row(json!({}))]},
+        {"name": "b", "worktrees": [row(json!({}))]},
+    ])
+}
+
+#[test]
+fn each_child_env_is_destroyed_and_the_services_stopped_before_anything_is_removed() {
+    let f = fixture();
+    f.holds("child", clean_envs_a_and_b(), json!([]));
+    f.binds_service("child");
+
+    let ran = f.destroy(false, false);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(ran.errors(), []);
+    assert_eq!(
+        f.retiring_starts(),
+        [
+            "child|ws destroy a",
+            "child|ws destroy b",
+            "child|service down workspace",
+        ]
+    );
+    let root = f.root.join("alpha/child");
+    let commands = [
+        ("winter ws destroy a", "ws destroy a"),
+        ("winter ws destroy b", "ws destroy b"),
+        ("winter service down workspace", "service down workspace"),
+    ];
+    let mut expected = Vec::new();
+    for (command, args) in commands {
+        let repo = "child".to_owned();
+        expected.push(InitEvent::CmdStarted {
+            repo: repo.clone(),
+            command: command.to_owned(),
+        });
+        expected.push(InitEvent::CmdOutputLine {
+            repo: repo.clone(),
+            line: format!("ran {args}"),
+        });
+        expected.push(InitEvent::CmdCompleted {
+            repo: repo.clone(),
+            command: command.to_owned(),
+            returncode: 0,
+        });
+        let (location, action, detail) = match args.strip_prefix("ws destroy ") {
+            Some(env) => (root.join(env), Action::NestedEnvDestroyed, env),
+            None => (root.clone(), Action::NestedServicesStopped, ""),
+        };
+        expected.push(InitEvent::RepoAction {
+            repo,
+            location: location.display().to_string(),
+            action,
+            detail: detail.to_owned(),
+        });
+    }
+    assert_eq!(ran.events[1..=expected.len()], expected);
+    assert!(!f.root.join("alpha").exists());
+    let returns = ran.calls.iter().filter(|call| *call == RETURNED).count();
+    assert_eq!(returns, 3, "{:?}", ran.calls);
+    let last_return = ran.calls.iter().rposition(|call| call == RETURNED);
+    let removal = ran
+        .calls
+        .iter()
+        .position(|call| call.starts_with("worktree remove"));
+    assert!(last_return < removal, "{:?}", ran.calls);
+}
+
+/// Asserts that `ran` failed with `errors` and removed nothing.
+fn assert_kept(
+    f: &Fixture,
+    ran: &Ran,
+    before: &std::collections::BTreeMap<PathBuf, Found>,
+    errors: &[(&str, &str)],
+) {
+    assert!(!ran.success, "{:?}", ran.events);
+    assert_eq!(ran.errors(), errors);
+    assert_eq!(&f.files(), before);
+    assert!(
+        !ran.calls
+            .iter()
+            .any(|call| call.starts_with("worktree remove")),
+        "{:?}",
+        ran.calls
+    );
+}
+
+#[test]
+fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force() {
+    let f = fixture();
+    f.holds("child", clean_envs_a_and_b(), json!([]));
+    f.binds_service("child");
+    f.fails("child", "ws destroy a");
+    let before = f.files();
+
+    let ran = f.destroy(true, false);
+
+    assert_kept(
+        &f,
+        &ran,
+        &before,
+        &[
+            ("child", "nested `winter ws destroy a` exited with code 1"),
+            (
+                "alpha",
+                "aborting destroy — a nested env could not be destroyed; keeping the env.",
+            ),
+        ],
+    );
+    assert_eq!(
+        f.retiring_starts(),
+        ["child|ws destroy a --force", "child|ws destroy b --force"]
+    );
+}
+
+#[test]
+fn services_that_cannot_be_stopped_keep_the_environment_even_under_force() {
+    let f = fixture();
+    for name in ["child", "other"] {
+        f.binds_service(name);
+    }
+    f.fails("child", "service down workspace");
+    let before = f.files();
+
+    let ran = f.destroy(true, false);
+
+    assert_kept(
+        &f,
+        &ran,
+        &before,
+        &[
+            (
+                "child",
+                "nested `winter service down workspace` exited with code 1",
+            ),
+            (
+                "alpha",
+                "aborting destroy — a nested workspace's services could not be stopped; keeping the env.",
+            ),
+        ],
+    );
+    assert_eq!(
+        f.retiring_starts(),
+        [
+            "child|service down workspace",
+            "other|service down workspace"
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_binds_no_service_has_none_stopped() {
+    let f = fixture();
+    f.holds("child", clean_envs_a_and_b(), json!([]));
+
+    let ran = f.destroy(false, false);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(
+        f.retiring_starts(),
+        ["child|ws destroy a", "child|ws destroy b"]
+    );
+    assert!(!f.root.join("alpha").exists());
+}
+
+#[test]
+fn a_sink_that_fails_during_a_phase_stops_the_run_before_the_next_one() {
+    let f = fixture();
+    f.holds("child", clean_envs_a_and_b(), json!([]));
+    f.binds_service("child");
+    let before = f.files();
+    let mut after = Vec::new();
+    let mut failed = false;
+
+    let (end, calls) = f.destroy_into(false, false, &mut |event| {
+        if failed {
+            after.push(event.clone());
+        }
+        if matches!(event, InitEvent::CmdStarted { .. }) {
+            failed = true;
+            return Err(Termination::BrokenPipe);
+        }
+        Ok(())
+    });
+
+    assert!(
+        matches!(end, RunEnd::Stopped(Termination::BrokenPipe)),
+        "{end:?}"
+    );
+    assert_eq!(after, []);
+    assert_eq!(
+        f.retiring_starts(),
+        ["child|ws destroy a", "child|ws destroy b"]
+    );
+    assert_eq!(f.files(), before);
+    assert!(
+        !calls.iter().any(|call| call.starts_with("worktree remove")),
+        "{calls:?}"
+    );
 }
 
 const BOUND: &str = "[capabilities]\nservice = \"tmux\"\n";
