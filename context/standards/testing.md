@@ -62,6 +62,9 @@ Choose the lowest tier that can make the claim:
   FIFO witnesses the direct child's lifetime: readiness precedes judging EOF, and EOF must arrive within a bounded
   deadline after streaming expires. The child waits for adapter termination, not a fixed sleep; the test reads no
   process table, probes no PID, and sends no cleanup signal.
+- A component test of `run_lookup` runs its command entries through `OsPrograms` with a snapshot built from its tree's
+  `PinnedEnv::variables`: base utilities on the pinned `PATH`, `/bin/sh`, and stand-ins of its tree's `bin/`. It notes
+  an interrupt in an `Interrupts` of its own.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no
