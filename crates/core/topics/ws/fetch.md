@@ -20,9 +20,10 @@ pattern. `winter-workspace ws fetch --all` does both. The two options cannot be 
 
 ## Results
 
-A source checkout that is on another branch, or detached, is fetched and warned about, and not fast-forwarded. A fetch
-that fails, and a main branch that cannot be fast-forwarded, fail that repository alone: the others go on, and the run
-exits 1. With nothing to fetch the run says so and exits 0. Each fetch is bounded by `WINTER_GIT_TIMEOUT_S` and
+A source checkout that is on another branch, or detached, is fetched and warned about, and not fast-forwarded. A source
+checkout `projects/<repo>` that is missing or is no git repository, unlike such a worktree, is not left out: it fails its
+project. That failure, a fetch that fails, and a main branch that cannot be fast-forwarded each fail that repository
+alone: the others go on, and the run exits 1. With nothing to fetch the run says so and exits 0. Each fetch is bounded by `WINTER_GIT_TIMEOUT_S` and
 attempted again when its failure is transient. Repositories are reported in the order they finish.
 
 `--json` prints each event as one line of JSON: `target_missing`, `fetch_started`, one `repo_fetched` per repository

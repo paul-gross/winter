@@ -2,11 +2,12 @@
 //! asserting the events, the rows of both streams, and each checkout's refs.
 
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use winter_workspace_core::{CommandError, ScopeError, SelectionError, Termination};
+use winter_workspace_core::{CommandError, EnvNameError, ScopeError, SelectionError, Termination};
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder};
 
 #[path = "support/in_process.rs"]
@@ -88,18 +89,21 @@ impl Fixture {
         );
     }
 
-    /// Puts a git before the host's on the pinned `PATH` that notes the working directory and the arguments of
-    /// each call, then runs the host's.
-    fn record_git(&self) {
-        let calls = self.calls_file();
+    /// Puts `script` before the host's git on the pinned `PATH`; `$PATH` in it no longer holds the stand-in.
+    fn stand_in_git(&self, script: &str) {
         let stub = self.tree.root().join("bin/git");
-        let text = format!(
-            "#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n\
-             printf '%s|%s\\n' \"$(pwd)\" \"$*\" >>'{}'\nexec git \"$@\"\n",
-            calls.display()
-        );
+        let text = format!("#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n{script}\n");
         fs::write(&stub, text).expect("a stand-in git");
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("an executable");
+    }
+
+    /// A stand-in git that notes the working directory and the arguments of each call, then runs the host's.
+    fn record_git(&self) {
+        let calls = self.calls_file();
+        self.stand_in_git(&format!(
+            "printf '%s|%s\\n' \"$(pwd)\" \"$*\" >>'{}'\nexec git \"$@\"",
+            calls.display()
+        ));
     }
 
     fn calls_file(&self) -> PathBuf {
@@ -390,6 +394,210 @@ fn a_missing_source_checkout_fails_its_project_while_another_succeeds() {
 }
 
 #[test]
+fn a_source_checkout_that_is_no_repository_fails_its_project_and_touches_no_enclosing_repository() {
+    for as_file in [false, true] {
+        let fixture = Fixture::new();
+        // The workspace root is a repository, which a git that searched upward would find.
+        let root = &fixture.root;
+        let git = fixture.git_support();
+        git.init(&fixture.tree.root().join("enclosing"), "main")
+            .expect("a repository");
+        fs::rename(
+            fixture.tree.root().join("enclosing/.git"),
+            root.join(".git"),
+        )
+        .expect("a rename");
+        git.commit(root, &commit("root", "root.txt"))
+            .expect("a commit");
+        let head = fixture.head(".");
+        let source = root.join("projects/api");
+        fs::remove_dir_all(&source).expect("a removal");
+        if as_file {
+            fs::write(&source, "not a checkout\n").expect("a file");
+        } else {
+            fs::create_dir(&source).expect("a directory");
+        }
+        fixture.record_git();
+
+        let (events, ended) = fixture.events(&[]);
+
+        reported(&ended);
+        let repositories = by_repository(&events);
+        assert_eq!(
+            repositories[0]["error"],
+            json!(format!(
+                "source checkout at {} is not a git repository",
+                source.display()
+            )),
+            "{as_file}"
+        );
+        assert_eq!(repositories[1], fetched("project", "web", 0));
+        assert_eq!(events.last(), Some(&completed(false)));
+        assert_eq!(fixture.fetched_in(), ["projects/web"]);
+        assert_eq!(fixture.head("."), head);
+    }
+}
+
+#[test]
+fn a_count_of_new_commits_that_fails_is_warned_and_counts_nothing() {
+    let fixture = Fixture::new();
+    let pushed = fixture.push("api");
+    fixture.stand_in_git("case \"$*\" in 'rev-list --count'*) exit 3;; esac\nexec git \"$@\"");
+
+    let (events, ended) = fixture.events(&["alpha/api"]);
+
+    succeeded(&ended);
+    assert_eq!(by_repository(&events), [fetched("project", "api", 0)]);
+    assert_eq!(events.last(), Some(&completed(true)));
+    assert!(
+        ended.stderr.contains(
+            "could not count the new commits of api: source checkout sync failed for api"
+        ),
+        "{}",
+        ended.stderr
+    );
+    assert_eq!(fixture.head("projects/api"), pushed);
+}
+
+/// A stdout that accepts `allowed` writes and refuses every later one, counting every write it is asked for.
+struct RefusingAfter {
+    allowed: usize,
+    asked: usize,
+}
+
+impl Write for RefusingAfter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.asked += 1;
+        if self.asked > self.allowed {
+            return Err(io::Error::other("the handle refuses the write"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_refused_write_ends_the_run_at_that_event_with_no_further_write() {
+    // The events of this run are target_missing, fetch_started, repo_fetched, and fetch_completed.
+    for allowed in 0..4 {
+        let fixture = Fixture::new();
+        fs::remove_dir_all(fixture.root.join("beta/api")).expect("a removal");
+        fixture.record_git();
+        let mut stdout = RefusingAfter { allowed, asked: 0 };
+
+        let ended = fixture
+            .invocation(&["--json", "*/api"])
+            .run_with_stdout(&mut stdout);
+
+        assert!(
+            matches!(ended.termination, Termination::Internal(_)),
+            "{allowed}: {:?}",
+            ended.termination
+        );
+        assert_eq!(stdout.asked, allowed + 1, "{allowed}");
+        // A refusal of an event before the run started leaves nothing fetched.
+        let fetched: &[&str] = if allowed < 2 { &[] } else { &["projects/api"] };
+        assert_eq!(fixture.fetched_in(), fetched, "{allowed}");
+    }
+}
+
+#[test]
+fn a_git_that_cannot_be_started_ends_the_run_with_no_result_and_no_completion() {
+    let fixture = Fixture::new();
+    let nowhere = fixture.tree.root().join("nowhere");
+
+    let ended = fixture
+        .invocation(&["--json"])
+        .env("PATH", &nowhere.to_string_lossy())
+        .run();
+
+    assert!(
+        matches!(ended.termination, Termination::Internal(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.stdout, "{\"type\":\"fetch_started\"}\n");
+}
+
+#[test]
+fn the_drift_of_the_workspace_is_noticed_before_the_run() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("projects/stray")).expect("a directory");
+
+    let ended = fixture.fetch(&["alpha/api"]);
+
+    succeeded(&ended);
+    assert!(ended.stderr.contains("stray"), "{}", ended.stderr);
+}
+
+#[test]
+fn a_literal_environment_that_is_unknown_or_no_name_is_refused_before_any_git() {
+    let fixture = Fixture::new();
+    fixture.record_git();
+
+    let unknown = fixture.fetch(&["gamma"]);
+    let reserved = fixture.fetch(&["projects"]);
+
+    assert!(
+        matches!(
+            &unknown.termination,
+            Termination::Command(error) if matches!(
+                &**error,
+                CommandError::Selection(SelectionError::UnknownEnv { env, .. }) if env == "gamma"
+            )
+        ),
+        "{:?}",
+        unknown.termination
+    );
+    assert!(
+        matches!(
+            &reserved.termination,
+            Termination::Command(error)
+                if matches!(**error, CommandError::EnvName(EnvNameError::Reserved { .. }))
+        ),
+        "{:?}",
+        reserved.termination
+    );
+    assert_eq!(fixture.calls(), Vec::new());
+}
+
+#[test]
+fn a_registered_environment_that_is_not_present_has_nothing_to_fetch_and_no_missing_worktree() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join(".winter/state.toml"),
+        "[env_index]\ngamma = 3\n",
+    )
+    .expect("a state file");
+
+    let ended = fixture.fetch(&["gamma"]);
+
+    succeeded(&ended);
+    assert_eq!(
+        (ended.stdout.as_str(), ended.stderr.as_str()),
+        ("Nothing to fetch\n", "")
+    );
+}
+
+#[test]
+fn a_configuration_that_cannot_be_loaded_is_the_configuration_error() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join(".winter/config.toml"), "not toml [").expect("a config");
+
+    let ended = fixture.fetch(&[]);
+
+    assert!(
+        matches!(ended.termination, Termination::Config(_)),
+        "{:?}",
+        ended.termination
+    );
+    assert_eq!(ended.stdout, "");
+}
+
+#[test]
 fn standalone_fetches_each_standalone_and_fast_forwards_nothing() {
     let fixture = Fixture::new();
     let head = fixture.head("lib");
@@ -446,17 +654,36 @@ fn an_absent_standalone_is_warned_named_in_an_event_and_given_no_git() {
         ended.stderr,
         "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
     );
-    assert!(
-        fixture.calls().iter().all(|(cwd, _)| cwd != "lib"),
-        "{:?}",
-        fixture.calls()
-    );
     assert_eq!(fixture.fetched_in(), Vec::<String>::new());
 
     let text = fixture.fetch(&["--standalone"]);
 
     succeeded(&text);
     assert_eq!(text.stdout, "Nothing to fetch\n");
+}
+
+#[test]
+fn a_standalone_that_is_no_repository_is_warned_and_given_no_git() {
+    let fixture = Fixture::new();
+    // The directory stays, so a git started in it would run and be noted.
+    fs::remove_dir_all(fixture.root.join("lib/.git")).expect("a removal");
+    fixture.record_git();
+
+    let (events, ended) = fixture.events(&["--standalone"]);
+
+    succeeded(&ended);
+    assert_eq!(
+        events,
+        [json!({
+            "type": "target_missing", "env": "standalone", "repo": "lib",
+            "reason": "not_a_repository",
+        })]
+    );
+    assert_eq!(
+        ended.stderr,
+        "warning: standalone/lib — not a git repository\n"
+    );
+    assert_eq!(fixture.calls(), Vec::new());
 }
 
 #[test]

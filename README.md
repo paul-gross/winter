@@ -79,9 +79,10 @@ locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context 
 `ws fetch [PATTERNS]...` fetches `origin` once for each project that has a matched worktree, every worktree when no
 pattern is given, through its source checkout `projects/<name>`, and fast-forwards that checkout when it is on the
 project's main branch. Feature worktrees are not changed. A source checkout on another branch is fetched, warned about,
-and not moved. `--standalone` fetches the standalones instead and moves none of them, and `--all` does both. A
-repository whose fetch or fast-forward fails does not stop the others, and the command ends with exit code 1. `--json`
-prints one event per line as it happens. Read `winter-workspace context ws/fetch`.
+and not moved. `--standalone` fetches the standalones instead and moves none of them, and `--all` does both. A project
+whose source checkout is missing or is no git repository fails; it is not skipped. Such a failure, and a fetch or
+fast-forward that fails, does not stop the other repositories, and the command ends with exit code 1. `--json` prints one
+event per line as it happens. Read `winter-workspace context ws/fetch`.
 
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace

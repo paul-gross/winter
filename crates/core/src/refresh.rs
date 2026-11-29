@@ -13,6 +13,7 @@ use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::fan_out::{Group, Message, REMOTE_TASKS, fan_out};
 use crate::git::{self, GitFailure};
+use crate::locations;
 use crate::logging::Level;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
@@ -85,8 +86,8 @@ pub(crate) struct SourceSync {
 /// Fetches `origin` into the source checkout `source` of the project `repo`, then fast-forwards it to
 /// `origin/<main_branch>` when it is on `main_branch`.
 ///
-/// A source checkout that is missing, a failed fetch, and a fast-forward git refuses are repo errors. A count of
-/// the new commits that cannot be taken is a warning and counts 0. No worktree is touched.
+/// A source checkout that is missing or is no repository, a failed fetch, and a fast-forward git refuses are repo
+/// errors. A count of the new commits that cannot be taken is a warning and counts 0. No worktree is touched.
 pub(crate) fn source_sync(
     ports: &Ports<'_>,
     env: &ProcessEnv,
@@ -96,21 +97,7 @@ pub(crate) fn source_sync(
     main_branch: &str,
 ) -> Result<SourceSync, GitFailure> {
     let (programs, tracer) = (ports.programs, ports.tracer);
-    // A program cannot be started in a directory that is not there.
-    if !ports.files.exists(source) {
-        return Err(GitFailure::Repo(Box::new(RepoError {
-            message: RepoMessage::SourceCheckoutMissing {
-                name: repo.to_owned(),
-                path: source.to_path_buf(),
-            },
-            program: None,
-            subcommand: None,
-            args: Vec::new(),
-            cwd: None,
-            exit: None,
-            stderr: None,
-        })));
-    }
+    check_source(ports, repo, source)?;
     git::fetch(programs, tracer, env, diagnostics, repo, source)?;
 
     let head = git::symbolic_head(programs, tracer, repo, source)?;
@@ -157,6 +144,29 @@ pub(crate) fn source_sync(
         commits,
         warning: None,
     })
+}
+
+/// Refuses a `source` that is not a repository. Git started in a directory that is none searches the directories
+/// above it, and would fetch and fast-forward the repository that encloses the source checkout.
+fn check_source(ports: &Ports<'_>, repo: &str, source: &Path) -> Result<(), GitFailure> {
+    if locations::is_repository(ports.files, source) {
+        return Ok(());
+    }
+    let (name, path) = (repo.to_owned(), source.to_path_buf());
+    let message = if ports.files.exists(source) {
+        RepoMessage::SourceCheckoutNotARepository { name, path }
+    } else {
+        RepoMessage::SourceCheckoutMissing { name, path }
+    };
+    Err(GitFailure::Repo(Box::new(RepoError {
+        message,
+        program: None,
+        subcommand: None,
+        args: Vec::new(),
+        cwd: None,
+        exit: None,
+        stderr: None,
+    })))
 }
 
 /// What a repository of a run is.
