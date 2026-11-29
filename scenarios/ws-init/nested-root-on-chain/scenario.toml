@@ -1,4 +1,4 @@
-summary = "A nested repository is refused without a child call when the nested chain already holds the workspace root."
+summary = "A nested repository fails when the nested chain already holds the workspace root, and the other repository is still created."
 
 [[fixture.remote]]
 name = "lab"
