@@ -144,6 +144,7 @@ after the question included. When git fails during a removal, the run stops, nam
 were not reached, and exits 1; when it fails during the first listing, the command ends with git's error before anything
 is removed. Like the other mutating commands, it must only be exercised in the scratch locations permitted by
 [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/clean`.
+
 `ws restack ENV... BASE` replays dependent environment branches, top of stack first in the arguments and bottom first in
 execution. This rewrites history and can stop mid-rebase. Read `winter-workspace context ws/restack` for preview,
 boundary selection, and recovery before running it.
