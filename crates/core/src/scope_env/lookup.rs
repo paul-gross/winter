@@ -76,8 +76,8 @@ impl LookupError {
 /// What went wrong with a lookup. It renders as what follows the command on the first line.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LookupFailure {
-    /// The words of the declared command cannot be formed: an unbalanced quote or a trailing backslash, or a
-    /// reference that only the split assembled from quoted pieces and that does not render.
+    /// An unbalanced quote or a trailing backslash in the declared command. Also what a caller of
+    /// [`run_lookup`] that broke its precondition is answered.
     #[error("could not be tokenized")]
     Tokenize,
     /// The command holds no word.
@@ -126,8 +126,9 @@ pub enum OutputFault {
 ///
 /// With `shell = false` the declared command is split into words as Python's `shlex.split` does in POSIX mode
 /// without comments, the references of each word are then rendered, and the words are run as an argument vector,
-/// so a value is never split or read by a shell. With `shell = true` the declared command is rendered whole and
-/// given to the shell.
+/// so a value is never split or read by a shell. Only a reference the declared command holds is rendered: text
+/// that reads as one once quotes or backslashes are removed, as `'$'{A}` does, is passed as it is. With
+/// `shell = true` the declared command is rendered whole and given to the shell.
 ///
 /// The child has the environment of the invocation without the managed names, with `request.visible` laid over
 /// it, and an empty stdin. It is killed after 30 s. It leads a group of its own, or shares that of this process
@@ -170,9 +171,15 @@ fn look_up(
         if words.is_empty() {
             return Err(LookupFailure::Empty);
         }
+        // Each piece is a stretch of the declared command, so a reference within one is a declared reference.
         let words = words
             .iter()
-            .map(|word| rendered(word, request.visible))
+            .map(|pieces| {
+                pieces
+                    .iter()
+                    .map(|piece| rendered(piece, request.visible))
+                    .collect::<Result<String, _>>()
+            })
             .collect::<Result<_, _>>()?;
         (Program::Argv, words)
     };
@@ -228,53 +235,73 @@ fn rendered(template: &str, visible: &[(String, String)]) -> Result<String, Look
     .map_err(|_| LookupFailure::Tokenize)
 }
 
+/// A word of a command, in the pieces that stood unbroken in it: a quote or a backslash that is removed ends one
+/// piece and starts the next.
+type Word = Vec<String>;
+
 /// The words of `command`, as Python's `shlex.split` gives them in POSIX mode without comments, or `None` for a
 /// quote that is not closed and for a backslash that ends the command.
 ///
 /// Words are separated by space, tab, carriage return, and newline, and by nothing else. Outside quotes a
 /// backslash makes the next character literal, a newline included. Inside `'…'` nothing is an escape. Inside
 /// `"…"` only `\"` and `\\` are escapes, and any other backslash stays. `#` is an ordinary character.
-fn split_words(command: &str) -> Option<Vec<String>> {
+fn split_words(command: &str) -> Option<Vec<Word>> {
     let mut words = Vec::new();
     // `Some` once a word has begun, which an empty pair of quotes does.
-    let mut word: Option<String> = None;
+    let mut word: Option<Word> = None;
     let mut characters = command.chars();
     while let Some(character) = characters.next() {
         match character {
             ' ' | '\t' | '\r' | '\n' => words.extend(word.take()),
-            '\\' => word
-                .get_or_insert_with(String::new)
-                .push(characters.next()?),
+            '\\' => keep(cut(&mut word), characters.next()?),
             '\'' => {
-                let word = word.get_or_insert_with(String::new);
+                cut(&mut word);
                 loop {
                     match characters.next()? {
                         '\'' => break,
-                        quoted => word.push(quoted),
+                        quoted => keep(word.get_or_insert_default(), quoted),
                     }
                 }
+                cut(&mut word);
             }
             '"' => {
-                let word = word.get_or_insert_with(String::new);
+                cut(&mut word);
                 loop {
                     match characters.next()? {
                         '"' => break,
-                        '\\' => {
-                            let escaped = characters.next()?;
-                            if !matches!(escaped, '"' | '\\') {
-                                word.push('\\');
+                        '\\' => match characters.next()? {
+                            escaped @ ('"' | '\\') => keep(cut(&mut word), escaped),
+                            other => {
+                                let word = word.get_or_insert_default();
+                                keep(word, '\\');
+                                keep(word, other);
                             }
-                            word.push(escaped);
-                        }
-                        quoted => word.push(quoted),
+                        },
+                        quoted => keep(word.get_or_insert_default(), quoted),
                     }
                 }
+                cut(&mut word);
             }
-            plain => word.get_or_insert_with(String::new).push(plain),
+            plain => keep(word.get_or_insert_default(), plain),
         }
     }
     words.extend(word);
     Some(words)
+}
+
+/// Starts a new piece of `word`, beginning the word when none has, where a character of the command is removed.
+fn cut(word: &mut Option<Word>) -> &mut Word {
+    let word = word.get_or_insert_default();
+    word.push(String::new());
+    word
+}
+
+/// Adds `character` to the last piece of `word`.
+fn keep(word: &mut Word, character: char) {
+    match word.last_mut() {
+        Some(piece) => piece.push(character),
+        None => word.push(character.into()),
+    }
 }
 
 /// The message of the operating system alone, without the number the standard library puts after it.
@@ -428,7 +455,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::programs::Finished;
+    use crate::programs::{Finished, timeout_line};
     use crate::scope_env::resolve::ResolutionError;
     use crate::termination::{EnvError, Termination};
     use crate::trace::{CommandTracer, OperationSpan, TraceLog};
@@ -789,6 +816,16 @@ mod tests {
         }
     }
 
+    /// The words of `command`, each with its pieces joined.
+    fn joined(command: &str) -> Option<Vec<String>> {
+        Some(
+            split_words(command)?
+                .iter()
+                .map(|pieces| pieces.concat())
+                .collect(),
+        )
+    }
+
     #[test]
     fn a_command_is_split_into_the_words_python_splits_it_into() {
         let cases: [(&str, &[&str]); 18] = [
@@ -815,7 +852,7 @@ mod tests {
         for (command, words) in cases {
             let words: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
 
-            assert_eq!(split_words(command), Some(words), "{command:?}");
+            assert_eq!(joined(command), Some(words), "{command:?}");
         }
     }
 
@@ -904,12 +941,10 @@ mod tests {
             };
             match self.ends {
                 Ends::Printing(stdout) => finished(Exit::Code(0), stdout, "a warning"),
-                // The words of the line are those of the call the test makes.
-                Ends::TimingOut => finished(
-                    Exit::Signal(9),
-                    "",
-                    "Timeout: the command \"vault read\" did not complete in 30 secs.",
-                ),
+                Ends::TimingOut => {
+                    let timeout = call.timeout.expect("a timeout");
+                    finished(Exit::Signal(9), "", &timeout_line(call, timeout))
+                }
                 Ends::KillingItself => finished(Exit::Signal(9), "", " killed \n"),
                 Ends::Failing => Err(io::Error::from_raw_os_error(2)),
                 Ends::Interrupted => {
@@ -1040,8 +1075,8 @@ mod tests {
     fn a_command_that_forms_no_words_starts_nothing() {
         let cases = [
             ("'unbalanced", LookupFailure::Tokenize),
-            // The split assembles a reference that nothing is visible under.
-            ("echo '$'{GONE}", LookupFailure::Tokenize),
+            // A declared reference that nothing is visible under breaks the precondition.
+            ("echo ${GONE}", LookupFailure::Tokenize),
             ("", LookupFailure::Empty),
             ("  \n ", LookupFailure::Empty),
         ];
@@ -1054,6 +1089,35 @@ mod tests {
 
             assert_eq!(error.failure, failure, "{declared:?}");
             assert!(port.calls().is_empty(), "{declared:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_reference_the_declared_command_holds_is_rendered() {
+        let visible = pairs(&[("A", "v")]);
+        let cases = [
+            // Assembled by the split, from one piece or another of quoting.
+            ("'$'{A}", "${A}"),
+            (r#""$"{A}"#, "${A}"),
+            ("${A''}", "${A}"),
+            (r"$\{A}", "${A}"),
+            ("$''{GONE}", "${GONE}"),
+            // Declared, whatever stands around it.
+            ("${A}", "v"),
+            ("'${A}'", "v"),
+            (r"\${A}", "v"),
+            (r#""\${A}""#, r"\v"),
+            (r#"a''${A}"b""#, "avb"),
+            (r#""\\${A}""#, r"\v"),
+        ];
+
+        for (word, argument) in cases {
+            let interrupts = Interrupts::new();
+            let port = Recording::new(false, Ends::Printing(""), &interrupts);
+
+            run(&port, &command(&format!("echo {word}"), false), &visible).expect("a lookup");
+
+            assert_eq!(port.calls()[0].args, ["echo", argument], "{word}");
         }
     }
 

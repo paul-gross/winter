@@ -732,7 +732,7 @@ pub(crate) fn is_timeout_ending(call: &Call<'_>, finished: &Finished) -> bool {
 
 /// What a timed-out call answers as its stderr, as GitPython words it: the command and the whole seconds of the
 /// timeout. The command of [`Program::Argv`] is its arguments, the first of which names the program.
-fn timeout_line(call: &Call<'_>, timeout: Duration) -> String {
+pub(crate) fn timeout_line(call: &Call<'_>, timeout: Duration) -> String {
     let program = (call.program != Program::Argv).then(|| call.program.name().into());
     let words: Vec<_> = program
         .into_iter()
