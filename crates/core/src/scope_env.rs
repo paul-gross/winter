@@ -1,10 +1,15 @@
-//! The variables of a scope: what a scope is, how its bands resolve, and how a command entry's value is looked
-//! up.
+//! The variables of a scope: what a scope is, how its bands resolve, how a command entry's value is looked up,
+//! and the computation that joins them for a consumer.
 
 use std::collections::BTreeMap;
 
 use crate::config_model::{Ports, Workspace};
+use crate::diagnostics::Diagnostics;
 use crate::env_index;
+use crate::ports;
+use crate::process::Interrupts;
+use crate::scope_env::lookup::{LookupError, LookupFailure, run_lookup};
+use crate::scope_env::resolve::{Lookups, ResolutionError, ScopeEnv, resolve};
 use crate::termination::{ConfigError, EnvError};
 
 pub(crate) mod lookup;
@@ -134,6 +139,66 @@ pub fn managed_variables(identity: &Identity) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the variables of a scope are computed for, which decides whether its command entries run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consumer {
+    /// Printing the variables. A command entry runs only with `resolve`; without it its key holds
+    /// [`PLACEHOLDER`](resolve::PLACEHOLDER).
+    Print { resolve: bool },
+}
+
+/// The variables [`compute`] answers.
+#[derive(Debug)]
+pub enum Computed {
+    /// Every entry of the bands of the scope is in them, resolved or masked.
+    Complete(ScopeEnv),
+}
+
+/// The variables of the scope named `scope`, for `consumer`: its [`identity`], then the bands of `workspace`
+/// resolved over it. A command entry that runs is looked up by [`run_lookup`] through the program port of
+/// `ports`, in the workspace root.
+///
+/// Nothing is kept between calls: each runs its lookups again.
+///
+/// Under [`Consumer::Print`] an unknown scope, a recorded index outside the layout, and a resolution or lookup
+/// failure are each the answer, and nothing is written to the diagnostics. An interrupted lookup ends the
+/// computation at once as [`EnvError::Interrupted`]: no later entry runs.
+///
+/// Precondition: as [`identity`].
+pub fn compute(
+    ports: &ports::Ports<'_>,
+    interrupts: &Interrupts,
+    workspace: &Workspace,
+    registry: &BTreeMap<String, i64>,
+    scope: &str,
+    consumer: Consumer,
+    _diagnostics: &mut Diagnostics<'_>,
+) -> Result<Computed, EnvError> {
+    let identity = identity(workspace, registry, scope)?;
+    if let Some(fault) = identity.index_fault {
+        return Err(EnvError::RecordedIndex {
+            scope: scope.to_owned(),
+            index: identity.index,
+            fault,
+        });
+    }
+    let lookups = match consumer {
+        Consumer::Print { resolve: true } => Lookups::Run,
+        Consumer::Print { resolve: false } => Lookups::Mask,
+    };
+    let env = resolve(&workspace.config.env, &identity, lookups, &mut |request| {
+        run_lookup(ports.programs, interrupts, &workspace.root, request)
+    })
+    .map_err(|error| match error {
+        ResolutionError::Lookup(LookupError {
+            failure: LookupFailure::Interrupted,
+            ..
+        }) => EnvError::Interrupted,
+        error => EnvError::Resolution(error),
+    })?;
+    Ok(Computed::Complete(env))
+}
+
 /// The failure of the domain entry of `winter env`.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvCommandError {
@@ -145,12 +210,18 @@ pub enum EnvCommandError {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::path::Path;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::config_load;
-    use crate::files::{MemoryFiles, ReadFiles};
+    use crate::files::{MemoryFiles, OsFiles, ReadFiles};
+    use crate::logging::{Level, Log};
+    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::scope_env::resolve::PLACEHOLDER;
     use crate::state_registry;
+    use crate::trace::NoTrace;
 
     /// Two aliases, so index 3 is the buffer slot, and a layout that ends at 8.
     const CONFIG: &str = "service_prefix = \"acme\"\nbase_port = 5000\nports_per_env = 10\n\
@@ -339,5 +410,253 @@ mod tests {
                 ("WINTER_SERVICE_PREFIX", "acme"),
             ])
         );
+    }
+
+    /// A workspace-band command entry, then a feature-band one.
+    const LOOKUPS: &str = "[env.workspace.vars]\nSHARED = { command = \"read-shared\" }\n\n\
+        [env.feature.vars]\nTOKEN = { command = \"read-token\" }\n";
+
+    /// A program port that records the program of each call. Each call exits with `code` and prints its program's
+    /// name, and notes an interrupt in `interrupt` when there is one.
+    #[derive(Default)]
+    struct Recording<'a> {
+        started: Mutex<Vec<String>>,
+        code: i32,
+        interrupt: Option<&'a Interrupts>,
+    }
+
+    impl Recording<'_> {
+        fn started(&self) -> Vec<String> {
+            self.started.lock().expect("the record").clone()
+        }
+    }
+
+    impl RunPrograms for Recording<'_> {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let program = call.args[0].to_string_lossy().into_owned();
+            self.started
+                .lock()
+                .expect("the record")
+                .push(program.clone());
+            if let Some(interrupts) = self.interrupt {
+                interrupts.note();
+            }
+            Ok(Finished {
+                exit: Exit::Code(self.code),
+                stdout: program.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// What `compute` answers for `scope` of the workspace of [`CONFIG`] and `bands`, and what it wrote to its
+    /// diagnostics under a log that drops nothing.
+    fn computed(
+        programs: &Recording<'_>,
+        interrupts: &Interrupts,
+        bands: &str,
+        state: &str,
+        scope: &str,
+        consumer: Consumer,
+    ) -> (Result<Computed, EnvError>, Vec<u8>) {
+        let files = files(&format!("{CONFIG}\n{bands}"), state);
+        let (workspace, registry) = loaded(&files);
+        let ports = ports::Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs,
+            tracer: &NoTrace,
+        };
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log {
+                threshold: Level::Debug,
+                switched: true,
+            },
+        };
+        let answer = compute(
+            &ports,
+            interrupts,
+            &workspace,
+            &registry,
+            scope,
+            consumer,
+            &mut diagnostics,
+        );
+        (answer, err)
+    }
+
+    /// The value `answer` holds under `name`.
+    fn value<'a>(answer: &'a Computed, name: &str) -> Option<&'a str> {
+        let Computed::Complete(env) = answer;
+        env.vars
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn printing_without_resolve_starts_nothing_and_masks_a_command_entry() {
+        let programs = Recording::default();
+
+        let (answer, err) = computed(
+            &programs,
+            &Interrupts::new(),
+            LOOKUPS,
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Print { resolve: false },
+        );
+
+        let answer = answer.expect("the variables");
+        assert_eq!(value(&answer, "TOKEN"), Some(PLACEHOLDER));
+        assert_eq!(programs.started(), Vec::<String>::new());
+        assert_eq!(err, b"");
+    }
+
+    #[test]
+    fn printing_with_resolve_starts_a_command_entry_once_and_answers_its_value() {
+        let programs = Recording::default();
+
+        let (answer, err) = computed(
+            &programs,
+            &Interrupts::new(),
+            "[env.feature.vars]\nTOKEN = { command = \"read-token\" }\n",
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Print { resolve: true },
+        );
+
+        let answer = answer.expect("the variables");
+        assert_eq!(value(&answer, "TOKEN"), Some("read-token"));
+        assert_eq!(value(&answer, "WINTER_PORT_BASE"), Some("5010"));
+        assert_eq!(programs.started(), ["read-token"]);
+        assert_eq!(err, b"");
+    }
+
+    #[test]
+    fn each_computation_runs_the_lookups_again() {
+        let programs = Recording::default();
+        let interrupts = Interrupts::new();
+
+        for scope in ["alpha", "beta"] {
+            let (answer, err) = computed(
+                &programs,
+                &interrupts,
+                "[env.workspace.vars]\nSHARED = { command = \"read-shared\" }\n",
+                "[env_index]\nalpha = 1\nbeta = 2\n",
+                scope,
+                Consumer::Print { resolve: true },
+            );
+
+            answer.expect("the variables");
+            assert_eq!(err, b"", "{scope}");
+        }
+
+        assert_eq!(programs.started(), ["read-shared", "read-shared"]);
+    }
+
+    #[test]
+    fn printing_an_unrecorded_name_is_an_unknown_scope() {
+        for resolve in [false, true] {
+            let programs = Recording::default();
+
+            let (answer, err) = computed(
+                &programs,
+                &Interrupts::new(),
+                LOOKUPS,
+                "",
+                "feature-x",
+                Consumer::Print { resolve },
+            );
+
+            assert!(
+                matches!(&answer, Err(EnvError::UnknownScope { scope }) if scope == "feature-x"),
+                "{answer:?}"
+            );
+            assert_eq!(programs.started(), Vec::<String>::new());
+            assert_eq!(err, b"");
+        }
+    }
+
+    #[test]
+    fn printing_a_name_recorded_at_the_buffer_slot_is_a_recorded_index() {
+        for resolve in [false, true] {
+            let programs = Recording::default();
+
+            let (answer, err) = computed(
+                &programs,
+                &Interrupts::new(),
+                LOOKUPS,
+                "[env_index]\nfeature-x = 3\n",
+                "feature-x",
+                Consumer::Print { resolve },
+            );
+
+            assert!(
+                matches!(
+                    &answer,
+                    Err(EnvError::RecordedIndex {
+                        scope,
+                        index: 3,
+                        fault: IndexFault::Buffer,
+                    }) if scope == "feature-x"
+                ),
+                "{answer:?}"
+            );
+            assert_eq!(programs.started(), Vec::<String>::new());
+            assert_eq!(err, b"");
+        }
+    }
+
+    #[test]
+    fn a_failing_lookup_is_a_resolution_failure_that_names_its_entry() {
+        let programs = Recording {
+            code: 2,
+            ..Recording::default()
+        };
+
+        let (answer, err) = computed(
+            &programs,
+            &Interrupts::new(),
+            LOOKUPS,
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Print { resolve: true },
+        );
+
+        assert!(
+            matches!(
+                &answer,
+                Err(EnvError::Resolution(ResolutionError::Lookup(error)))
+                    if error.band == "env.workspace.vars" && error.key == "SHARED"
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(programs.started(), ["read-shared"]);
+        assert_eq!(err, b"");
+    }
+
+    #[test]
+    fn an_interrupted_lookup_ends_the_computation_before_any_later_entry() {
+        let interrupts = Interrupts::new();
+        let programs = Recording {
+            interrupt: Some(&interrupts),
+            ..Recording::default()
+        };
+
+        let (answer, err) = computed(
+            &programs,
+            &interrupts,
+            LOOKUPS,
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Print { resolve: true },
+        );
+
+        assert!(matches!(answer, Err(EnvError::Interrupted)), "{answer:?}");
+        assert_eq!(programs.started(), ["read-shared"]);
+        assert_eq!(err, b"");
     }
 }
