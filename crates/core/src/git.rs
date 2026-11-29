@@ -540,7 +540,8 @@ pub(crate) fn quiet_verified(
 }
 
 /// The number of commits reachable from `from` and not from `excluded`, in the checkout at `path`: `git
-/// rev-list --count <from> ^<excluded>`.
+/// rev-list --count <from> ^<excluded> --`. The `--` keeps a path of the name of a revision from making it
+/// ambiguous.
 ///
 /// A non-zero exit, as for a ref that does not exist, is an error of `operation`, and an output that is no
 /// number is an internal failure: neither reads as zero.
@@ -555,7 +556,7 @@ pub(crate) fn count_beyond(
 ) -> Result<u64, GitFailure> {
     let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let excluded = format!("^{excluded}");
-    let args = ["rev-list", "--count", from, &excluded];
+    let args = ["rev-list", "--count", from, &excluded, "--"];
     let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
     let output = String::from_utf8_lossy(&finished.stdout);
     output.trim().parse().map_err(|_| {
@@ -860,15 +861,8 @@ pub(crate) fn source_commits_since(
     path: &Path,
     before: &str,
 ) -> Result<u64, GitFailure> {
-    let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
-    let range = format!("{before}..HEAD");
-    let args = ["rev-list", "--count", range.as_str()];
     let operation = GitOperation::SourceSync;
-    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
-    String::from_utf8_lossy(&finished.stdout)
-        .trim()
-        .parse()
-        .map_err(|error| GitFailure::Internal(Box::new(InternalError::unexpected(error))))
+    count_beyond(programs, tracer, repo, path, operation, "HEAD", before)
 }
 
 /// What the branch of the checkout at `path` tracks, as `<remote>/<branch>`; `None` when `HEAD` is detached,
