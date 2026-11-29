@@ -4,12 +4,12 @@
 //! It fetches nothing. A non-zero exit of git is an outcome, except where a lock another process holds stops a
 //! merge or a rebase: that is a repo error, after what the call had started is undone.
 
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStringExt;
+use std::ffi::OsString;
 use std::path::Path;
 
 use crate::diagnostics::{self, Diagnostics, Record};
-use crate::git::{self, GitFailure};
+use crate::git::integrate::{CheckoutGit, Move, Observed};
+use crate::git::{GitFailure, OwnRepository, Sha};
 use crate::logging::Level;
 use crate::ports::Ports;
 use crate::programs::{Exit, Finished};
@@ -18,12 +18,15 @@ use crate::termination::{GitOperation, RepoError};
 /// The module a record of an integration names as its origin.
 const ORIGIN: &str = "integration";
 
+/// What git writes when a lock file another process holds is in its way.
+const HELD_LOCK: &str = ".lock': File exists";
+
 /// The ref git names the changes it saved for a merge by, until it has put them back or stashed them. While it
 /// exists, git refuses to save others.
 const SAVED_BY_MERGE: &str = "MERGE_AUTOSTASH";
 
-/// What git writes when a lock file another process holds is in its way.
-const HELD_LOCK: &str = ".lock': File exists";
+/// What git writes before the id of the changes it saves under `--autostash`.
+const CREATED_AUTOSTASH: &str = "Created autostash: ";
 
 /// What git writes when it refuses to start because an untracked file or directory would be lost.
 const UNTRACKED_IN_THE_WAY: [&str; 2] = [
@@ -83,63 +86,53 @@ pub enum AutostashStep {
     Restore,
 }
 
-/// A call that moves `HEAD`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Move {
-    FastForward,
-    Merge,
-    Rebase,
-    NoFf,
-}
-
-impl Move {
-    fn subcommand(self) -> &'static str {
-        match self {
-            Self::Rebase => "rebase",
-            Self::FastForward | Self::Merge | Self::NoFf => "merge",
-        }
-    }
-
-    fn flag(self) -> Option<&'static str> {
-        match self {
-            Self::FastForward => Some("--ff-only"),
-            Self::NoFf => Some("--no-ff"),
-            Self::Merge | Self::Rebase => None,
-        }
-    }
-
-    fn span(self) -> &'static str {
-        match self {
-            Self::Rebase => git::REBASE_SPAN,
-            Self::FastForward | Self::Merge | Self::NoFf => git::MERGE_SPAN,
-        }
-    }
-}
-
-/// One run of a [`Move`]: what git did, and what stood before it.
-struct Ran<'a> {
-    step: Move,
-    args: Vec<&'a str>,
-    finished: Finished,
-    /// Whether a merge or a rebase was already in progress, which is not this run's to undo.
+/// What a checkout held before a move.
+struct Before {
+    /// Whether a merge or a rebase was already in progress, which is not the move's to undo.
     standing: bool,
-    /// The ref `HEAD` was on before a rebase; `None` when it was detached, and for every other move.
+    head: Option<Sha>,
+    /// The branch `HEAD` was on before a rebase; `None` when it was detached, and for every other move.
     branch: Option<OsString>,
-    /// What [`SAVED_BY_MERGE`] named before, which is not this run's to put back.
-    pending: Option<Vec<u8>>,
+    /// The tree of the index.
+    tree: Option<Sha>,
+    /// What [`SAVED_BY_MERGE`] named, which is not the move's to put back.
+    pending: Option<Sha>,
+}
+
+/// One run of a [`Move`].
+struct Ran {
+    step: Move,
+    call: Observed,
+    before: Before,
+}
+
+impl Ran {
+    /// The id, as git abbreviates it, of the changes this run saved.
+    fn saved(&self) -> Option<String> {
+        let finished = &self.call.finished;
+        [&finished.stdout, &finished.stderr]
+            .into_iter()
+            .find_map(|stream| {
+                let text = String::from_utf8_lossy(stream);
+                let (_, after) = text.split_once(CREATED_AUTOSTASH)?;
+                after.split_whitespace().next().map(str::to_owned)
+            })
+    }
 }
 
 /// Integrates `target` into the checkout at `path`, the checkout of the repository `repo`: a fast-forward, and
 /// where that is refused, `fallback`. With `autostash`, git saves the changes of the checkout around every merge
-/// and rebase. No merge or rebase this call started is left in progress, save one whose abort failed.
+/// and rebase.
 ///
-/// With `autostash`, saved changes a call left neither in the checkout nor in the stash are put back. Changes
-/// that stay in the stash are [`Integrated::AutostashFailed`] with [`AutostashStep::Restore`].
+/// No merge or rebase this call started is left in progress, save one whose abort failed, and one already in
+/// progress is never aborted. With `autostash`, saved changes a call left neither in the checkout nor in the
+/// stash are put back; changes of this call that stay in the stash are [`Integrated::AutostashFailed`] with
+/// [`AutostashStep::Restore`].
 ///
 /// A count git cannot give is a warning through `diagnostics`, and reads as 0.
 ///
-/// Fails when a lock another process holds stops a merge or a rebase, and when git cannot be started. A merge or
-/// rebase the lock stopped midway is aborted first; one that cannot be undone is [`Integrated::AbortFailed`].
+/// Fails when git cannot be started, and when a lock another process holds stops a merge or a rebase. What git
+/// had begun is undone first; where that fails, the answer is [`Integrated::AbortFailed`].
 pub fn integrate(
     ports: &Ports<'_>,
     diagnostics: &mut Diagnostics<'_>,
@@ -149,31 +142,29 @@ pub fn integrate(
     fallback: Fallback,
     autostash: bool,
 ) -> Result<Integrated, GitFailure> {
-    let mut flow = Flow {
+    let flow = Flow {
         ports,
-        repo,
-        path,
+        git: CheckoutGit {
+            programs: ports.programs,
+            tracer: ports.tracer,
+            repo,
+            path,
+        },
         target,
         autostash,
-        stash: None,
     };
-    let commit = format!("{target}^{{commit}}");
-    if flow.id_of(&commit)?.is_none() {
+    if flow.git.id_of(&format!("{target}^{{commit}}"))?.is_none() {
         return Ok(Integrated::MissingRef);
     }
     let commits = flow.commits(diagnostics)?;
-    if autostash {
-        flow.stash = flow.id_of("refs/stash")?;
-    }
 
     if fallback != Fallback::NoFf {
-        let head = flow.head()?;
         let ran = flow.run_move(Move::FastForward)?;
-        if ran.finished.exit == Exit::Code(0) {
+        if ran.call.succeeded() {
             if let Some(failed) = flow.unrestored(diagnostics, &ran)? {
                 return Ok(failed);
             }
-            return Ok(if flow.head()? == head {
+            return Ok(if flow.git.head()? == ran.before.head {
                 Integrated::UpToDate
             } else {
                 Integrated::FastForwarded { commits }
@@ -192,7 +183,7 @@ pub fn integrate(
         Fallback::NoFf => Move::NoFf,
     };
     let ran = flow.run_move(step)?;
-    if ran.finished.exit == Exit::Code(0) {
+    if ran.call.succeeded() {
         if let Some(failed) = flow.unrestored(diagnostics, &ran)? {
             return Ok(failed);
         }
@@ -208,73 +199,26 @@ pub fn integrate(
     }
 }
 
-/// What every call of one integration shares.
+/// What every step of one integration shares.
 struct Flow<'a> {
     ports: &'a Ports<'a>,
-    repo: &'a str,
-    path: &'a Path,
+    git: CheckoutGit<'a>,
     target: &'a str,
     autostash: bool,
-    /// What `refs/stash` named before the first move; read under `autostash` alone.
-    stash: Option<Vec<u8>>,
 }
 
-impl<'a> Flow<'a> {
-    /// One call of git under the span `span`, whatever its exit.
-    fn observe(
-        &self,
-        span: &'static str,
-        args: &[&str],
-        failed: fn(&Finished) -> bool,
-    ) -> Result<Finished, GitFailure> {
-        git::observed(
-            self.ports.programs,
-            self.ports.tracer,
-            span,
-            self.repo,
-            self.path,
-            args,
-            failed,
-        )
-    }
-
-    /// The stdout of a read that exits 0, without its last newline; `None` on a non-zero exit.
-    fn read(&self, span: &'static str, args: &[&str]) -> Result<Option<Vec<u8>>, GitFailure> {
-        let finished = self.observe(span, args, |_| false)?;
-        Ok((finished.exit == Exit::Code(0)).then(|| {
-            let mut stdout = finished.stdout;
-            if stdout.last() == Some(&b'\n') {
-                stdout.pop();
-            }
-            stdout
-        }))
-    }
-
-    /// The id `rev` names, `None` when it names none.
-    fn id_of(&self, rev: &str) -> Result<Option<Vec<u8>>, GitFailure> {
-        self.read(
-            git::REV_PARSE_SPAN,
-            &["rev-parse", "--verify", "--quiet", rev],
-        )
-    }
-
-    fn head(&self) -> Result<Option<Vec<u8>>, GitFailure> {
-        self.read(git::REV_PARSE_SPAN, &["rev-parse", "HEAD"])
-    }
-
-    fn count(&self, range: &str) -> Result<Option<u64>, GitFailure> {
-        let stdout = self.read(git::REV_LIST_SPAN, &["rev-list", "--count", range])?;
-        Ok(stdout.and_then(|stdout| String::from_utf8_lossy(&stdout).trim().parse().ok()))
-    }
-
+impl Flow<'_> {
     /// How many commits the target holds that `HEAD` does not.
     fn commits(&self, diagnostics: &mut Diagnostics<'_>) -> Result<u64, GitFailure> {
         let range = format!("HEAD..{}", self.target);
-        let count = self.count(&range)?;
+        let count = self.git.count(&range)?;
         if count.is_none() {
             warn(
                 diagnostics,
-                &format!("could not count the commits of {range} in {}", self.repo),
+                &format!(
+                    "could not count the commits of {range} in {}",
+                    self.git.repo
+                ),
             );
         }
         Ok(count.unwrap_or(0))
@@ -282,14 +226,14 @@ impl<'a> Flow<'a> {
 
     /// [`Integrated::Diverged`] with the counts of the checkout as it is now.
     fn diverged(&self, diagnostics: &mut Diagnostics<'_>) -> Result<Integrated, GitFailure> {
-        let ahead = self.count(&format!("{}..HEAD", self.target))?;
-        let behind = self.count(&format!("HEAD..{}", self.target))?;
+        let ahead = self.git.count(&format!("{}..HEAD", self.target))?;
+        let behind = self.git.count(&format!("HEAD..{}", self.target))?;
         let (Some(ahead), Some(behind)) = (ahead, behind) else {
             warn(
                 diagnostics,
                 &format!(
                     "could not count how far {} is ahead of and behind {}",
-                    self.repo, self.target
+                    self.git.repo, self.target
                 ),
             );
             return Ok(Integrated::Diverged {
@@ -300,145 +244,63 @@ impl<'a> Flow<'a> {
         Ok(Integrated::Diverged { ahead, behind })
     }
 
-    /// Runs `step` onto the target.
-    fn run_move(&self, step: Move) -> Result<Ran<'a>, GitFailure> {
-        // A fast-forward starts neither a merge nor a rebase, so nothing about it is ever undone.
-        let standing = step != Move::FastForward && self.in_progress()?;
-        let branch = if step == Move::Rebase {
-            self.branch()?
-        } else {
-            None
+    /// Reads what the checkout holds, then runs `step` onto the target.
+    fn run_move(&self, step: Move) -> Result<Ran, GitFailure> {
+        let before = Before {
+            standing: self.in_progress()?,
+            head: self.git.head()?,
+            branch: if step == Move::Rebase {
+                self.git.branch()?
+            } else {
+                None
+            },
+            tree: self.git.index_tree()?,
+            pending: if self.autostash {
+                self.git.id_of(SAVED_BY_MERGE)?
+            } else {
+                None
+            },
         };
-        let pending = if self.autostash {
-            self.id_of(SAVED_BY_MERGE)?
-        } else {
-            None
-        };
-        let mut args = vec![step.subcommand()];
-        args.extend(self.autostash.then_some("--autostash"));
-        args.extend(step.flag());
-        args.push(self.target);
-        let finished = self.observe(step.span(), &args, locked)?;
-        Ok(Ran {
-            step,
-            args,
-            finished,
-            standing,
-            branch,
-            pending,
-        })
+        let call = self
+            .git
+            .run_move(step, self.autostash, self.target, locked)?;
+        Ok(Ran { step, call, before })
     }
 
-    /// The ref `HEAD` is on, `None` when it is detached.
-    fn branch(&self) -> Result<Option<OsString>, GitFailure> {
-        let args = ["symbolic-ref", "--quiet", "HEAD"];
-        Ok(self
-            .read(git::SYMBOLIC_REF_SPAN, &args)?
-            .map(OsString::from_vec))
+    /// Whether a merge or a rebase is in progress in the checkout.
+    fn in_progress(&self) -> Result<bool, GitFailure> {
+        if self.git.id_of("MERGE_HEAD")?.is_some() {
+            return Ok(true);
+        }
+        for name in ["rebase-merge", "rebase-apply"] {
+            if let Some(directory) = self.git.git_path(name)?
+                && self.ports.files.is_dir(&directory)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
-    fn error<A: AsRef<OsStr>>(
-        &self,
-        finished: &Finished,
-        operation: GitOperation,
-        args: &[A],
-    ) -> Box<RepoError> {
-        git::call_error(finished, self.repo, self.path, operation, args)
-    }
-
-    /// [`Integrated::AutostashFailed`] when a call that exited 0 left the saved changes unapplied: git exits 0
+    /// [`Integrated::AutostashFailed`] when a move that exited 0 left the saved changes unapplied: git exits 0
     /// when re-applying them conflicts, and keeps them in the stash.
     fn unrestored(
         &self,
         diagnostics: &mut Diagnostics<'_>,
-        ran: &Ran<'_>,
+        ran: &Ran,
     ) -> Result<Option<Integrated>, GitFailure> {
         if !self.autostash {
             return Ok(None);
         }
-        let set_aside = self.set_aside(diagnostics, ran)?;
-        let unmerged = self
-            .read(git::LS_FILES_SPAN, &["ls-files", "-u"])?
-            .is_some_and(|paths| !paths.is_empty());
-        Ok((set_aside || unmerged).then(|| self.restore_failed(ran)))
+        let stashed = self.put_back_autostash(diagnostics, ran)?;
+        Ok((stashed || self.git.has_unmerged()?).then(|| self.restore_failed(ran)))
     }
 
-    fn restore_failed(&self, ran: &Ran<'_>) -> Integrated {
+    fn restore_failed(&self, ran: &Ran) -> Integrated {
         Integrated::AutostashFailed {
             step: AutostashStep::Restore,
-            error: self.error(&ran.finished, GitOperation::Integrate, &ran.args),
+            error: self.git.error(&ran.call, GitOperation::Integrate),
         }
-    }
-
-    /// Settles what a run left of the changes git saved for it, and answers whether any are set aside: in the
-    /// stash, or still under [`SAVED_BY_MERGE`] where git would not stash them.
-    ///
-    /// A lock on a ref can stop git after it has saved the changes and reset the files, before it puts them back.
-    /// They are applied here. One that cannot delete a ref leaves [`SAVED_BY_MERGE`] behind changes git has
-    /// stashed; it is removed, so that a later autostash is not refused.
-    fn set_aside(
-        &self,
-        diagnostics: &mut Diagnostics<'_>,
-        ran: &Ran<'_>,
-    ) -> Result<bool, GitFailure> {
-        if !self.autostash {
-            return Ok(false);
-        }
-        if let Some(saved) = self.id_of(SAVED_BY_MERGE)?
-            && ran.pending.as_ref() != Some(&saved)
-        {
-            let saved = OsString::from_vec(saved);
-            let stashed = self.id_of("refs/stash")?.map(OsString::from_vec);
-            if stashed.as_ref() != Some(&saved) {
-                let apply = [OsStr::new("stash"), OsStr::new("apply"), &saved];
-                if self.change(git::STASH_APPLY_SPAN, &apply)? {
-                    self.forget_saved(diagnostics)?;
-                    return Ok(false);
-                }
-                let store = ["stash", "store", "-m", "autostash"].map(OsStr::new);
-                let store = [&store[..], &[saved.as_os_str()]].concat();
-                if !self.change(git::STASH_STORE_SPAN, &store)? {
-                    return Ok(true);
-                }
-            }
-            self.forget_saved(diagnostics)?;
-        }
-        Ok(self.id_of("refs/stash")? != self.stash)
-    }
-
-    /// Removes [`SAVED_BY_MERGE`], once what it names is safe elsewhere.
-    fn forget_saved(&self, diagnostics: &mut Diagnostics<'_>) -> Result<(), GitFailure> {
-        let args = ["update-ref", "-d", SAVED_BY_MERGE].map(OsStr::new);
-        if self.change(git::UPDATE_REF_SPAN, &args)? {
-            return Ok(());
-        }
-        // Git needs the lock of the packed refs to delete any ref, this one included, which is a file of its own.
-        let args = ["rev-parse", "--git-path", SAVED_BY_MERGE];
-        let removed = self
-            .read(git::REV_PARSE_SPAN, &args)?
-            .map(|file| self.path.join(OsString::from_vec(file)))
-            .is_some_and(|file| self.ports.writer.remove(&file).is_ok());
-        if !removed {
-            warn(
-                diagnostics,
-                &format!("could not remove {SAVED_BY_MERGE} of {}", self.repo),
-            );
-        }
-        Ok(())
-    }
-
-    /// Whether a call that changes the repository exited 0, under the span `span`.
-    fn change(&self, span: &'static str, args: &[&OsStr]) -> Result<bool, GitFailure> {
-        let finished = git::observed(
-            self.ports.programs,
-            self.ports.tracer,
-            span,
-            self.repo,
-            self.path,
-            args,
-            |finished| finished.exit != Exit::Code(0),
-        )?;
-        Ok(finished.exit == Exit::Code(0))
     }
 
     /// What a refused run ends the integration as; `None` leaves it to what follows the step: the fallback after
@@ -447,148 +309,210 @@ impl<'a> Flow<'a> {
     fn refused(
         &self,
         diagnostics: &mut Diagnostics<'_>,
-        ran: &Ran<'_>,
+        ran: &Ran,
     ) -> Result<Option<Integrated>, GitFailure> {
-        if locked(&ran.finished) {
+        if locked(&ran.call.finished) {
             return self.stopped_by_lock(diagnostics, ran).map(Some);
         }
-        if self.in_progress()? {
+        if !ran.before.standing && self.in_progress()? {
             return self.conflicted(diagnostics, ran).map(Some);
         }
         // A fast-forward the history does not allow was refused for that, whatever the working tree holds.
-        if ran.step == Move::FastForward && !self.head_is_behind()? {
+        if ran.step == Move::FastForward && !self.git.head_is_ancestor_of(self.target)? {
             return Ok(None);
         }
         if self.autostash {
-            if self.set_aside(diagnostics, ran)? {
+            if self.put_back_autostash(diagnostics, ran)? {
                 return Ok(Some(self.restore_failed(ran)));
             }
             return Ok(Some(Integrated::AutostashFailed {
                 step: AutostashStep::Save,
-                error: self.error(&ran.finished, GitOperation::Integrate, &ran.args),
+                error: self.git.error(&ran.call, GitOperation::Integrate),
             }));
         }
-        let stderr = String::from_utf8_lossy(&ran.finished.stderr);
+        let stderr = String::from_utf8_lossy(&ran.call.finished.stderr);
         let untracked = UNTRACKED_IN_THE_WAY
             .iter()
             .any(|text| stderr.contains(text));
-        Ok((untracked || self.dirty()?).then_some(Integrated::DirtyBlocked))
+        Ok((untracked || self.git.dirty()?).then_some(Integrated::DirtyBlocked))
     }
 
-    /// Undoes what a run stopped by a held lock had started, and answers the repo error of the run. Git can meet
-    /// a lock on a ref after it has begun a merge or a rebase. Whether the abort worked is read from the
-    /// checkout: under the lock, git can exit non-zero from an abort that did.
+    /// Undoes what a run stopped by a held lock had begun, and answers the repo error of the run. Git can meet a
+    /// lock on a ref after it has started a merge or a rebase, or rewritten the index and the files.
     fn stopped_by_lock(
         &self,
         diagnostics: &mut Diagnostics<'_>,
-        ran: &Ran<'_>,
+        ran: &Ran,
     ) -> Result<Integrated, GitFailure> {
-        if ran.step != Move::FastForward && !ran.standing && self.in_progress()? {
-            let (finished, args) = self.abort(ran.step)?;
+        if !ran.before.standing {
+            // Whether the abort worked is read from the checkout: under the lock, git can exit non-zero from an
+            // abort that did.
             if self.in_progress()? {
-                return Ok(Integrated::AbortFailed {
-                    error: self.error(&finished, GitOperation::Abort, &args),
-                });
+                let abort = self.git.abort(ran.step)?;
+                if self.in_progress()? {
+                    return Ok(self.abort_failed(&abort));
+                }
+                if let Some(error) = self.reattach(ran)? {
+                    return Ok(Integrated::AbortFailed { error });
+                }
             }
-            if let Some(error) = self.reattach(ran)? {
+            if let Some(error) = self.restore_tree(ran)? {
                 return Ok(Integrated::AbortFailed { error });
             }
         }
-        if self.set_aside(diagnostics, ran)? {
+        if self.put_back_autostash(diagnostics, ran)? {
             return Ok(self.restore_failed(ran));
         }
-        Err(GitFailure::Repo(self.error(
-            &ran.finished,
-            GitOperation::Integrate,
-            &ran.args,
-        )))
+        Err(GitFailure::Repo(
+            self.git.error(&ran.call, GitOperation::Integrate),
+        ))
+    }
+
+    fn abort_failed(&self, abort: &Observed) -> Integrated {
+        Integrated::AbortFailed {
+            error: self.git.error(abort, GitOperation::Abort),
+        }
     }
 
     /// Aborts the merge or rebase that conflicted.
     fn conflicted(
         &self,
         diagnostics: &mut Diagnostics<'_>,
-        ran: &Ran<'_>,
+        ran: &Ran,
     ) -> Result<Integrated, GitFailure> {
-        let (finished, args) = self.abort(ran.step)?;
-        if finished.exit != Exit::Code(0) {
-            return Ok(Integrated::AbortFailed {
-                error: self.error(&finished, GitOperation::Abort, &args),
-            });
+        let abort = self.git.abort(ran.step)?;
+        if !abort.succeeded() {
+            return Ok(self.abort_failed(&abort));
         }
         if let Some(error) = self.reattach(ran)? {
             return Ok(Integrated::AbortFailed { error });
         }
-        if self.set_aside(diagnostics, ran)? {
+        if self.put_back_autostash(diagnostics, ran)? {
             return Ok(self.restore_failed(ran));
         }
         self.diverged(diagnostics)
     }
 
-    /// Runs the abort that undoes `step`, and answers it with the arguments it was run with.
-    fn abort(&self, step: Move) -> Result<(Finished, [&'static str; 2]), GitFailure> {
-        let args = [step.subcommand(), "--abort"];
-        let finished = self.observe(step.span(), &args, |finished| {
-            finished.exit != Exit::Code(0)
-        })?;
-        Ok((finished, args))
+    /// Puts `HEAD` back on the branch a rebase left, where its abort did not: with a lock on the branch, git
+    /// restores the tree, leaves `HEAD` detached, and exits 0. Answers the error of a write git refused.
+    fn reattach(&self, ran: &Ran) -> Result<Option<Box<RepoError>>, GitFailure> {
+        match &ran.before.branch {
+            Some(branch) if self.git.branch()?.is_none() => self.git.set_head(branch),
+            _ => Ok(None),
+        }
     }
 
-    /// Puts `HEAD` back on the branch a rebase left, where its abort did not: with a lock on the branch, git
-    /// restores the tree, leaves `HEAD` detached, and exits 0. Only `HEAD` is written. Answers the error of a
-    /// write git refused.
-    fn reattach(&self, ran: &Ran<'_>) -> Result<Option<Box<RepoError>>, GitFailure> {
-        let Some(branch) = &ran.branch else {
+    /// Takes the index and the files back where a lock stopped git after it had moved them to the target and
+    /// before it moved `HEAD`. Answers the error of a move git refused.
+    fn restore_tree(&self, ran: &Ran) -> Result<Option<Box<RepoError>>, GitFailure> {
+        let Some(before) = &ran.before.tree else {
             return Ok(None);
         };
-        if self.branch()?.is_some() {
+        if self.git.head()? != ran.before.head || self.git.index_tree()?.as_ref() == Some(before) {
             return Ok(None);
         }
-        let args = [OsStr::new("symbolic-ref"), OsStr::new("HEAD"), branch];
-        let finished = git::observed(
-            self.ports.programs,
-            self.ports.tracer,
-            git::SYMBOLIC_REF_SPAN,
-            self.repo,
-            self.path,
-            &args,
-            |finished| finished.exit != Exit::Code(0),
-        )?;
-        Ok((finished.exit != Exit::Code(0))
-            .then(|| self.error(&finished, GitOperation::Abort, &args)))
+        // A rebase applies the saved changes onto the tree it moved to. Where they conflict there, git keeps them
+        // in the stash, and only then may the conflicted paths be dropped. They apply to the tree of `HEAD`.
+        if self.autostash
+            && self.git.has_unmerged()?
+            && let Some(own) = self.saved_commit(ran)?
+            && self.git.stashes()?.contains(&own)
+        {
+            let refused = self.git.reset_tree("HEAD^{tree}")?;
+            if refused.is_none() {
+                // The changes stay in the stash whether or not git applies them.
+                self.git.apply_stash(&own)?;
+            }
+            return Ok(refused);
+        }
+        // Saved changes were taken out of the checkout first, so what git moved from is the tree of `HEAD`.
+        let to = if self.autostash && ran.saved().is_some() {
+            "HEAD^{tree}"
+        } else {
+            before
+        };
+        if self.git.index_tree()? == self.git.id_of(to)? {
+            return Ok(None);
+        }
+        self.git.move_tree(&format!("{}^{{tree}}", self.target), to)
     }
 
-    /// Whether a merge or a rebase is in progress in the checkout.
-    fn in_progress(&self) -> Result<bool, GitFailure> {
-        if self.id_of("MERGE_HEAD")?.is_some() {
-            return Ok(true);
+    /// The commit of the changes a run says it saved.
+    fn saved_commit(&self, ran: &Ran) -> Result<Option<Sha>, GitFailure> {
+        match ran.saved() {
+            Some(short) => self.git.id_of(&format!("{short}^{{commit}}")),
+            None => Ok(None),
         }
-        for name in ["rebase-merge", "rebase-apply"] {
-            let args = ["rev-parse", "--git-path", name];
-            if let Some(directory) = self.read(git::REV_PARSE_SPAN, &args)?
-                // Git answers relative to the checkout in a clone, and absolute in a linked worktree.
-                && self
-                    .ports
-                    .files
-                    .is_dir(&self.path.join(OsString::from_vec(directory)))
-            {
+    }
+
+    /// Puts back the changes git saved for a run and left behind, and answers whether any of them stay out of
+    /// the checkout's care: in the stash, or still under [`SAVED_BY_MERGE`] where git would not stash them.
+    ///
+    /// This writes. A lock on a ref can stop git after it has saved the changes, before it puts them back: they
+    /// are applied here. A git that cannot delete a ref leaves [`SAVED_BY_MERGE`] behind changes it has
+    /// stashed: it is removed, so that a later autostash is not refused.
+    fn put_back_autostash(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        ran: &Ran,
+    ) -> Result<bool, GitFailure> {
+        if !self.autostash {
+            return Ok(false);
+        }
+        let pending = self
+            .git
+            .id_of(SAVED_BY_MERGE)?
+            .filter(|id| ran.before.pending.as_ref() != Some(id));
+        // The stash is shared by every worktree of the repository, so an entry counts only when it is this
+        // run's own.
+        let own = match &pending {
+            Some(id) => id.clone(),
+            None => match self.saved_commit(ran)? {
+                Some(id) => id,
+                None => return Ok(false),
+            },
+        };
+        let stashed = self.git.stashes()?.contains(&own);
+        if pending.is_none() {
+            return Ok(stashed);
+        }
+        if !stashed {
+            if self.git.apply_stash(&own)? {
+                self.forget_saved(diagnostics)?;
+                return Ok(false);
+            }
+            if !self.git.store_stash(&own)? {
                 return Ok(true);
             }
         }
-        Ok(false)
+        self.forget_saved(diagnostics)?;
+        Ok(true)
     }
 
-    fn head_is_behind(&self) -> Result<bool, GitFailure> {
-        let args = ["merge-base", "--is-ancestor", "HEAD", self.target];
-        Ok(self.read(git::MERGE_BASE_SPAN, &args)?.is_some())
-    }
-
-    /// Whether a tracked file has a change; a git that fails reads as no.
-    fn dirty(&self) -> Result<bool, GitFailure> {
-        match git::dirty(self.ports.programs, self.ports.tracer, self.repo, self.path) {
-            Err(GitFailure::Repo(_)) => Ok(false),
-            answer => answer,
+    /// Removes [`SAVED_BY_MERGE`], once what it names is safe elsewhere.
+    fn forget_saved(&self, diagnostics: &mut Diagnostics<'_>) -> Result<(), GitFailure> {
+        if self.git.delete_ref(SAVED_BY_MERGE)? {
+            return Ok(());
         }
+        // Git needs the lock of the packed refs to delete any ref, this one included, which is a file of its own.
+        // What permits the removal is asked of the repository at the path alone.
+        let programs = OwnRepository(self.ports.programs);
+        let own = CheckoutGit {
+            programs: &programs,
+            ..self.git
+        };
+        if let Some(file) = own.git_path(SAVED_BY_MERGE)?
+            && !self.ports.files.is_file(&file.with_extension("lock"))
+            && self.ports.writer.remove(&file).is_ok()
+            && own.id_of(SAVED_BY_MERGE)?.is_none()
+        {
+            return Ok(());
+        }
+        warn(
+            diagnostics,
+            &format!("could not remove {SAVED_BY_MERGE} of {}", self.git.repo),
+        );
+        Ok(())
     }
 }
 

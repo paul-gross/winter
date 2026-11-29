@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) mod integrate;
 mod remote;
 
 use crate::diagnostics::Diagnostics;
@@ -35,20 +36,15 @@ const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
 const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
-pub(crate) const STASH_APPLY_SPAN: &str = "git stash apply";
-pub(crate) const STASH_STORE_SPAN: &str = "git stash store";
-pub(crate) const UPDATE_REF_SPAN: &str = "git update-ref";
 const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
-pub(crate) const REV_LIST_SPAN: &str = "git rev-list";
+const REV_LIST_SPAN: &str = "git rev-list";
 const DIFF_SPAN: &str = "git diff";
-pub(crate) const LS_FILES_SPAN: &str = "git ls-files";
-pub(crate) const MERGE_SPAN: &str = "git merge";
-pub(crate) const REBASE_SPAN: &str = "git rebase";
-pub(crate) const MERGE_BASE_SPAN: &str = "git merge-base";
+const LS_FILES_SPAN: &str = "git ls-files";
 const SHOW_REF_SPAN: &str = "git show-ref";
-pub(crate) const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
+const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const BRANCH_SPAN: &str = "git branch";
+const MERGE_SPAN: &str = "git merge";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
@@ -1314,28 +1310,8 @@ fn ended<A: AsRef<OsStr>>(
     )))
 }
 
-/// What one call of git did, whatever its exit, for a caller that reads an outcome from it. The call runs under
-/// the span `span_name`, which is marked failed when `failed` holds of the answer. Only a git that cannot be
-/// started is an error.
-pub(crate) fn observed<A: AsRef<OsStr>>(
-    programs: &dyn RunPrograms,
-    tracer: &dyn CommandTracer,
-    span_name: &'static str,
-    repo: &str,
-    path: &Path,
-    args: &[A],
-    failed: fn(&Finished) -> bool,
-) -> Result<Finished, GitFailure> {
-    let mut span = tracer.operation(span_name, &[(REPO_ATTRIBUTE, repo)]);
-    let finished = run(programs, path, args)?;
-    if failed(&finished) {
-        span.failed(REPO_ERROR_TYPE);
-    }
-    Ok(finished)
-}
-
 /// The repo error that carries the finished call of git made for `operation`.
-pub(crate) fn call_error<A: AsRef<OsStr>>(
+fn call_error<A: AsRef<OsStr>>(
     finished: &Finished,
     repo: &str,
     cwd: &Path,
