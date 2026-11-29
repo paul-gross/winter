@@ -637,6 +637,9 @@ mod tests {
             unreachable!("catalog only updates files")
         }
 
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
         fn update(&self, _path: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
             let mut content = self.content.lock().expect("content lock");
             let replacement = edit(Some(&content));
@@ -892,6 +895,9 @@ name = \"web\"
             unreachable!("catalog only updates files")
         }
 
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
         fn update(&self, path: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
             let current = self.0.lock().expect("files lock").get(path).cloned();
             // The edit may read another file through this same double.
@@ -1141,6 +1147,9 @@ name = \"web\"
 
         fn remove(&self, _: &Path) -> std::io::Result<()> {
             unreachable!("catalog only updates files")
+        }
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+            unreachable!()
         }
         fn update(&self, _path: &Path, _edit: &mut Edit<'_>) -> std::io::Result<bool> {
             Err(std::io::Error::from(self.0))
@@ -1871,6 +1880,9 @@ path = \"vendor\"
                 fn remove(&self, _: &Path) -> std::io::Result<()> {
                     unreachable!("catalog only updates files")
                 }
+                fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
                 fn update(&self, _: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
                     Ok(edit(None).is_some_and(|_| {
                         self.0.replacements.store(1, Ordering::Relaxed);
@@ -1941,6 +1953,9 @@ path = \"vendor\"
 
             fn remove(&self, _: &Path) -> std::io::Result<()> {
                 unreachable!("catalog only updates files")
+            }
+            fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
+                unreachable!()
             }
             fn update(&self, _path: &Path, edit: &mut Edit<'_>) -> std::io::Result<bool> {
                 let replacement = edit(Some(&self.bytes));

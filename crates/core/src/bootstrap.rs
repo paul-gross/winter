@@ -80,6 +80,14 @@ pub enum Action {
     WorktreeDetached,
     /// `detail`: the branch the worktree is on. The location is `<root>/<env>/<repo>`.
     WorktreeParked,
+    /// The location is `<root>/<env>/<repo>`.
+    WorktreeRemoved,
+    /// The location is `<root>/<env>`.
+    EnvRemoved,
+    /// `detail`: what became of the index of an environment whose directory was already gone.
+    EnvMissing,
+    /// `detail`: the names, sorted and joined by `, `, of what the environment directory still holds.
+    EnvKept,
 }
 
 impl Action {
@@ -97,6 +105,10 @@ impl Action {
             Self::PinnedTrackingSet => "pinned_tracking_set",
             Self::WorktreeDetached => "worktree_detached",
             Self::WorktreeParked => "worktree_parked",
+            Self::WorktreeRemoved => "worktree_removed",
+            Self::EnvRemoved => "env_removed",
+            Self::EnvMissing => "env_missing",
+            Self::EnvKept => "env_kept",
         }
     }
 }
@@ -190,6 +202,13 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                         ),
                     )
                 }
+                Action::WorktreeRemoved => (Stdout, format!("worktree removed at {location}")),
+                Action::EnvRemoved => (Stdout, format!("env directory removed at {location}")),
+                Action::EnvMissing => (Stdout, format!("env directory already gone: {detail}")),
+                Action::EnvKept => (
+                    Stderr,
+                    format!("warning: kept {location}, which still holds: {detail}"),
+                ),
             };
             (stream, format!("[{repo}] {row}"))
         }
@@ -656,6 +675,10 @@ mod tests {
             (Action::PinnedTrackingSet, "pinned_tracking_set"),
             (Action::WorktreeDetached, "worktree_detached"),
             (Action::WorktreeParked, "worktree_parked"),
+            (Action::WorktreeRemoved, "worktree_removed"),
+            (Action::EnvRemoved, "env_removed"),
+            (Action::EnvMissing, "env_missing"),
+            (Action::EnvKept, "env_kept"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -675,6 +698,10 @@ mod tests {
             Action::PinnedTrackingSet,
             Action::WorktreeDetached,
             Action::WorktreeParked,
+            Action::WorktreeRemoved,
+            Action::EnvRemoved,
+            Action::EnvMissing,
+            Action::EnvKept,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -794,6 +821,9 @@ mod tests {
             Ok(())
         }
         fn remove(&self, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
             unreachable!()
         }
         fn update(&self, _: &Path, _: &mut Edit<'_>) -> io::Result<bool> {
