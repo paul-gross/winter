@@ -149,7 +149,13 @@ pub(crate) fn disconnect(
 /// The branch whose configuration the step of `worktree` acts on, and whether `HEAD` is detached: then the
 /// branch is the one named as the environment, which every feature worktree is made on.
 fn head(ports: &Ports<'_>, worktree: &Selected) -> Result<(OsString, bool), GitFailure> {
-    let head = git::symbolic_head(ports.programs, ports.tracer, &worktree.repo, &worktree.path)?;
+    let head = git::symbolic_head(
+        ports.programs,
+        ports.tracer,
+        &worktree.repo,
+        &worktree.path,
+        GitOperation::Tracking,
+    )?;
     Ok(match head {
         Some(head) => (head, false),
         None => (OsString::from(&worktree.env), true),
