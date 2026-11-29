@@ -1642,14 +1642,14 @@ mod tests {
     fn an_output_name_a_higher_literal_declares_is_dropped() {
         let bands = bands(
             vec![running("_IMPORT", "print", EnvFormat::Dotenv)],
-            vec![literal("A", "literal"), literal("COPY", "${A}")],
+            vec![literal("COPY", "${A}"), literal("A", "literal")],
         );
 
         let run = ran(&bands, &alpha_identity(), &[("_IMPORT", &[("A", "out")])]);
 
         assert_eq!(
             band_vars(run.env()),
-            [("A", "literal"), ("COPY", "literal")]
+            [("COPY", "literal"), ("A", "literal")]
         );
     }
 
@@ -1863,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_entry_may_reference_a_key_a_later_literal_reclaims() {
+    fn a_shell_entry_may_reference_a_key_whose_command_output_was_dropped() {
         let bands = bands(
             vec![running("_IMPORT", "print", EnvFormat::Dotenv)],
             vec![
@@ -1948,6 +1948,36 @@ mod tests {
             ])
         );
         assert!(run.keys().is_empty());
+    }
+
+    #[test]
+    fn a_shell_entry_that_references_nothing_runs_while_an_import_is_pending() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                shell("USE", "echo", EnvFormat::Raw),
+                running("DB", "print ${NOPE}", EnvFormat::Dotenv),
+            ],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("USE", &[("USE", "ok")])]);
+
+        assert_eq!(run.keys(), ["USE"]);
+    }
+
+    #[test]
+    fn a_pending_raw_command_holds_no_shell_entry_back() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                shell("USE", "echo ${WINTER_ENV}", EnvFormat::Raw),
+                running("STUCK", "print ${NOPE}", EnvFormat::Raw),
+            ],
+        );
+
+        let run = ran(&bands, &alpha_identity(), &[("USE", &[("USE", "ok")])]);
+
+        assert_eq!(run.keys(), ["USE"]);
     }
 
     #[test]
