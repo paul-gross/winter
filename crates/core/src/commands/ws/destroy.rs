@@ -48,7 +48,7 @@ fn args(command: clap::Command) -> clap::Command {
             Arg::new("force")
                 .long("force")
                 .action(ArgAction::SetTrue)
-                .help("Remove without asking, uncommitted work in a worktree included"),
+                .help("Remove without asking, uncommitted and nested-workspace work included"),
         )
         .arg(
             Arg::new("dry-run")

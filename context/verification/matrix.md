@@ -993,8 +993,9 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-destroy`
 
 Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
-JSON, and nested audit. Use it when changing the selection, the confirmation, the teardown, or the command wiring. Component tests cover
-the same contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
+JSON, and nested audit. Use it when changing the selection, the confirmation, the teardown, or the command wiring.
+Component tests cover the same contract automatically; this exercise checks the built binary against disposable
+repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The

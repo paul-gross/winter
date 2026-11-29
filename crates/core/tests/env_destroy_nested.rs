@@ -266,7 +266,8 @@ const DIRTY: &str =
 fn unpushed(entry: &str) -> String {
     format!(
         "refusing to destroy — unpushed work in nested workspaces: {entry}. It would be deleted with the \
-         worktree; push it from the nested workspace to keep it, or re-run with --force to delete it."
+         worktree; to keep it, commit and push it or move it out of the worktree first, or re-run with --force \
+         to delete it."
     )
 }
 
