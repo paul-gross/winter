@@ -256,7 +256,8 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-ws-fingerprint",
             "workspace:manual-ws-update",
             "workspace:manual-ws-init",
-            "workspace:manual-ws-prune"
+            "workspace:manual-ws-prune",
+            "workspace:manual-ws-connect"
         ]
     );
     for (id, text) in &methods {

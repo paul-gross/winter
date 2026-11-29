@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::arguments::SplitError;
 use crate::bootstrap::BootstrapError;
 use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
@@ -327,6 +328,8 @@ pub enum CommandError {
     EnvName(#[from] EnvNameError),
     #[error(transparent)]
     RefToken(#[from] RefTokenError),
+    #[error(transparent)]
+    Split(#[from] SplitError),
 }
 
 /// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or

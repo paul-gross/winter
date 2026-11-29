@@ -753,6 +753,101 @@ snapshot >"$evidence/before"
 **Success.** Every step has the stated exit, streams, and state, and `git show-ref` of `$tree/remote.git` is the same
 after step 5 as after the setup. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
+### `workspace:manual-ws-connect`
+
+Exercises `ws connect` and `ws disconnect` through the built binary: the configuration they write, their results, and
+their refusals. Use it when changing the selection they make, their writes, their results, or the command wiring.
+Component tests cover the same contract automatically; this exercise checks the built binary against disposable
+repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+block below does so when run from the repository root, in one Bash shell without `set -e`. The remote is a local bare
+repository, and the binary is started by its path, only inside that workspace.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-connect.XXXXXX")
+mkdir -p "$tree"/{home/.config,cache,tmp,git-template,evidence}
+evidence=$tree/evidence ws=$tree/workspace
+pin=(env -i "PATH=$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 NO_COLOR=1 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+g init -q -b main "$tree/seed"
+printf 'fixture\n' >"$tree/seed/README"
+g -C "$tree/seed" add . && g -C "$tree/seed" commit -qm seed
+g clone -q --bare "$tree/seed" "$tree/remote.git"
+mkdir -p "$ws/.winter"
+{
+  printf 'env_aliases = ["alpha", "beta"]\n'
+  for name in api web docs; do
+    printf '[[project_repository]]\nname = "%s"\nurl = "%s"\n' "$name" "$tree/remote.git"
+  done
+  printf 'pinned = true\n'
+} >"$ws/.winter/config.toml"
+for name in api web docs; do
+  g clone -q "$tree/remote.git" "$ws/projects/$name"
+  for env in alpha beta; do
+    g -C "$ws/projects/$name" worktree add -q --no-track -b "$env" "$ws/$env/$name" origin/main
+  done
+done
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+get() { g -C "$ws/$1" config --get "$2"; }
+configs() { sha256sum "$ws"/projects/*/.git/config; }
+g -C "$tree/remote.git" show-ref >"$evidence/remote.before"
+```
+
+1. **Connect.** `run connect ws connect 'alpha/*' feat/x`. Expect exit 0, empty stderr, and stdout
+   `✓ Connected 2 worktree(s) → feat/x`, then `alpha/api`, `alpha/web`, and `skipped (pinned): alpha/docs`. In
+   `alpha/api` and `alpha/web`, `get` reads `branch.alpha.remote` as `origin`, `branch.alpha.merge` as
+   `refs/heads/feat/x`, and `push.default` as `upstream`; in `alpha/docs` all three are unset. The remote's `show-ref`
+   equals `remote.before`.
+2. **JSON.** `run json ws connect 'alpha/*' feat/x --json`. With `jq`: `connected` names `api` and `web`, `count` is 2,
+   `failed` is null, `unattempted` and `missing` are empty, and `skipped_pinned` names `alpha/docs`.
+3. **Detached.** `g -C "$ws/beta/api" checkout -q --detach`, then `run detached ws connect beta/api feat/y`. Expect
+   exit 0, the warning that `api` is detached on stderr, `branch.beta.merge` read as `refs/heads/feat/y`, and
+   `g -C "$ws/beta/api" symbolic-ref -q HEAD` still exiting 1.
+4. **Pinned only.** `run pinned ws connect 'alpha/d*' feat/x`. Expect exit 0 and stdout with the skipped row alone.
+5. **No match.** `run nomatch ws connect 'alpha/nomatch*' feat/x`. Expect exit 0 and
+   `No worktrees matched: alpha/nomatch*`.
+6. **Missing.** `rm -rf "$ws/beta/web"`, then `run missing ws connect 'beta/*' feat/z`: exit 0 and the missing-on-disk
+   warning for `beta/web`. `run missing-json ws connect 'beta/*' feat/z --json` gives `missing` with `beta/web` and
+   `reason` `absent`.
+7. **Failed write.** `: >"$ws/projects/web/.git/config.lock"`, then `run failed ws connect 'alpha/*' feat/q`. Expect
+   exit 1, `alpha/api` now on `feat/q`, stderr holding `alpha/web: ` and no `not attempted:` row, since `docs` is
+   pinned. Remove the lock, lock `projects/api` in the same way, and `run failed-first ws connect 'alpha/*' feat/r`:
+   exit 1, empty stdout but for the skipped row, and `not attempted: alpha/web`. Remove the lock.
+8. **Disconnect.** `run disconnect ws disconnect 'alpha/*'`: exit 0 and `✓ Disconnected 2 worktree(s)`;
+   `branch.alpha.remote` is unset in `api` and `web`. Then `configs >"$evidence/configs.before"`,
+   `run again ws disconnect 'alpha/*'`, and `configs` again: both are listed again and the files are equal.
+9. **Refusals.** Take `configs`, then run `ws connect feat/x`, `ws connect 'alpha/*' ''`,
+   `ws connect a/b/c feat/x`, and `ws connect nope/api feat/x`: each exits 1. Run `ws connect` and `ws disconnect`:
+   each exits 2. Every one writes zero stdout bytes, and `configs` is unchanged.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

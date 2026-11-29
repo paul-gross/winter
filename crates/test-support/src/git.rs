@@ -154,6 +154,12 @@ impl<'t> Git<'t> {
         self.run_under(self.tree.env(), cwd, args)
     }
 
+    /// The value of `key` in the configuration git reads in `repo`; empty when the key is unset.
+    pub fn setting(&self, repo: &Path, key: &str) -> Result<String, GitError> {
+        let written = self.run(repo, &["config", "--default", "", "--get", key])?;
+        Ok(written.trim_end_matches('\n').to_owned())
+    }
+
     /// Creates a repository at `path`, a path below the root of the tree, with `HEAD` on `branch`, SHA-1
     /// objects, and refs stored as files. The directories that lead to it are created. Nothing is at
     /// `path` before, or a directory that holds nothing: any other is [`GitError::Unconfined`].
