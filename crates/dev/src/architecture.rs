@@ -74,7 +74,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 30] = [
+const COMMAND_FILE_NAMES: [&str; 32] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -101,6 +101,8 @@ const COMMAND_FILE_NAMES: [&str; 30] = [
     "env_selection",
     "worktree::",
     "nested::",
+    "fan_out",
+    "integration",
     // The file formats.
     "toml::",
     "toml_edit",
@@ -1481,7 +1483,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_thirty() {
+    fn the_names_no_command_file_may_hold_are_these_thirty_two() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1508,6 +1510,8 @@ mod tests {
                 "env_selection",
                 "worktree::",
                 "nested::",
+                "fan_out",
+                "integration",
                 "toml::",
                 "toml_edit",
                 "writeln!",
@@ -1515,6 +1519,27 @@ mod tests {
                 "to_writer",
                 "InternalError",
                 "Backtrace",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_command_file_that_names_fan_out_or_integration_is_named_with_file_line_and_name() {
+        let source = "use crate::fan_out::fan_out;\nuse crate::integration::integrate;\n";
+
+        assert_eq!(
+            command_file_names(COMMAND_FILE, source),
+            [
+                Violation::CommandFileName {
+                    file: COMMAND_FILE.to_owned(),
+                    line: 1,
+                    name: "fan_out",
+                },
+                Violation::CommandFileName {
+                    file: COMMAND_FILE.to_owned(),
+                    line: 2,
+                    name: "integration",
+                },
             ]
         );
     }
