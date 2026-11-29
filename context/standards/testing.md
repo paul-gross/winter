@@ -48,15 +48,16 @@ Choose the lowest tier that can make the claim:
 - A direct component test of the program adapter calls `OsPrograms` with a snapshot built from its tree's
   `PinnedEnv::variables`. It may run `/bin/sh` with a script the test supplies, and base utilities on the pinned `PATH`,
   solely to exercise the adapter. Its working directory, files, and children remain in its isolated tree. A test of
-  authorized stdin inheritance runs the adapter inside a child test fixture started through `invoke`, under the pinned
-  environment, with stdin bytes the parent supplies. The fixture is ignored and guarded by `WINTER_TEST_FIXTURE`, as in
-  [Tests that must fail](#tests-that-must-fail). Only that fixture may authorize inheritance; the test process never
-  passes the developer's stdin to a child. This exception permits no arbitrary process spawning and changes none of the
-  signal restrictions below. A streaming-timeout test may likewise run in a guarded, ignored child fixture through
-  `invoke`, so the runner's process-group cleanup contains survivors if the adapter fails to terminate a descendant. An
-  isolated-tree FIFO witnesses the direct child's lifetime: readiness precedes judging EOF, and EOF must arrive within a
-  bounded deadline after streaming expires. The child waits for adapter termination, not a fixed sleep; the test reads
-  no process table, probes no PID, and sends no cleanup signal.
+  `Program::Winter`, which is looked up in the `PATH` the child receives, may give a call an overlay `PATH` that holds
+  only directories of its own tree. A test of authorized stdin inheritance runs the adapter inside a child test fixture
+  started through `invoke`, under the pinned environment, with stdin bytes the parent supplies. The fixture is ignored
+  and guarded by `WINTER_TEST_FIXTURE`, as in [Tests that must fail](#tests-that-must-fail). Only that fixture may
+  authorize inheritance; the test process never passes the developer's stdin to a child. This exception permits no
+  arbitrary process spawning and changes none of the signal restrictions below. A streaming-timeout test may likewise
+  run in a guarded, ignored child fixture through `invoke`, so the runner's process-group cleanup contains survivors if
+  the adapter fails to terminate a descendant. An isolated-tree FIFO witnesses the direct child's lifetime: readiness
+  precedes judging EOF, and EOF must arrive within a bounded deadline after streaming expires. The child waits for
+  adapter termination, not a fixed sleep; the test reads no process table, probes no PID, and sends no cleanup signal.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no
@@ -225,9 +226,9 @@ package. In practice:
   it needs into its tree.
 - It starts a child only through `invoke`, `invoke_with_stdout`, or `Git`, by an absolute path and under the pinned
   environment, except for library calls through the program port and the direct adapter tests described in
-  [Tiers](#tiers), whose program lookup uses the pinned `PATH`. No shell stands between a harness call and its child. A
-  test of the support package that needs a child with a behaviour of its own runs `/bin/sh` as that child, with a script
-  the test spells out.
+  [Tiers](#tiers), whose program lookup uses the pinned `PATH`, or, for `Program::Winter`, an overlay `PATH` of
+  directories of its own tree. No shell stands between a harness call and its child. A test of the support package that
+  needs a child with a behaviour of its own runs `/bin/sh` as that child, with a script the test spells out.
 - It resolves no host name. Fixture remotes are the tree's own bare repositories.
 - It opens no socket but those [The trace collector](#the-trace-collector) lists.
 - It sends no signal to another process. There are three exceptions, and no other. The runner sends SIGKILL to the
