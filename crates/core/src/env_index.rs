@@ -1,10 +1,12 @@
-//! The index of an env name: the layout of the indexes of a workspace, the slot a name hashes to, and the
-//! lookup that answers a name without recording it.
+//! The index of an env name: the layout of the indexes of a workspace, the slot a name hashes to, the
+//! lookup that answers a name without recording it, the decision of the index a name is allocated, and the
+//! findings on a registry. Nothing here reads or writes the registry.
 //!
 //! With `N` aliases and `M` envs per workspace: `0` is the workspace scope, `1 ..= N` are the aliases by
 //! position, `N + 1` is a buffer that is never assigned, and `N + 2 ..= M` is the hash band.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use sha1::{Digest, Sha1};
 
@@ -40,7 +42,7 @@ pub(crate) fn lookup(
     envs_per_workspace: u32,
     registry: &BTreeMap<String, i64>,
 ) -> IndexAnswer {
-    let position = aliases.iter().rposition(|alias| alias == name);
+    let position = alias_position(name, aliases);
     let alias = position.is_some();
     if let Some(&index) = registry.get(name) {
         return IndexAnswer {
@@ -49,15 +51,238 @@ pub(crate) fn lookup(
             alias,
         };
     }
-    let index = match position {
-        Some(position) => count(position) + 1,
-        None => suggested(name, count(aliases.len()), envs_per_workspace),
-    };
+    let index =
+        position.unwrap_or_else(|| suggested(name, count(aliases.len()), envs_per_workspace));
     IndexAnswer {
         index,
         source: IndexSource::Suggested,
         alias,
     }
+}
+
+/// What allocating an index for a name does to the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allocation {
+    /// The registry already records this index for the name.
+    Recorded { index: i64 },
+    /// The name gets this index, which the registry is to record.
+    New { index: i64 },
+    /// An alias recorded at another index takes its position.
+    Moved { from: i64, to: i64 },
+}
+
+/// A slot that no name but its alias may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reserved {
+    /// The position of an alias.
+    Alias { alias: String },
+    /// The slot between the aliases and the hash band.
+    Buffer,
+}
+
+impl fmt::Display for Reserved {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Alias { alias } => write!(formatter, "the slot of alias {alias}"),
+            Self::Buffer => formatter.write_str("the buffer slot"),
+        }
+    }
+}
+
+/// Why no index is allocated for a name.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EnvIndexError {
+    #[error(
+        "cannot allocate an index for env {name}: all {band_size} slots of the hash band {first}..{last} are occupied"
+    )]
+    BandFull {
+        name: String,
+        band_size: u32,
+        first: u32,
+        last: u32,
+    },
+    #[error("env {name} is recorded at index {index}, which is {slot}: refusing to share it")]
+    RecordedReserved {
+        name: String,
+        index: i64,
+        slot: Reserved,
+    },
+    #[error("alias {name} takes index {index}, which the registry records for {holder}")]
+    AliasSlotHeld {
+        name: String,
+        index: i64,
+        holder: String,
+    },
+}
+
+/// One entry, or one set of entries, of the registry that a command reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistryFinding {
+    /// An index of 0 or less, or beyond the last slot.
+    OutOfRange { name: String, index: i64 },
+    /// A name that is no alias, recorded at an alias position or at the buffer slot.
+    ReservedSlot {
+        name: String,
+        index: i64,
+        slot: Reserved,
+    },
+    /// An alias recorded off its position.
+    AliasMoved {
+        name: String,
+        recorded: i64,
+        position: i64,
+    },
+    /// Two or more names recorded at one index, in file order.
+    Shared { index: i64, names: Vec<String> },
+}
+
+/// The index `name` is allocated, decided from `registry`, whose entries are in file order and hold each name
+/// once. Nothing is recorded.
+///
+/// An alias takes its position, counted from 1, unless the registry records that index for another name. Any
+/// other recorded name keeps its index, unless that index is an alias position or the buffer slot; an index
+/// outside the layout, or shared with another name, is kept and left to [`findings`]. A name that is not
+/// recorded takes the first free slot of the hash band, probing from its own slot and wrapping at the end.
+///
+/// Precondition, guaranteed by configuration validation: `envs_per_workspace >= aliases.len() + 2`.
+pub fn allocate(
+    name: &str,
+    aliases: &[String],
+    envs_per_workspace: u32,
+    registry: &[(String, i64)],
+) -> Result<Allocation, EnvIndexError> {
+    let recorded = registry
+        .iter()
+        .find(|(other, _)| other == name)
+        .map(|&(_, index)| index);
+    if let Some(position) = alias_position(name, aliases) {
+        if let Some((holder, _)) = registry
+            .iter()
+            .find(|(other, index)| other != name && *index == position)
+        {
+            return Err(EnvIndexError::AliasSlotHeld {
+                name: name.to_owned(),
+                index: position,
+                holder: holder.clone(),
+            });
+        }
+        return Ok(match recorded {
+            Some(index) if index == position => Allocation::Recorded { index },
+            Some(from) => Allocation::Moved { from, to: position },
+            None => Allocation::New { index: position },
+        });
+    }
+    if let Some(index) = recorded {
+        return match reserved_slot(index, aliases) {
+            Some(slot) => Err(EnvIndexError::RecordedReserved {
+                name: name.to_owned(),
+                index,
+                slot,
+            }),
+            None => Ok(Allocation::Recorded { index }),
+        };
+    }
+    probe(name, count(aliases.len()), envs_per_workspace, registry)
+        .map(|index| Allocation::New { index })
+}
+
+/// The first slot of the hash band that `registry` records for no name, from the hash slot of `name` onwards.
+fn probe(
+    name: &str,
+    aliases: i64,
+    envs_per_workspace: u32,
+    registry: &[(String, i64)],
+) -> Result<i64, EnvIndexError> {
+    let first = aliases + 2;
+    let last = i64::from(envs_per_workspace);
+    let band_size = last - aliases - 1;
+    let taken: BTreeSet<i64> = registry.iter().map(|&(_, index)| index).collect();
+    let start = suggested(name, aliases, envs_per_workspace);
+    let mut candidate = start;
+    while taken.contains(&candidate) {
+        candidate = first + (candidate - first + 1) % band_size;
+        if candidate == start {
+            let slot = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
+            return Err(EnvIndexError::BandFull {
+                name: name.to_owned(),
+                band_size: slot(band_size),
+                first: slot(first),
+                last: envs_per_workspace,
+            });
+        }
+    }
+    Ok(candidate)
+}
+
+/// What `registry`, whose entries are in file order, holds against the layout: the indexes out of range, then
+/// the names in reserved slots, then the aliases off their position, then the shared indexes. Each kind is in
+/// file order, a shared index at the place of its first name. One entry may be of several kinds.
+pub fn findings(
+    aliases: &[String],
+    envs_per_workspace: u32,
+    registry: &[(String, i64)],
+) -> Vec<RegistryFinding> {
+    let last = i64::from(envs_per_workspace);
+    let out_of_range = registry
+        .iter()
+        .filter(|&&(_, index)| index <= 0 || index > last)
+        .map(|(name, index)| RegistryFinding::OutOfRange {
+            name: name.clone(),
+            index: *index,
+        });
+    let reserved = registry
+        .iter()
+        .filter(|(name, _)| alias_position(name, aliases).is_none())
+        .filter_map(|(name, index)| {
+            Some(RegistryFinding::ReservedSlot {
+                name: name.clone(),
+                index: *index,
+                slot: reserved_slot(*index, aliases)?,
+            })
+        });
+    let moved = registry.iter().filter_map(|(name, recorded)| {
+        let position = alias_position(name, aliases)?;
+        (*recorded != position).then(|| RegistryFinding::AliasMoved {
+            name: name.clone(),
+            recorded: *recorded,
+            position,
+        })
+    });
+
+    let mut names_at: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (name, index) in registry {
+        names_at.entry(*index).or_default().push(name.clone());
+    }
+    // An index is removed as it is reported, so its later names report it no second time.
+    let shared = registry.iter().filter_map(|&(_, index)| {
+        let names = names_at.remove(&index)?;
+        (names.len() > 1).then_some(RegistryFinding::Shared { index, names })
+    });
+
+    out_of_range
+        .chain(reserved)
+        .chain(moved)
+        .chain(shared)
+        .collect()
+}
+
+/// The position of `name` among `aliases`, counted from 1; the last one of a name listed more than once.
+fn alias_position(name: &str, aliases: &[String]) -> Option<i64> {
+    aliases
+        .iter()
+        .rposition(|alias| alias == name)
+        .map(|position| count(position) + 1)
+}
+
+/// The reserved slot at `index`, if `index` is an alias position or the buffer slot.
+fn reserved_slot(index: i64, aliases: &[String]) -> Option<Reserved> {
+    if index == count(aliases.len()) + 1 {
+        return Some(Reserved::Buffer);
+    }
+    let position = usize::try_from(index).ok()?.checked_sub(1)?;
+    aliases.get(position).map(|alias| Reserved::Alias {
+        alias: alias.clone(),
+    })
 }
 
 /// The slot of the hash band that `name` hashes to: the first two bytes of the SHA-1 of its UTF-8 bytes, as
@@ -244,5 +469,277 @@ mod tests {
 
         assert_eq!(wide.index, 12 + 52161);
         assert_eq!(widest.index, 12 + 52161);
+    }
+
+    /// Three aliases and ten slots: `0`, aliases at 1..=3, the buffer at 4, the band 5..=10.
+    const ENVS: u32 = 10;
+
+    fn aliases() -> Vec<String> {
+        ["one", "two", "three"].map(str::to_owned).to_vec()
+    }
+
+    fn entries(pairs: &[(&str, i64)]) -> Vec<(String, i64)> {
+        pairs
+            .iter()
+            .map(|(name, index)| ((*name).to_owned(), *index))
+            .collect()
+    }
+
+    fn allocated(name: &str, registry: &[(&str, i64)]) -> Result<Allocation, EnvIndexError> {
+        allocate(name, &aliases(), ENVS, &entries(registry))
+    }
+
+    #[test]
+    fn an_unrecorded_alias_is_new_at_its_position() {
+        assert_eq!(allocated("two", &[]), Ok(Allocation::New { index: 2 }));
+    }
+
+    #[test]
+    fn an_alias_recorded_at_its_position_is_recorded() {
+        assert_eq!(
+            allocated("two", &[("two", 2)]),
+            Ok(Allocation::Recorded { index: 2 })
+        );
+    }
+
+    #[test]
+    fn an_alias_recorded_elsewhere_is_moved_to_its_position() {
+        for from in [7, 1, 4, 0, -3, 99] {
+            assert_eq!(
+                allocated("two", &[("two", from)]),
+                Ok(Allocation::Moved { from, to: 2 }),
+                "{from}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_alias_whose_position_another_name_holds_is_refused_naming_the_first_in_file_order() {
+        let held = Err(EnvIndexError::AliasSlotHeld {
+            name: "two".to_owned(),
+            index: 2,
+            holder: "zed".to_owned(),
+        });
+
+        // Unrecorded, recorded elsewhere, and recorded beside the others at its own position.
+        assert_eq!(allocated("two", &[("zed", 2), ("abe", 2)]), held);
+        assert_eq!(allocated("two", &[("two", 7), ("zed", 2)]), held);
+        assert_eq!(
+            allocated("two", &[("two", 2), ("zed", 2), ("abe", 2)]),
+            held
+        );
+    }
+
+    #[test]
+    fn an_alias_listed_twice_is_allocated_its_later_position() {
+        let aliases = ["a".to_owned(), "b".to_owned(), "a".to_owned()];
+
+        let allocation = allocate("a", &aliases, ENVS, &[]);
+
+        assert_eq!(allocation, Ok(Allocation::New { index: 3 }));
+    }
+
+    #[test]
+    fn a_name_recorded_at_an_alias_slot_is_refused_naming_that_alias() {
+        for (index, alias) in [(1, "one"), (3, "three")] {
+            assert_eq!(
+                allocated("feature-x", &[("feature-x", index)]),
+                Err(EnvIndexError::RecordedReserved {
+                    name: "feature-x".to_owned(),
+                    index,
+                    slot: Reserved::Alias {
+                        alias: alias.to_owned()
+                    },
+                }),
+                "{index}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_recorded_at_the_buffer_slot_is_refused_naming_the_buffer() {
+        assert_eq!(
+            allocated("feature-x", &[("feature-x", 4)]),
+            Err(EnvIndexError::RecordedReserved {
+                name: "feature-x".to_owned(),
+                index: 4,
+                slot: Reserved::Buffer,
+            })
+        );
+    }
+
+    #[test]
+    fn a_recorded_name_keeps_an_index_outside_the_reserved_slots() {
+        for index in [0, -3, 5, 10, 11, 5_000_000_000] {
+            assert_eq!(
+                allocated("feature-x", &[("feature-x", index)]),
+                Ok(Allocation::Recorded { index }),
+                "{index}"
+            );
+        }
+        assert_eq!(
+            allocated("feature-x", &[("other", 7), ("feature-x", 7)]),
+            Ok(Allocation::Recorded { index: 7 })
+        );
+    }
+
+    #[test]
+    fn a_new_name_takes_its_hash_slot_when_free() {
+        // 52161, the hash of `feature-x`, over the 6 slots of the band 5..=10 is slot 8.
+        assert_eq!(
+            allocated("feature-x", &[("other", 7), ("more", 9)]),
+            Ok(Allocation::New { index: 8 })
+        );
+    }
+
+    #[test]
+    fn a_new_name_probes_past_each_taken_slot_and_wraps_to_the_start_of_the_band() {
+        assert_eq!(
+            allocated("feature-x", &[("a", 8)]),
+            Ok(Allocation::New { index: 9 })
+        );
+        assert_eq!(
+            allocated("feature-x", &[("a", 8), ("b", 9), ("c", 10)]),
+            Ok(Allocation::New { index: 5 })
+        );
+        assert_eq!(
+            allocated("feature-x", &[("a", 8), ("b", 9), ("c", 10), ("d", 5)]),
+            Ok(Allocation::New { index: 6 })
+        );
+    }
+
+    #[test]
+    fn a_new_name_in_a_full_band_is_refused_naming_its_size_and_bounds() {
+        let full = [("a", 5), ("b", 6), ("c", 7), ("d", 8), ("e", 9), ("f", 10)];
+
+        let refused = allocated("feature-x", &full);
+
+        assert_eq!(
+            refused,
+            Err(EnvIndexError::BandFull {
+                name: "feature-x".to_owned(),
+                band_size: 6,
+                first: 5,
+                last: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn each_refusal_names_its_values() {
+        let reserved = |slot| EnvIndexError::RecordedReserved {
+            name: "x".to_owned(),
+            index: 4,
+            slot,
+        };
+        let messages = [
+            (
+                EnvIndexError::BandFull {
+                    name: "x".to_owned(),
+                    band_size: 6,
+                    first: 5,
+                    last: 10,
+                },
+                "cannot allocate an index for env x: all 6 slots of the hash band 5..10 are occupied",
+            ),
+            (
+                reserved(Reserved::Buffer),
+                "env x is recorded at index 4, which is the buffer slot: refusing to share it",
+            ),
+            (
+                reserved(Reserved::Alias {
+                    alias: "two".to_owned(),
+                }),
+                "env x is recorded at index 4, which is the slot of alias two: refusing to share it",
+            ),
+            (
+                EnvIndexError::AliasSlotHeld {
+                    name: "two".to_owned(),
+                    index: 2,
+                    holder: "x".to_owned(),
+                },
+                "alias two takes index 2, which the registry records for x",
+            ),
+        ];
+
+        for (error, message) in messages {
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn findings_are_grouped_by_kind_each_in_file_order() {
+        let registry = entries(&[
+            ("late", 11),
+            ("three", 7),
+            ("squatter", 4),
+            ("pair-b", 9),
+            ("two", 0),
+            ("intruder", 1),
+            ("pair-a", 6),
+            ("zero", 0),
+            ("third", 9),
+            ("other-a", 6),
+        ]);
+
+        let found = findings(&aliases(), ENVS, &registry);
+
+        let name = str::to_owned;
+        assert_eq!(
+            found,
+            [
+                RegistryFinding::OutOfRange {
+                    name: name("late"),
+                    index: 11
+                },
+                RegistryFinding::OutOfRange {
+                    name: name("two"),
+                    index: 0
+                },
+                RegistryFinding::OutOfRange {
+                    name: name("zero"),
+                    index: 0
+                },
+                RegistryFinding::ReservedSlot {
+                    name: name("squatter"),
+                    index: 4,
+                    slot: Reserved::Buffer,
+                },
+                RegistryFinding::ReservedSlot {
+                    name: name("intruder"),
+                    index: 1,
+                    slot: Reserved::Alias { alias: name("one") },
+                },
+                RegistryFinding::AliasMoved {
+                    name: name("three"),
+                    recorded: 7,
+                    position: 3
+                },
+                RegistryFinding::AliasMoved {
+                    name: name("two"),
+                    recorded: 0,
+                    position: 2
+                },
+                RegistryFinding::Shared {
+                    index: 9,
+                    names: vec![name("pair-b"), name("third")]
+                },
+                RegistryFinding::Shared {
+                    index: 0,
+                    names: vec![name("two"), name("zero")]
+                },
+                RegistryFinding::Shared {
+                    index: 6,
+                    names: vec![name("pair-a"), name("other-a")]
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clean_registry_has_no_findings() {
+        let registry = entries(&[("one", 1), ("three", 3), ("first", 5), ("last", 10)]);
+
+        assert_eq!(findings(&aliases(), ENVS, &registry), []);
     }
 }

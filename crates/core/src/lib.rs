@@ -72,6 +72,10 @@ pub use config_model::{
     VendorModel, Workspace, WorkspaceConfig,
 };
 pub use diagnostics::Diagnostics;
+pub use env_index::{
+    Allocation, EnvIndexError, RegistryFinding, Reserved as ReservedSlot,
+    allocate as allocate_index, findings,
+};
 pub use env_list::EnvListError;
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
