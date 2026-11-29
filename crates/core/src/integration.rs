@@ -2,7 +2,8 @@
 //! autostash, what a refused call means, and the abort of a conflict.
 //!
 //! It fetches nothing, and runs no merge or rebase in a checkout that already has an operation in progress. A non-zero exit of git is an outcome, except where a lock another process holds stops a
-//! merge or a rebase: that is a repo error, after what the call had started is undone.
+//! merge or a rebase: that is a repo error, after what the call had started is undone. A call git refused
+//! because another process moved the checkout under it says nothing about the checkout, and is tried again.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -20,6 +21,12 @@ const ORIGIN: &str = "integration";
 
 /// What git writes when a lock file another process holds is in its way.
 const HELD_LOCK: &str = ".lock': File exists";
+
+/// What git writes, both of them, when another process moved a ref between git's read of it and its write.
+const MOVED_REF: [&str; 2] = ["cannot lock ref", "but expected"];
+
+/// How many times an integration is tried when another process moves the checkout under it.
+const ATTEMPTS: usize = 3;
 
 /// The ref git names the tree of a merge by, which it writes after the files of that merge.
 const MERGE_RESULT: &str = "AUTO_MERGE";
@@ -129,6 +136,9 @@ impl Ran {
 /// Where a merge, a rebase, a cherry-pick, or a revert is already in progress, no merge or rebase runs and the
 /// answer is [`Integrated::DirtyBlocked`]: git can end such an operation, or leave a new one beside it.
 ///
+/// A call git refused while the `HEAD` or the index of the checkout changed under it is the work of another
+/// process on the same checkout: the integration is tried again, from its start, against what is there now.
+///
 /// No merge or rebase this call started is left in progress, save one whose abort failed. With `autostash`, saved changes a call left neither in the checkout nor in the
 /// stash are put back; changes of this call that stay in the stash are [`Integrated::AutostashFailed`] with
 /// [`AutostashStep::Restore`].
@@ -158,54 +168,13 @@ pub fn integrate(
         target,
         autostash,
     };
-    if flow.git.id_of(&format!("{target}^{{commit}}"))?.is_none() {
-        return Ok(Integrated::MissingRef);
-    }
-    let commits = flow.commits(diagnostics)?;
-    if fallback == Fallback::NoFf && commits == 0 {
-        return Ok(Integrated::UpToDate);
-    }
-    if flow.occupied()? {
-        return Ok(Integrated::DirtyBlocked);
-    }
-
-    if fallback != Fallback::NoFf {
-        let ran = flow.run_move(Move::FastForward)?;
-        if ran.call.succeeded() {
-            if let Some(failed) = flow.unrestored(diagnostics, &ran)? {
-                return Ok(failed);
-            }
-            return Ok(if flow.git.head()? == ran.before.head {
-                Integrated::UpToDate
-            } else {
-                Integrated::FastForwarded { commits }
-            });
-        }
-        if let Some(ended) = flow.refused(diagnostics, &ran)? {
+    let mut attempt = 1;
+    loop {
+        // The last attempt answers whatever it meets.
+        if let Some(ended) = flow.attempt(diagnostics, fallback, attempt < ATTEMPTS)? {
             return Ok(ended);
         }
-    }
-
-    let step = match fallback {
-        Fallback::None => return flow.diverged(diagnostics),
-        Fallback::Merge => Move::Merge,
-        Fallback::Rebase => Move::Rebase,
-        Fallback::NoFf => Move::NoFf,
-    };
-    let ran = flow.run_move(step)?;
-    if ran.call.succeeded() {
-        if let Some(failed) = flow.unrestored(diagnostics, &ran)? {
-            return Ok(failed);
-        }
-        return Ok(if step == Move::Rebase {
-            Integrated::Rebased { commits }
-        } else {
-            Integrated::Merged { commits }
-        });
-    }
-    match flow.refused(diagnostics, &ran)? {
-        Some(ended) => Ok(ended),
-        None => flow.diverged(diagnostics),
+        attempt += 1;
     }
 }
 
@@ -218,6 +187,81 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    /// One integration from its start. `None` when `again` allows another and a call was overtaken.
+    fn attempt(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        fallback: Fallback,
+        again: bool,
+    ) -> Result<Option<Integrated>, GitFailure> {
+        let target = self.target;
+        if self.git.id_of(&format!("{target}^{{commit}}"))?.is_none() {
+            return Ok(Some(Integrated::MissingRef));
+        }
+        let commits = self.commits(diagnostics)?;
+        if fallback == Fallback::NoFf && commits == 0 {
+            return Ok(Some(Integrated::UpToDate));
+        }
+        if self.occupied()? {
+            return Ok(Some(Integrated::DirtyBlocked));
+        }
+
+        if fallback != Fallback::NoFf {
+            let ran = self.run_move(Move::FastForward)?;
+            if ran.call.succeeded() {
+                if let Some(failed) = self.unrestored(diagnostics, &ran)? {
+                    return Ok(Some(failed));
+                }
+                return Ok(Some(if self.git.head()? == ran.before.head {
+                    Integrated::UpToDate
+                } else {
+                    Integrated::FastForwarded { commits }
+                }));
+            }
+            if again && self.overtaken(&ran)? {
+                return Ok(None);
+            }
+            if let Some(ended) = self.refused(diagnostics, &ran)? {
+                return Ok(Some(ended));
+            }
+        }
+
+        let step = match fallback {
+            Fallback::None => return self.diverged(diagnostics).map(Some),
+            Fallback::Merge => Move::Merge,
+            Fallback::Rebase => Move::Rebase,
+            Fallback::NoFf => Move::NoFf,
+        };
+        let ran = self.run_move(step)?;
+        if ran.call.succeeded() {
+            if let Some(failed) = self.unrestored(diagnostics, &ran)? {
+                return Ok(Some(failed));
+            }
+            return Ok(Some(if step == Move::Rebase {
+                Integrated::Rebased { commits }
+            } else {
+                Integrated::Merged { commits }
+            }));
+        }
+        if again && self.overtaken(&ran)? {
+            return Ok(None);
+        }
+        match self.refused(diagnostics, &ran)? {
+            Some(ended) => Ok(Some(ended)),
+            None => self.diverged(diagnostics).map(Some),
+        }
+    }
+
+    /// Whether a refused run left nothing of its own behind while the `HEAD` or the index of the checkout
+    /// changed: another process moved the checkout, and the refusal was of a state that is gone. A held lock is
+    /// not asked about here, nor is a run that saved changes, which moves the index itself.
+    fn overtaken(&self, ran: &Ran) -> Result<bool, GitFailure> {
+        if locked(&ran.call.finished) || ran.saved().is_some() || self.in_progress()? {
+            return Ok(false);
+        }
+        Ok(self.git.head()? != ran.before.head || self.git.index_tree()? != ran.before.tree)
+    }
+
     /// How many commits the target holds that `HEAD` does not.
     fn commits(&self, diagnostics: &mut Diagnostics<'_>) -> Result<u64, GitFailure> {
         let range = format!("HEAD..{}", self.target);
@@ -548,9 +592,11 @@ impl Flow<'_> {
     }
 }
 
-/// Whether git refused the call for a lock another process holds.
+/// Whether git refused the call for the lock of another process, or for a ref another process moved.
 fn locked(finished: &Finished) -> bool {
-    finished.exit != Exit::Code(0) && String::from_utf8_lossy(&finished.stderr).contains(HELD_LOCK)
+    let stderr = String::from_utf8_lossy(&finished.stderr);
+    finished.exit != Exit::Code(0)
+        && (stderr.contains(HELD_LOCK) || MOVED_REF.iter().all(|text| stderr.contains(text)))
 }
 
 fn warn(diagnostics: &mut Diagnostics<'_>, message: &str) {

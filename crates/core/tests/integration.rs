@@ -40,6 +40,9 @@ enum Fault {
     Fail(&'static [&'static str]),
     /// The effect happens once the call with exactly these arguments has returned.
     After(&'static [&'static str], Box<dyn Fn() + Send>),
+    /// The first call with exactly these arguments does not run: the effect happens in its place, and it exits
+    /// non-zero with this stderr.
+    Instead(&'static [&'static str], &'static str, Box<dyn Fn() + Send>),
 }
 
 fn refusal(stderr: &str) -> Finished {
@@ -64,7 +67,15 @@ impl RunPrograms for Faulty {
             .copied()
             .filter_map(OsStr::to_str)
             .collect();
-        let fault = self.fault.lock().expect("the fault");
+        let mut fault = self.fault.lock().expect("the fault");
+        if let Fault::Instead(wanted, stderr, effect) = &*fault
+            && args == *wanted
+        {
+            effect();
+            let finished = refusal(stderr);
+            *fault = Fault::None;
+            return Ok(finished);
+        }
         if let Fault::NoCount(start) = *fault
             && let ["rev-list", "--count", range] = args[..]
             && range.starts_with(start)
@@ -603,6 +614,66 @@ fn an_abort_that_fails_answers_the_abort_error() {
         assert_eq!(error.exit, Some(128));
         assert!(error.stderr.is_some());
     }
+}
+
+const FAST_FORWARD: &[&str] = &["merge", "--no-autostash", "--ff-only", TARGET];
+
+const IN_THE_WAY: &str =
+    "error: The following untracked working tree files would be overwritten by merge:\n";
+
+#[test]
+fn a_call_refused_while_another_process_moved_the_checkout_is_tried_again() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    let git = f.effect_git();
+    // The other process integrates the target before git answers this one.
+    f.fault(Fault::Instead(
+        FAST_FORWARD,
+        IN_THE_WAY,
+        Box::new(move || {
+            git(&["merge", "--quiet", "--ff-only", TARGET]);
+        }),
+    ));
+
+    assert_eq!(f.integrate(Fallback::None, false), Integrated::UpToDate);
+}
+
+#[test]
+fn a_call_refused_in_a_checkout_that_did_not_move_is_not_tried_again() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    f.fault(Fault::Instead(FAST_FORWARD, IN_THE_WAY, Box::new(|| {})));
+
+    assert_eq!(f.integrate(Fallback::None, false), Integrated::DirtyBlocked);
+}
+
+#[test]
+fn a_ref_that_no_longer_holds_what_git_read_is_a_held_lock_and_never_diverged() {
+    let f = fixture();
+    f.commit(TARGET, "b.txt", "b\n");
+    let git = f.effect_git();
+    let cause =
+        "fatal: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': is at 1 but expected 2\n";
+    f.fault(Fault::Instead(
+        FAST_FORWARD,
+        cause,
+        Box::new(move || {
+            git(&["merge", "--quiet", "--ff-only", TARGET]);
+        }),
+    ));
+
+    let (answer, _) = f.integrate_at(&f.repo, TARGET, Fallback::None, false);
+
+    let Err(GitFailure::Repo(error)) = answer else {
+        panic!("{answer:?}");
+    };
+    assert!(
+        error
+            .stderr
+            .as_deref()
+            .is_some_and(|stderr| stderr.contains("cannot lock ref")),
+        "{error:?}"
+    );
 }
 
 #[test]
