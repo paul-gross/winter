@@ -322,6 +322,14 @@ mod tests {
         base
     }
 
+    fn nested_env(name: &str, dirty: &[&str], unpushed: &[&str]) -> NestedEnv {
+        NestedEnv {
+            name: name.to_owned(),
+            dirty: dirty.iter().map(|&repo| repo.to_owned()).collect(),
+            unpushed: unpushed.iter().map(|&entry| entry.to_owned()).collect(),
+        }
+    }
+
     fn read(document: &Value) -> NestedState {
         parse(document, &[]).expect("a document of schema version 1")
     }
@@ -506,6 +514,80 @@ mod tests {
     }
 
     #[test]
+    fn commits_the_upstream_lacks_are_named_over_an_unpushed_branch() {
+        for changes in [
+            json!({"tracking_ahead": 1, "ahead": 2, "tracking_ref_present": false}),
+            json!({"tracking_ahead": 1, "ahead": 2, "upstream": null}),
+        ] {
+            assert_eq!(the_env(changes).unpushed, ["app (unpushed commits)"]);
+        }
+    }
+
+    #[test]
+    fn an_absent_upstream_reads_as_null() {
+        let row = without(with(worktree_row(), json!({"ahead": 1})), "upstream");
+        let state = read(&document(vec![row]));
+        assert_eq!(state.envs[0].unpushed, ["app (unpushed branch)"]);
+    }
+
+    #[test]
+    fn an_absent_nested_error_reads_as_null() {
+        let env = the_env(json!({"nested": {"dirty": false, "unpushed": false}}));
+        assert_eq!(env.dirty, Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_environment_and_worktree_is_read_in_the_order_of_the_document() {
+        let row = |repo: &str, changes: Value| {
+            with(with(worktree_row(), json!({ "repo": repo })), changes)
+        };
+        let whole = with(
+            document(vec![]),
+            json!({"environments": [
+                {"name": "beta", "worktrees": [
+                    row("web", json!({"dirty": 1, "tracking_ahead": 1})),
+                    row("clean", json!({})),
+                    row("api", json!({"dirty": 1, "ahead": 1, "upstream": null})),
+                ]},
+                {"name": "alpha", "worktrees": [row("lib", json!({"tracking_ahead": 1}))]},
+            ]}),
+        );
+        assert_eq!(
+            read(&whole).envs,
+            [
+                nested_env(
+                    "beta",
+                    &["web", "api"],
+                    &["web (unpushed commits)", "api (unpushed branch)"],
+                ),
+                nested_env("alpha", &[], &["lib (unpushed commits)"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fault_names_the_index_of_the_entry_that_holds_it() {
+        let whole = with(
+            document(vec![]),
+            json!({"environments": [
+                {"name": "beta", "worktrees": []},
+                {"name": "alpha", "worktrees": [worktree_row(), {"repo": 1}]},
+            ]}),
+        );
+        assert_eq!(
+            fault_of(&whole),
+            "environments[1].worktrees[1].repo is 1; expected a string"
+        );
+        for field in ["projects", "standalones"] {
+            let changed = with(document(vec![]), json!({ field: [checkout_row("app"), 3] }));
+            assert_eq!(
+                fault_of(&changed),
+                format!("{field}[1] is 3; expected an object")
+            );
+        }
+    }
+
+    #[test]
     fn commits_ahead_with_nothing_remote_to_hold_them_are_an_unpushed_branch() {
         for changes in [
             json!({"ahead": 1, "upstream": null}),
@@ -524,7 +606,10 @@ mod tests {
 
     #[test]
     fn a_dirty_worktree_makes_its_repository_dirty() {
-        assert_eq!(the_env(json!({"dirty": 2})).dirty, ["app"]);
+        let clean = json!({"error": null, "dirty": false, "unpushed": false});
+        for changes in [json!({"dirty": 2}), json!({"dirty": 2, "nested": clean})] {
+            assert_eq!(the_env(changes).dirty, ["app"]);
+        }
     }
 
     #[test]
@@ -597,15 +682,10 @@ mod tests {
 
     #[test]
     fn the_state_answers_from_its_environments_and_checkouts() {
-        let env = |name: &str, dirty: &[&str], unpushed: &[&str]| NestedEnv {
-            name: name.to_owned(),
-            dirty: dirty.iter().map(|&repo| repo.to_owned()).collect(),
-            unpushed: unpushed.iter().map(|&entry| entry.to_owned()).collect(),
-        };
         let state = NestedState {
             envs: vec![
-                env("beta", &[], &["app (unpushed commits)"]),
-                env("alpha", &["lib"], &["lib (unpushed branch)"]),
+                nested_env("beta", &[], &["app (unpushed commits)"]),
+                nested_env("alpha", &["lib"], &["lib (unpushed branch)"]),
             ],
             checkouts: vec!["projects/app (stashes)".to_owned()],
         };
@@ -621,7 +701,7 @@ mod tests {
         );
 
         let clean = NestedState {
-            envs: vec![env("alpha", &[], &[])],
+            envs: vec![nested_env("alpha", &[], &[])],
             checkouts: vec!["projects/app (uncommitted changes)".to_owned()],
         };
         assert!(!clean.dirty());
