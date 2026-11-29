@@ -71,6 +71,7 @@ refs
 status
     # branch.oid ff1af999d7bdbbe337e1d8e434878e9f158b3821
     # branch.head alpha
+    1 .M N... 100644 100644 100644 e3b2c269dd441f4c91d1d7c35707932622389ec8 e3b2c269dd441f4c91d1d7c35707932622389ec8 README.md
 stash
 config
     branch.main.merge=refs/heads/main
@@ -108,7 +109,6 @@ refs
 status
     # branch.oid 0b2113ea687ad6831b68baf0f3e217d7acc39029
     # branch.head alpha
-    1 .M N... 100644 100644 100644 ad7e0001b3190549fe313c309a620d816b1cf87f ad7e0001b3190549fe313c309a620d816b1cf87f README.md
 stash
 config
     branch.main.merge=refs/heads/main

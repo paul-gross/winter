@@ -1,4 +1,4 @@
-summary = "Checkout names the previous commit of every worktree it moves."
+summary = "Checkout names the previous commit of HEAD and of the environment branch of every worktree it moves."
 
 [[fixture.remote]]
 name = "web"
@@ -51,6 +51,10 @@ checkout = "projects/api"
 path = "alpha/api"
 branch = "alpha"
 start = "main"
+
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["checkout", "--quiet", "--detach", "main~1"]
 
 [[step]]
 args = ["ws", "checkout", "alpha", "feat/x", "--json"]

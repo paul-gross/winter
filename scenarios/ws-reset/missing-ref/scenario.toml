@@ -43,8 +43,8 @@ branch = "alpha"
 start = "main"
 
 [[fixture.git]]
-cwd = "projects/api"
-args = ["branch", "only-api", "main~1"]
+cwd = "projects/web"
+args = ["branch", "only-web", "main~1"]
 
 [[step]]
-args = ["ws", "reset", "alpha", "only-api"]
+args = ["ws", "reset", "alpha", "only-web"]
