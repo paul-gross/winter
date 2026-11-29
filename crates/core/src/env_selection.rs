@@ -174,16 +174,19 @@ mod tests {
 
     #[test]
     fn named_reaches_the_literals_sorted_then_the_globbed_present_ones_sorted() {
-        // `delta` and `Bravo` are recorded and have no directory, so neither is present.
+        // An uppercase name in each part sorts ahead by code point and not by letter. `delta` and `Echo` are
+        // recorded and have no directory, so neither is present.
+        let files = aliases_present().dir("/ws/Yankee/api");
+
         let found = reached(
-            &aliases_present(),
-            &[("delta", 7), ("Bravo", 8)],
-            &["*", "mike", "delta", "Bravo"],
+            &files,
+            &[("delta", 7), ("Echo", 8), ("Yankee", 9)],
+            &["*", "mike", "delta", "Echo"],
             EnvRule::Named,
         )
         .expect("names");
 
-        assert_eq!(found, ["Bravo", "delta", "mike", "alpha", "zulu"]);
+        assert_eq!(found, ["Echo", "delta", "mike", "Yankee", "alpha", "zulu"]);
     }
 
     #[test]
