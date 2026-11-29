@@ -29,7 +29,7 @@ pub enum GitFailure {
 
 /// The operation spans of the git operations, named `git <operation>`.
 pub(crate) const REV_PARSE_SPAN: &str = "git rev-parse";
-const STATUS_SPAN: &str = "git status";
+pub(crate) const STATUS_SPAN: &str = "git status";
 const WRITE_TREE_SPAN: &str = "git write-tree";
 const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
@@ -251,6 +251,22 @@ pub fn stashed(
     }
     let operation = GitOperation::StashList;
     ended(finished, repo, path, operation, &args, &mut *span).map(|_| true)
+}
+
+/// The subject of the commit `HEAD` names in the checkout at `path`, without the blank space around it; `None`
+/// when it is empty, or git answers a non-zero exit.
+///
+/// Opens no span: the probe that calls it opens the one its calls share.
+pub(crate) fn head_subject(
+    programs: &dyn RunPrograms,
+    path: &Path,
+) -> Result<Option<String>, GitFailure> {
+    let finished = run(programs, path, &["log", "-1", "--format=%s", "HEAD"])?;
+    if finished.exit != Exit::Code(0) {
+        return Ok(None);
+    }
+    let subject = String::from_utf8_lossy(&finished.stdout).trim().to_owned();
+    Ok((!subject.is_empty()).then_some(subject))
 }
 
 /// The tree of the tracked content of the checkout at `path`, the checkout of the repository `repo`: what
