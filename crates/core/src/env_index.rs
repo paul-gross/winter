@@ -136,6 +136,38 @@ pub enum RegistryFinding {
     Shared { index: i64, names: Vec<String> },
 }
 
+impl fmt::Display for RegistryFinding {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfRange { name, index } => {
+                write!(
+                    formatter,
+                    "env {name} is recorded at index {index}, which is out of range"
+                )
+            }
+            Self::ReservedSlot { name, index, slot } => {
+                write!(
+                    formatter,
+                    "env {name} is recorded at index {index}, which is {slot}"
+                )
+            }
+            Self::AliasMoved {
+                name,
+                recorded,
+                position,
+            } => write!(
+                formatter,
+                "alias {name} is recorded at index {recorded}, off its position {position}"
+            ),
+            Self::Shared { index, names } => write!(
+                formatter,
+                "index {index} is recorded for more than one env: {}",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
 /// The index `name` is allocated, decided from `registry`, whose entries are in file order and hold each name
 /// once. Nothing is recorded.
 ///
@@ -751,6 +783,40 @@ mod tests {
                     index: 6,
                     names: vec![name("pair-a"), name("other-a"), name("third-a")]
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn each_finding_is_worded_with_every_one_of_its_fields() {
+        let findings = [
+            RegistryFinding::OutOfRange {
+                name: "far".to_owned(),
+                index: 99,
+            },
+            RegistryFinding::ReservedSlot {
+                name: "mine".to_owned(),
+                index: 11,
+                slot: Reserved::Buffer,
+            },
+            RegistryFinding::AliasMoved {
+                name: "beta".to_owned(),
+                recorded: 30,
+                position: 2,
+            },
+            RegistryFinding::Shared {
+                index: 20,
+                names: vec!["one".to_owned(), "two".to_owned()],
+            },
+        ];
+
+        assert_eq!(
+            findings.map(|finding| finding.to_string()),
+            [
+                "env far is recorded at index 99, which is out of range",
+                "env mine is recorded at index 11, which is the buffer slot",
+                "alias beta is recorded at index 30, off its position 2",
+                "index 20 is recorded for more than one env: one, two",
             ]
         );
     }
