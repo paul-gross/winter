@@ -146,7 +146,10 @@ pub use restack::{
     branch, chain as restack_chain, fork, plan, rebasing, tip,
 };
 pub use scope_env::lookup::{LookupError, LookupFailure, LookupRequest, OutputFault, read_output};
-pub use scope_env::resolve::{ResolutionError, Unclaimed, Unresolved, UnresolvedCause};
+pub use scope_env::resolve::{
+    Lookups, PLACEHOLDER, ResolutionError, ScopeEnv, Unclaimed, Unresolved, UnresolvedCause,
+    resolve as resolve_scope,
+};
 pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
