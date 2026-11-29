@@ -1,0 +1,10 @@
+→ alpha
+[alpha] provision_teardown_started data
+[alpha] provision_subtarget_started
+[alpha] provision_no_handlers
+[alpha] provision_subtarget_started
+[alpha] provision_no_handlers
+[alpha] provision_teardown_finished ok
+[lab] worktree removed at <ROOT>/ws/alpha/lab
+[api] worktree removed at <ROOT>/ws/alpha/api
+[alpha] env directory removed at <ROOT>/ws/alpha
