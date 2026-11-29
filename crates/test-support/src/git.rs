@@ -71,6 +71,17 @@ pub struct CommitSpec {
     pub tag: Option<String>,
 }
 
+impl CommitSpec {
+    /// A commit of the file `file`, whose message is its name and whose content is its name as one line.
+    pub fn adding(file: &str) -> Self {
+        Self {
+            message: file.to_owned(),
+            files: vec![(file.to_owned(), format!("{file}\n").into_bytes())],
+            ..Self::default()
+        }
+    }
+}
+
 /// Why a helper did not do what it was asked.
 #[derive(Debug)]
 pub enum GitError {
