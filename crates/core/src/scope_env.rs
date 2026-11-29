@@ -142,15 +142,16 @@ pub fn managed_variables(identity: &Identity) -> Vec<(String, String)> {
 /// What the variables of a scope are computed for, which decides whether its command entries run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Consumer {
-    /// Printing the variables. A command entry runs only with `resolve`; without it its key holds
-    /// [`PLACEHOLDER`](resolve::PLACEHOLDER).
+    /// Printing the variables. A command entry runs only with `resolve`; without it each is masked, as
+    /// [`Lookups::Mask`] does.
     Print { resolve: bool },
 }
 
 /// The variables [`compute`] answers.
 #[derive(Debug)]
 pub enum Computed {
-    /// Every entry of the bands of the scope is in them, resolved or masked.
+    /// Never a partial answer: each entry of the bands of the scope resolved or was masked. That promises no key
+    /// for each entry.
     Complete(ScopeEnv),
 }
 
@@ -211,7 +212,7 @@ pub enum EnvCommandError {
 #[cfg(test)]
 mod tests {
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     use super::*;
@@ -416,28 +417,34 @@ mod tests {
     const LOOKUPS: &str = "[env.workspace.vars]\nSHARED = { command = \"read-shared\" }\n\n\
         [env.feature.vars]\nTOKEN = { command = \"read-token\" }\n";
 
-    /// A program port that records the program of each call. Each call exits with `code` and prints its program's
-    /// name, and notes an interrupt in `interrupt` when there is one.
+    /// A program port that records the program and working directory of each call. Each call exits with `code`,
+    /// prints its program's name, and notes an interrupt in `interrupt` when there is one.
     #[derive(Default)]
     struct Recording<'a> {
-        started: Mutex<Vec<String>>,
+        calls: Mutex<Vec<(String, PathBuf)>>,
         code: i32,
         interrupt: Option<&'a Interrupts>,
     }
 
     impl Recording<'_> {
         fn started(&self) -> Vec<String> {
-            self.started.lock().expect("the record").clone()
+            let calls = self.calls.lock().expect("the record");
+            calls.iter().map(|(program, _)| program.clone()).collect()
+        }
+
+        fn directories(&self) -> Vec<PathBuf> {
+            let calls = self.calls.lock().expect("the record");
+            calls.iter().map(|(_, cwd)| cwd.clone()).collect()
         }
     }
 
     impl RunPrograms for Recording<'_> {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
             let program = call.args[0].to_string_lossy().into_owned();
-            self.started
+            self.calls
                 .lock()
                 .expect("the record")
-                .push(program.clone());
+                .push((program.clone(), call.cwd.to_path_buf()));
             if let Some(interrupts) = self.interrupt {
                 interrupts.note();
             }
@@ -532,6 +539,7 @@ mod tests {
         assert_eq!(value(&answer, "TOKEN"), Some("read-token"));
         assert_eq!(value(&answer, "WINTER_PORT_BASE"), Some("5010"));
         assert_eq!(programs.started(), ["read-token"]);
+        assert_eq!(programs.directories(), [Path::new("/ws")]);
         assert_eq!(err, b"");
     }
 
