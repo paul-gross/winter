@@ -3,7 +3,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use winter_workspace_test_support::scenario::fixture::{FixtureError, build, build_in};
+use winter_workspace_test_support::scenario::fixture::{
+    FixtureError, build, build_in, restore_writable,
+};
 use winter_workspace_test_support::scenario::{Malformed, Scenario};
 use winter_workspace_test_support::{Git, GitError, TempTree};
 
@@ -849,4 +851,51 @@ fn a_worktree_git_refuses_with_a_start_point_the_checkout_has_is_reported_at_the
 
     assert_eq!(refused_by_git(&error).0, "checkout");
     assert_eq!(entries(&tree.workspace_dir()), ["projects"]);
+}
+
+/// The permission bits of `directory` that let anyone write into it.
+fn write_bits(directory: &Path) -> u32 {
+    let metadata = std::fs::metadata(directory).expect("the directory");
+    metadata.permissions().mode() & 0o222
+}
+
+#[test]
+fn a_read_only_directory_loses_its_write_permission_after_the_dirty_files_until_it_is_restored() {
+    let written = Written::new("[fixture]\nread_only = [\"locked\"]\n")
+        .file("files/locked/kept", b"kept\n")
+        .file("dirty/locked/late", b"late\n");
+    let scenario = written.scenario();
+
+    let tree = build(&scenario).expect("the fixture builds");
+
+    let locked = tree.workspace_dir().join("locked");
+    let built = (write_bits(&locked), entries(&locked));
+    // Restored before anything that can fail: a locked tree is not removed.
+    restore_writable(&scenario, &tree).expect("the directory is made writable");
+    assert_eq!(built.0, 0);
+    assert_eq!(built.1, ["kept", "late"]);
+    assert_eq!(write_bits(&locked) & 0o200, 0o200);
+}
+
+#[test]
+fn a_read_only_path_that_is_no_directory_of_the_workspace_changes_the_mode_of_none() {
+    let outside_of = Written::new("");
+    let outside = outside_of.outside();
+    let kept = write_bits(&outside);
+    for refused_path in ["absent", "file", "out", "projects/alpha/.git"] {
+        let fixture = format!("[fixture]\nread_only = [\"locked\", \"{refused_path}\"]\n{REMOTE}");
+        let written = Written::new(&fixture)
+            .file("files/locked/kept", b"kept\n")
+            .file("files/file", b"a file\n")
+            .link("files/out", &outside);
+
+        let (tree, error) = refused(&written);
+
+        assert_malformed(&error, "read_only");
+        let locked = tree.workspace_dir().join("locked");
+        if locked.is_dir() {
+            assert_eq!(write_bits(&locked) & 0o200, 0o200, "{refused_path}");
+        }
+        assert_eq!(write_bits(&outside), kept, "{refused_path}");
+    }
 }

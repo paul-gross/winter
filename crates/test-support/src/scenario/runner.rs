@@ -93,7 +93,7 @@ use super::compare::{
     self, Difference, Dimension, EXIT_CODE_FILE, STDERR_FILE, STDOUT_FILE, STDOUT_JSON_FILE,
     StepRecord,
 };
-use super::fixture::{self, FixtureError, ROOT_TOKEN};
+use super::fixture::{self, FixtureError, ROOT_TOKEN, Writable};
 use super::model::{
     self, Discovered, Facility, Meta, Reference, Scenario, State, StdoutMode, Step,
 };
@@ -812,7 +812,12 @@ fn replay_one(
         Ok(tree) => tree,
         Err(error) => return Verdict::Failed(Failure::of(vec![unkept(error)])),
     };
+    let writable = Writable {
+        scenario,
+        tree: &tree,
+    };
     let (mut differences, streams) = observed(scenario, &recorded, &tree, executable);
+    drop(writable);
     if differences.is_empty() {
         return match tree.discard() {
             Ok(()) => Verdict::Passed,

@@ -783,6 +783,29 @@ fn a_redaction_replaces_its_path_in_everything_that_is_stored() {
     assert_eq!(after.files, BTreeMap::new());
 }
 
+/// [`ONE_STEP`] over a fixture with the read-only directory `locked`.
+const LOCKED: &str = "[fixture]\nread_only = [\"locked\"]\n[[step]]\nargs = [\"stand-in\"]\n";
+
+#[test]
+fn a_record_of_a_scenario_with_a_read_only_directory_removes_both_trees() {
+    // The stand-in tells where it ran, outside every tree, and fails when asked to be unstable.
+    let written = Written::new("pwd >> @HOST@/where\n", LOCKED);
+    written.file("files/locked/held", b"held\n");
+
+    written.record().expect("the scenario records");
+    let unstable_run = Written::new("pwd >> @HOST@/where\necho \"$$\" > made\n", LOCKED);
+    unstable_run.file("files/locked/held", b"held\n");
+    assert_eq!(unstable(unstable_run.record()), Dimension::Tree);
+
+    for written in [&written, &unstable_run] {
+        let ran_in = std::fs::read_to_string(written.outside().join("where")).expect("where");
+        assert_eq!(ran_in.lines().count(), 2, "{ran_in}");
+        for workspace in ran_in.lines() {
+            assert!(!Path::new(workspace).exists(), "{workspace}");
+        }
+    }
+}
+
 #[test]
 fn a_record_that_exists_is_replaced_only_when_that_is_asked_for() {
     let written = Written::new("echo first\n", ONE_STEP);

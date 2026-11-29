@@ -57,7 +57,7 @@ stdout = "json"
 | Table                       | Keys                                                                                |
 | --------------------------- | ----------------------------------------------------------------------------------- |
 | top level                   | `summary`, `needs`, `[fixture]`, `[[step]]`, `[compare]`, `[[stub]]`, `[deviation]` |
-| `[fixture]`                 | `workspace_git`, `gitignore`, and the four lists below                              |
+| `[fixture]`                 | `workspace_git`, `gitignore`, `read_only`, and the four lists below                 |
 | `[[fixture.remote]]`        | `name`, `default_branch` (default `main`), `[[fixture.remote.commit]]`              |
 | `[[fixture.remote.commit]]` | `message`, `files`, `delete`, `branch`, `tag`                                       |
 | `[[fixture.checkout]]`      | `remote`, `path`                                                                    |
@@ -73,7 +73,13 @@ stdout = "json"
 What to know when writing one:
 
 - The fixture is built in this order: remotes, `files/`, checkouts, worktrees, the commit of the workspace root when
-  `workspace_git` is true, the raw git calls, `dirty/`. A remote is a bare repository at `<ROOT>/remotes/<name>.git`.
+  `workspace_git` is true, the raw git calls, `dirty/`, the directories of `read_only`. A remote is a bare repository at
+  `<ROOT>/remotes/<name>.git`.
+- `read_only` lists directories, relative to `<ROOT>/ws`, that lose their write permission once everything else is
+  built, so that a step fails where it removes or creates an entry in one. Each is a directory inside the workspace
+  directory, never `.git` or anything under it; a path that breaks this is malformed. The runner and the record command
+  make them writable again before a tree is removed or kept. Permissions do not bind root, so such a scenario holds only
+  for another user.
 - A step's `stdout` is `text` (the default), `json`, or `json-lines`. Only the last two are compared.
 - Every path is relative and stays inside the tree: `cwd` and the fixture paths under `<ROOT>/ws`, `stdin` a regular
   file of the scenario directory. No step argument and no `env` value starts with `/`; a value names a path through
@@ -88,15 +94,15 @@ What to know when writing one:
   differently.
 - A `message_text` pointer, a fan-out, or a file rule that does not read, or that relaxes nothing in the scenario, fails
   the comparison, and the record command refuses the scenario for it. Such a rule is never dropped in silence, so remove
-  one that no longer applies. An explicit byte rule is a strictness override, as described below.
-  `git_config_ignore` is the exception: a key that does not read fails likewise, and a key
-  that no repository of the scenario has is not reported.
+  one that no longer applies. An explicit byte rule is a strictness override, as described below. `git_config_ignore` is
+  the exception: a key that does not read fails likewise, and a key that no repository of the scenario has is not
+  reported.
 
 ### File comparison
 
-After a step, an unmatched file whose name ends in `.toml` compares as parsed TOML; every other file compares by
-bytes. TOML comparison ignores formatting, comments, and table key order, but preserves values and array order. If
-either file is not valid TOML, the comparison falls back to bytes.
+After a step, an unmatched file whose name ends in `.toml` compares as parsed TOML; every other file compares by bytes.
+TOML comparison ignores formatting, comments, and table key order, but preserves values and array order. If either file
+is not valid TOML, the comparison falls back to bytes.
 
 `[[compare.file]]` overrides the default. Its `path` is a glob over ROOT-relative paths: `*` matches within a segment,
 and `**` across segments. The first matching rule wins. Use `mode = "bytes"` when the behaviour pins exact text, and
@@ -235,16 +241,16 @@ A failed scenario prints `FAILED <id>`, then one block per difference: the id, t
 the subject, with the recorded and the observed value, as a unified diff where a value has more than one line. Under the
 blocks stand the first lines of what each such step wrote to stdout and stderr.
 
-| Dimension     | What differs                                                                                                    | Where to look                                                                                                  |
-| ------------- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `Exit`        | The exit code, or the signal, of a step.                                                                        | `record/steps/<nn>/exit-code`, and the step's stderr under the blocks.                                         |
-| `Json`        | The JSON a `json` or `json-lines` step printed; the subject is a pointer.                                       | `record/steps/<nn>/stdout.json`.                                                                               |
-| `Tree`        | The entries under the root after a step: a path added, missing, or changed.                                     | `record/steps/<nn>/after/tree.txt`.                                                                            |
+| Dimension     | What differs                                                                                                                | Where to look                                                                                                  |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `Exit`        | The exit code, or the signal, of a step.                                                                                    | `record/steps/<nn>/exit-code`, and the step's stderr under the blocks.                                         |
+| `Json`        | The JSON a `json` or `json-lines` step printed; the subject is a pointer.                                                   | `record/steps/<nn>/stdout.json`.                                                                               |
+| `Tree`        | The entries under the root after a step: a path added, missing, or changed.                                                 | `record/steps/<nn>/after/tree.txt`.                                                                            |
 | `Files`       | The content of a file after a step; the subject is its path. Semantic TOML differences may appear only here, not in `Tree`. | `record/steps/<nn>/after/files/`.                                                                              |
-| `Git`         | A block of a repository after a step: refs, status, config, log, and so on.                                     | `record/steps/<nn>/after/git.txt`.                                                                             |
-| `Fixture`     | The freshly built fixture is not the one the record started from.                                               | The binary was not run. The fixture builder or git changed: record again.                                      |
-| `StaleRecord` | `reference_commit`, `environment`, or `description` of `record/meta.toml`, or the file does not read.           | The binary was not run. Record again.                                                                          |
-| `Malformed`   | The scenario itself; the subject is the key or the name at fault.                                               | `scenario.toml`, or the entry named. An unrecorded scenario and a record that lost or gained a file land here. |
+| `Git`         | A block of a repository after a step: refs, status, config, log, and so on.                                                 | `record/steps/<nn>/after/git.txt`.                                                                             |
+| `Fixture`     | The freshly built fixture is not the one the record started from.                                                           | The binary was not run. The fixture builder or git changed: record again.                                      |
+| `StaleRecord` | `reference_commit`, `environment`, or `description` of `record/meta.toml`, or the file does not read.                       | The binary was not run. Record again.                                                                          |
+| `Malformed`   | The scenario itself; the subject is the key or the name at fault.                                                           | `scenario.toml`, or the entry named. An unrecorded scenario and a record that lost or gained a file land here. |
 
 `Calls` is a dimension of the format for the calls of stubbed programs, which the runner does not capture.
 

@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use super::compare::{
     self, Difference, EXIT_CODE_FILE, STDERR_FILE, STDOUT_FILE, STDOUT_JSON_FILE, StepRecord,
 };
-use super::fixture::{self, FixtureError, ROOT_TOKEN};
+use super::fixture::{self, FixtureError, ROOT_TOKEN, Writable};
 use super::model::{self, Facility, InvalidKey, Malformed, Meta, Scenario};
 use super::normalize;
 use super::runner::{self, RunFailure};
@@ -222,6 +222,7 @@ pub fn record(scenario_dir: &Path, options: &RecordOptions) -> Result<(), Record
             error => RecordError::Fixture(error),
         })?;
         let tree = Held {
+            scenario: &scenario,
             tree: Some(tree),
             keep: options.keep,
         };
@@ -302,20 +303,28 @@ fn number(index: usize) -> u32 {
     u32::try_from(index + 1).unwrap_or(u32::MAX)
 }
 
-/// A tree a record runs in. When it is kept, dropping it leaves the tree on disk and names it on stderr.
-struct Held {
+/// A tree a record runs in. Dropping it makes the directories its fixture made read-only writable again;
+/// a tree that is kept is then left on disk and named on stderr.
+struct Held<'a> {
+    scenario: &'a Scenario,
     tree: Option<TempTree>,
     keep: bool,
 }
 
-impl Held {
+impl Held<'_> {
     fn get(&self) -> &TempTree {
         self.tree.as_ref().expect("the tree is held until the drop")
     }
 }
 
-impl Drop for Held {
+impl Drop for Held<'_> {
     fn drop(&mut self) {
+        if let Some(tree) = &self.tree {
+            drop(Writable {
+                scenario: self.scenario,
+                tree,
+            });
+        }
         if !self.keep {
             return;
         }

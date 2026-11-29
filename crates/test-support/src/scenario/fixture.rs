@@ -1,6 +1,10 @@
 //! The fixture of a scenario, built in an isolated tree: its remotes, the files of `files/`, its checkouts
-//! and worktrees, the commit of the workspace root, its raw git calls, and the files of `dirty/`, in that
-//! order.
+//! and worktrees, the commit of the workspace root, its raw git calls, the files of `dirty/`, and the
+//! directories it makes read-only, in that order.
+//!
+//! A tree with a read-only directory cannot be removed as it is, so whoever holds one built here makes those
+//! directories writable again, with [`restore_writable`], before the tree is dropped or kept. A build that
+//! fails leaves none read-only.
 //!
 //! A description decides what is written and which git calls are made on the machine a test runs on, so
 //! nothing of it is used unread. What needs no tree is settled before anything is done; what needs one is
@@ -14,7 +18,7 @@
 //! - a branch, a tag, a start point, and a default branch are no option and no path: none is empty, starts
 //!   with `-`, `/`, or `~`, or has `.` or `..` as a segment;
 //! - a path stays at or below its base once `.` and `..` are read out of it;
-//! - where a checkout or a worktree is created has no `.git` segment;
+//! - where a checkout or a worktree is created, and a directory made read-only, has no `.git` segment;
 //! - a file a commit writes or deletes has no `.git` segment, which would put it into the git directory of
 //!   the repository the commit is made in;
 //! - the first argument of a raw git call is no option, and no argument of it is a URL other than a
@@ -33,7 +37,10 @@
 //!   and no value that directly follows the letters of a short option leads out of the tree through a
 //!   symbolic link;
 //! - an entry of `files/` or `dirty/` lands below an entry of the root, inside no `.git` and inside no
-//!   remote of the fixture, and a symbolic link among them is copied as a link and never followed.
+//!   remote of the fixture, and a symbolic link among them is copied as a link and never followed;
+//! - every directory made read-only, all of them before the mode of any changes, is a directory that lands in
+//!   the workspace directory with every symbolic link followed, inside no `.git` and no remote of the
+//!   fixture.
 //!
 //! The git directories known here are those two kinds: an entry named `.git`, and the bare repository of a
 //! declared remote. One a raw git call makes under another name, as `init --bare` does, is not known.
@@ -141,6 +148,48 @@ pub fn build_in(scenario: &Scenario, tree: &TempTree) -> Result<(), FixtureError
     Builder::new(scenario, tree, &plan)?.build(&plan)
 }
 
+/// Makes every directory the fixture of `scenario` made read-only in `tree` writable by its owner again.
+///
+/// A listed path that is no longer a directory of the workspace directory is passed over. Every other one is
+/// tried, and the first error is answered.
+pub fn restore_writable(scenario: &Scenario, tree: &TempTree) -> io::Result<()> {
+    let workspace = tree.workspace_dir();
+    let mut outcome = Ok(());
+    for path in &scenario.fixture.read_only {
+        let Some(relative) = normalized(path) else {
+            continue;
+        };
+        let Some(lands) = tree.landing(&workspace.join(relative), Use::Base) else {
+            continue;
+        };
+        if !lands.starts_with(&workspace) || !lands.is_dir() {
+            continue;
+        }
+        outcome = outcome.and(change_mode(&lands, |mode| mode | 0o200));
+    }
+    outcome
+}
+
+/// Restores the read-only directories of a fixture when it is dropped, so that the tree can be removed
+/// afterwards. Declared after the tree it borrows, it is dropped before it, also during an unwind.
+pub(super) struct Writable<'a> {
+    pub(super) scenario: &'a Scenario,
+    pub(super) tree: &'a TempTree,
+}
+
+impl Drop for Writable<'_> {
+    fn drop(&mut self) {
+        // What stays read-only is reported by the removal of the tree.
+        let _ = restore_writable(self.scenario, self.tree);
+    }
+}
+
+/// Sets the permissions of `path` to what `change` makes of its mode.
+fn change_mode(path: &Path, change: impl FnOnce(u32) -> u32) -> io::Result<()> {
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(change(mode)))
+}
+
 /// What a description asks to be built, read: every path with `.` and `..` read out of it, every value
 /// that becomes a git argument known to be no option, every reference resolved.
 struct Plan {
@@ -148,6 +197,8 @@ struct Plan {
     checkouts: Vec<PlannedCheckout>,
     worktrees: Vec<PlannedWorktree>,
     calls: Vec<PlannedCall>,
+    /// Relative to the workspace directory; empty for the directory itself.
+    read_only: Vec<String>,
     /// The content of `.gitignore` of the workspace root repository, when the workspace directory is one;
     /// the inner value is `None` when no such file is written.
     root_repository: Option<Option<String>>,
@@ -342,11 +393,29 @@ impl Plan {
             });
         }
 
+        let read_only = fixture
+            .read_only
+            .iter()
+            .map(|value| {
+                let place = "[fixture]";
+                let directory = path("read_only", place, value)?;
+                if directory.split('/').any(is_git_entry) {
+                    return Err(refuse(
+                        "read_only",
+                        place,
+                        format!("{value:?} names a git directory or a place inside one"),
+                    ));
+                }
+                Ok(directory)
+            })
+            .collect::<Result<_, _>>()?;
+
         Ok(Self {
             remotes,
             checkouts,
             worktrees,
             calls,
+            read_only,
             root_repository: fixture.workspace_git.then(|| fixture.gitignore.clone()),
         })
     }
@@ -423,7 +492,38 @@ impl<'a> Builder<'a> {
         for call in &plan.calls {
             self.call(call)?;
         }
-        self.copy("dirty")
+        self.copy("dirty")?;
+        self.make_read_only(&plan.read_only)
+    }
+
+    /// Takes the write permission from every directory of `directories`, once each of them is known to be
+    /// one that may lose it. Where one cannot be changed, those changed before it are made writable again.
+    fn make_read_only(&self, directories: &[String]) -> Result<(), FixtureError> {
+        let (key, place) = ("read_only", "[fixture]");
+        let mut found = Vec::with_capacity(directories.len());
+        for directory in directories {
+            let path = self.in_workspace(directory);
+            let lands = self
+                .lands(&path, Use::Base)
+                .filter(|lands| lands.starts_with(&self.workspace) && lands.is_dir())
+                .ok_or_else(|| {
+                    self.refuse(
+                        key,
+                        place,
+                        format!("{directory:?} is no directory of the workspace directory"),
+                    )
+                })?;
+            found.push(lands);
+        }
+        for (index, directory) in found.iter().enumerate() {
+            if let Err(error) = change_mode(directory, |mode| mode & !0o222) {
+                for changed in &found[..index] {
+                    let _ = change_mode(changed, |mode| mode | 0o200);
+                }
+                return Err(self.unwritten(key, place, directory, error));
+            }
+        }
+        Ok(())
     }
 
     fn checkout(&self, checkout: &PlannedCheckout) -> Result<(), FixtureError> {
