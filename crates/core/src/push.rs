@@ -6,12 +6,9 @@
 
 use std::path::Path;
 
-use crate::config_load;
 use crate::config_lock::RefKind;
 use crate::config_model::WorkspaceConfig;
 use crate::diagnostics::{self, Diagnostics, Record};
-use crate::drift;
-use crate::env_selection::EnvRule;
 use crate::git::{self, GitFailure};
 use crate::logging::Level;
 use crate::pins::outcome::rendered;
@@ -19,9 +16,8 @@ use crate::pins::resolve;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::refresh::{self, Scope};
-use crate::state_registry;
 use crate::status;
-use crate::targets::{self, Missing, Pattern, SelectError, Selected};
+use crate::targets::{Missing, Pattern, SelectError, Selected};
 use crate::termination::{ConfigError, EnvNameError, GitOperation, InternalError, SelectionError};
 use crate::workspace_files::{PROJECTS_DIR, location};
 
@@ -248,45 +244,14 @@ pub(crate) fn push(
     scope: Scope,
     pinned: PinnedScope,
 ) -> Result<PushReport, PushError> {
-    let workspace = config_load::load(ports.files, start)?;
-    let root = &workspace.root;
-    let config = &workspace.config;
-    let drift = drift::detect(ports.files, root, &config.project_repositories)?;
-    if let Some(line) = drift::notice_line(&drift) {
-        diagnostics::notice(diagnostics.err, &line);
-    }
-
-    let mut report = PushReport::default();
-    let mut selected = Vec::new();
-    if scope != Scope::Standalone {
-        let registry = state_registry::read_in_order(ports.files, root)?;
-        let every = [Pattern {
-            env: "*".to_owned(),
-            repo: "*".to_owned(),
-        }];
-        let patterns = if patterns.is_empty() {
-            &every
-        } else {
-            patterns
-        };
-        let selection = targets::select(
-            ports.files,
-            diagnostics,
-            root,
-            config,
-            &registry,
-            patterns,
-            EnvRule::Present,
-        )?;
-        report.missing_worktrees = selection.missing;
-        selected = selection.worktrees;
-    }
-    let mut standalones = Vec::new();
-    if scope != Scope::Project {
-        let found = targets::standalones(ports.files, diagnostics, root, config);
-        report.missing_standalones = found.missing;
-        standalones = found.present;
-    }
+    let reached = refresh::reach::<PushError>(ports.files, diagnostics, start, patterns, scope)?;
+    let root = &reached.workspace.root;
+    let config = &reached.workspace.config;
+    let mut report = PushReport {
+        missing_worktrees: reached.missing_worktrees,
+        missing_standalones: reached.missing_standalones,
+        ..PushReport::default()
+    };
 
     let mut run = Run {
         ports,
@@ -295,10 +260,10 @@ pub(crate) fn push(
         root,
     };
     // The selection lists the worktrees of an environment next to each other.
-    for worktrees in selected.chunk_by(|one, next| one.env == next.env) {
+    for worktrees in reached.worktrees.chunk_by(|one, next| one.env == next.env) {
         run.environment(worktrees, pinned, &mut report)?;
     }
-    for (name, path) in &standalones {
+    for (name, path) in &reached.standalones {
         let row = run.standalone(config, name, path);
         report
             .standalone
@@ -429,7 +394,7 @@ impl Run<'_, '_, '_> {
         let destination = git::destination(programs, tracer, repo, path)?;
         let (commits, refspec) = if worktree.pinned {
             let commits = match refresh::tracking_operand(self.ports, repo, path)? {
-                Some(upstream) => self.count_or_zero(repo, path, &upstream)?,
+                Some(upstream) => self.count_or_zero(repo, path, &full_ref(&upstream))?,
                 None => 0,
             };
             (commits, None)
@@ -441,11 +406,11 @@ impl Run<'_, '_, '_> {
                     NO_DESTINATION.to_owned(),
                 ));
             };
-            let published = format!("origin/{branch}");
+            let published = remote_ref(branch);
             let base = if git::verify(programs, path, &published)? {
                 published
             } else {
-                format!("origin/{}", worktree.main_branch)
+                remote_ref(&worktree.main_branch)
             };
             let commits = self.count_or_zero(repo, path, &base)?;
             (commits, Some(format!("HEAD:refs/heads/{branch}")))
@@ -453,7 +418,7 @@ impl Run<'_, '_, '_> {
         // The tip of the branch before the push is what a local copy must have matched to be moved.
         let landing = match destination {
             Some(branch) => {
-                git::verified(programs, path, &format!("origin/{branch}"))?.map(|tip| (branch, tip))
+                git::verified(programs, path, &remote_ref(&branch))?.map(|tip| (branch, tip))
             }
             None => None,
         };
@@ -515,7 +480,7 @@ impl Run<'_, '_, '_> {
                 ..PushOutcome::unpushed(repo, PushStatus::Pushed)
             }),
             Err(GitFailure::Repo(error)) => {
-                self.warn(&format!("push failed for {repo}: {}", rendered(&error)));
+                self.warn(&rendered(&error));
                 Ok(PushOutcome::refused(
                     repo,
                     PushStatus::Failed,
@@ -544,11 +509,12 @@ impl Run<'_, '_, '_> {
                 skipped_reason: None,
             })),
             Ok(Some(Copy::Skipped(reason))) => Ok(Some(skipped(branch, reason))),
+            Ok(Some(Copy::Left(why))) => {
+                self.warn(&format!("local fast-forward failed for {repo}: {why}"));
+                Ok(Some(skipped(branch, "ff failed")))
+            }
             Err(GitFailure::Repo(error)) => {
-                self.warn(&format!(
-                    "local fast-forward failed for {repo}: {}",
-                    rendered(&error)
-                ));
+                self.warn(&rendered(&error));
                 Ok(Some(skipped(branch, "ff failed")))
             }
             Err(failure) => Err(failure),
@@ -581,7 +547,7 @@ impl Run<'_, '_, '_> {
                 NO_STANDALONE_UPSTREAM.to_owned(),
             ));
         };
-        match self.count(name, path, &upstream)? {
+        match self.count(name, path, &full_ref(&upstream))? {
             0 => Ok(PushOutcome::unpushed(name, PushStatus::UpToDate)),
             ahead => self.send(name, path, None, ahead),
         }
@@ -601,6 +567,21 @@ impl Run<'_, '_, '_> {
     }
 }
 
+/// The ref of the branch `branch` as last seen on `origin`, in full, so that a local branch named
+/// `origin/<branch>` cannot stand in for it.
+fn remote_ref(branch: &str) -> String {
+    format!("refs/remotes/origin/{branch}")
+}
+
+/// The full ref of a tracking operand, `<remote>/<branch>`; a branch that tracks the remote `.` tracks a local
+/// branch.
+fn full_ref(upstream: &str) -> String {
+    match upstream.strip_prefix("./") {
+        Some(local) => format!("refs/heads/{local}"),
+        None => format!("refs/remotes/{upstream}"),
+    }
+}
+
 /// A local copy that was left where it was.
 fn skipped(branch: String, reason: &str) -> LocalFastForward {
     LocalFastForward {
@@ -616,6 +597,8 @@ enum Copy {
     /// It moved by this many commits.
     Advanced(u64),
     Skipped(&'static str),
+    /// It could not be moved, for a reason no call of git failed on.
+    Left(String),
 }
 
 /// Moves the local branch `branch` of the repository of `source` to what was pushed to `origin`, when it was
@@ -623,7 +606,7 @@ enum Copy {
 ///
 /// `None` when there is no local branch, or nothing to move it to. A branch no worktree holds is moved with
 /// its old value, so that one that changed meanwhile is refused; a clean worktree that holds it is
-/// fast-forwarded.
+/// fast-forwarded. A branch being rebased or bisected is left where it is.
 fn local_copy(
     ports: &Ports<'_>,
     repo: &str,
@@ -644,7 +627,7 @@ fn local_copy(
     if local != before {
         return Ok(Some(Copy::Skipped("not in sync")));
     }
-    let published = format!("refs/remotes/origin/{branch}");
+    let published = remote_ref(branch);
     let Some(new) = git::verified(programs, source, &published)? else {
         return Ok(None);
     };
@@ -652,6 +635,12 @@ fn local_copy(
         return Ok(None);
     }
     let operation = GitOperation::LocalFastForward;
+    let common = git::common_dir(ports.files, programs, tracer, repo, source)?;
+    if git::branch_in_operation(ports.files, &common, branch) {
+        return Ok(Some(Copy::Left(format!(
+            "{branch} is being rebased or bisected"
+        ))));
+    }
     let Some(holder) = git::worktree_holding(programs, tracer, repo, source, branch)? else {
         git::update_ref(programs, tracer, repo, source, &reference, &new, &local)?;
         let commits = git::count_beyond(programs, tracer, repo, source, operation, &new, &local)?;
@@ -659,12 +648,15 @@ fn local_copy(
     };
     // A program cannot be started in a worktree whose directory is gone.
     if !ports.files.is_dir(&holder) {
-        return Ok(Some(Copy::Skipped("ff failed")));
+        return Ok(Some(Copy::Left(format!(
+            "the worktree that holds {branch} is gone: {}",
+            holder.display()
+        ))));
     }
     if git::dirty(programs, tracer, repo, &holder)? {
         return Ok(Some(Copy::Skipped("dirty")));
     }
-    git::fast_forward_to(programs, tracer, repo, &holder, &format!("origin/{branch}"))?;
+    git::fast_forward(programs, tracer, repo, &holder, &published, operation)?;
     let commits = git::count_beyond(programs, tracer, repo, &holder, operation, "HEAD", &local)?;
     Ok(Some(Copy::Advanced(commits)))
 }
@@ -675,6 +667,12 @@ mod tests {
 
     fn row(status: PushStatus) -> PushOutcome {
         PushOutcome::unpushed("api", status)
+    }
+
+    #[test]
+    fn a_tracking_operand_is_read_as_a_full_ref() {
+        assert_eq!(full_ref("origin/feat/x"), "refs/remotes/origin/feat/x");
+        assert_eq!(full_ref("./main"), "refs/heads/main");
     }
 
     #[test]

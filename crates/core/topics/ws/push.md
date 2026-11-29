@@ -17,16 +17,19 @@ to push is reported up to date and runs no push.
 A pattern is `<env>/<repo>`; a bare `<env>` means every repository of it, and no pattern means every worktree. Either
 half may be a glob. Quote a glob so the shell does not expand it.
 
-Pinned worktrees are left out by default: one with commits is reported as skipped. An environment where only such
-worktrees are selected is reported as skipped, and the run exits 1. `winter-workspace ws push --include-pinned` pushes
+Pinned worktrees are left out by default: one with commits is reported as skipped. Where only pinned worktrees of an
+environment are selected and one of them has commits, the environment is reported as skipped and the run exits 1; where
+none of them has commits, the run says nothing of it. `winter-workspace ws push --include-pinned` pushes
 them with the others, and `winter-workspace ws push --only-pinned` pushes them alone. The two cannot be given together.
 
 ## The local copy
 
-After a push, the local branch of the same name in `projects/<repo>` is fast-forwarded when it matched the remote branch
-before the push, in the worktree that has it checked out if one does. It is skipped when it had moved on its own (`not in
-sync`), when that worktree has a changed tracked file (`dirty`), or when git fails (`ff failed`). A skip does not fail the
-run.
+After a push, the local branch of the same name in `projects/<repo>` is fast-forwarded when it was at the commit the
+remote branch was at before the push. A clean worktree that has it checked out, of any environment, is merged
+`--ff-only`; with none, the branch alone is moved. It is skipped when it was elsewhere, whether it has commits of its own
+or is behind (`not in sync`), when the worktree that holds it has a changed tracked file (`dirty`), and, as `ff failed`
+with a warning, when it is being rebased or bisected, the worktree that holds it is gone, or git fails. A skip does not
+fail the run.
 
 ## Standalones
 
@@ -37,7 +40,7 @@ standalone whose declared `ref` is a tag or a commit is held and not pushed. One
 ## Results
 
 The run exits 1 when a repository failed or has no upstream, or an environment was skipped, after the whole result is
-written. A target that is missing on disk is warned about and left out. Each push is bounded by `WINTER_GIT_TIMEOUT_S`
+written. A target that is missing on disk, or is no git repository, is warned about and left out. Each push is bounded by `WINTER_GIT_TIMEOUT_S`
 and attempted again when its failure is transient.
 
 `--json` prints one document with `envs`, `standalone`, `skipped`, and `missing`. Each repository has `repo_name`,

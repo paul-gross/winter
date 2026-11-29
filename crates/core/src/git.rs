@@ -115,17 +115,16 @@ pub(crate) fn destination(
     let Some(head) = symbolic_head(programs, tracer, repo, path, operation)? else {
         return Ok(None);
     };
-    let read = |name| {
-        let key = branch_key(&head, name);
-        let args = [OsStr::new("--get"), key.as_os_str()];
-        config_get(programs, tracer, repo, path, operation, &args)
+    let upstream = branch_upstream(programs, tracer, repo, path, operation, &head)?;
+    let Some((remote, merge)) = upstream else {
+        return Ok(None);
     };
-    let (remote, merge) = (read("remote")?, read("merge")?);
-    if remote.as_deref() != Some(OsStr::new("origin")) {
+    if remote != "origin" {
         return Ok(None);
     }
     Ok(merge
-        .and_then(|merge| merge.into_string().ok())
+        .into_string()
+        .ok()
         .and_then(|merge| merge.strip_prefix("refs/heads/").map(str::to_owned)))
 }
 
@@ -202,19 +201,39 @@ pub(crate) fn worktree_holding(
     Ok(None)
 }
 
-/// Fast-forwards the branch checked out at `path`, of the repository `repo`, to `target`, for the local copy
-/// of a branch that was pushed: `git merge --ff-only`.
-pub(crate) fn fast_forward_to(
-    programs: &dyn RunPrograms,
-    tracer: &dyn CommandTracer,
-    repo: &str,
-    path: &Path,
-    target: &str,
-) -> Result<(), GitFailure> {
-    let mut span = tracer.operation(MERGE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
-    let args = ["merge", "--ff-only", target];
-    let operation = GitOperation::LocalFastForward;
-    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
+/// Whether a worktree of the repository whose common git directory is `common` is rebasing or bisecting the
+/// branch `branch`, or rebasing one that carries it along. Git lists such a worktree as detached, and still
+/// expects the branch to be where it left it.
+///
+/// A state that is there and cannot be read counts as holding the branch.
+pub(crate) fn branch_in_operation(files: &dyn ReadFiles, common: &Path, branch: &str) -> bool {
+    let linked = common.join("worktrees");
+    let names = match files.entries(&linked) {
+        Ok(names) => names,
+        Err(_) if !files.is_dir(&linked) => Vec::new(),
+        Err(_) => return true,
+    };
+    let reference = format!("refs/heads/{branch}");
+    // The states, and the line of each that names the branch.
+    let states = [
+        ("rebase-merge/head-name", reference.as_str()),
+        ("rebase-merge/update-refs", reference.as_str()),
+        ("rebase-apply/head-name", reference.as_str()),
+        ("BISECT_START", branch),
+    ];
+    iter::once(common.to_path_buf())
+        .chain(names.into_iter().map(|name| linked.join(name)))
+        .any(|directory| {
+            states
+                .iter()
+                .any(|(state, named)| match files.read(&directory.join(state)) {
+                    Ok(Some(content)) => content
+                        .split(|byte| *byte == b'\n')
+                        .any(|line| line == named.as_bytes()),
+                    Ok(None) => false,
+                    Err(_) => true,
+                })
+        })
 }
 
 /// The variables by which an environment points git at a repository, or at a part of one, other than the one
@@ -961,19 +980,18 @@ pub(crate) fn registers_worktree(
         .any(|path| files.resolve(path) == resolved))
 }
 
-/// Fast-forwards the source checkout at `path`, of the repository `repo`, to `origin/<main_branch>`: `git
-/// merge --ff-only`. A history that cannot be fast-forwarded is an error.
-pub(crate) fn fast_forward_source(
+/// Fast-forwards the branch checked out at `path`, of the repository `repo`, to `target`: `git merge
+/// --ff-only`. A history that cannot be fast-forwarded is an error of `operation`.
+pub(crate) fn fast_forward(
     programs: &dyn RunPrograms,
     tracer: &dyn CommandTracer,
     repo: &str,
     path: &Path,
-    main_branch: &str,
+    target: &str,
+    operation: GitOperation,
 ) -> Result<(), GitFailure> {
     let mut span = tracer.operation(MERGE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
-    let target = format!("origin/{main_branch}");
-    let args = ["merge", "--ff-only", target.as_str()];
-    let operation = GitOperation::SourceSync;
+    let args = ["merge", "--ff-only", target];
     succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
 }
 
@@ -1072,19 +1090,33 @@ pub(crate) fn configured_upstream(
     operation: GitOperation,
     head: &OsStr,
 ) -> Result<Option<OsString>, GitFailure> {
-    let read = |name| {
-        let key = branch_key(head, name);
-        let args = [OsStr::new("--get"), key.as_os_str()];
-        config_get(programs, tracer, repo, path, operation, &args)
-    };
-    let (remote, merge) = (read("remote")?, read("merge")?);
-    let (Some(remote), Some(merge)) = (remote, merge) else {
+    let Some((remote, merge)) = branch_upstream(programs, tracer, repo, path, operation, head)?
+    else {
         return Ok(None);
     };
     let merge = merge.as_encoded_bytes();
     let branch = merge.strip_prefix(b"refs/heads/").unwrap_or(merge);
     let upstream = [remote.as_encoded_bytes(), b"/", branch].concat();
     Ok(Some(OsString::from_vec(upstream)))
+}
+
+/// The `remote` and the `merge` the configuration gives the branch `head` of the checkout at `path`; `None`
+/// when it lacks either. A failed read is an error of `operation`.
+fn branch_upstream(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    operation: GitOperation,
+    head: &OsStr,
+) -> Result<Option<(OsString, OsString)>, GitFailure> {
+    let read = |name| {
+        let key = branch_key(head, name);
+        let args = [OsStr::new("--get"), key.as_os_str()];
+        config_get(programs, tracer, repo, path, operation, &args)
+    };
+    let (remote, merge) = (read("remote")?, read("merge")?);
+    Ok(remote.zip(merge))
 }
 
 /// The name, below `refs/heads/`, of the branch the `HEAD` of the checkout at `path` is on, with every byte
@@ -1664,6 +1696,7 @@ mod tests {
     use std::io;
 
     use super::*;
+    use crate::files::MemoryFiles;
     use crate::trace::NoTrace;
 
     struct CannotStart;
@@ -1706,6 +1739,36 @@ mod tests {
         assert_eq!(holder("main"), Some(PathBuf::from("/ws/projects/api")));
         assert_eq!(holder("feat/x"), Some(PathBuf::from("/ws/alpha/api")));
         assert_eq!(holder("feat"), None);
+    }
+
+    #[test]
+    fn each_state_of_a_rebase_or_bisect_holds_its_branch_in_any_worktree() {
+        let common = Path::new("/ws/projects/api/.git");
+        for (state, content) in [
+            ("rebase-merge/head-name", "refs/heads/feat/x\n"),
+            (
+                "worktrees/side/rebase-merge/update-refs",
+                "refs/heads/feat/x\n1\n2\n",
+            ),
+            (
+                "worktrees/side/rebase-apply/head-name",
+                "refs/heads/feat/x\n",
+            ),
+            ("worktrees/side/BISECT_START", "feat/x\n"),
+        ] {
+            let files = MemoryFiles::default().with(
+                &format!("/ws/projects/api/.git/{state}"),
+                content.as_bytes(),
+            );
+
+            assert!(branch_in_operation(&files, common, "feat/x"), "{state}");
+            assert!(!branch_in_operation(&files, common, "feat"), "{state}");
+        }
+        assert!(!branch_in_operation(
+            &MemoryFiles::default(),
+            common,
+            "feat/x"
+        ));
     }
 
     #[test]
