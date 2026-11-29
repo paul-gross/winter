@@ -1,0 +1,39 @@
+summary = "An amended lower tip with its reflog expired refuses an unknown upper boundary even though a merge base exists."
+
+[fixture]
+remote = [
+  { name = "web", commit = [
+    { message = "Base web", files = { "base.txt" = "base\n" } },
+    { message = "Lower web", branch = "lower", files = { "lower.txt" = "lower\n" } },
+    { message = "Upper web", branch = "upper", files = { "upper.txt" = "upper\n" } },
+  ] },
+  { name = "api", commit = [
+    { message = "Base api", files = { "base.txt" = "base\n" } },
+    { message = "Lower api", branch = "lower", files = { "lower.txt" = "lower\n" } },
+    { message = "Upper api", branch = "upper", files = { "upper.txt" = "upper\n" } },
+  ] },
+]
+checkout = [
+  { remote = "web", path = "projects/web" },
+  { remote = "api", path = "projects/api" },
+]
+worktree = [
+  { checkout = "projects/web", path = "lower/web", branch = "lower", start = "origin/lower" },
+  { checkout = "projects/web", path = "upper/web", branch = "upper", start = "origin/upper" },
+  { checkout = "projects/api", path = "lower/api", branch = "lower", start = "origin/lower" },
+  { checkout = "projects/api", path = "upper/api", branch = "upper", start = "origin/upper" },
+]
+git = [
+  { cwd = "projects/web", args = ["config", "alias.advance", "!printf 'new main\\n' > main.txt && git add main.txt && git commit -m 'Advance web'"] },
+  { cwd = "projects/web", args = ["advance"] },
+  { cwd = "projects/web", args = ["config", "--unset", "alias.advance"] },
+  { cwd = "projects/api", args = ["config", "alias.advance", "!printf 'new main\\n' > main.txt && git add main.txt && git commit -m 'Advance api'"] },
+  { cwd = "projects/api", args = ["advance"] },
+  { cwd = "projects/api", args = ["config", "--unset", "alias.advance"] },
+  { cwd = "lower/api", args = ["commit", "--amend", "-m", "Amended lower api"] },
+  { cwd = "lower/api", args = ["reflog", "expire", "--expire=all", "refs/heads/lower"] },
+]
+
+[[step]]
+args = ["ws", "restack", "upper", "lower", "main", "--json"]
+stdout = "json"

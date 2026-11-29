@@ -1,0 +1,11 @@
+{
+  "refusals": [
+    {
+      "result": "refused-inverted-order",
+      "env": "upper",
+      "predecessor": "lower",
+      "repos": [],
+      "element": null
+    }
+  ]
+}

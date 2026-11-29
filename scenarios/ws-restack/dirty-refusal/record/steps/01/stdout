@@ -1,0 +1,13 @@
+{
+  "refusals": [
+    {
+      "result": "refused-dirty",
+      "env": "upper",
+      "predecessor": "lower",
+      "repos": [
+        "api"
+      ],
+      "element": null
+    }
+  ]
+}

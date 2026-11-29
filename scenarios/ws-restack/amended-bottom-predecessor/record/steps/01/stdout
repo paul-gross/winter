@@ -1,0 +1,68 @@
+{
+  "links": [
+    {
+      "env": "lower",
+      "predecessor": "main",
+      "repos": [
+        {
+          "repo_name": "web",
+          "boundary": "6d9e375074e05ce818e17a1b784cca990a069a27",
+          "source": "fork-point",
+          "outcome": "rebased"
+        },
+        {
+          "repo_name": "api",
+          "boundary": "39ecb50658a675b9fd8e24f94a6294b9945b5ba5",
+          "source": "fork-point",
+          "outcome": "rebased"
+        }
+      ]
+    },
+    {
+      "env": "upper",
+      "predecessor": "lower",
+      "repos": [
+        {
+          "repo_name": "web",
+          "boundary": "fec725f6f9df8b1c9f93a1b41b9fd4977df684e9",
+          "source": "fork-point",
+          "outcome": "rebased"
+        },
+        {
+          "repo_name": "api",
+          "boundary": "9837a41266987e498d9634e3d94b9bf605a43486",
+          "source": "fork-point",
+          "outcome": "rebased"
+        }
+      ]
+    }
+  ],
+  "completed": [
+    {
+      "env": "lower",
+      "repo_name": "web",
+      "result": "rebased"
+    },
+    {
+      "env": "lower",
+      "repo_name": "api",
+      "result": "rebased"
+    },
+    {
+      "env": "upper",
+      "repo_name": "web",
+      "result": "rebased"
+    },
+    {
+      "env": "upper",
+      "repo_name": "api",
+      "result": "rebased"
+    }
+  ],
+  "conflict": null,
+  "failure": null,
+  "remaining": {
+    "links": [],
+    "refusals": []
+  }
+}

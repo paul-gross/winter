@@ -1,0 +1,38 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/web.git
+d ws
+d ws/.winter
+f - 4472ae17e835a848fcd507d85c2d8b3ce9012944 ws/.winter/config.toml
+d ws/lower
+d ws/lower/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/lower/api/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/lower/api/base.txt
+f - ec00f99fbe9d029ad5370c443a68ac20e02dcf1e ws/lower/api/lower.txt
+d ws/lower/web
+f - 5778fd4c2860b4c68d9d76a3b8f7cd441c3f2662 ws/lower/web/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/lower/web/base.txt
+f - ec00f99fbe9d029ad5370c443a68ac20e02dcf1e ws/lower/web/lower.txt
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/projects/api/base.txt
+f - 832e4706081700beba07eb1ebb40bcd7aecef9a1 ws/projects/api/lower.txt
+d ws/projects/web
+d ws/projects/web/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/projects/web/base.txt
+f - 21fc82e042bfae71e4b16a3c4032cf7c14826341 ws/projects/web/main.txt
+d ws/upper
+d ws/upper/api
+f - bd06f3244e1cf228b5ee62a77e093e903bd5dca0 ws/upper/api/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/upper/api/base.txt
+f - ec00f99fbe9d029ad5370c443a68ac20e02dcf1e ws/upper/api/lower.txt
+f - 13291ee6c3c7502074de56b726493beb515509ad ws/upper/api/upper.txt
+d ws/upper/web
+f - e0b7234e89e0eb3621d5eb409ed5404ea77475d2 ws/upper/web/.git
+f - 51c64a6f4fc375daf0d24aafbabe4d91b6f4bb44 ws/upper/web/base.txt
+f - ec00f99fbe9d029ad5370c443a68ac20e02dcf1e ws/upper/web/lower.txt
+f - 13291ee6c3c7502074de56b726493beb515509ad ws/upper/web/upper.txt
