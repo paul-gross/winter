@@ -35,6 +35,7 @@ mod index_lookup;
 mod locations;
 mod logging;
 mod managed_block;
+mod nested;
 mod output;
 mod parse;
 mod pattern_match;
