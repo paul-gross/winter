@@ -148,6 +148,9 @@ pub use restack::{
 pub use scope_env::lookup::{LookupError, LookupFailure, LookupRequest, OutputFault};
 pub use scope_env::resolve::{ResolutionError, Unclaimed, Unresolved, UnresolvedCause};
 pub use scope_env::{EnvCommandError, IndexFault};
+pub use scope_env::{
+    Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
+};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
