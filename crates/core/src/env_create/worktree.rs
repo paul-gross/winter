@@ -12,8 +12,8 @@ use crate::bootstrap::{Action, InitEvent, checkout};
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::git::{
     GitFailure, branch_exists, common_dir, config_get, config_write, push_default,
-    set_push_default_upstream, symbolic_head, toplevel, worktree_add, worktree_add_new,
-    worktree_list,
+    registers_worktree, set_push_default_upstream, symbolic_head, toplevel, worktree_add,
+    worktree_add_new,
 };
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -227,13 +227,8 @@ fn location(
         return Err(refused());
     }
     let common = common_dir(files, programs, tracer, name, &w.location)?;
-    if common != common_dir(files, programs, tracer, name, &w.source)? {
-        return Err(refused());
-    }
-    if !worktree_list(programs, tracer, name, &w.source)?
-        .iter()
-        .any(|path| files.resolve(path) == resolved)
-    {
+    let common = Some(common.as_path());
+    if !registers_worktree(files, programs, tracer, name, &w.source, common, &resolved)? {
         return Err(refused());
     }
     sink(action(w, Action::Exists, String::new()));

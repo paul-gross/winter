@@ -2,8 +2,10 @@
 //! it holds, the refusal of uncommitted work, the removal of the worktrees and of an emptied directory, the
 //! exclude block, and the index.
 //!
-//! Only git removes a worktree, and only an empty directory is removed here: whatever Winter did not create
-//! stays. Every git call runs through [`OwnRepository`], because its answer permits a removal.
+//! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
+//! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
+//! its uncommitted work under `force`. Every git call runs through [`Ports::in_own_repository`], because its
+//! answer permits a removal.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -11,14 +13,13 @@ use std::path::{Path, PathBuf};
 use crate::bootstrap::{Action, InitEvent, InitSink, git_text};
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::diagnostics::{self, Diagnostics};
-use crate::git::{self, GitFailure, OwnRepository};
-use crate::managed_block::{Markers, strip};
+use crate::git::{self, GitFailure};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::state_registry;
 use crate::termination::{RepoMessage, Termination, UnsafeReason};
-use crate::workspace_exclude::{self, Located};
+use crate::workspace_exclude::{self, RemoveBlockError};
 use crate::workspace_files::PROJECTS_DIR;
 
 /// What the caller of [`destroy`] approved.
@@ -48,33 +49,28 @@ pub fn destroy(
     options: Options,
     sink: &mut InitSink<'_>,
 ) -> RunEnd {
-    let own = OwnRepository(ports.programs);
-    let ports = Ports {
-        files: ports.files,
-        writer: ports.writer,
-        programs: &own,
-        tracer: ports.tracer,
-    };
-    let mut target = Target {
-        ports,
-        workspace,
-        name,
-        directory: workspace.root.join(name),
-        diagnostics,
-        sink,
-        success: true,
-    };
-    match target.run(options) {
-        Ok(()) => RunEnd::Completed {
-            success: target.success,
-        },
-        Err(ending) => RunEnd::Stopped(ending),
-    }
+    ports.in_own_repository(|ports| {
+        let mut target = Target {
+            ports,
+            workspace,
+            name,
+            directory: workspace.root.join(name),
+            diagnostics,
+            sink,
+            success: true,
+        };
+        match target.run(options) {
+            Ok(()) => RunEnd::Completed {
+                success: target.success,
+            },
+            Err(ending) => RunEnd::Stopped(ending),
+        }
+    })
 }
 
 /// One environment under teardown. An `Err` of a method is the ending of a sink that could not write.
 struct Target<'t, 'd, 's> {
-    ports: Ports<'t>,
+    ports: &'t Ports<'t>,
     workspace: &'t Workspace,
     name: &'t str,
     /// `<root>/<name>`.
@@ -202,7 +198,7 @@ impl Target<'_, '_, '_> {
             programs,
             tracer,
             ..
-        } = self.ports;
+        } = *self.ports;
         if !matches!(files.read_link(location), Ok(None)) {
             return Ok(false);
         }
@@ -216,11 +212,16 @@ impl Target<'_, '_, '_> {
         if !files.is_dir(&source) {
             return Ok(false);
         }
-        let common = git::common_dir(files, programs, tracer, project, &source)?;
-        let worktrees = git::worktree_list(programs, tracer, project, &source)?;
-        let shared = git::common_dir(files, programs, tracer, project, location)
-            .is_ok_and(|found| found == common);
-        Ok(shared && worktrees.iter().any(|path| files.resolve(path) == resolved))
+        let common = git::common_dir(files, programs, tracer, project, location).ok();
+        git::registers_worktree(
+            files,
+            programs,
+            tracer,
+            project,
+            &source,
+            common.as_deref(),
+            &resolved,
+        )
     }
 
     /// Whether no worktree holds uncommitted work. One that cannot be asked counts as holding some.
@@ -315,45 +316,18 @@ impl Target<'_, '_, '_> {
 
     /// Drops the block of the environment from the workspace exclude file, where there is one.
     fn strip_exclude(&mut self) -> Result<(), Termination> {
-        let Ports {
-            files,
-            writer,
-            programs,
-            tracer,
-        } = self.ports;
-        let file = match workspace_exclude::locate(programs, tracer, files, &self.workspace.root) {
-            Ok(Located::File(file)) => file,
-            Ok(Located::NotARepository) => return Ok(()),
-            Err(cause) => {
-                return self.env_error(format!("workspace exclude — {}", git_text(cause)));
-            }
-        };
-        // An update would make the directory of a file that is not there.
-        if files.missing(&file) {
-            return Ok(());
-        }
-        let markers = Markers::exclude(&format!("winter-dir/{}", self.name));
-        let mut unreadable = false;
-        let written = writer.update(&file, &mut |current| {
-            let Ok(content) = std::str::from_utf8(current?) else {
-                unreadable = true;
-                return None;
-            };
-            let next = strip(content, &markers);
-            (next != content).then(|| next.into_bytes())
-        });
-        let path = file.display();
-        match written {
-            Err(cause) => self.env_error(format!("{path} — {cause}")),
-            Ok(_) if unreadable => {
-                self.env_error(format!("{path} — the exclude file {path} is not UTF-8"))
-            }
-            Ok(false) => Ok(()),
-            Ok(true) => {
-                let name = self.name;
+        let name = self.name;
+        let block = format!("winter-dir/{name}");
+        match workspace_exclude::remove_block(self.ports, &self.workspace.root, &block) {
+            Ok(None) => Ok(()),
+            Ok(Some(file)) => {
                 let detail = format!("removed /{name}/");
                 self.action(name, &file, Action::WorkspaceExcludesUpdated, detail)
             }
+            Err(RemoveBlockError::Locate(cause)) => {
+                self.env_error(format!("workspace exclude — {}", git_text(cause)))
+            }
+            Err(error) => self.env_error(error.to_string()),
         }
     }
 

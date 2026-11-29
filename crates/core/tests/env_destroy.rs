@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
-    Action, Diagnostics, InitEvent, Log, Options, OsFiles, OsPrograms, PinPorts, ProcessEnv,
-    ReadFiles, RunEnd, Termination, WriteFiles, destroy, load_workspace,
+    Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
+    PinPorts, ProcessEnv, ReadFiles, RunEnd, RunPrograms, Termination, WriteFiles, destroy,
+    load_workspace,
 };
 use winter_workspace_test_support::{CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot};
 
@@ -36,7 +39,7 @@ struct Fixture {
     tree: TempTree,
     root: PathBuf,
     env: ProcessEnv,
-    programs: OsPrograms,
+    programs: Box<dyn RunPrograms>,
 }
 
 /// A workspace that declares `api` and `web`, with the environment `alpha` holding a worktree of each, its
@@ -71,7 +74,7 @@ fn fixture() -> Fixture {
             .variables()
             .map(|(name, value)| (name.to_owned(), value.to_owned())),
     );
-    let programs = programs::pinned(&tree);
+    let programs = Box::new(programs::pinned(&tree));
     Fixture {
         tree,
         root,
@@ -130,7 +133,7 @@ impl Fixture {
         let ports = PinPorts {
             files,
             writer,
-            programs: &self.programs,
+            programs: &*self.programs,
             tracer: &spans,
         };
         let mut stderr = Vec::new();
@@ -299,7 +302,9 @@ fn a_clean_environment_is_removed_with_its_block_and_index_and_nothing_else() {
 #[test]
 fn a_dirty_worktree_refuses_the_target_unless_forced() {
     let f = fixture();
-    fs::write(f.path("alpha/web/untracked"), "work\n").expect("a change");
+    for name in PROJECTS {
+        fs::write(f.path("alpha").join(name).join("untracked"), "work\n").expect("a change");
+    }
     let before = f.untouched();
 
     let ran = f.destroy(false);
@@ -311,7 +316,7 @@ fn a_dirty_worktree_refuses_the_target_unless_forced() {
             false,
             vec![error(
                 "alpha",
-                "refusing to destroy — dirty worktrees: web. Re-run with --force to bypass."
+                "refusing to destroy — dirty worktrees: api, web. Re-run with --force to bypass."
             )]
         )
     );
@@ -767,4 +772,253 @@ fn a_sink_that_cannot_write_stops_the_teardown_with_its_ending() {
     assert_eq!(ran.events.last(), Some(&removed));
     assert!(f.path("alpha/web").is_dir());
     assert!(f.recorded());
+}
+
+#[test]
+fn inherited_variables_that_locate_a_repository_answer_for_no_worktree() {
+    let mut f = fixture();
+    let other = f.path(".git").into_os_string();
+    let located = ["GIT_DIR", "GIT_COMMON_DIR"].map(|name| (OsString::from(name), other.clone()));
+    let env = ProcessEnv::from_vars(
+        f.tree
+            .env()
+            .variables()
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .chain(located),
+    );
+    f.programs = Box::new(OsPrograms::new(&env, false));
+
+    let ran = f.destroy(false);
+
+    assert_ended(&ran, true);
+    assert!(ran.events.contains(&f.removed("api")), "{:?}", ran.events);
+    assert!(ran.events.contains(&f.stripped()), "{:?}", ran.events);
+    assert!(!f.path("alpha").exists());
+}
+
+#[test]
+fn a_directory_that_the_source_checkout_does_not_register_is_kept() {
+    let f = fixture();
+    let location = f.path("alpha/web").display().to_string();
+    f.git(&f.path("projects/web"), &["worktree", "remove", &location]);
+    // A copy of the sibling's worktree: it shares the repository, which registers no worktree here.
+    fs::create_dir(f.path("alpha/web")).expect("a directory");
+    for file in [".git", "README"] {
+        fs::copy(
+            f.path("beta/web").join(file),
+            f.path("alpha/web").join(file),
+        )
+        .expect("a copy");
+    }
+
+    let ran = f.destroy(true);
+
+    assert_ended(&ran, true);
+    assert!(
+        ran.events
+            .contains(&f.action("alpha", "alpha", Action::EnvKept, "web")),
+        "{:?}",
+        ran.events
+    );
+    assert!(f.path("alpha/web/README").is_file());
+}
+
+/// The programs of the host, but for a `git worktree list`, which fails.
+struct Unregistered(OsPrograms);
+
+impl RunPrograms for Unregistered {
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        if call
+            .args
+            .starts_with(&["worktree".as_ref(), "list".as_ref()])
+        {
+            return Ok(Finished {
+                exit: Exit::Code(128),
+                stdout: Vec::new(),
+                stderr: b"no list".to_vec(),
+            });
+        }
+        self.0.run(call)
+    }
+}
+
+#[test]
+fn a_source_checkout_that_cannot_list_its_worktrees_fails_the_target_before_any_effect() {
+    let mut f = fixture();
+    f.programs = Box::new(Unregistered(programs::pinned(&f.tree)));
+    let before = f.untouched();
+
+    let ran = f.destroy(true);
+
+    assert_ended(&ran, false);
+    let failed = errors(&ran);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "api");
+    assert!(failed[0].1.contains("no list"), "{failed:?}");
+    assert_eq!(f.untouched(), before);
+}
+
+#[test]
+fn a_workspace_without_an_exclude_file_gets_none() {
+    for absent in [".git/info", ".git"] {
+        let f = fixture();
+        fs::remove_dir_all(f.path(absent)).expect("removed");
+
+        let ran = f.destroy(false);
+
+        assert_ended(&ran, true);
+        assert_eq!(
+            ran.events,
+            target(
+                true,
+                vec![
+                    f.removed("api"),
+                    f.removed("web"),
+                    f.action("alpha", "alpha", Action::EnvRemoved, ""),
+                ]
+            ),
+            "{absent}"
+        );
+        assert!(!f.path(absent).exists(), "{absent}");
+        assert!(!f.recorded(), "{absent}");
+    }
+}
+
+#[test]
+fn an_exclude_file_without_the_block_is_not_written() {
+    let f = fixture();
+    let file = f.path(".git/info/exclude");
+    fs::write(&file, STRIPPED).expect("the exclude file");
+    let inode = fs::metadata(&file).expect("metadata").ino();
+
+    let ran = f.destroy(false);
+
+    assert_ended(&ran, true);
+    assert!(!ran.events.contains(&f.stripped()), "{:?}", ran.events);
+    assert_eq!(f.exclude(), STRIPPED);
+    assert_eq!(fs::metadata(&file).expect("metadata").ino(), inode);
+}
+
+/// The host's files, but for the update of one file.
+struct Unwritable(PathBuf);
+
+impl WriteFiles for Unwritable {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        OsFiles.create_dir_all(path)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        OsFiles.remove(path)
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        OsFiles.remove_empty_dir(path)
+    }
+    fn update<'e>(
+        &self,
+        path: &Path,
+        edit: &mut (dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'e),
+    ) -> io::Result<bool> {
+        if path.ends_with(&self.0) {
+            return Err(io::Error::other("read only"));
+        }
+        OsFiles.update(path, edit)
+    }
+}
+
+#[test]
+fn an_exclude_file_that_cannot_be_written_fails_the_target_and_the_index_is_still_released() {
+    for missing in [false, true] {
+        let f = fixture();
+        if missing {
+            fs::remove_dir_all(f.path("alpha")).expect("the environment");
+        }
+        let writer = Unwritable(PathBuf::from("info/exclude"));
+
+        let ran = f.destroy_with(false, &OsFiles, &writer, &mut |_| Ok(()));
+
+        assert_ended(&ran, false);
+        assert_eq!(
+            errors(&ran),
+            [(
+                "alpha",
+                format!("{} — read only", f.path(".git/info/exclude").display()).as_str()
+            )],
+            "missing {missing}"
+        );
+        assert!(!f.recorded(), "missing {missing}");
+        let reported = f.action("alpha", "alpha", Action::EnvMissing, "index 1 released");
+        assert_eq!(ran.events.contains(&reported), missing);
+    }
+}
+
+#[test]
+fn a_missing_environment_whose_index_cannot_be_released_is_not_reported_released() {
+    let f = fixture();
+    fs::remove_dir_all(f.path("alpha")).expect("the environment");
+    let writer = Unwritable(PathBuf::from(".winter/state.toml"));
+
+    let ran = f.destroy_with(false, &OsFiles, &writer, &mut |_| Ok(()));
+
+    assert_ended(&ran, false);
+    let failed = errors(&ran);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].1.contains("state.toml"), "{failed:?}");
+    assert!(
+        !ran.events.iter().any(|event| matches!(
+            event,
+            InitEvent::RepoAction {
+                action: Action::EnvMissing,
+                ..
+            }
+        )),
+        "{:?}",
+        ran.events
+    );
+    assert!(f.recorded());
+}
+
+/// The host's files, but for every listing of one directory after the first.
+struct ListedOnce(PathBuf, AtomicUsize);
+
+impl ReadFiles for ListedOnce {
+    fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        OsFiles.read(path)
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        OsFiles.is_file(path)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        OsFiles.exists(path)
+    }
+    fn missing(&self, path: &Path) -> bool {
+        OsFiles.missing(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        OsFiles.is_dir(path)
+    }
+    fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        if path == self.0 && self.1.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Err(io::Error::other("no listing"));
+        }
+        OsFiles.entries(path)
+    }
+    fn read_link(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        OsFiles.read_link(path)
+    }
+}
+
+#[test]
+fn a_directory_that_cannot_be_listed_after_the_removals_fails_the_target_and_the_later_steps_run() {
+    let f = fixture();
+    let files = ListedOnce(f.path("alpha"), AtomicUsize::new(0));
+
+    let ran = f.destroy_with(false, &files, &OsFiles, &mut |_| Ok(()));
+
+    assert_ended(&ran, false);
+    assert_eq!(
+        errors(&ran),
+        [("alpha", "removing env directory — no listing")]
+    );
+    assert!(f.path("alpha").is_dir());
+    assert_eq!(f.exclude(), STRIPPED);
+    assert!(!f.recorded());
 }

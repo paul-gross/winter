@@ -625,6 +625,29 @@ pub fn common_dir(
     Ok(files.resolve(Path::new(&line(finished.stdout))))
 }
 
+/// Whether the repository of the source checkout at `source` is the one `common` names, the common directory
+/// of a checkout that resolves to `resolved`, and registers a worktree there.
+///
+/// The source is asked first, whatever `common` is: `None`, a checkout with no answer of its own, is no
+/// worktree of it, and a source that cannot be asked is still an error.
+pub(crate) fn registers_worktree(
+    files: &dyn ReadFiles,
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    common: Option<&Path>,
+    resolved: &Path,
+) -> Result<bool, GitFailure> {
+    let shared = common_dir(files, programs, tracer, repo, source)?;
+    if common != Some(shared.as_path()) {
+        return Ok(false);
+    }
+    Ok(worktree_list(programs, tracer, repo, source)?
+        .iter()
+        .any(|path| files.resolve(path) == resolved))
+}
+
 /// The name, below `refs/heads/`, of the branch the `HEAD` of the checkout at `path` is on, with every byte
 /// kept; `None` when `HEAD` is detached.
 ///
