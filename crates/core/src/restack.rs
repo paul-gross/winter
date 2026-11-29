@@ -878,9 +878,9 @@ mod tests {
     #[test]
     fn a_repeat_is_the_one_refusal_of_the_first_link_of_that_env_and_nothing_is_read() {
         let cases: [(&[&str], _); 3] = [
-            (&["a", "b", "a", "main"], ("a", "b")),
-            (&["a", "b", "b", "main"], ("b", "b")),
-            (&["a", "b", "b"], ("b", "b")),
+            (&["a", "b", "a", "{mian}"], ("a", "b")),
+            (&["a", "b", "b", "{mian}"], ("b", "b")),
+            (&["a", "{mian}", "{mian}"], ("{mian}", "{mian}")),
         ];
         for (typed, (env, predecessor)) in cases {
             // The cut repeats BASE too, and the BASE token is unknown: neither is reported.
