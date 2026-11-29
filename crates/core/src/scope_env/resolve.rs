@@ -125,7 +125,7 @@ fn each_on_its_line(unresolved: &[Unresolved]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use super::*;
     use crate::scope_env::lookup::LookupFailure;
@@ -283,8 +283,8 @@ mod tests {
         let lookup = LookupError {
             band: "env.feature.vars".to_owned(),
             key: "TOKEN".to_owned(),
-            command: "vault read".to_owned(),
-            cwd: PathBuf::from("/ws"),
+            command: "vault read".into(),
+            cwd: Path::new("/ws").into(),
             failure: LookupFailure::Timeout,
         };
 

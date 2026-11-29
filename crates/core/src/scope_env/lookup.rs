@@ -1,7 +1,7 @@
 //! The request of one command entry's lookup and its failures. No failure carries a resolved value, a rendered
 //! command, or a line of the command's output.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::config_model::EnvCommand;
 use crate::programs::Exit;
@@ -20,15 +20,18 @@ pub struct LookupRequest<'a> {
 }
 
 /// A lookup that failed. Its text is the first line alone; the diagnostic of its ending adds the details.
+///
+/// `command` and `cwd` are boxed slices so that this error, and each error that holds it, is narrow enough for a
+/// function to return by value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{band} key '{key}': command `{command}` {failure}")]
 pub struct LookupError {
     pub band: String,
     pub key: String,
     /// The declared command, never the rendered one.
-    pub command: String,
+    pub command: Box<str>,
     /// The workspace root.
-    pub cwd: PathBuf,
+    pub cwd: Box<Path>,
     pub failure: LookupFailure,
 }
 
@@ -115,14 +118,30 @@ mod tests {
         let error = LookupError {
             band: "env.feature.vars".to_owned(),
             key: "TOKEN".to_owned(),
-            command: "vault read -f token".to_owned(),
-            cwd: PathBuf::from("/ws"),
+            command: "vault read -f token".into(),
+            cwd: Path::new("/ws").into(),
             failure,
         };
         let ending = Termination::Env(Box::new(EnvError::Resolution(ResolutionError::Lookup(
             error,
         ))));
         ending.diagnostic().expect("a diagnostic")
+    }
+
+    /// The size from which Clippy refuses a function that returns the error by value.
+    const TOO_WIDE: usize = 128;
+
+    #[test]
+    fn the_errors_that_hold_a_lookup_error_are_narrow_enough_to_return_by_value() {
+        let sizes = [
+            ("LookupError", std::mem::size_of::<LookupError>()),
+            ("ResolutionError", std::mem::size_of::<ResolutionError>()),
+            ("EnvError", std::mem::size_of::<EnvError>()),
+        ];
+
+        for (name, size) in sizes {
+            assert!(size < TOO_WIDE, "{name} is {size} bytes");
+        }
     }
 
     #[test]
