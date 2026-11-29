@@ -993,7 +993,7 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-destroy`
 
 Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
-JSON, and nested audit. Use it when changing the selection, the confirmation, the teardown, or the command wiring.
+JSON, nested audit, and nested preview. Use it when changing the selection, the confirmation, the teardown, or the command wiring.
 Component tests cover the same contract automatically; this exercise checks the built binary against disposable
 repositories. It needs `jq`.
 
@@ -1099,6 +1099,21 @@ rewrite them.
    Expect exit 1 from all three. `nested` and `nested-dry` each say on stderr that `api (nested: beta/lib (unpushed
    branch))` would be deleted with the worktree. `nested-unreadable` says `cannot read nested workspace: api`. `eta/api`
    stays, and every line of `$evidence/winter.calls` is `ws status --json`.
+
+10. **Nested preview.** Bind a service in the child of `eta`, have the stand-in report two environments that hold no
+    work, and preview:
+
+    ```bash
+    printf '[capabilities]\nservice = "tmux"\n' >"$ws/eta/api/.winter/config.toml"
+    printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[]},{"name":"gamma","worktrees":[]}],"projects":[],"standalones":[]}' \
+      "$ws/eta/api" >"$tree/status.json"
+    snapshot >"$evidence/before-preview"
+    run nested-preview ws destroy eta --dry-run </dev/null
+    ```
+
+    Expect exit 0, empty stderr, and on stdout, in this order, `would destroy nested env beta` at `eta/api/beta`, the
+    same for `gamma`, `would stop nested workspace services` at `eta/api`, and `would remove worktree`. A `snapshot`
+    equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
 environment or in `projects/`; and after step 9, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`

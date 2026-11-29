@@ -1,6 +1,6 @@
 //! `destroy` of an environment that holds nested workspaces, against the host's git and a stand-in `winter`
-//! that answers each status read: what refuses the teardown, what `force` does and does not bypass, and what is
-//! run in a child.
+//! that answers each status read: what refuses the teardown, what `force` does and does not bypass, what a dry
+//! run previews, and what is run in a child.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use winter_workspace_core::{
-    Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms, PinPorts,
-    ProcessEnv, Program, RunEnd, RunPrograms, destroy, load_workspace,
+    Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
+    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, destroy, load_workspace,
 };
 use winter_workspace_test_support::{
-    CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot_outside_git,
+    CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot_outside_git,
 };
 
 #[path = "support/spans.rs"]
@@ -437,4 +437,175 @@ fn every_child_is_read_before_anything_is_destroyed_or_removed() {
     let removal = position("worktree remove").expect("a removal");
     assert!(last_read < removal, "{:?}", ran.calls);
     assert_eq!(position("winter ws destroy"), None, "{:?}", ran.calls);
+}
+
+const BOUND: &str = "[capabilities]\nservice = \"tmux\"\n";
+
+impl Fixture {
+    fn child_root(&self, name: &str) -> PathBuf {
+        self.root.join("alpha").join(name)
+    }
+
+    /// Writes `text` as the shared configuration of the nested project `name`, committed so that the worktree
+    /// stays clean.
+    fn configures(&self, name: &str, text: &str) {
+        let root = self.child_root(name);
+        fs::write(root.join(".winter/config.toml"), text).expect("the child configuration");
+        Git::new(&self.tree)
+            .expect("git")
+            .run(&root, &["commit", "-qam", "configure"])
+            .expect("a commit");
+    }
+
+    /// The event of `action` on the nested project `name` at `location` below its root.
+    fn nested_action(&self, name: &str, location: &str, action: Action, detail: &str) -> InitEvent {
+        let mut path = self.child_root(name);
+        if !location.is_empty() {
+            path.push(location);
+        }
+        InitEvent::RepoAction {
+            repo: name.to_owned(),
+            location: path.display().to_string(),
+            action,
+            detail: detail.to_owned(),
+        }
+    }
+}
+
+/// The nested events of `ran`, and where the first removal of a worktree is previewed among all of them.
+fn previewed(ran: &Ran) -> (Vec<InitEvent>, usize, usize) {
+    let nested = |event: &InitEvent| {
+        matches!(
+            event,
+            InitEvent::RepoAction {
+                action: Action::WouldDestroyNestedEnv | Action::WouldStopNestedServices,
+                ..
+            }
+        )
+    };
+    let last_nested = ran.events.iter().rposition(nested).expect("a nested event");
+    let first_worktree = ran
+        .events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                InitEvent::RepoAction {
+                    action: Action::WouldRemoveWorktree,
+                    ..
+                }
+            )
+        })
+        .expect("a previewed removal");
+    let events = ran.events.iter().filter(|event| nested(event));
+    (events.cloned().collect(), last_nested, first_worktree)
+}
+
+fn two_envs() -> Value {
+    json!([{"name": "beta", "worktrees": []}, {"name": "gamma", "worktrees": []}])
+}
+
+#[test]
+fn a_dry_run_previews_each_child_env_then_the_service_stop_before_the_worktrees() {
+    let f = fixture();
+    f.configures("child", BOUND);
+    f.holds("child", two_envs(), json!([]));
+    let before = f.files();
+
+    let ran = f.destroy(false, true);
+
+    assert!(ran.success, "{:?}", ran.events);
+    let (events, last_nested, first_worktree) = previewed(&ran);
+    assert_eq!(
+        events,
+        [
+            f.nested_action("child", "beta", Action::WouldDestroyNestedEnv, "beta"),
+            f.nested_action("child", "gamma", Action::WouldDestroyNestedEnv, "gamma"),
+            f.nested_action("child", "", Action::WouldStopNestedServices, ""),
+        ]
+    );
+    assert!(last_nested < first_worktree, "{:?}", ran.events);
+    assert_eq!(
+        f.starts(),
+        [f.status_start("child"), f.status_start("other")]
+    );
+    assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+    assert_eq!(f.files(), before);
+}
+
+#[test]
+fn a_dry_run_previews_every_child_env_before_any_service_stop() {
+    let f = fixture();
+    for name in ["child", "other"] {
+        f.configures(name, BOUND);
+        f.holds(name, env(json!({})), json!([]));
+    }
+
+    let ran = f.destroy(false, true);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(
+        previewed(&ran).0,
+        [
+            f.nested_action("child", "beta", Action::WouldDestroyNestedEnv, "beta"),
+            f.nested_action("other", "beta", Action::WouldDestroyNestedEnv, "beta"),
+            f.nested_action("child", "", Action::WouldStopNestedServices, ""),
+            f.nested_action("other", "", Action::WouldStopNestedServices, ""),
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_binds_no_service_previews_no_service_stop() {
+    let f = fixture();
+    f.holds("child", env(json!({})), json!([]));
+
+    let ran = f.destroy(false, true);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(ran.errors(), []);
+    assert_eq!(
+        previewed(&ran).0,
+        [f.nested_action("child", "beta", Action::WouldDestroyNestedEnv, "beta")]
+    );
+}
+
+#[test]
+fn a_child_configuration_that_is_not_toml_fails_the_preview_of_its_services() {
+    let f = fixture();
+    f.configures("other", BOUND);
+    f.holds("child", env(json!({})), json!([]));
+    // The audit reads the configuration of each child as it reads its status, so the file of `child` goes bad
+    // at the status read of `other`, which comes after.
+    let local = f.child_root("child").join(".winter/config.local.toml");
+    let script = f.tree.root().join("bin/winter");
+    let spoil = format!(
+        "#!/bin/sh\n[ \"${{PWD##*/}}\" = other ] && printf 'not toml' >'{}'\n",
+        local.display()
+    );
+    let stand_in = fs::read_to_string(&script).expect("the stand-in");
+    let stand_in = stand_in.replacen("#!/bin/sh\n", &spoil, 1);
+    fs::write(&script, stand_in).expect("the stand-in");
+
+    let ran = f.destroy(true, true);
+
+    assert!(!ran.success, "{:?}", ran.events);
+    let errors = ran.errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].0, "child");
+    let cause = errors[0]
+        .1
+        .strip_prefix("nested workspace services — ")
+        .expect("the service preview's error");
+    assert!(cause.contains(&local.display().to_string()), "{cause}");
+    assert!(cause.contains("TOML"), "{cause}");
+    // The child that can be read is still previewed, and so are the worktrees.
+    let (events, ..) = previewed(&ran);
+    assert_eq!(
+        events,
+        [
+            f.nested_action("child", "beta", Action::WouldDestroyNestedEnv, "beta"),
+            f.nested_action("other", "", Action::WouldStopNestedServices, ""),
+        ]
+    );
 }
