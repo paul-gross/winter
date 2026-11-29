@@ -131,7 +131,7 @@ pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::ScopeError;
 pub use refresh::tracking_operand;
-pub use restack::{ChainError, RestackError};
+pub use restack::{ChainError, RestackError, ancestor, branch, fork, rebasing, tip};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,

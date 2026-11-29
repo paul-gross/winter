@@ -1353,7 +1353,7 @@ fn config_arguments<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
 }
 
 /// The one line git wrote, without its line end, with every other byte kept.
-fn line(mut stdout: Vec<u8>) -> OsString {
+pub(crate) fn line(mut stdout: Vec<u8>) -> OsString {
     if stdout.last() == Some(&b'\n') {
         stdout.pop();
     }
@@ -1361,7 +1361,7 @@ fn line(mut stdout: Vec<u8>) -> OsString {
 }
 
 /// Runs git with `args` in `cwd`. A git that cannot be started is an internal failure.
-fn run<A: AsRef<OsStr>>(
+pub(crate) fn run<A: AsRef<OsStr>>(
     programs: &dyn RunPrograms,
     cwd: &Path,
     args: &[A],
