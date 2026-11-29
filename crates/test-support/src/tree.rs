@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::env::{self, PinnedEnv};
-use crate::process::Invocation;
+use crate::process::{Exit, Invocation, invoke};
 
 /// Names the directory trees are created in; the system temporary directory when unset.
 const PARENT_VARIABLE: &str = "WINTER_TEST_TMPDIR";
@@ -140,6 +141,41 @@ impl TempTree {
             stdin: Vec::new(),
             timeout: DEADLINE,
         }
+    }
+
+    /// Writes `content` to `path` of the tree as a program that can be started at once, and makes the
+    /// missing directories: this process writes a file beside it, and `/bin/cp`, a child of its own, makes
+    /// `path` from that. A path that is not below an entry of the root, with symbolic links followed, is
+    /// refused before anything is written.
+    ///
+    /// The process that starts a program must never have had it open for writing. A test thread that starts a
+    /// child duplicates every descriptor of the process until that child is another program, and a file some
+    /// process holds open for writing is not started: `Text file busy`. The descriptor `path` is written
+    /// through exists only in `/bin/cp`, which has ended when this returns.
+    pub fn executable(&self, path: &Path, content: &str) -> io::Result<()> {
+        let mut source = path.as_os_str().to_owned();
+        source.push(".text");
+        let source = PathBuf::from(source);
+        for taken in [path, &source] {
+            if self.landing(taken, Use::Written).is_none() {
+                return Err(io::Error::other(format!(
+                    "{} does not stay in the tree",
+                    taken.display()
+                )));
+            }
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&source, content)?;
+        let mut copy = self.invocation(Path::new("/bin/cp"));
+        copy.args = vec![source.clone().into(), path.into()];
+        let copied = invoke(copy).map_err(|failure| io::Error::other(format!("{failure:?}")))?;
+        if copied.exit != Exit::Code(0) {
+            return Err(io::Error::other(format!("{copied:?}")));
+        }
+        std::fs::remove_file(&source)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
     }
 
     /// Where `path` lands, when it stays in the tree: it is absolute, names no parent directory, and what
