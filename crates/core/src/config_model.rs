@@ -8,6 +8,7 @@ mod repositories;
 mod settings;
 
 pub(crate) use repositories::standalone_checkouts;
+pub(crate) use settings::capabilities;
 
 use std::path::PathBuf;
 

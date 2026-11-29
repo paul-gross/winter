@@ -1,11 +1,13 @@
 //! The calls into the CLI of a nested workspace: the environment a child of one is given, the refusals made
-//! before one starts, and the status read that verifies the child's root and reads what it holds.
+//! before one starts, the status read that verifies the child's root and reads what it holds, and the commands
+//! run in a verified child.
 //!
 //! The environment comes from the snapshot of the invocation and the tracer port alone. [`Nesting`] reads the
-//! files of a child and starts its `winter` through the ports it is handed; it writes nothing.
+//! files of a child and starts its `winter` through the ports it is handed; it writes nothing itself.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -118,9 +120,9 @@ pub fn child_environment(
 /// The nested calls of one invocation. One value serves every such call, across the threads of a fan-out, and
 /// remembers which roots a status read has verified; nothing is remembered beyond it.
 ///
-/// Every method first runs the preflight, which starts nothing: this invocation's own root must not be on the
-/// chain it was started with, nor must the child's root, and the child must hold `.winter/config.toml`. Every
-/// failure is a [`RepoError`] whose `cwd` is the child's root.
+/// Every method that starts the child's `winter` first runs the preflight, which starts nothing: this
+/// invocation's own root must not be on the chain it was started with, nor must the child's root, and the child
+/// must hold `.winter/config.toml`. Every failure is a [`RepoError`] whose `cwd` is the child's root.
 pub struct Nesting<'p> {
     ports: &'p Ports<'p>,
     snapshot: &'p ProcessEnv,
@@ -162,6 +164,35 @@ impl<'p> Nesting<'p> {
             return Ok(());
         }
         self.read_status(root, resolved).map(drop)
+    }
+
+    /// Runs `winter` with `args` in the nested workspace at `root`, once [`Nesting::ensure_verified`] passes for
+    /// it. The arguments reach the child as given, through no shell. Its stdout and stderr are one stream, handed
+    /// to `line` a line at a time as it arrives, decoded with invalid bytes replaced. Answers the exit code, or
+    /// minus the number of the signal that ended the child; a child that ends in failure is not an error here.
+    pub fn run(
+        &self,
+        root: &Path,
+        args: &[&OsStr],
+        line: &mut dyn FnMut(&str),
+    ) -> Result<i32, Box<RepoError>> {
+        self.ensure_verified(root)?;
+        self.start(root, args, |call| {
+            self.ports
+                .programs
+                .stream(call, &mut |bytes| line(&String::from_utf8_lossy(bytes)))
+        })
+        .map(Exit::number)
+    }
+
+    /// Whether the configuration of the nested workspace at `root`, the local file laid over the shared one,
+    /// binds a service provider. Only the two files are read: nothing is started and no preflight runs, and an
+    /// absent file holds no key.
+    pub fn binds_service(&self, root: &Path) -> Result<bool, Box<RepoError>> {
+        let merged = self.child_config(root)?;
+        Ok(config_model::capabilities(&merged)
+            .iter()
+            .any(|(slot, _)| slot == "service"))
     }
 
     /// The refusals made before any nested call, in order. Answers `root` resolved.
@@ -247,6 +278,18 @@ impl<'p> Nesting<'p> {
     }
 
     fn run_status(&self, root: &Path) -> Result<Finished, Box<RepoError>> {
+        let args = STATUS_ARGS.map(OsStr::new);
+        self.start(root, &args, |call| self.ports.programs.run(call))
+    }
+
+    /// Starts `winter` with `args` in `root` the way `how` does, with the environment of a child, the stdin of
+    /// the invocation, and no timeout.
+    fn start<T>(
+        &self,
+        root: &Path,
+        args: &[&OsStr],
+        how: impl FnOnce(&Call<'_>) -> io::Result<T>,
+    ) -> Result<T, Box<RepoError>> {
         let scrub = child_environment(self.snapshot, &self.own_root, self.ports.tracer);
         let remove: Vec<&OsStr> = scrub.remove.iter().map(OsString::as_os_str).collect();
         let env: Vec<(&OsStr, &OsStr)> = scrub
@@ -254,28 +297,30 @@ impl<'p> Nesting<'p> {
             .iter()
             .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
             .collect();
-        let args = STATUS_ARGS.map(OsStr::new);
-        self.ports
-            .programs
-            .run(&Call {
-                program: Program::Winter,
-                args: &args,
-                cwd: root,
-                timeout: None,
-                env: &env,
-                remove: &remove,
-                stdin: Stdin::Inherit,
-            })
-            .map_err(|error| {
-                refusal(
-                    root,
-                    RepoMessage::NestedNotStarted {
-                        command: format!("{} {}", Program::Winter.name(), STATUS_ARGS.join(" ")),
-                        root: root.to_owned(),
-                        cause: error.to_string(),
-                    },
-                )
-            })
+        how(&Call {
+            program: Program::Winter,
+            args,
+            cwd: root,
+            timeout: None,
+            env: &env,
+            remove: &remove,
+            stdin: Stdin::Inherit,
+        })
+        .map_err(|error| {
+            let mut command = Program::Winter.name().to_owned();
+            for arg in args {
+                command.push(' ');
+                command.push_str(&arg.to_string_lossy());
+            }
+            refusal(
+                root,
+                RepoMessage::NestedNotStarted {
+                    command,
+                    root: root.to_owned(),
+                    cause: error.to_string(),
+                },
+            )
+        })
     }
 
     /// The names of the standalones the nested workspace at `root` declares, in merged order, whose location
@@ -369,7 +414,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::files::{MemoryFiles, ReadFiles};
+    use crate::files::{MemoryFiles, OsFiles, ReadFiles};
     use crate::programs::{Call, OsPrograms, Program, Stdin};
     use crate::trace::{NoTrace, TraceLog};
 
@@ -417,6 +462,98 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What `binds_service` answers for the child at `/child` of `files`.
+    fn bound(files: &MemoryFiles) -> Result<bool, Box<RepoError>> {
+        let snapshot = env(&[]);
+        let programs = OsPrograms::new(&snapshot, false);
+        // The read writes nothing and starts nothing, so the writer and the programs are never called.
+        let ports = Ports {
+            files,
+            writer: &OsFiles,
+            programs: &programs,
+            tracer: &NoTrace,
+        };
+        Nesting::new(&ports, &snapshot, Path::new("/own")).binds_service(Path::new("/child"))
+    }
+
+    const SHARED: &str = "/child/.winter/config.toml";
+    const LOCAL: &str = "/child/.winter/config.local.toml";
+
+    #[test]
+    fn a_service_named_as_a_string_or_in_an_array_is_bound() {
+        for text in [
+            "service = 'tmux'",
+            "service = ['docker']",
+            "service = ['', 'docker']",
+        ] {
+            let text = format!("[capabilities]\n{text}\n");
+            let files = MemoryFiles::default().with(SHARED, text.as_bytes());
+
+            assert_eq!(bound(&files), Ok(true), "{text}");
+        }
+    }
+
+    #[test]
+    fn no_named_service_is_none_bound() {
+        for text in [
+            "[capabilities]\nservice = ''\n",
+            "[capabilities]\nservice = []\n",
+            "[capabilities]\nservice = ['']\n",
+            "[capabilities]\nservice = 7\n",
+            "[capabilities]\nagent = 'claude'\n",
+            "capabilities = 'tmux'\n",
+            "service = 'tmux'\n",
+        ] {
+            let files = MemoryFiles::default().with(SHARED, text.as_bytes());
+
+            assert_eq!(bound(&files), Ok(false), "{text}");
+        }
+        assert_eq!(bound(&MemoryFiles::default().dir("/child")), Ok(false));
+    }
+
+    #[test]
+    fn the_local_file_is_laid_over_the_shared_one() {
+        let binding = b"[capabilities]\nservice = 'tmux'\n";
+        for (shared, local, held) in [
+            (
+                &b"[capabilities]\nagent = 'claude'\n"[..],
+                &binding[..],
+                true,
+            ),
+            (b"", binding, true),
+            (binding, b"[capabilities]\nservice = []\n", false),
+            (binding, b"[capabilities]\nagent = 'claude'\n", true),
+        ] {
+            let files = MemoryFiles::default()
+                .with(SHARED, shared)
+                .with(LOCAL, local);
+
+            assert_eq!(bound(&files), Ok(held), "{shared:?} {local:?}");
+        }
+        assert_eq!(
+            bound(&MemoryFiles::default().with(LOCAL, binding)),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn a_config_file_that_is_not_toml_is_unreadable() {
+        for file in [SHARED, LOCAL] {
+            let files = MemoryFiles::default().with(file, b"[capabilities\n");
+
+            let error = bound(&files).expect_err("a refusal");
+
+            assert!(
+                matches!(
+                    &error.message,
+                    RepoMessage::NestedConfigUnreadable { path, .. } if path == Path::new(file)
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.cwd.as_deref(), Some(Path::new("/child")));
+        }
     }
 
     #[test]
