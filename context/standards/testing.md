@@ -50,15 +50,18 @@ Choose the lowest tier that can make the claim:
   `PinnedEnv::variables`. It may run `/bin/sh` with a script the test supplies, and base utilities on the pinned `PATH`,
   solely to exercise the adapter. Its working directory, files, and children remain in its isolated tree. A test of
   `Program::Winter`, which is looked up in the `PATH` the child receives, may give a call an overlay `PATH` that holds
-  only directories of its own tree. A test of authorized stdin inheritance runs the adapter inside a child test fixture
-  started through `invoke`, under the pinned environment, with stdin bytes the parent supplies. The fixture is ignored
-  and guarded by `WINTER_TEST_FIXTURE`, as in [Tests that must fail](#tests-that-must-fail). Only that fixture may
-  authorize inheritance; the test process never passes the developer's stdin to a child. This exception permits no
-  arbitrary process spawning and changes none of the signal restrictions below. A streaming-timeout test may likewise
-  run in a guarded, ignored child fixture through `invoke`, so the runner's process-group cleanup contains survivors if
-  the adapter fails to terminate a descendant. An isolated-tree FIFO witnesses the direct child's lifetime: readiness
-  precedes judging EOF, and EOF must arrive within a bounded deadline after streaming expires. The child waits for
-  adapter termination, not a fixed sleep; the test reads no process table, probes no PID, and sends no cleanup signal.
+  only directories of its own tree. A test of `Program::Argv` may run stand-ins it wrote in its own tree, found on such
+  a `PATH` or by a path relative to the call's `cwd`. A test of a process group may run `setsid` from the pinned `PATH`,
+  and may read `/proc` to tell what is alive and in which group. A test of authorized stdin inheritance runs the adapter
+  inside a child test fixture started through `invoke`, under the pinned environment, with stdin bytes the parent
+  supplies. The fixture is ignored and guarded by `WINTER_TEST_FIXTURE`, as in
+  [Tests that must fail](#tests-that-must-fail). Only that fixture may authorize inheritance; the test process never passes the
+  developer's stdin to a child. This exception permits no arbitrary process spawning and changes none of the signal
+  restrictions below. A streaming-timeout test may likewise run in a guarded, ignored child fixture through `invoke`, so
+  the runner's process-group cleanup contains survivors if the adapter fails to terminate a descendant. An isolated-tree
+  FIFO witnesses the direct child's lifetime: readiness precedes judging EOF, and EOF must arrive within a bounded
+  deadline after streaming expires. The child waits for adapter termination, not a fixed sleep; the test reads no
+  process table, probes no PID, and sends no cleanup signal.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no
@@ -240,17 +243,22 @@ package. In practice:
   it needs into its tree.
 - It starts a child only through `invoke`, `invoke_with_stdout`, or `Git`, by an absolute path and under the pinned
   environment, except for library calls through the program port and the direct adapter tests described in
-  [Tiers](#tiers), whose program lookup uses the pinned `PATH`, or, for `Program::Winter`, an overlay `PATH` of
-  directories of its own tree. No shell stands between a harness call and its child. A test of the support package that
-  needs a child with a behaviour of its own runs `/bin/sh` as that child, with a script the test spells out.
+  [Tiers](#tiers), whose program lookup uses the pinned `PATH`, or, for `Program::Winter` and `Program::Argv`, an
+  overlay `PATH` of directories of its own tree or a path of its own tree. No shell stands between a harness call and
+  its child. A test of the support package that needs a child with a behaviour of its own runs `/bin/sh` as that child,
+  with a script the test spells out.
 - It resolves no host name. Fixture remotes are the tree's own bare repositories.
 - It opens no socket but those [The trace collector](#the-trace-collector) lists.
-- It sends no signal to another process. There are three exceptions, and no other. The runner sends SIGKILL to the
+- It sends no signal to another process. There are four exceptions, and no other. The runner sends SIGKILL to the
   process group of the child it started, before it reaps that child, on every way out of the call, an unwind included.
   One test of the support package, in `crates/test-support/tests/process.rs`, starts a process that leaves that group,
   where the runner's kill does not reach it, and ends it with SIGKILL by the id the process reported. The program port,
-  `OsPrograms`, sends SIGKILL to a program and its children when its deadline passes, and component tests exercise that
-  expiry against stubs in their own tree. No test sends SIGINT, or any signal but SIGKILL, to another process. The
+  `OsPrograms`, sends SIGKILL to a program and its children, to its process group, or to the program alone, as the group
+  of the call says, when its deadline passes or an interrupt the call watches is pending, and component tests exercise
+  both against stubs in their own tree. In `crates/core/tests/programs.rs`, and nowhere else, a group test also probes
+  whether a process it was told about is alive, and the tests of a descendant that survives the kill end it with SIGKILL
+  by the id it was reported under. An interrupt test notes the interrupt in an `Interrupts` of its own and raises no
+  signal. No test sends SIGINT, or any signal but SIGKILL, to another process. The
   runner exposes no process id, so a test that needs a signalled child has the child signal itself. The driver is
   outside this rule: its step runner, in `crates/dev/src/step.rs`, kills the process group of a step it ends.
 - It lets nothing of the developer's environment or home directory reach a child or decide a result. The test process

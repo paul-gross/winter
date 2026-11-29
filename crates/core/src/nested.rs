@@ -19,7 +19,7 @@ use crate::config_merge;
 use crate::config_model;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Program, Stdin};
+use crate::programs::{Call, Exit, Finished, Group, Program, Stdin};
 use crate::termination::{ConfigError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, TRACEPARENT, TRACESTATE};
 use crate::workspace_files::{
@@ -305,6 +305,8 @@ impl<'p> Nesting<'p> {
             env: &env,
             remove: &remove,
             stdin: Stdin::Inherit,
+            group: Group::Inherit,
+            interrupts: None,
         })
         .map_err(|error| {
             let mut command = Program::Winter.name().to_owned();
@@ -425,7 +427,7 @@ mod tests {
 
     use super::*;
     use crate::files::{MemoryFiles, OsFiles, ReadFiles};
-    use crate::programs::{Call, Exit, Finished, OsPrograms, Program, RunPrograms, Stdin};
+    use crate::programs::{Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin};
     use crate::trace::{NoTrace, TraceLog};
 
     /// A tracer whose child context is the one given.
@@ -463,6 +465,8 @@ mod tests {
                 env: &set,
                 remove: &remove,
                 stdin: Stdin::Inherit,
+                group: Group::Inherit,
+                interrupts: None,
             })
             .into_iter()
             .map(|(name, value)| {

@@ -14,7 +14,7 @@ mod remote;
 use crate::diagnostics::Diagnostics;
 use crate::files::{ReadFiles, ScratchFiles};
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Pacing, Program, RunPrograms};
+use crate::programs::{Call, Exit, Finished, Group, Pacing, Program, RunPrograms};
 use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, OperationSpan};
 
@@ -270,6 +270,10 @@ fn without_locating<'a>(call: &Call<'a>) -> Vec<&'a OsStr> {
 impl RunPrograms for OwnRepository<'_> {
     fn pacing(&self) -> Pacing {
         self.0.pacing()
+    }
+
+    fn has_controlling_terminal(&self) -> bool {
+        self.0.has_controlling_terminal()
     }
 
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
@@ -1641,6 +1645,8 @@ fn run_for<A: AsRef<OsStr>>(
             cwd,
             timeout,
             env,
+            group: Group::Inherit,
+            interrupts: None,
         })
         .map_err(|error| GitFailure::Internal(Box::new(InternalError::unexpected(error))))
 }
@@ -1752,6 +1758,10 @@ mod tests {
             }
         }
 
+        fn has_controlling_terminal(&self) -> bool {
+            true
+        }
+
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
             self.note(call);
             Ok(Finished {
@@ -1779,11 +1789,14 @@ mod tests {
             env: &[],
             remove: &[OsStr::new("KEPT")],
             stdin: crate::programs::Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
         };
 
         own.run(&call).expect("a run");
         let streamed = own.stream(&call, &mut |_| {}).expect("a stream");
         let drawn = (own.pacing().draw)();
+        assert!(own.has_controlling_terminal());
 
         let expected = [
             "KEPT",

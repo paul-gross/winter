@@ -132,7 +132,9 @@ pub use pins::resolve::{Resolution, resolve};
 pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
-pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
+pub use programs::{
+    Call, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms, Stdin,
+};
 pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
