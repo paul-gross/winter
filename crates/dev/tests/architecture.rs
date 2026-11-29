@@ -258,7 +258,8 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-ws-init",
             "workspace:manual-ws-prune",
             "workspace:manual-ws-connect",
-            "workspace:manual-ws-destroy"
+            "workspace:manual-ws-destroy",
+            "workspace:manual-ws-fetch"
         ]
     );
     for (id, text) in &methods {
