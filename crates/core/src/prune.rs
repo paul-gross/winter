@@ -12,7 +12,7 @@ use crate::bootstrap::{self, BootstrapError, InitEvent};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::diagnostics::{self, Diagnostics};
-use crate::git::{self, GitFailure, OwnRepository};
+use crate::git::{self, GitFailure};
 use crate::managed_block::{Markers, Shape, blocks, shape};
 use crate::ports::Ports;
 use crate::termination::{ConfigError, Termination};
@@ -362,7 +362,7 @@ fn holds_retained(
     orphans: &[Orphan],
     outer: &Orphan,
 ) -> bool {
-    in_own_repository(ports, |ports| {
+    ports.in_own_repository(|ports| {
         orphans
             .iter()
             .filter(|inner| inner.kind.is_clone() && holds(ports, outer, inner))
@@ -374,20 +374,9 @@ fn holds_retained(
     })
 }
 
-/// Runs `work` with git answering only for the repository it is asked about: without the inherited variables
-/// that would have it answer for another. Every answer that permits a removal or a write of the exclude file
-/// is asked this way.
-fn in_own_repository<T>(ports: &Ports<'_>, work: impl FnOnce(&Ports<'_>) -> T) -> T {
-    let programs = OwnRepository(ports.programs);
-    work(&Ports {
-        programs: &programs,
-        ..*ports
-    })
-}
-
 /// The candidates of `workspace`, each with why it stays. Reads only.
 pub fn scan(ports: &Ports<'_>, diagnostics: &mut Diagnostics<'_>, workspace: &Workspace) -> Scan {
-    in_own_repository(ports, |ports| candidates(ports, diagnostics, workspace))
+    ports.in_own_repository(|ports| candidates(ports, diagnostics, workspace))
 }
 
 fn candidates(ports: &Ports<'_>, diagnostics: &mut Diagnostics<'_>, workspace: &Workspace) -> Scan {
@@ -612,7 +601,7 @@ fn malformed(content: &str, name: &str) -> bool {
 
 /// Whether the exclude file holds a malformed block. A file that is there and cannot be read is taken to.
 fn holds_malformed_block(ports: &Ports<'_>, root: &Path) -> Result<bool, GitFailure> {
-    in_own_repository(ports, |ports| {
+    ports.in_own_repository(|ports| {
         let located = workspace_exclude::locate(ports.programs, ports.tracer, ports.files, root)?;
         let Located::File(file) = located else {
             return Ok(false);
@@ -721,7 +710,7 @@ fn uncommitted(ports: &Ports<'_>, name: &str, path: &Path) -> bool {
 /// Removes `orphan`, unless it was retained, its place is no longer what the scan saw, or, for a clone, a
 /// retention reason holds now.
 pub fn remove(ports: &Ports<'_>, workspace: &Workspace, orphan: &Orphan) -> Removal {
-    in_own_repository(ports, |ports| checked_removal(ports, workspace, orphan))
+    ports.in_own_repository(|ports| checked_removal(ports, workspace, orphan))
 }
 
 fn checked_removal(ports: &Ports<'_>, workspace: &Workspace, orphan: &Orphan) -> Removal {
@@ -769,7 +758,7 @@ pub fn reaggregate(
     workspace: &Workspace,
     retained_blocks: &[String],
 ) -> Result<Finalized, GitFailure> {
-    in_own_repository(ports, |ports| {
+    ports.in_own_repository(|ports| {
         workspace_exclude::finalize(
             ports,
             &workspace.root,

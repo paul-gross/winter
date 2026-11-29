@@ -122,6 +122,45 @@ pub fn write_block(
     Ok(written.then_some(file))
 }
 
+/// Why [`remove_block`] could not say that the block is gone.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RemoveBlockError {
+    #[error("the exclude file could not be located")]
+    Locate(GitFailure),
+    /// The file could not be updated, or is not UTF-8 and keeps its bytes.
+    #[error("{} — {cause}", .file.display())]
+    Update {
+        file: PathBuf,
+        #[source]
+        cause: io::Error,
+    },
+}
+
+/// Strips the block `name` from the exclude file of the workspace at `root`, and answers the file when it
+/// changed. `None` when the root is no repository, has no exclude file, or the file holds no such block.
+///
+/// Unlike [`write_block`] it creates nothing and writes no git configuration.
+pub(crate) fn remove_block(
+    ports: &Ports<'_>,
+    root: &Path,
+    name: &str,
+) -> Result<Option<PathBuf>, RemoveBlockError> {
+    let located = locate(ports.programs, ports.tracer, ports.files, root)
+        .map_err(RemoveBlockError::Locate)?;
+    let Located::File(file) = located else {
+        return Ok(None);
+    };
+    // An update would make the directory of a file that is not there.
+    if ports.files.missing(&file) {
+        return Ok(None);
+    }
+    let markers = Markers::exclude(name);
+    match update_text(ports.writer, &file, &mut |content| strip(content, &markers)) {
+        Ok(written) => Ok(written.then_some(file)),
+        Err(cause) => Err(RemoveBlockError::Update { file, cause }),
+    }
+}
+
 /// Brings the blocks of the extensions in the exclude file of the workspace at `root` to those of
 /// `eligible`, in one update of the file, and writes the `winter-config` block.
 ///
@@ -228,31 +267,38 @@ fn separate_worktree_config(
     git::enable_worktree_config(programs, tracer, REPO, root)
 }
 
-/// One update of the exclude file to what `edit` makes of its text, and whether it was written.
-///
-/// A file that is not UTF-8 is an error and keeps its bytes.
+/// [`update_text`], for a caller that answers a git failure.
 fn rewrite(
     writer: &dyn WriteFiles,
     file: &Path,
     edit: &mut dyn FnMut(&str) -> String,
 ) -> Result<bool, GitFailure> {
+    update_text(writer, file, edit).map_err(internal)
+}
+
+/// One update of the exclude file to what `edit` makes of its text, and whether it was written.
+///
+/// A file that is not UTF-8 is an error and keeps its bytes.
+fn update_text(
+    writer: &dyn WriteFiles,
+    file: &Path,
+    edit: &mut dyn FnMut(&str) -> String,
+) -> io::Result<bool> {
     let mut unreadable = false;
-    let written = writer
-        .update(file, &mut |current| {
-            let Ok(content) = std::str::from_utf8(current.unwrap_or_default()) else {
-                unreadable = true;
-                return None;
-            };
-            let next = edit(content);
-            (next != content).then(|| next.into_bytes())
-        })
-        .map_err(internal)?;
+    let written = writer.update(file, &mut |current| {
+        let Ok(content) = std::str::from_utf8(current.unwrap_or_default()) else {
+            unreadable = true;
+            return None;
+        };
+        let next = edit(content);
+        (next != content).then(|| next.into_bytes())
+    })?;
     if unreadable {
         let path = file.to_path_buf();
-        return Err(internal(io::Error::new(
+        return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             ExcludeNotUtf8 { path },
-        )));
+        ));
     }
     Ok(written)
 }
