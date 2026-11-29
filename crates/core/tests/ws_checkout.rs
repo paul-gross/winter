@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use winter_workspace_core::{
-    CommandError, EnvNameError, RefTokenError, SelectionError, Termination,
+    CommandError, EnvNameError, HistoryError, RefTokenError, SelectionError, Termination,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder, snapshot};
 
@@ -756,7 +756,9 @@ fn a_tracking_write_that_fails_stops_the_run_on_the_new_commit_with_the_rest_unt
     );
     let error = stopped["repos"][1]["error"].as_str().expect("an error");
     assert!(
-        error.contains("web") && error.contains("branch.alpha.remote") && error.contains("stderr:"),
+        error.starts_with("upstream write failed for web")
+            && error.contains("branch.alpha.remote")
+            && error.contains("stderr:"),
         "{error}"
     );
     assert_eq!(stopped["repos"][2], row("lib", "unattempted"));
@@ -947,4 +949,54 @@ fn the_drift_notice_is_written_on_stderr_also_under_json() {
         "{}",
         human.stdout
     );
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_turn_the_checkout_on_another_repository() {
+    let fixture = Fixture::new();
+    let feature = fixture.feature(&TARGETS);
+    let other = fixture.state("beta/web");
+    let git_dir = fixture.git("beta/web", &["rev-parse", "--absolute-git-dir"]);
+    let work_tree = fixture.root.join("beta/web");
+    fixture.write("beta/web/README.md", "changed\n");
+
+    let ended = InProcess::new(&["ws", "checkout", "alpha", "feat/x", "--force"])
+        .cwd(&fixture.root)
+        .pinned(&fixture.tree.env())
+        .env("GIT_DIR", &git_dir)
+        .env("GIT_WORK_TREE", work_tree.to_str().expect("UTF-8"))
+        .run();
+
+    ended.assert_success("an inherited GIT_DIR");
+    assert_eq!(fixture.state("alpha/api").head, feature[0]);
+    assert_eq!(fixture.state("alpha/web").head, feature[1]);
+    assert_eq!(fixture.state("beta/web"), other);
+    assert_eq!(fixture.read("beta/web/README.md"), "changed\n");
+}
+
+#[test]
+fn a_feature_branch_that_is_no_branch_name_is_refused_before_any_git_call() {
+    let fixture = Fixture::new();
+    fixture.feature(&TARGETS);
+    let before = snapshot(&fixture.root);
+    fixture.record_git();
+
+    for args in [
+        &["alpha", "feat/x~1"][..],
+        &["alpha", "", "--new"],
+        &["alpha", "bad name..x", "--new", "--force"],
+    ] {
+        let ended = fixture.checkout(args);
+
+        assert!(
+            matches!(
+                ended.wrote_nothing(1, &format!("{args:?}")),
+                Termination::Command(error)
+                    if matches!(*error, CommandError::History(HistoryError::NotABranchName { .. }))
+            ),
+            "{args:?}"
+        );
+    }
+    assert_eq!(fixture.calls(), []);
+    assert_eq!(snapshot(&fixture.root), before);
 }

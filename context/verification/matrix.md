@@ -767,8 +767,9 @@ repository, and the binary is started by its path, only inside that workspace.
 
 Other methods run this block and rely on what it makes: the projects `api`, `web`, and `docs`, `docs` alone pinned,
 each cloned from one remote whose `README` holds the line `fixture`; a worktree of each in `alpha` and in `beta`, on
-the branch named as the environment; `$ws`, `$tree`, and `$evidence`; `g`, git under the pinned environment `pin`; and
-`run <label> <args>`, which runs the binary in `$ws` and keeps its stdout, stderr, and exit under that label.
+the branch named as the environment; `$ws`, `$tree`, and `$evidence`; `g`, git under the pinned environment `pin`;
+`run <label> <args>`, which runs the binary in `$ws` and keeps its stdout, stderr, and exit under that label; and
+`get <worktree> <key>`, which reads the git configuration of a worktree of `$ws`.
 
 ```bash
 cargo build --workspace --locked || exit 1
@@ -1559,16 +1560,23 @@ heads() { local wt; for wt in {alpha,beta}/{api,web,docs}; do rev "$wt" HEAD; do
    `refs/heads/main`. Then `run stopped-text ws checkout alpha feat/x --force`, with `--force` because `api` now holds
    the commit of `feat/x` while it tracks `main`: exit 1, stdout holding `alpha stopped at api`, a line saying `api` is
    on `origin/feat/x` with its old tracking, and `Not attempted: web`. Remove the lock.
-7. **Refusals.** `heads >"$evidence/heads.before"`, then:
+   `run recover-refused ws checkout alpha feat/x` exits 1 with `api` `refused-abandonment`. Then
+   `run recover-connect ws connect alpha/api feat/x` and `run recovered ws checkout alpha feat/x`: both exit 0.
+7. **Ignored.** `mkdir -p "$ws/projects/api/.git/info"`,
+   `printf 'added.txt\n' >>"$ws/projects/api/.git/info/exclude"`, `run away ws checkout beta '{main}'`,
+   `printf 'mine\n' >"$ws/beta/api/added.txt"`, and `run ignored ws checkout beta feat/x`: exit 0, and the file reads
+   `added`.
+8. **Refusals.** `heads >"$evidence/heads.before"`, then:
 
    ```bash
    run glob ws checkout 'a*' feat/x
    run unknown-env ws checkout nope feat/x
    run one ws checkout alpha
+   run name ws checkout alpha feat/x~1 --force
    heads | cmp - "$evidence/heads.before"
    ```
 
-   `glob` and `unknown-env` exit 1, `one` exits 2, each writes zero stdout bytes, and `cmp` exits 0.
+   `glob`, `unknown-env`, and `name` exit 1, `one` exits 2, each writes zero stdout bytes, and `cmp` exits 0.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.

@@ -83,6 +83,27 @@ pub fn check(name: &str, reserved: &Reserved) -> Result<(), EnvNameError> {
     }
 }
 
+/// The first reason `name`, a branch of any number of components, is no branch name, as
+/// `git check-ref-format --branch` and `@` have it. Unlike an environment name, it may hold `/`.
+pub(crate) fn feature_branch_fault(name: &str) -> Option<BranchFault> {
+    if name.is_empty() {
+        Some(BranchFault::Empty)
+    } else if name.split('/').any(str::is_empty) {
+        Some(BranchFault::EmptyComponent)
+    } else if name.split('/').any(|component| component.starts_with('.')) {
+        Some(BranchFault::LeadingDot)
+    } else if name
+        .split('/')
+        .rev()
+        .skip(1)
+        .any(|component| component.ends_with(".lock"))
+    {
+        Some(BranchFault::LockComponent)
+    } else {
+        branch_fault(name)
+    }
+}
+
 /// The first reason `name`, one component that does not start with `.`, is no branch name: what
 /// `git check-ref-format --branch` refuses, and `@`.
 ///
@@ -178,6 +199,31 @@ mod tests {
                 fault
             }
             other => panic!("{name:?} is not refused as no branch name: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_feature_branch_may_hold_slashes_and_each_component_is_checked() {
+        for name in ["main", "feat/x", "a./b", "feat/@", "refs/heads/x"] {
+            assert_eq!(feature_branch_fault(name), None, "{name:?}");
+        }
+        for (name, fault) in [
+            ("", BranchFault::Empty),
+            ("/x", BranchFault::EmptyComponent),
+            ("x/", BranchFault::EmptyComponent),
+            ("a//b", BranchFault::EmptyComponent),
+            (".x", BranchFault::LeadingDot),
+            ("a/.b", BranchFault::LeadingDot),
+            ("a.lock/b", BranchFault::LockComponent),
+            ("a/b.lock", BranchFault::LockSuffix),
+            ("feat/x~1", BranchFault::Forbidden { c: '~' }),
+            ("bad name..x", BranchFault::DoubleDot),
+            ("@", BranchFault::LoneAt),
+            ("x@{1}", BranchFault::AtBrace),
+            ("-x", BranchFault::LeadingDash),
+            ("HEAD", BranchFault::Head),
+        ] {
+            assert_eq!(feature_branch_fault(name), Some(fault), "{name:?}");
         }
     }
 

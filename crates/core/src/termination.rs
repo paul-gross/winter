@@ -209,6 +209,14 @@ pub enum EnvNameError {
 /// What git refuses in a branch name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BranchFault {
+    #[error("it is empty")]
+    Empty,
+    #[error("it has an empty component")]
+    EmptyComponent,
+    #[error("a component starts with '.'")]
+    LeadingDot,
+    #[error("a component ends with '.lock'")]
+    LockComponent,
     #[error("it holds '..'")]
     DoubleDot,
     /// A control character, a space, or one of `~ ^ : ? * [ \`.

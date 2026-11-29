@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use crate::git::{self, GitFailure, Sha};
 use crate::ports::Ports;
 use crate::targets::Selected;
-use crate::termination::GitOperation;
+use crate::termination::{BranchFault, GitOperation, repr};
 
 pub(crate) mod checkout;
 pub(crate) mod clean;
@@ -27,6 +27,9 @@ pub enum HistoryError {
     /// `ws clean --json` was given neither `--force` nor `--dry-run`, so it could not ask before removing.
     #[error("`ws clean --json` needs `--force` or `--dry-run`")]
     JsonNeedsForce,
+    /// `ws checkout` was given a feature branch that is no branch name.
+    #[error("feature branch {} is not a valid branch name: {fault}", repr(.name))]
+    NotABranchName { name: String, fault: BranchFault },
 }
 
 /// The branch of a worktree a probe reads.

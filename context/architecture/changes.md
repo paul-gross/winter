@@ -293,10 +293,10 @@ answers `Diffs`, which is written whole.
 written whole; once written, a report that is not a success becomes `Termination::Reported`.
 
 `history::checkout` fails with `CheckoutError`, only before any worktree has moved: `Config` becomes
-`Termination::Config`, `EnvName`, `Selection`, and `RefToken` become `Termination::Command`, `Repo` becomes
-`Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a `CheckoutReport`, which is
-written whole; a refusal, and a failure after a worktree moved, are rows of it, and once written, a report that is not a
-success becomes `Termination::Reported`.
+`Termination::Config`, `EnvName`, `Selection`, `RefToken`, and `History` become `Termination::Command`,
+`Repo` becomes `Termination::Repo`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a
+`CheckoutReport`, which is written whole; a refusal, and a failure after a worktree moved, are rows of it, and once
+written, a report that is not a success becomes `Termination::Reported`.
 
 `prune::survey` fails with `SurveyError`: `Config` becomes `Termination::Config`, and `Refused`, a `BootstrapError`,
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`

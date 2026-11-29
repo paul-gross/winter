@@ -4,7 +4,8 @@
 //! moved, and one refusal leaves them all as they were. The worktrees are then moved one at a time, and the
 //! first failure stops the run with nothing rolled back.
 //!
-//! product:adopt-feature-history, decision:parallel-workspaces/safe-history/adoption-policy
+//! Every git call runs through [`Ports::in_own_repository`], so that an inherited variable cannot have a check
+//! answer for, or a move change, a repository other than the selected one.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -16,7 +17,7 @@ use crate::drift;
 use crate::env_name::{self, Reserved};
 use crate::env_selection::EnvRule;
 use crate::git::{self, GitFailure, Sha};
-use crate::history::{self, Branch};
+use crate::history::{self, Branch, HistoryError};
 use crate::pins::outcome::rendered;
 use crate::ports::Ports;
 use crate::ref_tokens::{self, RefTokenError};
@@ -161,6 +162,9 @@ pub enum CheckoutError {
     Selection(SelectionError),
     #[error(transparent)]
     RefToken(RefTokenError),
+    /// The feature branch, with its tokens expanded, is no branch name.
+    #[error(transparent)]
+    History(HistoryError),
     /// A git call of a safety probe failed.
     #[error(transparent)]
     Repo(Box<RepoError>),
@@ -209,13 +213,14 @@ struct Target {
     main_ref: String,
 }
 
-/// A target that passed the checks, with whether its repository has the feature branch.
-struct Cleared<'t> {
+/// A target with whether its repository has the feature branch. It says nothing of whether the target is
+/// refused.
+struct Probed<'t> {
     target: &'t Target,
     have: bool,
 }
 
-impl Cleared<'_> {
+impl Probed<'_> {
     /// The ref the worktree moves to: the feature branch where the repository has it, else its main branch.
     fn target_rev(&self) -> &str {
         if self.have {
@@ -276,6 +281,12 @@ pub(crate) fn checkout(
             let typed = format!("origin/{feature_branch}");
             let feature_ref = ref_tokens::expand(&typed, &worktree.repo, &worktree.main_branch)
                 .map_err(CheckoutError::RefToken)?;
+            let branch = tracked_branch(&feature_ref);
+            if let Some(fault) = env_name::feature_branch_fault(branch) {
+                let name = branch.to_owned();
+                let error = HistoryError::NotABranchName { name, fault };
+                return Err(CheckoutError::History(error));
+            }
             let main_ref = format!("origin/{}", worktree.main_branch);
             Ok(Target {
                 worktree,
@@ -292,10 +303,10 @@ pub(crate) fn checkout(
         repos,
         missing: selection.missing,
     };
-    match preflight(ports, env, &targets, force, new)? {
+    ports.in_own_repository(|ports| match preflight(ports, env, &targets, force, new)? {
         Err(refused) => Ok(report(true, refused)),
         Ok(cleared) => Ok(report(false, execute(ports, env, &cleared, force)?)),
-    }
+    })
 }
 
 /// The checks of every target, in order, before any is moved: the targets to move, or the rows of the refused
@@ -306,13 +317,13 @@ fn preflight<'t>(
     targets: &'t [Target],
     force: bool,
     new: bool,
-) -> Result<Result<Vec<Cleared<'t>>, Vec<RepoCheckout>>, GitFailure> {
-    let mut cleared = Vec::new();
+) -> Result<Result<Vec<Probed<'t>>, Vec<RepoCheckout>>, GitFailure> {
+    let mut probed = Vec::new();
     for target in targets {
         let have = history::has_ref(ports, &target.worktree, &target.feature_ref)?;
-        cleared.push(Cleared { target, have });
+        probed.push(Probed { target, have });
     }
-    if !new && !cleared.is_empty() && cleared.iter().all(|target| !target.have) {
+    if !new && !probed.is_empty() && probed.iter().all(|target| !target.have) {
         let result = CheckoutResult::RefusedUnknownBranch;
         let rows = targets
             .iter()
@@ -321,13 +332,13 @@ fn preflight<'t>(
     }
 
     let mut refused = Vec::new();
-    for target in &cleared {
+    for target in &probed {
         if let Some(row) = refusal(ports, env, target, force)? {
             refused.push(row);
         }
     }
     Ok(if refused.is_empty() {
-        Ok(cleared)
+        Ok(probed)
     } else {
         Err(refused)
     })
@@ -337,7 +348,7 @@ fn preflight<'t>(
 fn refusal(
     ports: &Ports<'_>,
     env: &str,
-    target: &Cleared<'_>,
+    target: &Probed<'_>,
     force: bool,
 ) -> Result<Option<RepoCheckout>, GitFailure> {
     let worktree = &target.target.worktree;
@@ -417,7 +428,7 @@ fn above(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn execute(
     ports: &Ports<'_>,
     env: &str,
-    targets: &[Cleared<'_>],
+    targets: &[Probed<'_>],
     force: bool,
 ) -> Result<Vec<RepoCheckout>, CheckoutError> {
     let mut rows: Vec<RepoCheckout> = Vec::new();
@@ -475,7 +486,7 @@ fn result_of(have: bool) -> CheckoutResult {
 fn adopt(
     ports: &Ports<'_>,
     env: &str,
-    target: &Cleared<'_>,
+    target: &Probed<'_>,
     force: bool,
     previous: &mut Option<Previous>,
 ) -> Result<(), (Step, GitFailure)> {
@@ -503,7 +514,7 @@ fn adopt(
 
     // Written directly, so that a branch `origin` does not have yet can be tracked.
     let feature = tracked_branch(&target.target.feature_ref);
-    let operation = GitOperation::Config;
+    let operation = GitOperation::SetUpstream;
     let head = OsStr::new(env);
     git::write_upstream(
         programs,
