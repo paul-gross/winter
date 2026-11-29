@@ -97,6 +97,10 @@ pub enum Action {
     EnvMissing,
     /// `detail`: the names, sorted and joined by `, `, of what the environment directory still holds.
     EnvKept,
+    /// `detail`: the environment of the nested workspace. The location is `<root>/<env>` under its root.
+    WouldDestroyNestedEnv,
+    /// The location is the root of the nested workspace.
+    WouldStopNestedServices,
     /// `detail`: the old and the new index of the alias, `<from> -> <to>`. The `repo` is the environment, and
     /// the location the state file.
     IndexMoved,
@@ -130,6 +134,8 @@ impl Action {
             Self::WouldRemoveWorkspaceExclude => "would_remove_workspace_exclude",
             Self::EnvMissing => "env_missing",
             Self::EnvKept => "env_kept",
+            Self::WouldDestroyNestedEnv => "would_destroy_nested_env",
+            Self::WouldStopNestedServices => "would_stop_nested_workspace_services",
             Self::IndexMoved => "index_moved",
             Self::NestedAllocationMoved => "nested_allocation_moved",
             Self::NestedOverlayWritten => "nested_overlay_written",
@@ -260,6 +266,14 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::EnvKept => (
                     Stderr,
                     format!("warning: kept {location}, which still holds: {detail}"),
+                ),
+                Action::WouldDestroyNestedEnv => (
+                    Stdout,
+                    format!("would destroy nested env {detail} at {location}"),
+                ),
+                Action::WouldStopNestedServices => (
+                    Stdout,
+                    format!("would stop nested workspace services at {location}"),
                 ),
             };
             (stream, format!("[{repo}] {row}"))
@@ -743,6 +757,11 @@ mod tests {
             ),
             (Action::EnvMissing, "env_missing"),
             (Action::EnvKept, "env_kept"),
+            (Action::WouldDestroyNestedEnv, "would_destroy_nested_env"),
+            (
+                Action::WouldStopNestedServices,
+                "would_stop_nested_workspace_services",
+            ),
             (Action::IndexMoved, "index_moved"),
             (Action::NestedAllocationMoved, "nested_allocation_moved"),
             (Action::NestedOverlayWritten, "nested_overlay_written"),
@@ -773,6 +792,8 @@ mod tests {
             Action::WouldRemoveWorkspaceExclude,
             Action::EnvMissing,
             Action::EnvKept,
+            Action::WouldDestroyNestedEnv,
+            Action::WouldStopNestedServices,
             Action::IndexMoved,
             Action::NestedAllocationMoved,
             Action::NestedOverlayWritten,
@@ -863,6 +884,16 @@ mod tests {
                 Action::EnvKept,
                 Stderr,
                 "warning: kept /w/alpha/api, which still holds: d",
+            ),
+            (
+                Action::WouldDestroyNestedEnv,
+                Stdout,
+                "would destroy nested env d at /w/alpha/api",
+            ),
+            (
+                Action::WouldStopNestedServices,
+                Stdout,
+                "would stop nested workspace services at /w/alpha/api",
             ),
             (Action::IndexMoved, Stdout, "index moved: d"),
             (

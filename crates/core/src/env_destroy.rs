@@ -5,8 +5,8 @@
 //! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
 //! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the removal
 //! of the worktrees and of an emptied directory, the exclude block, and the index. A dry run meets the same
-//! refusals, then reports what would become of the worktrees, the directory, and the exclude block, and writes
-//! nothing.
+//! refusals, then reports what would become of the nested workspaces, the worktrees, the directory, and the
+//! exclude block, runs nothing more in a nested workspace, and writes nothing.
 //!
 //! A nested workspace that cannot be read refuses its environment, `force` or not.
 //!
@@ -258,6 +258,7 @@ impl Target<'_, '_, '_> {
             return Ok(());
         }
         if options.dry_run {
+            self.preview_nested(&children)?;
             return self.preview(&inventory);
         }
         if !self.remove_worktrees(&inventory, options.force)? {
@@ -303,6 +304,17 @@ impl Target<'_, '_, '_> {
         }
         self.preview_directory(inventory)?;
         self.preview_exclude()
+    }
+
+    /// Reports what the teardown would do in the nested workspaces of `children`.
+    fn preview_nested(&mut self, children: &[Child<'_>]) -> Result<(), Termination> {
+        let mut events = Vec::new();
+        let read = teardown::preview(self.nesting, children, &mut |event| events.push(event));
+        self.success &= read;
+        for event in events {
+            self.emit(event)?;
+        }
+        Ok(())
     }
 
     /// Whether the directory would be empty once the worktrees of `inventory` are gone, or what would keep it.

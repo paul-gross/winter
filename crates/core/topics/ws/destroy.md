@@ -31,6 +31,9 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
   or unpushed work, and gives git its own `--force`. That work is lost.
 - `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing. It refuses as the real run
   would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment or nested work.
+  Ahead of the worktrees, it names each nested environment that would be destroyed and each nested workspace whose
+  services would be stopped, those whose configuration binds a service provider. It runs nothing in a nested workspace
+  beyond the status read.
 - `--json` prints one event per line as it happens. It does not skip the question: when the command asks, the question
   is plain text ahead of the first event, so pair it with `--force` or `--dry-run`, or name one environment, to read
   events alone.

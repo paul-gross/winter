@@ -1,12 +1,13 @@
 //! What the destruction of an environment reads of the nested workspaces it holds before it removes anything:
-//! the state of each child, and the work in them that the removal would delete.
+//! the state of each child, the work in them that the removal would delete, and what a dry run says the removal
+//! would do in them.
 //!
 //! [`audit`] learns what each child holds from its status read, and runs nothing else in one. [`losses`] is
-//! pure.
+//! pure. [`preview`] reports from what was audited and from each child's configuration, and runs nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::bootstrap::InitEvent;
+use crate::bootstrap::{Action, InitEvent};
 use crate::config_model::ProjectRepository;
 use crate::nested::Nesting;
 use crate::nested::state::NestedState;
@@ -86,6 +87,54 @@ pub(crate) fn losses(children: &[Child<'_>]) -> (Vec<String>, Vec<String>) {
         .filter_map(|child| entry(child, child.state.unpushed()))
         .collect();
     (dirty, unpushed)
+}
+
+/// Hands `sink` what the teardown would do in `children`: first each environment of each child that would be
+/// destroyed, in the order of its state, then each child whose workspace services would be stopped because its
+/// configuration binds a service provider. A child whose configuration cannot be read is handed to `sink` as
+/// an error of its project, and the others are still previewed. Answers whether every one could be read.
+pub(crate) fn preview(
+    nesting: &Nesting<'_>,
+    children: &[Child<'_>],
+    sink: &mut dyn FnMut(InitEvent),
+) -> bool {
+    let action = |child: &Child<'_>, location: &Path, action, detail: &str| InitEvent::RepoAction {
+        repo: child.project.common.name.clone(),
+        location: location.display().to_string(),
+        action,
+        detail: detail.to_owned(),
+    };
+    for child in children {
+        for env in &child.state.envs {
+            let location = child.root.join(&env.name);
+            sink(action(
+                child,
+                &location,
+                Action::WouldDestroyNestedEnv,
+                &env.name,
+            ));
+        }
+    }
+    let mut read = true;
+    for child in children {
+        match nesting.binds_service(&child.root) {
+            Ok(true) => sink(action(
+                child,
+                &child.root,
+                Action::WouldStopNestedServices,
+                "",
+            )),
+            Ok(false) => {}
+            Err(error) => {
+                sink(InitEvent::RepoError {
+                    repo: child.project.common.name.clone(),
+                    error: format!("nested workspace services — {}", rendered(&error)),
+                });
+                read = false;
+            }
+        }
+    }
+    read
 }
 
 #[cfg(test)]
