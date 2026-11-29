@@ -47,7 +47,8 @@ pub enum Integration {
     },
     /// The target names no commit.
     MissingRef,
-    /// Git refused before starting, for local changes.
+    /// Git refused before starting, for local changes; or an operation was already in progress, and no merge or
+    /// rebase ran.
     DirtyBlocked,
     /// With autostash, git refused before saving the changes, or the saved changes could not be re-applied.
     AutostashFailed {

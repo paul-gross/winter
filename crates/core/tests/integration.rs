@@ -78,7 +78,7 @@ impl RunPrograms for Faulty {
         }
         let finished = self.programs.run(call)?;
         if let Fault::NoAbort(git_dir) = &*fault
-            && matches!(args[..], ["merge" | "rebase", TARGET])
+            && matches!(args[..], ["merge" | "rebase", "--no-autostash", TARGET])
         {
             fs::set_permissions(git_dir, fs::Permissions::from_mode(0o555))?;
         }
@@ -1201,4 +1201,98 @@ fn a_failed_divergence_count_is_a_warning_and_leaves_both_counts_zero() {
     assert_eq!(answer.expect("an outcome"), diverged(0, 0));
     assert_eq!(err.lines().count(), 1, "{err}");
     assert!(err.contains(REPO) && err.contains(TARGET), "{err}");
+}
+
+/// Has git save changes of its own accord, as a user's configuration can.
+fn configure_autostash(f: &Fixture) {
+    f.git(&["config", "merge.autoStash", "true"]);
+    f.git(&["config", "rebase.autoStash", "true"]);
+}
+
+#[test]
+fn without_autostash_git_saves_nothing_whatever_its_configuration_says() {
+    for (fallback, diverged) in [
+        (Fallback::None, false),
+        (Fallback::Merge, true),
+        (Fallback::Rebase, true),
+        (Fallback::NoFf, false),
+    ] {
+        let f = fixture();
+        configure_autostash(&f);
+        f.commit(TARGET, "a.txt", "theirs\n");
+        if diverged {
+            f.commit("main", "ours.txt", "ours\n");
+        }
+        f.write("a.txt", "mine\n");
+        let before = f.head();
+
+        let answer = f.integrate(fallback, false);
+
+        assert_eq!(answer, Integrated::DirtyBlocked, "{fallback:?}");
+        assert_eq!(f.head(), before, "{fallback:?}");
+        assert_eq!(f.read("a.txt"), "mine\n", "{fallback:?}");
+        assert_eq!(f.git(&["stash", "list"]), "", "{fallback:?}");
+    }
+}
+
+#[test]
+fn a_ref_lock_under_a_configured_autostash_leaves_the_changes_in_place() {
+    for lock in REF_LOCKS {
+        for fallback in [Fallback::None, Fallback::Rebase] {
+            for overlapping in [false, true] {
+                let f = behind_and_dirty(overlapping);
+                configure_autostash(&f);
+                let before = f.head();
+                let status = f.git(&["status", "--porcelain"]);
+                f.write(lock, "");
+
+                let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, false);
+
+                let case = format!("{lock} {fallback:?} {overlapping}");
+                // Git refuses an overlapping change before it meets the lock.
+                match answer {
+                    Err(GitFailure::Repo(_)) => {}
+                    Ok(Integrated::DirtyBlocked) if overlapping => {}
+                    other => panic!("{case}: {other:?}"),
+                }
+                assert_eq!(f.head(), before, "{case}");
+                assert_eq!(f.git(&["status", "--porcelain"]), status, "{case}");
+                assert_eq!(f.read("a.txt"), "mine\n", "{case}");
+                f.assert_nothing_saved_is_pending();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_held_lock_on_the_merge_result_fails_before_any_file_is_written() {
+    for fallback in [Fallback::Merge, Fallback::Rebase, Fallback::NoFf] {
+        for autostash in [false, true] {
+            let f = fixture();
+            f.diverge();
+            if autostash {
+                f.write("a.txt", "mine\n");
+            }
+            let before = f.head();
+            let status = f.git(&["status", "--porcelain"]);
+            f.write(".git/AUTO_MERGE.lock", "");
+
+            let (answer, _) = f.integrate_at(&f.repo, TARGET, fallback, autostash);
+
+            let case = format!("{fallback:?} autostash {autostash}");
+            let Err(GitFailure::Repo(error)) = answer else {
+                panic!("{case}: {answer:?}");
+            };
+            let cause = error.stderr.expect("git's cause");
+            assert!(
+                cause.contains("AUTO_MERGE.lock': File exists"),
+                "{case}: {cause}"
+            );
+            assert_eq!(f.head(), before, "{case}");
+            assert_eq!(f.git(&["status", "--porcelain"]), status, "{case}");
+            assert_eq!(f.git(&["stash", "list"]), "", "{case}");
+            f.assert_nothing_in_progress(&f.repo);
+            f.assert_nothing_saved_is_pending();
+        }
+    }
 }
