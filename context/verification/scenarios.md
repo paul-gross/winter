@@ -76,10 +76,10 @@ What to know when writing one:
   `workspace_git` is true, the raw git calls, `dirty/`, the directories of `read_only`. A remote is a bare repository at
   `<ROOT>/remotes/<name>.git`.
 - `read_only` lists directories, relative to `<ROOT>/ws`, that lose their write permission once everything else is
-  built, so that a step fails where it removes or creates an entry in one. Each is a directory inside the workspace
-  directory, never `.git` or anything under it; a path that breaks this is malformed. The runner and the record command
-  make them writable again before a tree is removed or kept. Permissions do not bind root, so such a scenario holds only
-  for another user.
+  built, so that a step fails where it removes or creates an entry in one. Each is the workspace directory itself (`.`)
+  or a directory inside it, never `.git` or anything under it; a path that breaks this is malformed. The runner and the
+  record command make them writable again before a tree is removed or kept. Permissions do not bind root, so such a
+  scenario holds only for another user.
 - A step's `stdout` is `text` (the default), `json`, or `json-lines`. Only the last two are compared.
 - Every path is relative and stays inside the tree: `cwd` and the fixture paths under `<ROOT>/ws`, `stdin` a regular
   file of the scenario directory. No step argument and no `env` value starts with `/`; a value names a path through

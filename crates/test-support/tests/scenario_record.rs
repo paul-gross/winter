@@ -5,6 +5,8 @@
 //! `files/`, which the fixture copies into the workspace directory: the first argument of each step.
 
 use std::collections::BTreeMap;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -788,7 +790,8 @@ const LOCKED: &str = "[fixture]\nread_only = [\"locked\"]\n[[step]]\nargs = [\"s
 
 #[test]
 fn a_record_of_a_scenario_with_a_read_only_directory_removes_both_trees() {
-    // The stand-in tells where it ran, outside every tree, and fails when asked to be unstable.
+    // Each stand-in tells where it ran, outside every tree. The second also writes its process id, so that its
+    // two runs differ and the record is refused.
     let written = Written::new("pwd >> @HOST@/where\n", LOCKED);
     written.file("files/locked/held", b"held\n");
 
@@ -804,6 +807,32 @@ fn a_record_of_a_scenario_with_a_read_only_directory_removes_both_trees() {
             assert!(!Path::new(workspace).exists(), "{workspace}");
         }
     }
+}
+
+#[test]
+fn a_kept_record_of_a_scenario_with_a_read_only_directory_leaves_it_writable_in_both_trees() {
+    let written = Written::new(MARKED, LOCKED);
+    written.file("files/locked/held", b"held\n");
+
+    let (trees, _) = fixture_in(&written, KEEP_FIXTURE, "");
+
+    let modes: Vec<u32> = entries(&trees)
+        .iter()
+        .map(|tree| unlocked_mode(&trees.join(tree).join("ws/locked")))
+        .collect();
+    assert_eq!(modes.len(), 2, "{modes:?}");
+    assert!(modes.iter().all(|mode| mode & 0o200 != 0), "{modes:?}");
+}
+
+/// The mode `directory` has, which is then made its owner's to write, so that the tree that holds it is removed
+/// also when the mode was not what a test expects.
+fn unlocked_mode(directory: &Path) -> u32 {
+    let permissions = std::fs::metadata(directory)
+        .expect("the directory")
+        .permissions();
+    let mode = permissions.mode();
+    std::fs::set_permissions(directory, Permissions::from_mode(mode | 0o200)).expect("its mode");
+    mode
 }
 
 #[test]
