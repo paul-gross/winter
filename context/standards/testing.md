@@ -27,22 +27,23 @@ Choose the lowest tier that can make the claim:
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's
   `run` over in-memory handles, and returns an `Ended` with the `Termination` and both streams as text. `Ended` carries
-  three assertions on an ending, each taking a subject that names the case in the message of a failure: `Ended::document`
-  asserts a success with an empty stderr and answers stdout parsed as JSON, `Ended::events` asserts an exit code, an
-  empty stderr, and whole lines on stdout, and answers each line parsed as JSON, and `Ended::wrote_nothing` asserts an
-  empty stdout, an empty stderr, and an exit code, and answers the `Termination`. A test file never builds an `Invocation`
-  itself. A test that needs a stdout of its own, such as one that fails, keeps that writer in its file and hands it to
-  `run_with_stdout`. When the behaviour reads or writes files or git state, the test builds a fixture workspace with
-  `TempTree`, `Git`, and `WorkspaceBuilder`; the library's manifest declares the support package as a dev-dependency
-  once a component test uses it. A helper that more than one component test file needs has one owner: the support
-  package for one that reads or builds a tree, as `snapshot` reads every entry below a directory into a map of `Found`
-  values, and `Ended` for an assertion on what `run` answered. No component test file holds a copy of `snapshot`, of
-  `Found`, or of either assertion as a helper. A component test of a behaviour that starts git lets the library start it
-  through its own program port, and hands `InProcess` the whole pinned environment of its tree with `InProcess::pinned`,
-  which takes `PinnedEnv::variables`. An invocation left with the empty environment would have that port search the
-  directories of the host that stand in for a missing `PATH`, and let git read the configuration of the host. The git it
-  starts is the host's, on the pinned `PATH`, or a stand-in the test wrote to `bin/` of its tree, which comes first
-  there and records its calls under `calls/`.
+  four assertions on an ending, each taking a subject that names the case in the message of a failure:
+  `Ended::assert_success` asserts a success with an empty stderr, `Ended::document` asserts the same and answers stdout
+  parsed as JSON, `Ended::events` asserts an exit code, an empty stderr, and whole lines on stdout, and answers each
+  line parsed as JSON, and `Ended::wrote_nothing` asserts an empty stdout, an empty stderr, and an exit code, and
+  answers the `Termination`. A test file never builds an `Invocation` itself. A test that needs a stdout of its own,
+  such as one that fails, keeps that writer in its file and hands it to `run_with_stdout`. When the behaviour reads or
+  writes files or git state, the test builds a fixture workspace with `TempTree`, `Git`, and `WorkspaceBuilder`; the
+  library's manifest declares the support package as a dev-dependency once a component test uses it. A helper that more
+  than one component test file needs has one owner: the support package for one that reads or builds a tree, as
+  `snapshot` reads every entry below a directory into a map of `Found` values and `snapshot_outside_git` the same
+  without git's own directories, and `Ended` for an assertion on what `run` answered. No component test file holds a
+  copy of `snapshot`, of `Found`, or of such an assertion as a helper. A component test of a behaviour that starts git
+  lets the library start it through its own program port, and hands `InProcess` the whole pinned environment of its tree
+  with `InProcess::pinned`, which takes `PinnedEnv::variables`. An invocation left with the empty environment would have
+  that port search the directories of the host that stand in for a missing `PATH`, and let git read the configuration of
+  the host. The git it starts is the host's, on the pinned `PATH`, or a stand-in the test wrote to `bin/` of its tree,
+  which comes first there and records its calls under `calls/`.
 - A direct component test of the program adapter calls `OsPrograms` with a snapshot built from its tree's
   `PinnedEnv::variables`. It may run `/bin/sh` with a script the test supplies, and base utilities on the pinned
   `PATH`, solely to exercise the adapter. Its working directory, files, and children remain in its isolated tree.
