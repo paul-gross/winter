@@ -6,6 +6,7 @@ use crate::config_lock::{LockEntry, RefKind, upsert_lock};
 use crate::config_model::StandaloneRepository;
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::git::{self, GitFailure};
+use crate::integration::AutostashStep;
 use crate::logging::Level;
 use crate::pins::outcome::{PinOutcome, PinResult, rendered};
 use crate::pins::resolve::resolve;
@@ -25,24 +26,37 @@ pub enum PullMode {
 }
 
 /// What the integration of one checkout onto a target ref did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Integration {
     UpToDate,
     /// `commits` is `HEAD..target` before the integration.
     FastForwarded {
-        commits: u32,
+        commits: u64,
     },
     /// After a fast-forward was refused, in [`PullMode::Merge`].
     Merged {
-        commits: u32,
+        commits: u64,
     },
     /// After a fast-forward was refused, in [`PullMode::Rebase`].
     Rebased {
-        commits: u32,
+        commits: u64,
     },
     Diverged {
-        ahead: u32,
-        behind: u32,
+        ahead: u64,
+        behind: u64,
+    },
+    /// The target names no commit.
+    MissingRef,
+    /// Git refused before starting, for local changes.
+    DirtyBlocked,
+    /// With autostash, git refused before saving the changes, or the saved changes could not be re-applied.
+    AutostashFailed {
+        step: AutostashStep,
+        error: Box<RepoError>,
+    },
+    /// A conflicted merge or rebase whose abort failed.
+    AbortFailed {
+        error: Box<RepoError>,
     },
 }
 
@@ -58,7 +72,7 @@ pub trait IntegrateCheckout {
 }
 
 /// What [`advance`] answers: a pin outcome of its own, or the pull's integration passed through.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Advanced {
     Pin(PinOutcome),
     Integrated(Integration),
