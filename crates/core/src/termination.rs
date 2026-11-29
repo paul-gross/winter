@@ -13,7 +13,7 @@ use crate::history::HistoryError;
 use crate::merge::MergeOptionError;
 use crate::push::PinnedScopeError;
 use crate::ref_tokens::RefTokenError;
-use crate::refresh::ScopeError;
+use crate::refresh::{PullModeError, ScopeError};
 use crate::restack::ChainError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
@@ -345,6 +345,8 @@ pub enum CommandError {
     MergeOptions(#[from] MergeOptionError),
     #[error(transparent)]
     PinnedScope(#[from] PinnedScopeError),
+    #[error(transparent)]
+    PullMode(#[from] PullModeError),
     #[error(transparent)]
     Chain(#[from] ChainError),
 }

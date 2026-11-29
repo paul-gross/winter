@@ -15,6 +15,7 @@ The `ws` commands act on feature environments and on the workspace that holds th
 - Read `winter-workspace context ws/connect` to make worktrees follow a feature branch of `origin`.
 - Read `winter-workspace context ws/disconnect` to remove the upstream of worktrees.
 - Read `winter-workspace context ws/fetch` to fetch for worktrees through their source checkouts, and standalones.
+- Read `winter-workspace context ws/pull` to bring worktrees and standalones up to what they track.
 - Read `winter-workspace context ws/merge` to merge one local ref into worktrees and standalones.
 - Read `winter-workspace context ws/diff` to print the changes of worktrees as one diff.
 - Read `winter-workspace context ws/push` to push worktrees to the branch each tracks on `origin`, and standalones.
