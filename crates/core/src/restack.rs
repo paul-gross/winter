@@ -8,16 +8,19 @@ pub(crate) mod execute;
 
 use std::path::Path;
 
-use crate::git::{self, GitFailure, REPO_ATTRIBUTE, REV_PARSE_SPAN, Sha};
+use crate::git::{
+    self, GitFailure, REPO_ATTRIBUTE, REPO_ERROR_TYPE, REV_PARSE_SPAN, SYMBOLIC_REF_SPAN, Sha,
+};
 use crate::locations;
 use crate::ports::Ports;
 use crate::programs::Exit;
 use crate::ref_tokens::RefTokenError;
-use crate::termination::{ConfigError, GitOperation, InternalError, RepoError};
+use crate::termination::{ConfigError, GitOperation, InternalError, RepoError, RepoMessage};
 
 const MERGE_BASE_SPAN: &str = "git merge-base";
 
-/// The commit `ref` names, or `None` when it names none, the worktree is missing, or `path` is no repository.
+/// The id of the object `ref` names, which for an annotated tag is that of the tag and not of its commit.
+/// `None` when `ref` names no object, the worktree is missing, or `path` is no repository.
 ///
 /// A caller that means a branch passes its full name, so that a tag of the same name never stands in for it.
 pub fn tip(
@@ -104,9 +107,28 @@ pub fn rebasing(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<bool, GitF
 
 /// The branch `HEAD` is on, or `None` when it is detached.
 ///
-/// Unlike the other reads, a worktree git cannot answer for is an error.
+/// Unlike the other reads, a worktree that is missing, that is no repository, or that git cannot answer for is
+/// an error.
 pub fn branch(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<Option<String>, GitFailure> {
     let operation = GitOperation::TrackingRead;
+    if !locations::is_repository(ports.files, path) {
+        let mut span = ports
+            .tracer
+            .operation(SYMBOLIC_REF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+        span.failed(REPO_ERROR_TYPE);
+        return Err(GitFailure::Repo(Box::new(RepoError {
+            message: RepoMessage::GitFailure {
+                operation,
+                repo: repo.to_owned(),
+            },
+            program: None,
+            subcommand: None,
+            args: Vec::new(),
+            cwd: Some(path.to_path_buf()),
+            exit: None,
+            stderr: None,
+        })));
+    }
     let head = git::symbolic_head(ports.programs, ports.tracer, repo, path, operation)?;
     Ok(head.map(|name| name.to_string_lossy().into_owned()))
 }
