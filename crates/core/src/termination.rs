@@ -1303,7 +1303,6 @@ impl Error for InternalError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::GitFailure;
 
     fn usage_of_index() -> Usage {
         Usage {
@@ -2756,17 +2755,14 @@ mod tests {
 
     #[test]
     fn a_repo_failure_of_a_rebase_names_the_operation_and_the_repository() {
-        let failure = GitFailure::Repo(Box::new(RepoError {
+        let error = RepoError {
             message: RepoMessage::GitFailure {
                 operation: GitOperation::Rebase,
                 repo: "api".to_owned(),
             },
             ..failed_status()
-        }));
-
-        let GitFailure::Repo(error) = failure else {
-            panic!("the failure is a repo error");
         };
+
         assert_eq!(GitOperation::Rebase.to_string(), "rebase");
         assert_eq!(error.to_string(), "rebase failed for api");
     }
