@@ -859,6 +859,93 @@ g -C "$tree/remote.git" show-ref >"$evidence/remote.before"
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-destroy`
+
+Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, and
+JSON. Use it when changing the selection, the confirmation, the teardown, or the command wiring. Component tests cover
+the same contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+block below does so when run from the repository root, in one Bash shell without `set -e`. The remote is a local bare
+repository, and the binary is started by its path, only inside that workspace. It makes the environments `alpha`,
+`beta`, `gamma`, and `delta`, then removes the directory of `delta` and keeps its record.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-destroy.XXXXXX")
+mkdir -p "$tree"/{home/.config,cache,tmp,git-template,evidence}
+evidence=$tree/evidence ws=$tree/workspace
+pin=(env -i "PATH=$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 NO_COLOR=1 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+g init -q -b main "$tree/seed"
+printf 'fixture\n' >"$tree/seed/README"
+g -C "$tree/seed" add . && g -C "$tree/seed" commit -qm seed
+g clone -q --bare "$tree/seed" "$tree/remote.git"
+mkdir -p "$ws/.winter"
+printf '[[project_repository]]\nname = "api"\nurl = "%s"\n' "$tree/remote.git" >"$ws/.winter/config.toml"
+g init -q -b main "$ws"
+g clone -q "$tree/remote.git" "$ws/projects/api"
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+snapshot() {
+  (cd "$ws" && find . ! -name index -printf '%y %p %l\n' | sort &&
+    find . -type f ! -name index -print0 | sort -z | xargs -0 -r sha256sum)
+}
+for env in alpha beta gamma delta; do run "init-$env" ws init "$env" </dev/null; done
+rm -rf "$ws/delta"
+snapshot >"$evidence/before"
+```
+
+Every `init-*.exit` is 0. A `snapshot` leaves git's `index` files out, since the `git status` of the dirty check may
+rewrite them.
+
+1. **Refusals.** `run slash ws destroy a/b </dev/null` and `run reserved ws destroy projects </dev/null`. Expect exit 1,
+   zero stdout bytes, a stderr that says why, and a `snapshot` equal to `before`.
+2. **Unknown literal.** `run unknown ws destroy nosuch </dev/null`. Expect exit 1, zero stdout bytes, so no prompt, a
+   stderr that names `nosuch`, and a `snapshot` equal to `before`.
+3. **Dry run.** `run dry ws destroy 'a*' beta --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, the rows of
+   `beta` and then of `alpha`, each naming `would remove worktree`, `would remove env directory`, and
+   `would strip workspace exclude block`, and a `snapshot` equal to `before`.
+4. **Declined.** `run declined ws destroy 'a*' beta < <(printf 'n\n')`. Expect exit 1, `aborted` on stderr, a stdout of
+   `This will destroy 2 environment(s): beta, alpha` and then `Continue? [y/N]: `, and a `snapshot` equal to `before`.
+5. **One literal, JSON.** `run json ws destroy gamma --json </dev/null`. Expect exit 0, empty stderr, and every stdout
+   line parsing with `jq -c .`, so no prompt. `gamma/` is gone, as are its block in `.git/info/exclude` and its entry in
+   `.winter/state.toml`; `g -C "$ws/projects/api" rev-parse --verify refs/heads/gamma` still succeeds.
+6. **Confirmed, partial.** `printf 'work\n' >"$ws/beta/api/untracked"`, then
+   `run partial ws destroy 'a*' beta < <(printf 'y\n')`. Expect exit 1, both `beta` and `alpha` started, a stderr that
+   refuses `beta` as dirty and marks it failed, and `alpha` done on stdout. `beta/api/untracked` and the block and
+   record of `beta` remain; `alpha/`, its block, and its record are gone.
+7. **Recovery.** `run recovery ws destroy delta </dev/null`. Expect exit 0, empty stderr, a line saying the directory is
+   already gone and the index released, and no `delta` entry in `.winter/state.toml`.
+8. **No match.** `run nomatch ws destroy 'zz*' --json </dev/null`. Expect exit 0, empty stderr, and a stdout of exactly
+   `No environments matched: zz*` and a newline.
+
+**Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
+environment or in `projects/`; and `git show-ref` of `$tree/remote.git` is the same after step 8 as after the setup.
+Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

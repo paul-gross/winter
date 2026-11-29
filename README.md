@@ -24,6 +24,7 @@ it does with agent files that are already there.
 `ws update` fetches, resets branches, stashes, and writes the lock of the workspace it finds there, and, with `--freeze`, its configuration.
 `ws prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
+`ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds there.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
@@ -64,6 +65,14 @@ but leaves `push.default` as it is. A pattern is `<env>/<repo>`, and a bare `<en
 commands write git configuration only: nothing is fetched, and the branch need not exist yet. Pinned worktrees are
 skipped, and the first failure stops the run with exit code 1, keeping what was already written. Read
 `winter-workspace context ws/connect`.
+
+`ws destroy PATTERNS...` tears down the feature environments the patterns name or match, one at a time: it removes each
+project's worktree, the environment directory when nothing else is in it, the environment's exclude block, and its
+port-offset index. Branches stay in the source checkouts, and whatever else the environment directory holds stays. It
+refuses an environment whose worktrees hold uncommitted work, and with more than one pattern or any glob it asks first:
+`--force` does not ask and removes uncommitted work, `--dry-run` only reports, and `--json` prints one event per line.
+It exits 1 when any environment failed. Like the other mutating commands, it must only be exercised in the scratch
+locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/destroy`.
 
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace

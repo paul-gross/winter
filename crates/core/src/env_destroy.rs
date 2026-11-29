@@ -1,4 +1,8 @@
-//! The teardown of one environment, in a fixed order: the directory and its confinement, the inventory of what
+//! The teardown of the environments a command's patterns select, one at a time.
+//!
+//! Every pattern, name, and state refusal comes before the question, any git call, and any write.
+//!
+//! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
 //! it holds, the refusal of uncommitted work, the removal of the worktrees and of an emptied directory, the
 //! exclude block, and the index. A dry run meets the same refusals, then reports what would become of the
 //! worktrees, the directory, and the exclude block, and writes nothing.
@@ -12,14 +16,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent, InitSink, git_text};
+use crate::config_load;
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::diagnostics::{self, Diagnostics};
+use crate::env_name::{self, Reserved};
+use crate::env_selection::{self, EnvRule, ReachError};
 use crate::git::{self, GitFailure};
+use crate::pattern_match::{bare_name, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::state_registry;
-use crate::termination::{RepoMessage, Termination, UnsafeReason};
+use crate::termination::{
+    ConfigError, EnvNameError, InternalError, RepoMessage, SelectionError, Termination,
+    UnsafeReason,
+};
 use crate::workspace_exclude::{self, BlockError};
 use crate::workspace_files::PROJECTS_DIR;
 
@@ -36,6 +47,125 @@ pub struct Options {
 pub struct Inventory {
     /// The projects whose `<root>/<env>/<name>` is a worktree of their source checkout, in merged order.
     pub declared: Vec<(ProjectRepository, PathBuf)>,
+}
+
+/// What a run over patterns came to.
+#[derive(Debug)]
+pub(crate) enum Destroyed {
+    /// The patterns, all of them globs, select no environment; `line` says so.
+    NoMatch { line: String },
+    /// `Completed` when every selected environment was attempted, with `success` false when one failed;
+    /// `Stopped` with the ending of a declined question or of a sink that could not write.
+    Ran(RunEnd),
+}
+
+/// Why a run ended before its question, with nothing done.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DestroyError {
+    #[error("{0}")]
+    Config(#[source] Box<ConfigError>),
+    #[error("{0}")]
+    EnvName(#[source] EnvNameError),
+    #[error("{0}")]
+    Selection(#[source] SelectionError),
+    #[error("{0}")]
+    Internal(#[source] Box<InternalError>),
+}
+
+fn config_error(error: ConfigError) -> DestroyError {
+    DestroyError::Config(Box::new(error))
+}
+
+/// Tears down each environment `patterns` select in the workspace found from `start`, one at a time, every one
+/// attempted whatever an earlier one reported.
+///
+/// The configuration is loaded, each pattern and literal name checked, the env index registry read, and the
+/// names selected before anything else happens. `confirm` is then handed the names, in the order they are torn
+/// down, when more than one pattern was given or one is a glob, unless [`Options::force`] or
+/// [`Options::dry_run`]; its `Err` ends the run with nothing attempted.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the one call of a command: its ports, inputs, and the two callbacks it owns"
+)]
+pub(crate) fn run(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    patterns: &[String],
+    options: Options,
+    confirm: &mut dyn FnMut(&[String]) -> Result<(), Termination>,
+    sink: &mut InitSink<'_>,
+) -> Result<Destroyed, DestroyError> {
+    let workspace = config_load::load(ports.files, start).map_err(config_error)?;
+    // A refused pattern is reported as itself, also where the registry could not be read.
+    check_patterns(&workspace, patterns)?;
+    let registry =
+        state_registry::read_in_order(ports.files, &workspace.root).map_err(config_error)?;
+    let names = select(ports, &workspace, &registry, patterns)?;
+    if names.is_empty() {
+        let line = format!("No environments matched: {}", patterns.join(" "));
+        return Ok(Destroyed::NoMatch { line });
+    }
+    let several = patterns.len() > 1 || patterns.iter().any(|pattern| is_glob(pattern));
+    if several
+        && !options.force
+        && !options.dry_run
+        && let Err(ending) = confirm(&names)
+    {
+        return Ok(Destroyed::Ran(RunEnd::Stopped(ending)));
+    }
+    let mut success = true;
+    for name in &names {
+        match destroy(ports, env, diagnostics, &workspace, name, options, sink) {
+            RunEnd::Completed { success: target } => success &= target,
+            stopped @ RunEnd::Stopped(_) => return Ok(Destroyed::Ran(stopped)),
+        }
+    }
+    Ok(Destroyed::Ran(RunEnd::Completed { success }))
+}
+
+/// The environments `patterns` select, given the env index `registry`: the literal names sorted, then the
+/// environments present that a glob matches and no literal names, sorted. Each name selected passes
+/// [`env_name::check`].
+pub(crate) fn select(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    registry: &[(String, i64)],
+    patterns: &[String],
+) -> Result<Vec<String>, DestroyError> {
+    check_patterns(workspace, patterns)?;
+    let names = env_selection::reach(
+        ports.files,
+        &workspace.root,
+        &workspace.config,
+        registry,
+        patterns,
+        EnvRule::Named,
+    )
+    .map_err(|error| match error {
+        ReachError::Selection(error) => DestroyError::Selection(error),
+        ReachError::Internal(error) => DestroyError::Internal(Box::new(error)),
+    })?;
+    // The literal names have passed already; what a glob matched has not.
+    let reserved = Reserved::of(&workspace.config);
+    for name in &names {
+        env_name::check(name, &reserved).map_err(DestroyError::EnvName)?;
+    }
+    Ok(names)
+}
+
+/// Refuses the first pattern that is no bare name, and then the first literal name that can address no
+/// environment.
+fn check_patterns(workspace: &Workspace, patterns: &[String]) -> Result<(), DestroyError> {
+    for pattern in patterns {
+        bare_name(pattern).map_err(DestroyError::Selection)?;
+    }
+    let reserved = Reserved::of(&workspace.config);
+    for literal in patterns.iter().filter(|pattern| !is_glob(pattern)) {
+        env_name::check(literal, &reserved).map_err(DestroyError::EnvName)?;
+    }
+    Ok(())
 }
 
 /// Tears down the environment `name` of `workspace`, or under [`Options::dry_run`] only reports what that would
@@ -455,4 +585,84 @@ fn listed(mut names: Vec<OsString>) -> String {
     names.sort();
     let names: Vec<_> = names.iter().map(|name| name.to_string_lossy()).collect();
     names.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+    use crate::files::{Edit, MemoryFiles, WriteFiles};
+    use crate::logging::Log;
+    use crate::programs::{Call, Finished, RunPrograms};
+    use crate::trace::NoTrace;
+
+    /// Ports that fail the test when a write or a program is asked of them.
+    struct Untouched;
+
+    impl WriteFiles for Untouched {
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            panic!("created {}", path.display())
+        }
+
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            panic!("removed {}", path.display())
+        }
+
+        fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+            panic!("removed {}", path.display())
+        }
+
+        fn update(&self, path: &Path, _: &mut Edit<'_>) -> io::Result<bool> {
+            panic!("wrote {}", path.display())
+        }
+    }
+
+    impl RunPrograms for Untouched {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            panic!("started a program")
+        }
+    }
+
+    #[test]
+    fn globs_that_match_nothing_answer_no_match_with_every_pattern_and_ask_nothing() {
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"")
+            .dir("/ws/alpha");
+        let ports = Ports {
+            files: &files,
+            writer: &Untouched,
+            programs: &Untouched,
+            tracer: &NoTrace,
+        };
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let patterns = ["zz*".to_owned(), "y?".to_owned()];
+        let options = Options {
+            force: false,
+            dry_run: false,
+        };
+
+        let destroyed = run(
+            &ports,
+            &ProcessEnv::from_vars([]),
+            &mut diagnostics,
+            Path::new("/ws"),
+            &patterns,
+            options,
+            &mut |names| panic!("asked about {names:?}"),
+            &mut |event, _| panic!("emitted {event:?}"),
+        );
+
+        assert!(
+            matches!(
+                &destroyed,
+                Ok(Destroyed::NoMatch { line }) if line == "No environments matched: zz* y?"
+            ),
+            "{destroyed:?}"
+        );
+    }
 }
