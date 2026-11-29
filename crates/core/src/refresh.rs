@@ -1,23 +1,31 @@
-//! The refresh of source checkouts: the entry `ws fetch` calls, the refresh of one project through its source
-//! checkout, and the read of what a checkout tracks. It also owns what `ws merge` and `ws push` share with
-//! `ws fetch`: the start of a run, and the refusal of a checkout git does not take for its own work tree.
+//! The refresh of source checkouts and what follows it: the entries `ws fetch` and `ws pull` call, the refresh
+//! of one project through its source checkout, and the read of what a checkout tracks. It also owns what
+//! `ws merge`, `ws pull`, and `ws push` share with `ws fetch`: the start of a run, and the refusal of a checkout
+//! git does not take for its own work tree.
 //!
-//! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. No feature
-//! worktree and no standalone is moved.
+//! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. It moves no
+//! feature worktree and no standalone; a pull then integrates each selected one.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::config_load;
-use crate::config_model::Workspace;
+use crate::config_model::{StandaloneRepository, Workspace};
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::drift;
 use crate::env_selection::EnvRule;
 use crate::fan_out::{Group, Message, REMOTE_TASKS, fan_out};
 use crate::files::ReadFiles;
 use crate::git::{self, GitFailure};
-use crate::logging::Level;
-use crate::pins::outcome::rendered;
+pub(crate) use crate::integration::{AutostashStep, Fallback};
+use crate::integration::{Integrated, integrate};
+use crate::logging::{Level, Log};
+use crate::pins::PinError;
+use crate::pins::advance::{Advanced, IntegrateCheckout, Integration, PullMode, advance};
+use crate::pins::outcome::{PinResult, rendered};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -50,6 +58,13 @@ pub enum ScopeError {
     PatternsWithStandalone,
     #[error("--standalone and --all are mutually exclusive")]
     StandaloneWithAll,
+}
+
+/// A combination of the integration modes of a pull that is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PullModeError {
+    #[error("--ff-only, --merge, and --rebase are mutually exclusive")]
+    MoreThanOne,
 }
 
 impl Scope {
@@ -239,7 +254,7 @@ pub(crate) enum FetchEvent {
 pub(crate) type FetchSink<'s> =
     dyn FnMut(&FetchEvent, &mut Diagnostics<'_>) -> Result<(), Termination> + 's;
 
-/// Why no repository was fetched, or why the run could not go on.
+/// Why no repository was reached, or why the run could not go on.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RefreshError {
     #[error(transparent)]
@@ -307,10 +322,10 @@ pub(crate) struct Reach {
     pub missing_standalones: Vec<(String, Missing)>,
 }
 
-/// The start `ws fetch`, `ws merge`, and `ws push` share: loads the workspace of `start`, writes the drift notice,
-/// selects the worktrees of `patterns` among the environments present, every one when there is no pattern, and
-/// finds the standalones, each as `scope` says. A missing target is warned. The failure is that of the caller's
-/// entry.
+/// The start `ws fetch`, `ws merge`, `ws pull`, and `ws push` share: loads the workspace of `start`, writes the
+/// drift notice, selects the worktrees of `patterns` among the environments present, every one when there is no
+/// pattern, and finds the standalones, each as `scope` says. A missing target is warned. The failure is that of
+/// the caller's entry.
 pub(crate) fn reach<E>(
     files: &dyn ReadFiles,
     diagnostics: &mut Diagnostics<'_>,
@@ -522,6 +537,651 @@ fn run(
     Ok(Ok(success))
 }
 
+/// How the pull of one target ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncResult {
+    UpToDate,
+    FastForwarded,
+    Merged,
+    Rebased,
+    Diverged,
+    /// There is nothing the checkout tracks, so nothing was integrated.
+    NoUpstream,
+    /// What a standalone's pin came to: held, re-pinned, or a pin error.
+    Pin(PinResult),
+    MissingRef,
+    DirtyBlocked,
+    AutostashFailed(AutostashStep),
+    AbortFailed,
+    /// A call of the target failed, a lock another process holds among the causes.
+    Error,
+}
+
+impl SyncResult {
+    /// The `result` of a `repo_synced` event.
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::UpToDate => "up_to_date",
+            Self::FastForwarded => "fast_forwarded",
+            Self::Merged => "merged",
+            Self::Rebased => "rebased",
+            Self::Diverged => "diverged",
+            Self::NoUpstream => "no_upstream",
+            Self::Pin(pin) => pin.wire_name(),
+            Self::MissingRef => "missing_ref",
+            Self::DirtyBlocked => "dirty_blocked",
+            Self::AutostashFailed(_) => "autostash_failed",
+            Self::AbortFailed => "abort_failed",
+            Self::Error => "error",
+        }
+    }
+
+    /// Whether a target of this result fails the run. A worktree that tracks nothing does not; a standalone
+    /// that tracks nothing does.
+    fn fails(self, scope: Label) -> bool {
+        match self {
+            Self::UpToDate | Self::FastForwarded | Self::Merged | Self::Rebased => false,
+            Self::NoUpstream => scope == Label::Standalone,
+            Self::Pin(pin) => matches!(pin, PinResult::PinError | PinResult::Refused),
+            Self::Diverged
+            | Self::MissingRef
+            | Self::DirtyBlocked
+            | Self::AutostashFailed(_)
+            | Self::AbortFailed
+            | Self::Error => true,
+        }
+    }
+}
+
+/// What the pull of one target did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Synced {
+    /// Whether the target is a project's worktree or a standalone.
+    pub label: Label,
+    /// The env name, or `standalone`.
+    pub scope: String,
+    pub repo: String,
+    pub result: SyncResult,
+    /// The ref that was integrated; `None` when nothing was.
+    pub upstream: Option<String>,
+    pub commits: u64,
+    pub ahead: u64,
+    pub behind: u64,
+    /// What a pin result carries; empty otherwise.
+    pub pin_ref: String,
+}
+
+impl Synced {
+    /// A target that ended with `result` and integrated nothing; `env` is that of a worktree, `None` for a
+    /// standalone.
+    fn unmoved(env: Option<&str>, repo: &str, result: SyncResult) -> Self {
+        let label = env.map_or(Label::Standalone, |_| Label::Project);
+        Self {
+            label,
+            scope: env.unwrap_or(label.name()).to_owned(),
+            repo: repo.to_owned(),
+            result,
+            upstream: None,
+            commits: 0,
+            ahead: 0,
+            behind: 0,
+            pin_ref: String::new(),
+        }
+    }
+}
+
+/// What a pull reports as it is reached.
+#[derive(Debug)]
+pub(crate) enum PullEvent {
+    /// As [`FetchEvent::TargetsMissing`].
+    TargetsMissing {
+        worktrees: Vec<(Selected, Missing)>,
+        standalones: Vec<(String, Missing)>,
+    },
+    Started,
+    /// The fetch of one repository failed. Its targets are still integrated, on the refs already local.
+    RefreshFailed {
+        scope: Label,
+        repo: String,
+        error: Box<RepoError>,
+    },
+    /// The source checkout of a project is not on its main branch.
+    SourceWarning {
+        repo: String,
+        warning: String,
+    },
+    Synced(Synced),
+    Completed {
+        success: bool,
+    },
+}
+
+/// The command's sink, as [`FetchSink`].
+pub(crate) type PullSink<'s> =
+    dyn FnMut(&PullEvent, &mut Diagnostics<'_>) -> Result<(), Termination> + 's;
+
+/// One step of a pull: the refresh of a repository, or the integration of one target.
+enum PullTask<'c> {
+    Refresh {
+        repo: String,
+        source: PathBuf,
+        main_branch: String,
+    },
+    Worktree(Selected),
+    FetchStandalone {
+        name: String,
+        path: PathBuf,
+    },
+    Standalone {
+        path: PathBuf,
+        declared: &'c StandaloneRepository,
+    },
+}
+
+/// What one step came to: the event it reports, if any, and the cause to write after the row of that event.
+#[derive(Default)]
+struct Step {
+    event: Option<PullEvent>,
+    cause: Option<String>,
+}
+
+impl Step {
+    fn synced(synced: Synced) -> Self {
+        Self {
+            event: Some(PullEvent::Synced(synced)),
+            cause: None,
+        }
+    }
+
+    fn refresh_failed(scope: Label, repo: &str, error: Box<RepoError>) -> Self {
+        Self {
+            event: Some(PullEvent::RefreshFailed {
+                scope,
+                repo: repo.to_owned(),
+                error,
+            }),
+            cause: None,
+        }
+    }
+}
+
+/// Refreshes each project of the worktrees `patterns` select once and each standalone of `scope`, then
+/// integrates each selected checkout: a worktree onto its own upstream, a pinned worktree onto
+/// `origin/<main_branch>`, a standalone without a ref onto its own upstream, and one with a ref as its pin
+/// says. `fallback` is what is tried where a fast-forward is refused.
+///
+/// Repositories run at once, up to [`REMOTE_TASKS`]; the worktrees of one project run one after another, in
+/// selection order, after its one refresh. A failed refresh is reported, fails the run, and stops no
+/// integration. A call that fails ends its own target as [`SyncResult::Error`] and no other. A checkout git
+/// does not take for a work tree of its own is never integrated. With nothing to pull there is no `Started` and
+/// no `Completed`. A git that cannot be started ends the run as that error once the others have finished, with
+/// no completion event.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pull(
+    ports: &Ports<'_>,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    patterns: &[Pattern],
+    scope: Scope,
+    fallback: Fallback,
+    autostash: bool,
+    sink: &mut PullSink<'_>,
+) -> Result<RunEnd, RefreshError> {
+    let Reach {
+        workspace,
+        worktrees,
+        missing_worktrees,
+        standalones,
+        missing_standalones,
+    } = reach::<RefreshError>(ports.files, diagnostics, start, patterns, scope)?;
+    let root = &workspace.root;
+    let config = &workspace.config;
+
+    let mut projects: Vec<Group<PullTask<'_>>> = Vec::new();
+    let mut positions = BTreeMap::new();
+    for worktree in worktrees {
+        let position = *positions.entry(worktree.repo.clone()).or_insert_with(|| {
+            let source = location(root, &Path::new(PROJECTS_DIR).join(&worktree.repo));
+            projects.push(Group {
+                key: source.display().to_string(),
+                tasks: vec![PullTask::Refresh {
+                    repo: worktree.repo.clone(),
+                    source,
+                    main_branch: worktree.main_branch.clone(),
+                }],
+            });
+            projects.len() - 1
+        });
+        projects[position].tasks.push(PullTask::Worktree(worktree));
+    }
+    let mut groups = projects;
+    for (name, path) in standalones {
+        let declared = config
+            .standalone_repositories
+            .iter()
+            .find(|repository| repository.common.name == name);
+        let Some(declared) = declared else {
+            return Err(InternalError::unexpected(format!(
+                "no configuration of the standalone {name}"
+            ))
+            .into());
+        };
+        groups.push(Group {
+            key: path.display().to_string(),
+            tasks: vec![
+                PullTask::FetchStandalone {
+                    name,
+                    path: path.clone(),
+                },
+                PullTask::Standalone { path, declared },
+            ],
+        });
+    }
+
+    if !missing_worktrees.is_empty() || !missing_standalones.is_empty() {
+        let event = PullEvent::TargetsMissing {
+            worktrees: missing_worktrees,
+            standalones: missing_standalones,
+        };
+        if let Err(termination) = sink(&event, diagnostics) {
+            return Ok(RunEnd::Stopped(termination));
+        }
+    }
+    if groups.is_empty() {
+        return Ok(RunEnd::Completed { success: true });
+    }
+    if let Err(termination) = sink(&PullEvent::Started, diagnostics) {
+        return Ok(RunEnd::Stopped(termination));
+    }
+    let puller = Puller {
+        ports,
+        env,
+        root,
+        log: diagnostics.log,
+        fallback,
+        autostash,
+    };
+    let success = match puller.run(diagnostics, groups, sink) {
+        Ok(success) => success?,
+        Err(termination) => return Ok(RunEnd::Stopped(termination)),
+    };
+    match sink(&PullEvent::Completed { success }, diagnostics) {
+        Ok(()) => Ok(RunEnd::Completed { success }),
+        Err(termination) => Ok(RunEnd::Stopped(termination)),
+    }
+}
+
+/// What every step of one pull shares.
+struct Puller<'a> {
+    ports: &'a Ports<'a>,
+    env: &'a ProcessEnv,
+    root: &'a Path,
+    /// The log of the invocation, which the handle of a task does not carry.
+    log: Log,
+    fallback: Fallback,
+    autostash: bool,
+}
+
+impl Puller<'_> {
+    /// Runs `groups` and hands each event to `sink` on this thread. The outer error is the ending the sink or a
+    /// panic gave; the inner answer is whether the run succeeded.
+    fn run(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        groups: Vec<Group<PullTask<'_>>>,
+        sink: &mut PullSink<'_>,
+    ) -> Result<Result<bool, RefreshError>, Termination> {
+        let work = |task: &PullTask<'_>, told: &mut Diagnostics<'_>| {
+            let mut diagnostics = Diagnostics {
+                err: &mut *told.err,
+                log: self.log,
+            };
+            self.step(&mut diagnostics, task)
+        };
+        let mut success = true;
+        let results = fan_out(REMOTE_TASKS, groups, &work, &mut |message| {
+            let step = match message {
+                Message::Line(_, line) => {
+                    diagnostics::notice(diagnostics.err, line);
+                    return Ok(());
+                }
+                Message::Done(_, Ok(step)) => step,
+                // The run answers it once every task has finished.
+                Message::Done(_, Err(_)) => return Ok(()),
+            };
+            let Some(event) = &step.event else {
+                return Ok(());
+            };
+            success &= match event {
+                PullEvent::RefreshFailed { .. } => false,
+                PullEvent::Synced(synced) => !synced.result.fails(synced.label),
+                _ => true,
+            };
+            sink(event, diagnostics)?;
+            if let Some(cause) = &step.cause {
+                diagnostics::notice(diagnostics.err, cause);
+            }
+            Ok(())
+        })?;
+
+        for result in results {
+            if let Err(error) = result {
+                return Ok(Err(RefreshError::Internal(error)));
+            }
+        }
+        Ok(Ok(success))
+    }
+
+    /// Runs one task. An error is a git that cannot be started, or another failure that ends the run.
+    fn step(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        task: &PullTask<'_>,
+    ) -> Result<Step, Box<InternalError>> {
+        match task {
+            PullTask::Refresh {
+                repo,
+                source,
+                main_branch,
+            } => match source_sync(self.ports, self.env, diagnostics, repo, source, main_branch) {
+                Ok(synced) => Ok(Step {
+                    event: synced.warning.map(|warning| PullEvent::SourceWarning {
+                        repo: repo.clone(),
+                        warning,
+                    }),
+                    cause: None,
+                }),
+                Err(GitFailure::Repo(error)) => {
+                    Ok(Step::refresh_failed(Label::Project, repo, error))
+                }
+                Err(GitFailure::Internal(error)) => Err(error),
+            },
+            PullTask::FetchStandalone { name, path } => {
+                match fetch_standalone(self.ports, self.env, diagnostics, name, path) {
+                    Ok(_) => Ok(Step::default()),
+                    Err(GitFailure::Repo(error)) => {
+                        Ok(Step::refresh_failed(Label::Standalone, name, error))
+                    }
+                    Err(GitFailure::Internal(error)) => Err(error),
+                }
+            }
+            PullTask::Worktree(worktree) => match self.worktree(diagnostics, worktree) {
+                Ok(step) => Ok(step),
+                Err(failure) => failed(Some(&worktree.env), &worktree.repo, failure.into()),
+            },
+            PullTask::Standalone { path, declared } => {
+                match self.standalone(diagnostics, path, declared) {
+                    Ok(step) => Ok(step),
+                    Err(error) => failed(None, &declared.common.name, error),
+                }
+            }
+        }
+    }
+
+    /// Integrates one worktree onto the upstream it has now that its project is refreshed.
+    fn worktree(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        worktree: &Selected,
+    ) -> Result<Step, GitFailure> {
+        let Selected {
+            env, repo, path, ..
+        } = worktree;
+        check_checkout(self.ports, repo, path)?;
+        let upstream = if worktree.pinned {
+            Some(format!("origin/{}", worktree.main_branch))
+        } else {
+            self.fetched_upstream(repo, path)?
+        };
+        let Some(upstream) = upstream else {
+            return Ok(Step::synced(Synced::unmoved(
+                Some(env),
+                repo,
+                SyncResult::NoUpstream,
+            )));
+        };
+        let integrated = integrate(
+            self.ports,
+            diagnostics,
+            repo,
+            path,
+            &upstream,
+            self.fallback,
+            self.autostash,
+        )?;
+        Ok(integrated_step(
+            Some(env),
+            repo,
+            upstream,
+            integrated.into(),
+        ))
+    }
+
+    /// The tracking operand of the checkout, when it names a commit.
+    fn fetched_upstream(&self, repo: &str, path: &Path) -> Result<Option<String>, GitFailure> {
+        let Some(operand) = tracking_operand(self.ports, repo, path)? else {
+            return Ok(None);
+        };
+        let commit = format!("{operand}^{{commit}}");
+        let found = git::quiet_verified(
+            self.ports.programs,
+            self.ports.tracer,
+            repo,
+            path,
+            OsStr::new(&commit),
+        )?;
+        Ok(found.map(|_| operand))
+    }
+
+    /// Integrates one standalone: onto its own upstream, or as the pin it declares says.
+    fn standalone(
+        &self,
+        diagnostics: &mut Diagnostics<'_>,
+        path: &Path,
+        declared: &StandaloneRepository,
+    ) -> Result<Step, PinError> {
+        let name = declared.common.name.as_str();
+        check_checkout(self.ports, name, path)?;
+        let Some(reference) = &declared.reference else {
+            let Some(upstream) = tracking_operand(self.ports, name, path)? else {
+                return Ok(Step::synced(Synced::unmoved(
+                    None,
+                    name,
+                    SyncResult::NoUpstream,
+                )));
+            };
+            let integrated = integrate(
+                self.ports,
+                diagnostics,
+                name,
+                path,
+                &upstream,
+                self.fallback,
+                self.autostash,
+            )?;
+            return Ok(integrated_step(None, name, upstream, integrated.into()));
+        };
+
+        let upstream = format!("origin/{reference}");
+        let mode = match self.fallback {
+            Fallback::None => PullMode::FfOnly,
+            Fallback::Merge | Fallback::NoFf => PullMode::Merge,
+            Fallback::Rebase => PullMode::Rebase,
+        };
+        // The advance and the integration it calls both report, so they share the one handle.
+        let log = diagnostics.log;
+        let err: &mut dyn Write = &mut *diagnostics.err;
+        let shared = RefCell::new(err);
+        let checkout = PulledCheckout {
+            ports: self.ports,
+            repo: name,
+            err: &shared,
+            log,
+        };
+        let mut handle = SharedHandle(&shared);
+        let advanced = advance(
+            self.ports,
+            &mut Diagnostics {
+                err: &mut handle,
+                log,
+            },
+            self.root,
+            declared,
+            mode,
+            self.autostash,
+            &checkout,
+        )?;
+        Ok(match advanced {
+            Advanced::Integrated(integration) => integrated_step(None, name, upstream, integration),
+            Advanced::Pin(outcome) => Step::synced(Synced {
+                upstream: (outcome.result == PinResult::RePinned).then_some(upstream),
+                pin_ref: outcome.pin_ref,
+                ..Synced::unmoved(None, name, SyncResult::Pin(outcome.result))
+            }),
+        })
+    }
+}
+
+/// The step of a target whose call failed: its result is `error` and the error follows its row. A git that
+/// cannot be started is no result of a target.
+fn failed(env: Option<&str>, repo: &str, error: PinError) -> Result<Step, Box<InternalError>> {
+    let cause = match error {
+        PinError::Repo(error) => rendered(&error),
+        PinError::Config(error) => error.to_string(),
+        PinError::Internal(error) => return Err(error),
+    };
+    Ok(Step {
+        cause: Some(cause),
+        ..Step::synced(Synced::unmoved(env, repo, SyncResult::Error))
+    })
+}
+
+/// The step of a target that `upstream` was integrated into, or was to be.
+fn integrated_step(
+    env: Option<&str>,
+    repo: &str,
+    upstream: String,
+    integration: Integration,
+) -> Step {
+    let mut synced = Synced::unmoved(env, repo, SyncResult::UpToDate);
+    let mut cause = None;
+    let mut moved = true;
+    match integration {
+        Integration::UpToDate => {}
+        Integration::FastForwarded { commits } => {
+            synced.result = SyncResult::FastForwarded;
+            synced.commits = commits;
+        }
+        Integration::Merged { commits } => {
+            synced.result = SyncResult::Merged;
+            synced.commits = commits;
+        }
+        Integration::Rebased { commits } => {
+            synced.result = SyncResult::Rebased;
+            synced.commits = commits;
+        }
+        Integration::Diverged { ahead, behind } => {
+            synced.result = SyncResult::Diverged;
+            synced.ahead = ahead;
+            synced.behind = behind;
+            moved = false;
+        }
+        Integration::MissingRef => {
+            synced.result = SyncResult::MissingRef;
+            moved = false;
+        }
+        Integration::DirtyBlocked => {
+            synced.result = SyncResult::DirtyBlocked;
+            moved = false;
+        }
+        Integration::AutostashFailed { step, error } => {
+            synced.result = SyncResult::AutostashFailed(step);
+            cause = Some(rendered(&error));
+            // Only a restore follows an integration that ran.
+            moved = step == AutostashStep::Restore;
+        }
+        Integration::AbortFailed { error } => {
+            synced.result = SyncResult::AbortFailed;
+            cause = Some(rendered(&error));
+            moved = false;
+        }
+    }
+    synced.upstream = moved.then_some(upstream);
+    Step {
+        cause,
+        ..Step::synced(synced)
+    }
+}
+
+impl From<Integrated> for Integration {
+    fn from(integrated: Integrated) -> Self {
+        match integrated {
+            Integrated::UpToDate => Self::UpToDate,
+            Integrated::FastForwarded { commits } => Self::FastForwarded { commits },
+            Integrated::Merged { commits } => Self::Merged { commits },
+            Integrated::Rebased { commits } => Self::Rebased { commits },
+            Integrated::Diverged { ahead, behind } => Self::Diverged { ahead, behind },
+            Integrated::MissingRef => Self::MissingRef,
+            Integrated::DirtyBlocked => Self::DirtyBlocked,
+            Integrated::AutostashFailed { step, error } => Self::AutostashFailed { step, error },
+            Integrated::AbortFailed { error } => Self::AbortFailed { error },
+        }
+    }
+}
+
+/// The pull's integration of a branch pin's checkout, which the advance of the pin calls.
+struct PulledCheckout<'a, 'e> {
+    ports: &'a Ports<'a>,
+    repo: &'a str,
+    err: &'a RefCell<&'e mut dyn Write>,
+    log: Log,
+}
+
+impl IntegrateCheckout for PulledCheckout<'_, '_> {
+    fn integrate(
+        &self,
+        path: &Path,
+        target: &str,
+        mode: PullMode,
+        autostash: bool,
+    ) -> Result<Integration, GitFailure> {
+        let fallback = match mode {
+            PullMode::FfOnly => Fallback::None,
+            PullMode::Merge => Fallback::Merge,
+            PullMode::Rebase => Fallback::Rebase,
+        };
+        let mut handle = SharedHandle(self.err);
+        let mut diagnostics = Diagnostics {
+            err: &mut handle,
+            log: self.log,
+        };
+        integrate(
+            self.ports,
+            &mut diagnostics,
+            self.repo,
+            path,
+            target,
+            fallback,
+            autostash,
+        )
+        .map(Integration::from)
+    }
+}
+
+/// One of several writers of a stderr handle on one thread.
+struct SharedHandle<'a, 'e>(&'a RefCell<&'e mut dyn Write>);
+
+impl Write for SharedHandle<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.borrow_mut().flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +1193,40 @@ mod tests {
             assert_eq!(Scope::of(patterns, false, true), Ok(Scope::All));
         }
         assert_eq!(Scope::of(false, true, false), Ok(Scope::Standalone));
+    }
+
+    #[test]
+    fn a_worktree_without_an_upstream_succeeds_where_a_standalone_without_one_fails() {
+        assert!(!SyncResult::NoUpstream.fails(Label::Project));
+        assert!(SyncResult::NoUpstream.fails(Label::Standalone));
+    }
+
+    #[test]
+    fn each_result_that_left_a_target_behind_fails_the_run() {
+        for scope in [Label::Project, Label::Standalone] {
+            for result in [
+                SyncResult::UpToDate,
+                SyncResult::FastForwarded,
+                SyncResult::Merged,
+                SyncResult::Rebased,
+                SyncResult::Pin(PinResult::HeldPin),
+                SyncResult::Pin(PinResult::RePinned),
+            ] {
+                assert!(!result.fails(scope), "{result:?}");
+            }
+            for result in [
+                SyncResult::Diverged,
+                SyncResult::MissingRef,
+                SyncResult::DirtyBlocked,
+                SyncResult::AutostashFailed(AutostashStep::Save),
+                SyncResult::AbortFailed,
+                SyncResult::Error,
+                SyncResult::Pin(PinResult::PinError),
+                SyncResult::Pin(PinResult::Refused),
+            ] {
+                assert!(result.fails(scope), "{result:?}");
+            }
+        }
     }
 
     #[test]

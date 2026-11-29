@@ -1050,6 +1050,47 @@ rev() { g -C "$1" rev-parse "$2"; }
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-pull`
+
+Exercises `ws pull` through the built binary: what it integrates, its rows, events, hint, and refusals. Use it when
+changing the order of a pull, the upstream it chooses, its results, or the command wiring. Component tests cover the
+same contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-fetch`](#workspacemanual-ws-fetch) does so and says what it makes; run it, and
+then this, in the same shell:
+
+```bash
+for name in api web; do
+  for env in alpha beta; do g -C "$ws/$env/$name" branch -q --set-upstream-to=origin/main; done
+done
+```
+
+1. **Fast-forward.** `push api`, then `run ff ws pull`. Expect exit 0, empty stderr, `→ pulling`, one
+   `[<env>/<repo>] fast_forwarded (+1)` row for each `api` worktree and `up_to_date (+0)` for each `web` one, a blank
+   line, and `✓ pull complete`. Both `api` worktrees are at `rev "$tree/api.git" main`.
+2. **Diverged.** `g -C "$ws/alpha/api" commit -q --allow-empty -m local`, `push api`, then `run diverged ws pull
+   alpha/api`. Expect exit 1, stderr `[alpha/api] diverged: +1/-1` and `✗ pull had errors`, and on stdout the hint
+   `retry with --merge or --rebase, or resolve with raw git`. `run merged ws pull --merge alpha/api`: exit 0 and
+   `merged (+1)`.
+3. **Dirty.** `printf 'mine\n' >"$ws/beta/web/log"`, `push web`, then `run dirty ws pull beta/web`: exit 1, a stderr
+   row `[beta/web] blocked …`, and the file unchanged.
+4. **Lock.** `: >"$ws/projects/api/.git/worktrees/api1/index.lock"`, where `api1` is the git directory of `beta/api`
+   (`g -C "$ws/beta/api" rev-parse --git-dir`), `push api`, then `run lock ws pull '*/api'`. Expect exit 1,
+   `[beta/api] error` with git's `index.lock': File exists` after it on stderr, and `alpha/api` still reported. Remove
+   the lock.
+5. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone ws pull alpha/web --json`. Expect exit 1, one
+   `refresh_failed` line naming `web`, then a `repo_synced` line for `alpha/web`, and `pull_completed` with `success`
+   false. Move the remote back.
+6. **Standalone.** `push lib`, then `run standalone ws pull --standalone`: exit 0, `[standalone/lib] fast_forwarded
+   (+1)`.
+7. **Refusals.** `run modes ws pull --merge --rebase` and `run scope ws pull --standalone alpha` each exit 1 with zero
+   stdout bytes, and stderr names the fault.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ### `workspace:manual-ws-merge`
 
 Exercises `ws merge` through the built binary: what it merges and where, its results, and its refusals. Use it when

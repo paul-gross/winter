@@ -131,8 +131,8 @@ pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunProgram
 pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
-pub use refresh::ScopeError;
 pub use refresh::tracking_operand;
+pub use refresh::{PullModeError, ScopeError};
 pub use restack::{ChainError, RestackError, ancestor, branch, fork, rebasing, tip};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
