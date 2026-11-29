@@ -83,6 +83,7 @@ pub use config_model::{
     VendorModel, Workspace, WorkspaceConfig,
 };
 pub use diagnostics::Diagnostics;
+pub use env_create::worktree::{head_branch, set_upstream, setting, tracking};
 pub use env_index::{
     Allocation, EnvIndexError, RegistryFinding, Reserved as ReservedSlot,
     allocate as allocate_index, findings,
@@ -92,9 +93,10 @@ pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
-    GitFailure, Sha, checkout_branch, checkout_detached, clean, clone, dirty, fetch, head,
-    local_only, origin_url, pristine, push_default, set_config, set_push_default_upstream,
-    stash_pop, stash_push, stashed, toplevel, tree, verify,
+    GitFailure, Sha, branch_exists, checkout_branch, checkout_detached, clean, clone, common_dir,
+    dirty, fetch, head, local_only, origin_url, pristine, push_default, set_config,
+    set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
+    worktree_add, worktree_add_new, worktree_list,
 };
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};

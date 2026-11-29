@@ -35,10 +35,13 @@ const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
 const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
-const CONFIG_SPAN: &str = "git config";
+pub(crate) const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
 const LS_FILES_SPAN: &str = "git ls-files";
+const SHOW_REF_SPAN: &str = "git show-ref";
+const WORKTREE_ADD_SPAN: &str = "git worktree add";
+const WORKTREE_LIST_SPAN: &str = "git worktree list";
 
 /// The one attribute of a span: the name of the repository the operation works on.
 pub(crate) const REPO_ATTRIBUTE: &str = "winter.repo";
@@ -460,6 +463,117 @@ pub fn clone(
     succeeded(programs, repo, root, GitOperation::Clone, &args, &mut *span).map(drop)
 }
 
+/// Whether the repository of the source checkout at `source` has the local branch `branch`.
+///
+/// Exit 1 is how git says it has none. Any other non-zero exit is an error.
+pub fn branch_exists(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    branch: &str,
+) -> Result<bool, GitFailure> {
+    let mut span = tracer.operation(SHOW_REF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let reference = format!("refs/heads/{branch}");
+    let args = ["show-ref", "--verify", "--quiet", &reference];
+    let finished = run(programs, source, &args)?;
+    if finished.exit == Exit::Code(1) {
+        return Ok(false);
+    }
+    let operation = GitOperation::BranchExists;
+    ended(finished, repo, source, operation, &args, &mut *span).map(|_| true)
+}
+
+/// Adds a worktree at `location` to the repository of the source checkout at `source`, on its existing local
+/// branch `branch`.
+pub fn worktree_add(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    location: &Path,
+    branch: &str,
+) -> Result<(), GitFailure> {
+    let args = [
+        OsStr::new("worktree"),
+        OsStr::new("add"),
+        location.as_os_str(),
+        OsStr::new(branch),
+    ];
+    add_worktree(programs, tracer, repo, source, &args)
+}
+
+/// Adds a worktree at `location` to the repository of the source checkout at `source`, on the new local branch
+/// `branch` made from `base`, a name git resolves there. The branch is created with no upstream.
+pub fn worktree_add_new(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    location: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<(), GitFailure> {
+    let args = [
+        OsStr::new("worktree"),
+        OsStr::new("add"),
+        location.as_os_str(),
+        OsStr::new("-b"),
+        OsStr::new(branch),
+        OsStr::new("--no-track"),
+        OsStr::new(base),
+    ];
+    add_worktree(programs, tracer, repo, source, &args)
+}
+
+fn add_worktree(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    args: &[&OsStr],
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(WORKTREE_ADD_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let operation = GitOperation::WorktreeAdd;
+    succeeded(programs, repo, source, operation, args, &mut *span).map(drop)
+}
+
+/// The paths of the worktrees registered in the repository of the source checkout at `source`, its own among
+/// them, as git names them.
+pub fn worktree_list(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+) -> Result<Vec<PathBuf>, GitFailure> {
+    let mut span = tracer.operation(WORKTREE_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["worktree", "list", "--porcelain"];
+    let operation = GitOperation::WorktreeList;
+    let finished = succeeded(programs, repo, source, operation, &args, &mut *span)?;
+    Ok(finished
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"worktree "))
+        .map(|path| PathBuf::from(OsString::from_vec(path.to_vec())))
+        .collect())
+}
+
+/// The git directory the checkout at `path` shares with every other worktree of its repository: absolute, with
+/// every symbolic link followed.
+pub fn common_dir(
+    files: &dyn ReadFiles,
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<PathBuf, GitFailure> {
+    let mut span = tracer.operation(REV_PARSE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let operation = GitOperation::CommonDir;
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    Ok(files.resolve(Path::new(&line(finished.stdout))))
+}
+
 /// What a git read answered, `None` when git had no answer, and the call that asked, for an error that rests
 /// on it. The message of `call` is that of a failure of the operation; a caller states its own.
 pub(crate) struct Probe<T> {
@@ -769,7 +883,7 @@ fn config_arguments<'a>(args: &[&'a OsStr]) -> Vec<&'a OsStr> {
 }
 
 /// The one line git wrote, without its line end, with every other byte kept.
-fn line(mut stdout: Vec<u8>) -> OsString {
+pub(crate) fn line(mut stdout: Vec<u8>) -> OsString {
     if stdout.last() == Some(&b'\n') {
         stdout.pop();
     }
@@ -777,7 +891,7 @@ fn line(mut stdout: Vec<u8>) -> OsString {
 }
 
 /// Runs git with `args` in `cwd`. A git that cannot be started is an internal failure.
-fn run<A: AsRef<OsStr>>(
+pub(crate) fn run<A: AsRef<OsStr>>(
     programs: &dyn RunPrograms,
     cwd: &Path,
     args: &[A],
@@ -823,7 +937,7 @@ fn succeeded<A: AsRef<OsStr>>(
 
 /// What a finished call answers for `operation`: itself on a zero exit, else the repo error of the call, which
 /// marks `span` failed.
-fn ended<A: AsRef<OsStr>>(
+pub(crate) fn ended<A: AsRef<OsStr>>(
     finished: Finished,
     repo: &str,
     cwd: &Path,
