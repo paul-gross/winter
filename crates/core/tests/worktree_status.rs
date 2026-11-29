@@ -1,10 +1,11 @@
 //! The probe of one worktree, run against the host's git in fixture repositories.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use winter_workspace_core::{
-    GitFailure, GitOperation, OsFiles, OsPrograms, PinPorts, Probed, RepoMessage, WorktreeRow,
-    probe,
+    CommandTracer, GitFailure, GitOperation, OsFiles, OsPrograms, PinPorts, Probed, RepoMessage,
+    WorktreeRow, probe,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -18,6 +19,9 @@ mod failures;
 #[path = "support/programs.rs"]
 mod programs;
 use failures::failed_operation;
+#[path = "support/failed_spans.rs"]
+mod failed_spans;
+use failed_spans::Failures;
 
 struct Fixture {
     tree: TempTree,
@@ -66,14 +70,23 @@ impl Fixture {
         std::fs::write(self.clone.join(file), content).expect("a file");
     }
 
-    fn probe_against(&self, main: &str, spans: &Spans) -> Result<Probed, GitFailure> {
+    fn probe_with(
+        &self,
+        main: &str,
+        pinned: bool,
+        tracer: &dyn CommandTracer,
+    ) -> Result<Probed, GitFailure> {
         let ports = PinPorts {
             files: &OsFiles,
             writer: &OsFiles,
             programs: &self.programs,
-            tracer: spans,
+            tracer,
         };
-        probe(&ports, "api", &self.clone, main, false)
+        probe(&ports, "api", &self.clone, main, pinned)
+    }
+
+    fn probe_against(&self, main: &str, spans: &Spans) -> Result<Probed, GitFailure> {
+        self.probe_with(main, false, spans)
     }
 
     fn probed(&self) -> Probed {
@@ -334,4 +347,64 @@ fn one_status_span_covers_the_probe() {
             vec![("winter.repo".to_owned(), "api".to_owned())]
         )]
     );
+}
+
+#[test]
+fn a_pinned_worktree_is_carried_into_the_row() {
+    let f = fixture();
+
+    let probed = f
+        .probe_with("main", true, &Spans::default())
+        .expect("a probe");
+
+    assert!(probed.row.pinned);
+}
+
+#[test]
+fn a_probe_that_ends_in_a_repo_error_marks_its_span() {
+    let f = fixture();
+    let failures = Failures::default();
+    f.probe_with("main", false, &failures).expect("a probe");
+    assert!(failures.0.lock().expect("the failures").is_empty());
+
+    std::fs::write(f.clone.join(".git/index"), b"not an index").expect("a broken index");
+    let answer = f.probe_with("main", false, &failures);
+
+    assert_eq!(failed_operation(answer), GitOperation::StatusProbe);
+    assert_eq!(
+        *failures.0.lock().expect("the failures"),
+        [("git status".to_owned(), "RepoError".to_owned())]
+    );
+}
+
+#[test]
+fn the_subject_holds_no_signature_text_where_git_shows_signatures() {
+    let f = fixture();
+    // Signs with a fixed block, and writes a line of its own when asked to verify one.
+    let gpg = f.tree.root().join("bin/stub-gpg");
+    let script = "#!/bin/sh\n\
+        case \"$*\" in *--verify*) echo 'stub verification' >&2; exit 1 ;; esac\n\
+        cat >/dev/null\n\
+        printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' 'stub' '-----END PGP SIGNATURE-----'\n\
+        echo '[GNUPG:] SIG_CREATED ' >&2\n";
+    std::fs::write(&gpg, script).expect("the stand-in");
+    std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    f.git(&["config", "gpg.program", gpg.to_str().expect("a path")]);
+    f.git(&["commit", "--quiet", "--allow-empty", "-S", "-m", "signed"]);
+    f.git(&["config", "log.showSignature", "true"]);
+    assert!(
+        f.git(&["log", "-1", "--format=%s"])
+            .contains("stub verification"),
+        "git shows the signature unasked"
+    );
+
+    assert_eq!(f.row().last_commit_subject.as_deref(), Some("signed"));
+}
+
+#[test]
+fn a_file_named_head_does_not_hide_the_subject() {
+    let f = fixture();
+    f.commit("two", "HEAD");
+
+    assert_eq!(f.row().last_commit_subject.as_deref(), Some("two"));
 }

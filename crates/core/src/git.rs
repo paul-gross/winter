@@ -256,12 +256,23 @@ pub fn stashed(
 /// The subject of the commit `HEAD` names in the checkout at `path`, without the blank space around it; `None`
 /// when it is empty, or git answers a non-zero exit.
 ///
+/// A configuration that has git show signatures adds nothing to it, and a file named `HEAD` does not make the
+/// name ambiguous.
+///
 /// Opens no span: the probe that calls it opens the one its calls share.
 pub(crate) fn head_subject(
     programs: &dyn RunPrograms,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    let finished = run(programs, path, &["log", "-1", "--format=%s", "HEAD"])?;
+    let args = [
+        "log",
+        "-1",
+        "--no-show-signature",
+        "--format=%s",
+        "HEAD",
+        "--",
+    ];
+    let finished = run(programs, path, &args)?;
     if finished.exit != Exit::Code(0) {
         return Ok(None);
     }
