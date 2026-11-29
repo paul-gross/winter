@@ -1222,6 +1222,64 @@ parents() { g -C "$1" log -1 --format=%P | wc -w; }
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-ws-status`
+
+Exercises `ws status` through the built binary: its text and document, the markers, the PATTERNS scoping of the exit,
+`--fetch`, and its refusals. Use it when changing the snapshot, its document or text, its exit code, or the command
+wiring. Component tests cover the same contract automatically; this exercise checks the built binary against disposable
+repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-fetch`](#workspacemanual-ws-fetch) does so: run it, naming the tree
+`manual-ws-status` in place of `manual-ws-fetch`. Then, in the same shell:
+
+```bash
+for env in alpha beta; do for name in api web; do g -C "$ws/$env/$name" push -q -u origin "$env"; done; done
+for name in api web lib; do refs "$name" >"$evidence/$name.pushed"; done
+revs() {
+  for at in alpha/api alpha/web beta/api beta/web projects/api projects/web lib; do
+    printf '%s %s %s\n' "$at" "$(rev "$ws/$at" HEAD)" "$(rev "$ws/$at" origin/main)"
+  done
+}
+revs >"$evidence/revs"
+```
+
+1. **Clean.** `run clean ws status`: exit 0, empty stderr, and `Env: alpha` and `Env: beta`, each over a
+   `REPO BRANCH UPSTREAM SYNC DIRTY` table with `api` and `web`. `run topic context ws/status` exits 0 and its text
+   agrees with what the steps below show.
+2. **JSON.** `run json ws status --json`: exit 0. `jq -e '.schema_version == 1 and (.environments | length) == 2 and
+   .environments[0].extensions == {}' "$evidence/json.stdout"` succeeds, and `jq -c '.environments[].worktrees[] | keys'`
+   names, on every row, exactly the 15 required keys of `WorktreeSnapshot` in
+   `crates/core/tests/data/ws-status-v1.json`.
+3. **Markers.** `g -C "$ws/alpha/api" checkout -q --detach`; `g -C "$ws/beta/web" checkout -q --orphan fresh &&
+   g -C "$ws/beta/web" rm -rqf .`; `g -C "$ws/alpha/web" config branch.alpha.merge refs/heads/nothere`. Then
+   `run markers ws status`: exit 0, with rows holding `(detached)`, `fresh (unborn)`, and `origin/nothere (not
+   fetched)`. Restore with `g -C "$ws/alpha/api" checkout -q alpha`, `g -C "$ws/beta/web" checkout -qf beta`, and
+   `g -C "$ws/alpha/web" config branch.alpha.merge refs/heads/alpha`.
+4. **Parked.** `g -C "$ws/beta/api" checkout -q -b parked`, then `run parked ws status --json`: the `api` row of `beta`
+   has `branch` `parked`. Restore with `g -C "$ws/beta/api" checkout -q beta`.
+5. **Scoping.** `printf x >"$ws/alpha/api/new"`, `printf x >"$ws/projects/web/stray"`, and
+   `g clone -q "$tree/api.git" "$ws/projects/ghost"`. `run dirty ws status` exits 1, and `run scoped ws status beta`
+   exits 0. `run unscoped-json ws status --json`: `workspace.orphans` names `projects/ghost` and
+   `workspace.drift_undeclared` holds `ghost`. Remove the two files and the clone.
+6. **Fetch.** First, nothing so far has changed a remote or a checkout: for each of `api`, `web`, and `lib`,
+   `refs "$name" | cmp - "$evidence/$name.pushed"` writes nothing, and `revs | cmp - "$evidence/revs"` writes nothing.
+   `push api`, then `run nofetch ws status`: `rev "$ws/projects/api" origin/main` has not moved. `run fetch ws status
+   --fetch`: exit 0, stdout holds `→ fetching`, `[project/api] ok (+1)`, `[project/web] up to date`, and
+   `✓ fetch complete` before the tables, and `rev "$ws/projects/api" HEAD` equals `rev "$tree/api.git" main`.
+   `run fetch-json ws status --fetch --json`: every line parses with `jq -c .`, the first is `fetch_started`, and the
+   last has `schema_version` 1.
+7. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone ws status --fetch`: exit 1, stderr holds
+   `[project/web] error:` and `✗ fetch had errors`, and stdout still holds the tables. Move it back.
+8. **Refusals.** `run unknown ws status nope` exits 2 with zero stdout bytes, and stderr names `nope`.
+   `run nomatch ws status 'zz*/*'` exits 2 with `no worktrees match: zz*/*` on stderr. `run shape ws status a/b/c` exits
+   1 with zero stdout bytes. Copy `.winter/config.toml` aside and append `[[` to it: `run badcfg ws status` and
+   `run badcfg-fetch ws status --fetch` each exit 1 with zero stdout bytes. Restore the copy.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ### `workspace:manual-ws-diff`
 
 Exercises `ws diff` through the built binary: its modes, its text, that its output applies, and its
