@@ -1,0 +1,15 @@
+{
+  "env": "alpha",
+  "feature_branch": "feat/x",
+  "aborted": false,
+  "repos": [
+    {
+      "repo_name": "web",
+      "result": "reset-feature"
+    },
+    {
+      "repo_name": "api",
+      "result": "reset-feature"
+    }
+  ]
+}
