@@ -1507,6 +1507,72 @@ state >"$evidence/state.before"
 `g -C "$tree/remote.git" show-ref | cmp - "$evidence/remote.before"` exits 0. Keep the evidence under
 `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
+### `workspace:manual-ws-checkout`
+
+Exercises `ws checkout` through the built binary: what it moves and tracks, its refusals, `--force` and `--new`, a run
+that stops, and its results. Use it when changing its checks, its writes, the selection it makes, its results, or the
+command wiring. Component tests cover the same contract automatically; this exercise checks the built binary against
+disposable repositories. It needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so and says what it makes; run it, and
+then this, in the same shell. It adds the branch `feat/x`, with one new file `added.txt`, to the remote alone, so that
+no clone has `origin/feat/x` until it fetches.
+
+```bash
+g -C "$tree/seed" checkout -q -b feat/x
+printf 'added\n' >"$tree/seed/added.txt"
+g -C "$tree/seed" add . && g -C "$tree/seed" commit -qm added
+g -C "$tree/seed" push -q "$tree/remote.git" feat/x
+g -C "$tree/remote.git" show-ref >"$evidence/remote.before"
+rev() { g -C "$ws/$1" rev-parse "$2"; }
+heads() { local wt; for wt in {alpha,beta}/{api,web,docs}; do rev "$wt" HEAD; done; }
+```
+
+1. **Unknown branch.** `heads >"$evidence/heads.before"`, then `run unknown ws checkout alpha feat/x`. Expect exit 1,
+   the `api` and `web` rows `refused-unknown-branch`, and a last line that names `winter ws fetch` and `--new`.
+   `heads | cmp - "$evidence/heads.before"` exits 0.
+2. **Adopt.** `g -C "$ws/projects/api" fetch -q origin`, then `run adopt ws checkout alpha feat/x`. Expect exit 0,
+   `api` `reset-feature`, `web` `reset-main`, the previous commits of both, and the last line
+   `✓ Checked out alpha → feat/x (1 to feature, 1 from main)`. `rev alpha/api HEAD` equals
+   `rev alpha/api origin/feat/x`. In `alpha/api` and `alpha/web`, `get` reads `branch.alpha.remote` as `origin`,
+   `branch.alpha.merge` as `refs/heads/feat/x`, and `push.default` as `upstream`; in `alpha/docs`
+   `branch.alpha.merge` is unset, and its `HEAD` is where it was. The remote's `show-ref` equals `remote.before`.
+3. **Untracked in the way.** `printf 'mine\n' >"$ws/beta/api/added.txt"` and `heads >"$evidence/heads.before"`, then
+   `run blocked ws checkout beta feat/x --json`. Expect exit 1 and, with `jq`, `aborted` true and one row, `api`, with
+   `result` `refused-untracked` and `blocking` `["added.txt"]`. The file still reads `mine`, and
+   `heads | cmp - "$evidence/heads.before"` exits 0. Then `run forced ws checkout beta feat/x --json --force`: exit 0,
+   `aborted` false, `missing` `[]`, each row with `previous.head` and `previous.branch` set and `error` and `blocking`
+   null, and the file reads `added`.
+4. **Dirty and abandonment.** `printf 'changed\n' >"$ws/alpha/api/README"`,
+   `g -C "$ws/alpha/web" commit -q --allow-empty -m work`, and `heads >"$evidence/heads.before"`, then
+   `run refused ws checkout alpha feat/x`. Expect exit 1, `api` `refused-dirty`, `web` `refused-abandonment`, a last
+   line that names `--force`, and `heads | cmp - "$evidence/heads.before"` exiting 0. Then
+   `run discard ws checkout alpha feat/x --force`: exit 0, and `README` of `alpha/api` reads `fixture`.
+5. **New and tokens.** `run new ws checkout alpha feat/new --new`: exit 0, every row `reset-main`, and `get` reads
+   `branch.alpha.merge` in `alpha/api` as `refs/heads/feat/new`. `run token ws checkout alpha '{main}'`: exit 0, and it
+   reads `refs/heads/main`.
+6. **Stopped.** `: >"$ws/projects/api/.git/config.lock"`, then `run stopped ws checkout alpha feat/x --json`. Expect
+   exit 1 and, with `jq`, `aborted` false, `api` `failed` with `previous` and `error`, and `web` `unattempted` with
+   `previous` null. `rev alpha/api HEAD` equals `rev alpha/api origin/feat/x`, while `branch.alpha.merge` still reads
+   `refs/heads/main`. Then `run stopped-text ws checkout alpha feat/x --force`, with `--force` because `api` now holds
+   the commit of `feat/x` while it tracks `main`: exit 1, stdout holding `alpha stopped at api`, a line saying `api` is
+   on `origin/feat/x` with its old tracking, and `Not attempted: web`. Remove the lock.
+7. **Refusals.** `heads >"$evidence/heads.before"`, then:
+
+   ```bash
+   run glob ws checkout 'a*' feat/x
+   run unknown-env ws checkout nope feat/x
+   run one ws checkout alpha
+   heads | cmp - "$evidence/heads.before"
+   ```
+
+   `glob` and `unknown-env` exit 1, `one` exits 2, each writes zero stdout bytes, and `cmp` exits 0.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |
