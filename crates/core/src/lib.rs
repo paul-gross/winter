@@ -112,7 +112,7 @@ pub use git::{
 };
 pub use history::HistoryError;
 pub use history::checkout::CheckoutError as HistoryCheckoutError;
-pub use history::clean::CleanError;
+pub use history::clean::{CleanError, Parse, Removed, list, parse as parse_clean, remove};
 pub use history::reset::ResetError;
 pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};

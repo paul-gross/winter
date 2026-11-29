@@ -42,6 +42,7 @@ const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
 const REV_LIST_SPAN: &str = "git rev-list";
+pub(crate) const CLEAN_SPAN: &str = "git clean";
 pub(crate) const DIFF_SPAN: &str = "git diff";
 const LS_FILES_SPAN: &str = "git ls-files";
 const LS_TREE_SPAN: &str = "git ls-tree";
@@ -882,6 +883,23 @@ pub fn stash_pop(
         &mut *span,
     )
     .map(drop)
+}
+
+/// One `git clean <mode>` in the checkout at `path`, the checkout of the repository `repo`, under the C locale:
+/// the finished call, whatever its exit, and the repo error that carries it.
+///
+/// Opens no span: the caller opens it, since what the call wrote can fail it too.
+pub(crate) fn clean_call(
+    programs: &dyn RunPrograms,
+    repo: &str,
+    path: &Path,
+    mode: &str,
+) -> Result<(Finished, Box<RepoError>), GitFailure> {
+    let args = ["clean", mode];
+    let env = ["LC_ALL", "LANGUAGE", "LC_MESSAGES"].map(|name| (OsStr::new(name), OsStr::new("C")));
+    let finished = run_for(programs, path, &args, None, &env)?;
+    let call = call_error(&finished, repo, path, GitOperation::Clean, &args);
+    Ok((finished, call))
 }
 
 /// Clones `url` into `dest`, the checkout of the repository `repo`, running git in `root`: `git clone
