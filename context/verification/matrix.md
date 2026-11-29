@@ -948,6 +948,100 @@ environment or in `projects/`; and after step 8, `g -C "$tree/remote.git" show-r
 exits 0.
 Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
+### `workspace:manual-ws-fetch`
+
+Exercises `ws fetch` through the built binary: what it fetches and fast-forwards, its rows and events, and its
+refusals. Use it when changing the source sync, the selection it makes, its results, or the command wiring. Component
+tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
+needs `jq`.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+block below does so when run from the repository root, in one Bash shell without `set -e`. The remotes are local bare
+repositories, and the binary is started by its path, only inside that workspace.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}")
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-ws-fetch.XXXXXX")
+mkdir -p "$tree"/{home/.config,cache,tmp,git-template,evidence}
+evidence=$tree/evidence ws=$tree/workspace
+pin=(env -i "PATH=$(dirname "$git_bin"):/usr/bin:/bin"
+  "HOME=$tree/home" "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 NO_COLOR=1 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+mkdir -p "$ws/.winter"
+{
+  printf 'main_branch = "main"\nenv_aliases = ["alpha", "beta"]\n'
+  for name in api web; do printf '[[project_repository]]\nname = "%s"\n' "$name"; done
+  printf '[[standalone_repository]]\nname = "lib"\n'
+} >"$ws/.winter/config.toml"
+for name in api web lib; do
+  g init -q -b main "$tree/seed-$name"
+  printf 'fixture\n' >"$tree/seed-$name/README"
+  g -C "$tree/seed-$name" add . && g -C "$tree/seed-$name" commit -qm seed
+  g clone -q --bare "$tree/seed-$name" "$tree/$name.git"
+  g -C "$tree/seed-$name" remote add origin "$tree/$name.git"
+done
+for name in api web; do
+  g clone -q "$tree/$name.git" "$ws/projects/$name"
+  for env in alpha beta; do
+    g -C "$ws/projects/$name" worktree add -q --no-track -b "$env" "$ws/$env/$name" origin/main
+  done
+done
+g clone -q "$tree/lib.git" "$ws/lib"
+push() {
+  date +%N >>"$tree/seed-$1/log"
+  g -C "$tree/seed-$1" add . && g -C "$tree/seed-$1" commit -qm more && g -C "$tree/seed-$1" push -q origin main
+}
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$binary" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+rev() { g -C "$1" rev-parse "$2"; }
+```
+
+1. **Advance.** `rev "$ws/alpha/api" HEAD` and the same for `beta/api`, then `push api` and `run advance ws fetch`.
+   Expect exit 0, empty stderr, and stdout `→ fetching`, `[project/api] ok (+1)` and `[project/web] up to date` in
+   either order, a blank line, and `✓ fetch complete`. `rev "$ws/projects/api" HEAD` equals
+   `rev "$tree/api.git" main`, and both worktree heads are as before.
+2. **JSON.** `run json ws fetch --json`. With `jq -c .` every line parses: `fetch_started`, one `repo_fetched` per
+   project with `scope` `project`, then `fetch_completed` with `success` true.
+3. **Off main.** `g -C "$ws/projects/web" checkout -q -b side`, `push web`, then `run off ws fetch`. Expect exit 0, the
+   stderr row `[project/web] warning: source checkout is on branch 'side', …`, `side` still checked out at its commit,
+   and `rev "$ws/projects/web" origin/main` equal to `rev "$tree/web.git" main`.
+4. **Cannot fast-forward.** `g -C "$ws/projects/api" commit -q --allow-empty -m local`, `push api`, then
+   `run diverged ws fetch`. Expect exit 1, a stderr row `[project/api] error:`, `✗ fetch had errors` on stderr, and
+   `[project/web]` still reported.
+5. **Standalone.** `push lib`, then `run standalone ws fetch --standalone`: exit 0, `[standalone/lib] up to date`,
+   `origin/main` of `lib` at the pushed commit, and its `HEAD` unchanged. `run all ws fetch --all`: exit 1, a row for
+   `api`, `web`, and `lib`, with `[project/api] error:`.
+6. **Nothing.** `run nothing ws fetch 'nomatch*/*'` exits 0 with `Nothing to fetch`. `run nothing-json ws fetch
+   'nomatch*/*' --json` exits 0 with zero stdout bytes.
+7. **Refusals.** `run both ws fetch --standalone alpha`, `run exclusive ws fetch --standalone --all`, and
+   `run shape ws fetch a/b/c` each exit 1 with zero stdout bytes, and stderr names the fault.
+8. **Nothing else changed.** `g -C "$tree/<name>.git" show-ref` for each remote names only the commit the exercise
+   itself pushed to `main`.
+
+**Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

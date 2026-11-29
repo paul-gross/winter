@@ -121,6 +121,8 @@ pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
 pub use ref_tokens::{RefTokenError, expand};
+pub use refresh::ScopeError;
+pub use refresh::tracking_operand;
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{Probed, WorktreeRow, probe};
 pub use targets::{

@@ -26,6 +26,7 @@ it does with agent files that are already there.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
 `ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
 there.
+`ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.
@@ -74,6 +75,13 @@ refuses an environment whose worktrees hold uncommitted work, and with more than
 `--force` does not ask and removes uncommitted work, `--dry-run` only reports, and `--json` prints one event per line.
 It exits 1 when any environment failed. Like the other mutating commands, it must only be exercised in the scratch
 locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/destroy`.
+
+`ws fetch [PATTERNS]...` fetches `origin` once for each project that has a matched worktree, every worktree when no
+pattern is given, through its source checkout `projects/<name>`, and fast-forwards that checkout when it is on the
+project's main branch. Feature worktrees are not changed. A source checkout on another branch is fetched, warned about,
+and not moved. `--standalone` fetches the standalones instead and moves none of them, and `--all` does both. A
+repository whose fetch or fast-forward fails does not stop the others, and the command ends with exit code 1. `--json`
+prints one event per line as it happens. Read `winter-workspace context ws/fetch`.
 
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace

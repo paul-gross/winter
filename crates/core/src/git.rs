@@ -42,6 +42,7 @@ const LS_FILES_SPAN: &str = "git ls-files";
 const SHOW_REF_SPAN: &str = "git show-ref";
 const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const BRANCH_SPAN: &str = "git branch";
+const MERGE_SPAN: &str = "git merge";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
@@ -647,6 +648,68 @@ pub(crate) fn registers_worktree(
     Ok(worktree_list(programs, tracer, repo, source)?
         .iter()
         .any(|path| files.resolve(path) == resolved))
+}
+
+/// Fast-forwards the source checkout at `path`, of the repository `repo`, to `origin/<main_branch>`: `git
+/// merge --ff-only`. A history that cannot be fast-forwarded is an error.
+pub(crate) fn fast_forward_source(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    main_branch: &str,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(MERGE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let target = format!("origin/{main_branch}");
+    let args = ["merge", "--ff-only", target.as_str()];
+    let operation = GitOperation::SourceSync;
+    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
+}
+
+/// How many commits `HEAD` of the source checkout at `path`, of the repository `repo`, holds that `before` does
+/// not.
+pub(crate) fn source_commits_since(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    before: &str,
+) -> Result<u64, GitFailure> {
+    let mut span = tracer.operation(REV_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let range = format!("{before}..HEAD");
+    let args = ["rev-list", "--count", range.as_str()];
+    let operation = GitOperation::SourceSync;
+    let finished = succeeded(programs, repo, path, operation, &args, &mut *span)?;
+    String::from_utf8_lossy(&finished.stdout)
+        .trim()
+        .parse()
+        .map_err(|error| GitFailure::Internal(Box::new(InternalError::unexpected(error))))
+}
+
+/// What the branch of the checkout at `path` tracks, as `<remote>/<branch>`; `None` when `HEAD` is detached,
+/// or the branch lacks its remote or its merge ref. Whether the answer names a commit is not asked.
+pub(crate) fn tracking(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Option<String>, GitFailure> {
+    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
+        return Ok(None);
+    };
+    let read = |name| {
+        let key = branch_key(&head, name);
+        let args = [OsStr::new("--get"), key.as_os_str()];
+        config_get(programs, tracer, repo, path, GitOperation::Tracking, &args)
+    };
+    let (remote, merge) = (read("remote")?, read("merge")?);
+    let (Some(remote), Some(merge)) = (remote, merge) else {
+        return Ok(None);
+    };
+    let merge = merge.as_encoded_bytes();
+    let branch = merge.strip_prefix(b"refs/heads/").unwrap_or(merge);
+    let upstream = [remote.as_encoded_bytes(), b"/", branch].concat();
+    Ok(Some(String::from_utf8_lossy(&upstream).into_owned()))
 }
 
 /// The name, below `refs/heads/`, of the branch the `HEAD` of the checkout at `path` is on, with every byte

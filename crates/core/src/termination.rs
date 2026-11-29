@@ -11,6 +11,7 @@ use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
 use crate::history::HistoryError;
 use crate::ref_tokens::RefTokenError;
+use crate::refresh::ScopeError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 
@@ -333,6 +334,8 @@ pub enum CommandError {
     Split(#[from] SplitError),
     #[error(transparent)]
     History(#[from] HistoryError),
+    #[error(transparent)]
+    Scope(#[from] ScopeError),
 }
 
 /// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
@@ -839,7 +842,7 @@ fn of_owner(owner: &Option<RepoRef>) -> String {
 /// A failed operation on a repository: what failed, and the call that failed with each detail that is known.
 ///
 /// Its text is the message alone. The diagnostic of its ending adds the details.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct RepoError {
     pub message: RepoMessage,
@@ -891,7 +894,7 @@ impl RepoError {
 }
 
 /// What a repo error reports. A caller matches the variant, never the text.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepoMessage {
     /// A git call made for `operation` on the repository `repo` failed.
     #[error("{operation} failed for {repo}")]

@@ -5,15 +5,14 @@
 //! succeeded, except that `cmd` also runs after a tracking failure.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent, checkout};
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::git::{
-    GitFailure, branch_exists, branch_key, common_dir, config_get, push_default,
-    registers_worktree, set_push_default_upstream, symbolic_head, toplevel, worktree_add,
-    worktree_add_new, write_upstream,
+    self, GitFailure, branch_exists, common_dir, config_get, push_default, registers_worktree,
+    set_push_default_upstream, symbolic_head, toplevel, worktree_add, worktree_add_new,
+    write_upstream,
 };
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -329,18 +328,7 @@ pub fn tracking(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    let Some(head) = symbolic_head(programs, tracer, repo, path)? else {
-        return Ok(None);
-    };
-    let read = |name| value(programs, tracer, repo, path, &branch_key(&head, name));
-    let (remote, merge) = (read("remote")?, read("merge")?);
-    let (Some(remote), Some(merge)) = (remote, merge) else {
-        return Ok(None);
-    };
-    let merge = merge.as_bytes();
-    let branch = merge.strip_prefix(b"refs/heads/").unwrap_or(merge);
-    let upstream = [remote.as_bytes(), b"/", branch].concat();
-    Ok(Some(text(OsString::from_vec(upstream))))
+    git::tracking(programs, tracer, repo, path)
 }
 
 /// Makes the branch of the checkout at `path` track `upstream`, `<remote>/<branch>` split at its first `/`.
