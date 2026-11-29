@@ -51,23 +51,20 @@ pub enum Parse {
     Lenient,
 }
 
-/// The paths of the output of `git clean`: of each line that starts with `prefix`, the rest, as git printed it,
-/// quoting included, and a directory with its trailing `/`.
+/// The paths of the output of `git clean`: of each line that starts with `prefix`, blank space before it
+/// aside, the rest, as git printed it: quoting and trailing blank space included, which can end a file's name,
+/// and a directory with its trailing `/`.
 ///
 /// Under [`Parse::Strict`], an output with no path and a line that is no line `git clean` is expected to write is
 /// an error: the first such line.
 pub fn parse(output: &str, prefix: &str, parse: Parse) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     let mut unplaced = None;
-    for line in output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
+    for line in output.lines().map(str::trim_start) {
         if let Some(path) = line.strip_prefix(prefix) {
             paths.push(path.to_owned());
-        } else if !PASSED_OVER.iter().any(|start| line.starts_with(start)) {
-            unplaced.get_or_insert(line);
+        } else if !line.is_empty() && !PASSED_OVER.iter().any(|start| line.starts_with(start)) {
+            unplaced.get_or_insert(line.trim_end());
         }
     }
     match unplaced {
@@ -160,12 +157,24 @@ mod tests {
 
     #[test]
     fn each_prefixed_line_is_one_path_kept_as_printed() {
-        let output = "Removing a.txt\n\n  Removing \"caf\\303\\251\"  \nRemoving build/\n";
+        let output = "Removing a.txt\n  \n  Removing \"caf\\303\\251\"\nRemoving build/\n";
 
         let paths = parse(output, REMOVING, Parse::Strict);
 
         let expected = ["a.txt", "\"caf\\303\\251\"", "build/"].map(str::to_owned);
         assert_eq!(paths, Ok(expected.to_vec()));
+    }
+
+    #[test]
+    fn the_blank_space_of_a_name_is_kept() {
+        let output = "Removing trail \nRemoving  lead\nRemoving  \n";
+
+        let paths = parse(output, REMOVING, Parse::Strict);
+
+        assert_eq!(
+            paths,
+            Ok(["trail ", " lead", " "].map(str::to_owned).to_vec())
+        );
     }
 
     #[test]

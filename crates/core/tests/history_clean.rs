@@ -1,7 +1,9 @@
 //! The listing and removal of untracked content, run against the host's git in fixture repositories.
 
+use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -167,6 +169,41 @@ fn a_name_with_a_space_or_a_non_ascii_character_is_one_path_as_git_quotes_it() {
     assert!(removed.failure.is_none(), "{removed:?}");
     assert_eq!(removed.paths, expected);
     assert!(!fixture.holds("two words") && !fixture.holds("café"));
+}
+
+#[test]
+fn a_name_that_starts_or_ends_in_a_space_is_reported_whole() {
+    let fixture = fixture();
+    fixture.write("trail ");
+    fixture.write(" lead");
+    let expected = [" lead", "trail "].map(str::to_owned);
+
+    assert_eq!(sorted(fixture.list()), expected);
+    let removed = fixture.remove();
+
+    assert!(removed.failure.is_none(), "{removed:?}");
+    assert_eq!(sorted(removed.paths), expected);
+}
+
+#[test]
+fn a_name_is_quoted_whatever_the_configuration_says() {
+    let fixture = fixture();
+    Git::new(&fixture.tree)
+        .expect("git")
+        .run(&fixture.path, &["config", "core.quotePath", "false"])
+        .expect("the setting");
+    // Two names that are not UTF-8, which would read as one if git wrote their bytes.
+    for name in [b"x\xfe", b"x\xff"] {
+        let file = fixture.path.join(OsStr::from_bytes(name));
+        fs::write(file, "x\n").expect("a file");
+    }
+    let expected = [r#""x\376""#, r#""x\377""#].map(str::to_owned);
+
+    assert_eq!(sorted(fixture.list()), expected);
+    let removed = fixture.remove();
+
+    assert!(removed.failure.is_none(), "{removed:?}");
+    assert_eq!(sorted(removed.paths), expected);
 }
 
 #[test]
@@ -342,8 +379,11 @@ fn an_output_that_is_not_recognised_is_the_failure_of_both_calls() {
     assert_eq!(
         *programs.calls.lock().expect("the calls"),
         [
-            ("clean -nd".to_owned(), locale.clone()),
-            ("clean -fd".to_owned(), locale),
+            (
+                "-c core.quotePath=true clean -nd".to_owned(),
+                locale.clone()
+            ),
+            ("-c core.quotePath=true clean -fd".to_owned(), locale),
         ]
     );
     let marked = ("git clean".to_owned(), "RepoError".to_owned());
