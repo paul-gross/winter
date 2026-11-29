@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use crate::bootstrap::{Action, InitEvent, checkout};
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::git::{
-    GitFailure, branch_exists, branch_key, common_dir, config_get, config_write, push_default,
+    GitFailure, branch_exists, branch_key, common_dir, config_get, push_default,
     registers_worktree, set_push_default_upstream, symbolic_head, toplevel, worktree_add,
-    worktree_add_new,
+    worktree_add_new, write_upstream,
 };
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
@@ -372,14 +372,16 @@ pub fn set_upstream(
         };
         return Err(refusal(message, path));
     };
-    let merge = format!("refs/heads/{branch}");
-    for (name, value) in [("remote", remote), ("merge", merge.as_str())] {
-        let key = branch_key(&head, name);
-        let args = [key.as_os_str(), OsStr::new(value)];
-        let operation = GitOperation::SetUpstream;
-        config_write(programs, tracer, repo, path, operation, &args)?;
-    }
-    Ok(())
+    let operation = GitOperation::SetUpstream;
+    write_upstream(
+        programs,
+        tracer,
+        repo,
+        path,
+        operation,
+        &head,
+        (remote, branch),
+    )
 }
 
 /// [`setting`], with every byte of the key and of the value kept.

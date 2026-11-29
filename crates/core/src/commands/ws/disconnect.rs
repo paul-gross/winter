@@ -4,7 +4,7 @@ use clap::{Arg, ArgAction, ArgMatches};
 
 use crate::arguments;
 use crate::context::Context;
-use crate::diagnostics::{self, Diagnostics};
+use crate::diagnostics::Diagnostics;
 use crate::output;
 use crate::ports::Ports;
 use crate::registry::Registration;
@@ -46,15 +46,10 @@ struct Params {
 }
 
 fn params(matches: &ArgMatches) -> Result<Params, Termination> {
-    let typed: Vec<String> = arguments::repeated::<String>(matches, "patterns")?
-        .into_iter()
-        .cloned()
-        .collect();
-    let patterns = typed
-        .iter()
-        .map(|pattern| targets::parse(pattern))
-        .collect::<Result<_, _>>()
+    let tokens = arguments::repeated::<String>(matches, "patterns")?;
+    let patterns = targets::parse_all(&tokens)
         .map_err(|error| Termination::Command(Box::new(CommandError::Selection(error))))?;
+    let typed = tokens.into_iter().cloned().collect();
     Ok(Params {
         typed,
         patterns,
@@ -96,15 +91,13 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         let text = tracking::text(&run, &params.typed, &header, cx.out_is_terminal);
         output::text(cx.out, &text)
     };
-    if !matches!(written, Termination::Success) || run.failed.is_none() {
-        return written;
+    if matches!(written, Termination::Success)
+        && tracking::report_stop(&mut diagnostics, &run, params.json)
+    {
+        Termination::Reported
+    } else {
+        written
     }
-    if !params.json {
-        for row in tracking::failure_rows(&run) {
-            diagnostics::notice(diagnostics.err, &row);
-        }
-    }
-    Termination::Reported
 }
 
 /// The line above the disconnected worktrees.

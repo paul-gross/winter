@@ -24,13 +24,14 @@ repository, is warned about and left out.
 
 ## Results
 
-The first write that fails stops the run with exit code 1. What was already written stays: the result names the failed
-worktree and those not attempted. Run the command again after fixing the cause. A run that matches nothing exits 0.
+The first failure, of a read or a write, stops the run with exit code 1. What was already written stays: the result
+names the failed worktree and those not attempted. In text those two rows are on stderr. Run the command again after
+fixing the cause. A run that matches nothing exits 0.
 
 `--json` prints one document with `patterns`, `feature_branch`, `connected`, `count`, `failed` (null when nothing
 failed), `unattempted`, `skipped_pinned`, and `missing`.
 
-Fewer than two arguments, or an empty branch, exit 1 before anything is read; no argument at all is a usage error, exit
+A single argument, or an empty branch, exits 1 before anything is read; no argument at all is a usage error, exit
 code 2.
 
 Read `winter-workspace context ws/disconnect` to remove an upstream.

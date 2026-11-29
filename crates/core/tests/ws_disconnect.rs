@@ -65,12 +65,24 @@ impl Fixture {
             .expect("a git call");
     }
 
-    /// The remote and merge ref of the branch `alpha` that `worktree` reads.
-    fn upstream(&self, worktree: &str) -> [String; 2] {
+    /// The remote and merge ref of `branch` that `worktree` reads.
+    fn upstream(&self, worktree: &str, branch: &str) -> [Option<String>; 2] {
         let git = Git::new(&self.tree).expect("git");
         let path = self.root.join(worktree);
-        ["branch.alpha.remote", "branch.alpha.merge"]
-            .map(|key| git.setting(&path, key).expect("a setting"))
+        ["remote", "merge"].map(|name| {
+            let key = format!("branch.{branch}.{name}");
+            git.setting(&path, &key).expect("a setting")
+        })
+    }
+
+    /// Holds the lock of the configuration every worktree of `project` writes.
+    fn lock_config(&self, project: &str) {
+        let lock = self
+            .root
+            .join("projects")
+            .join(project)
+            .join(".git/config.lock");
+        std::fs::write(lock, "").expect("a held lock");
     }
 
     /// The bytes of the configuration every worktree of `project` writes.
@@ -80,7 +92,12 @@ impl Fixture {
     }
 }
 
-const NOTHING: [&str; 2] = ["", ""];
+const NOTHING: [Option<String>; 2] = [None, None];
+
+/// The upstream every branch `alpha` of the fixture starts with.
+fn followed() -> [Option<String>; 2] {
+    ["origin", "refs/heads/feat/x"].map(|value| Some(value.to_owned()))
+}
 
 fn at(repo: &str) -> Value {
     json!({"env": "alpha", "repo": repo})
@@ -109,12 +126,9 @@ fn each_upstream_is_removed_and_a_pinned_worktree_keeps_its_own() {
         document()
     );
 
-    assert_eq!(fixture.upstream("alpha/api"), NOTHING);
-    assert_eq!(fixture.upstream("alpha/web"), NOTHING);
-    assert_eq!(
-        fixture.upstream("alpha/docs"),
-        ["origin", "refs/heads/feat/x"]
-    );
+    assert_eq!(fixture.upstream("alpha/api", "alpha"), NOTHING);
+    assert_eq!(fixture.upstream("alpha/web", "alpha"), NOTHING);
+    assert_eq!(fixture.upstream("alpha/docs", "alpha"), followed());
 }
 
 #[test]
@@ -146,21 +160,46 @@ fn a_detached_worktree_loses_the_upstream_of_the_branch_of_its_env() {
         .disconnect(&["alpha/api", "--json"])
         .document("detached");
 
-    assert_eq!(fixture.upstream("alpha/api"), NOTHING);
+    assert_eq!(fixture.upstream("alpha/api", "alpha"), NOTHING);
+}
+
+#[test]
+fn the_branch_checked_out_is_the_one_disconnected() {
+    let fixture = Fixture::new();
+    fixture.git("alpha/api", &["checkout", "-q", "-b", "topic"]);
+    fixture.git("alpha/api", &["config", "branch.topic.remote", "origin"]);
+    fixture.git(
+        "alpha/api",
+        &["config", "branch.topic.merge", "refs/heads/feat/x"],
+    );
+
+    fixture
+        .disconnect(&["alpha/api", "--json"])
+        .document("a branch of its own");
+
+    assert_eq!(fixture.upstream("alpha/api", "topic"), NOTHING);
+    assert_eq!(fixture.upstream("alpha/api", "alpha"), followed());
+}
+
+#[track_caller]
+fn reported(ended: &Ended) {
+    assert!(
+        matches!(ended.termination, Termination::Reported),
+        "{:?}: {}",
+        ended.termination,
+        ended.stderr
+    );
+    assert_eq!(ended.termination.exit_code(), 1);
 }
 
 #[test]
 fn a_removal_that_fails_stops_the_run_and_the_text_names_what_was_not_attempted() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.root.join("projects/api/.git/config.lock"), "").expect("a held lock");
+    fixture.lock_config("api");
 
     let ended = fixture.disconnect(&["alpha"]);
 
-    assert!(
-        matches!(ended.termination, Termination::Reported),
-        "{:?}",
-        ended.termination
-    );
+    reported(&ended);
     assert_eq!(ended.stdout, "  skipped (pinned): alpha/docs\n");
     assert!(
         ended.stderr.starts_with("alpha/api: ") && ended.stderr.contains("--unset-upstream"),
@@ -172,8 +211,55 @@ fn a_removal_that_fails_stops_the_run_and_the_text_names_what_was_not_attempted(
         "{}",
         ended.stderr
     );
+    assert_eq!(fixture.upstream("alpha/web", "alpha"), followed());
+}
+
+#[test]
+fn the_document_of_a_stopped_run_carries_the_failure_and_stderr_stays_empty() {
+    let fixture = Fixture::new();
+    fixture.lock_config("api");
+
+    let ended = fixture.disconnect(&["alpha", "--json"]);
+
+    reported(&ended);
+    assert_eq!(ended.stderr, "");
+    let document: Value = serde_json::from_str(&ended.stdout).expect("a document");
+    assert_eq!(document["disconnected"], json!([]));
+    assert_eq!(document["count"], 0);
+    assert_eq!(document["failed"]["env"], "alpha");
+    assert_eq!(document["failed"]["repo"], "api");
+    let error = document["failed"]["error"].as_str().expect("an error");
+    assert!(error.contains("--unset-upstream"), "{error}");
+    assert_eq!(document["unattempted"], json!([at("web")]));
+}
+
+#[test]
+fn a_failure_of_the_last_worktree_has_no_row_of_what_was_not_attempted() {
+    let fixture = Fixture::new();
+    fixture.lock_config("web");
+
+    let ended = fixture.disconnect(&["alpha"]);
+
+    reported(&ended);
+    assert!(ended.stderr.starts_with("alpha/web: "), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("not attempted"), "{}", ended.stderr);
+}
+
+#[test]
+fn a_branch_with_a_remote_and_no_merge_ref_is_refused_by_git() {
+    let fixture = Fixture::new();
+    fixture.git("alpha/api", &["config", "--unset", "branch.alpha.merge"]);
+
+    let ended = fixture.disconnect(&["alpha/api"]);
+
+    reported(&ended);
+    assert!(
+        ended.stderr.contains("--unset-upstream"),
+        "{}",
+        ended.stderr
+    );
     assert_eq!(
-        fixture.upstream("alpha/web"),
-        ["origin", "refs/heads/feat/x"]
+        fixture.upstream("alpha/api", "alpha"),
+        [Some("origin".to_owned()), None]
     );
 }

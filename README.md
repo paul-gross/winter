@@ -55,11 +55,15 @@ with no `.git`. This command never removes retained material: delete it by hand.
 even when one of them failed, so read its lines. Ignored files go with a removed clone. Read `winter-workspace context
 ws/prune`.
 
-`ws connect PATTERNS... FEATURE_BRANCH` makes each matched worktree follow that branch of `origin` and sets
-`push.default=upstream`, so a plain `git push` reaches it; `ws disconnect PATTERNS...` removes the upstream again. A
-pattern is `<env>/<repo>`, and a bare `<env>` means all of its repositories. Both write git configuration only: nothing
-is fetched, and the branch need not exist yet. Pinned worktrees are skipped, and the first failed write stops the run
-with exit code 1, keeping what was already written. Read `winter-workspace context ws/connect`.
+`ws connect PATTERNS... FEATURE_BRANCH` makes the branch each matched worktree has checked out follow that branch of
+`origin`, so that a plain `git push` from it reaches the branch. A detached worktree gets the settings of the branch
+named as its environment and a warning: it stays detached, and a plain `git push` fails there until that branch is
+checked out. `connect` also sets `push.default=upstream` in the repository's shared configuration, which the source
+checkout and the worktrees of every environment read. `ws disconnect PATTERNS...` removes the upstream of the branch
+but leaves `push.default` as it is. A pattern is `<env>/<repo>`, and a bare `<env>` means all of its repositories. Both
+commands write git configuration only: nothing is fetched, and the branch need not exist yet. Pinned worktrees are
+skipped, and the first failure stops the run with exit code 1, keeping what was already written. Read
+`winter-workspace context ws/connect`.
 
 `ws worktrees --status` adds the git counts of each location: the commits ahead of and behind the main branch of
 `origin` and the number of dirty files for a worktree, the same against the upstream of its branch for the workspace

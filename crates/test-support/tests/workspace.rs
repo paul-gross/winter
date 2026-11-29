@@ -386,7 +386,7 @@ fn the_root_repository_records_a_project_it_does_not_exclude_as_the_commit_its_h
 }
 
 #[test]
-fn a_seeded_project_is_a_clone_with_a_worktree_in_each_env_and_a_setting_reads_empty_when_unset() {
+fn a_seeded_project_is_a_clone_with_a_worktree_in_each_env_and_a_setting_tells_unset_from_empty() {
     let tree = TempTree::new().expect("an isolated tree");
 
     let root = WorkspaceBuilder::new(&tree)
@@ -399,15 +399,14 @@ fn a_seeded_project_is_a_clone_with_a_worktree_in_each_env_and_a_setting_reads_e
     for env in ["alpha", "beta"] {
         let worktree = root.join(env).join("api");
         assert!(worktree.join("README").is_file(), "{env}");
-        assert_eq!(
-            git.setting(&worktree, "branch.nope.remote")
-                .expect("a read"),
-            ""
-        );
+        let unset = git.setting(&worktree, "branch.nope.remote");
+        assert_eq!(unset.expect("a read"), None);
     }
     let source = root.join("projects/api");
-    assert_eq!(
-        git.setting(&source, "branch.main.remote").expect("a read"),
-        "origin"
-    );
+    let remote = git.setting(&source, "branch.main.remote").expect("a read");
+    assert_eq!(remote.as_deref(), Some("origin"));
+    git.run(&source, &["config", "fixture.empty", ""])
+        .expect("a write");
+    let empty = git.setting(&source, "fixture.empty").expect("a read");
+    assert_eq!(empty.as_deref(), Some(""));
 }

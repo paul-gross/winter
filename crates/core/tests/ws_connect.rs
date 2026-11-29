@@ -60,7 +60,7 @@ impl Fixture {
     }
 
     /// The remote, merge ref, and push default that `worktree` reads for `branch`.
-    fn upstream(&self, worktree: &str, branch: &str) -> [String; 3] {
+    fn upstream(&self, worktree: &str, branch: &str) -> [Option<String>; 3] {
         let git = Git::new(&self.tree).expect("git");
         let path = self.root.join(worktree);
         [
@@ -82,14 +82,15 @@ impl Fixture {
     }
 }
 
-const NOTHING: [&str; 3] = ["", "", ""];
+const NOTHING: [Option<String>; 3] = [None, None, None];
 
-fn connected(branch: &str) -> [String; 3] {
+fn connected(branch: &str) -> [Option<String>; 3] {
     [
         "origin".to_owned(),
         format!("refs/heads/{branch}"),
         "upstream".to_owned(),
     ]
+    .map(Some)
 }
 
 fn at(env: &str, repo: &str) -> Value {
@@ -213,7 +214,7 @@ fn the_branch_checked_out_is_the_one_configured() {
         fixture.upstream("alpha/api", "topic/one.two"),
         connected("feat/x")
     );
-    assert_eq!(fixture.upstream("alpha/api", "alpha")[..2], ["", ""]);
+    assert_eq!(fixture.upstream("alpha/api", "alpha")[..2], [None, None]);
 }
 
 #[test]

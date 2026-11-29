@@ -125,6 +125,11 @@ pub fn parse(pattern: &str) -> Result<Pattern, SelectionError> {
     })
 }
 
+/// The pattern each of `patterns` spells, in order; the first that [`parse`] refuses is the error.
+pub(crate) fn parse_all(patterns: &[&String]) -> Result<Vec<Pattern>, SelectionError> {
+    patterns.iter().map(|pattern| parse(pattern)).collect()
+}
+
 /// Whether the worktree `env`/`repo` matches `pattern`, each half against its own name.
 pub fn matches(pattern: &Pattern, env: &str, repo: &str) -> bool {
     fnmatchcase(env, &pattern.env) && fnmatchcase(repo, &pattern.repo)

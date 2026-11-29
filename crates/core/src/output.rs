@@ -80,6 +80,15 @@ fn json_line(value: &serde_json::Value) -> Result<Vec<u8>, Termination> {
     Ok(encoded)
 }
 
+/// `line` in the dim style when the stream it goes to is a terminal, and as it is otherwise.
+pub(crate) fn dim(line: &str, terminal: bool) -> String {
+    if terminal {
+        format!("\x1b[2m{line}\x1b[0m")
+    } else {
+        line.to_owned()
+    }
+}
+
 /// How far apart two columns of a table are.
 const GAP: &str = "  ";
 
@@ -189,6 +198,12 @@ mod tests {
             ("text", text(out, "some text\n")),
             ("document", document(out, &value())),
         ]
+    }
+
+    #[test]
+    fn a_line_is_dim_only_for_a_terminal() {
+        assert_eq!(dim("none", false), "none");
+        assert_eq!(dim("none", true), "\x1b[2mnone\x1b[0m");
     }
 
     #[test]

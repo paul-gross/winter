@@ -10,12 +10,14 @@ A pattern is `<env>/<repo>`; a bare `<env>` means every repository of it, and ei
 environment that does not exist is refused before anything is changed. For a detached worktree the branch named as its
 environment is the one disconnected.
 
-A branch that has no upstream is left as it is and still listed as disconnected. A pinned worktree is never
-disconnected; it is listed as skipped. A matched worktree that is missing on disk, or is no git repository, is warned
-about and left out.
+A branch with no remote configured is left as it is and still listed as disconnected. A branch with a remote and no
+merge ref, as a connect that failed halfway can leave, is refused by git, which stops the run: connect that worktree
+again, then disconnect it. A pinned worktree is never disconnected; it is listed as skipped. A matched worktree that is
+missing on disk, or is no git repository, is warned about and left out.
 
 The first failure stops the run with exit code 1. What was already removed stays removed: the result names the failed
-worktree and those not attempted. A run that matches nothing exits 0. No pattern at all is a usage error, exit code 2.
+worktree and those not attempted. In text those two rows are on stderr. A run that matches nothing exits 0. No pattern
+at all is a usage error, exit code 2.
 
 `--json` prints one document with `patterns`, `disconnected`, `count`, `failed` (null when nothing failed),
 `unattempted`, `skipped_pinned`, and `missing`.

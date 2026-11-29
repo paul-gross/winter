@@ -3,7 +3,7 @@
 //! The parser has already refused a command line that lacks a required argument, so a command file reads such
 //! a value through [`required`] and never builds a usage error for its absence.
 //!
-//! A command whose one variadic positional ends in an operand of its own splits it off with [`split_last`].
+//! A command whose `PATTERNS...` positional ends in an operand of its own splits that off with [`split_last`].
 
 use clap::ArgMatches;
 
@@ -16,7 +16,7 @@ struct MissingArgument {
     id: String,
 }
 
-/// Why the last operand could not be split off the tokens of a variadic positional.
+/// Why the operand after `PATTERNS...` could not be split off.
 #[derive(Debug, thiserror::Error)]
 pub enum SplitError {
     /// The tokens hold no pattern before the last operand, or no last operand.
@@ -26,7 +26,8 @@ pub enum SplitError {
     EmptyLast { operand: &'static str },
 }
 
-/// `tokens` split into the patterns and the last token, the operand named `operand`.
+/// `tokens`, a `PATTERNS...` positional and the operand after it, split into the patterns and that last token,
+/// the operand named `operand`.
 ///
 /// Fewer than two tokens are refused first, and then an empty last token.
 pub(crate) fn split_last<'t, 'v>(
