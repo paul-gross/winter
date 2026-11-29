@@ -3,11 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
-    GitFailure, GitOperation, OsPrograms, ProcessEnv, RepoMessage, push_default,
-    set_push_default_upstream,
+    GitFailure, GitOperation, OsPrograms, RepoMessage, push_default, set_push_default_upstream,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
+#[path = "support/programs.rs"]
+mod programs;
 #[path = "support/spans.rs"]
 #[allow(dead_code)]
 mod spans;
@@ -32,14 +33,7 @@ fn fixture() -> Fixture {
         .expect("a remote");
     let source = tree.root().join("source");
     git.clone_remote("origin", &source).expect("a clone");
-    let programs = OsPrograms::new(
-        &ProcessEnv::from_vars(
-            tree.env()
-                .variables()
-                .map(|(name, value)| (name.to_owned(), value.to_owned())),
-        ),
-        false,
-    );
+    let programs = programs::pinned(&tree);
     Fixture {
         tree,
         programs,
