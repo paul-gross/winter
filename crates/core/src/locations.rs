@@ -3,7 +3,7 @@
 
 mod probe;
 
-pub(crate) use probe::{main_behind_and_ahead, status};
+pub(crate) use probe::{dirty, main_behind_and_ahead, status};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

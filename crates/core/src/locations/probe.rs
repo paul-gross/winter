@@ -271,37 +271,9 @@ fn workspace_counts(
     }
     let branch = without_final_newline(&named.stdout);
 
-    let commit = git(
-        programs,
-        root,
-        &["rev-parse", "--verify", "--quiet", "HEAD"],
-    )?;
-    let has_commit = match commit.exit {
-        Exit::Code(0) => true,
-        Exit::Code(1) => false,
-        _ => return Ok(None),
-    };
-
-    let mut listings = Vec::new();
-    if has_commit {
-        listings.push(&["diff", "--cached", "--name-only", "-z", "-M", "HEAD"][..]);
-    }
-    listings.push(&["diff", "--name-only", "-z"]);
-    listings.push(&["ls-files", "--others", "--exclude-standard", "-z"]);
-    let mut listed = Vec::new();
-    for listing in listings {
-        let finished = git(programs, root, listing)?;
-        if finished.exit != Exit::Code(0) {
-            return Ok(None);
-        }
-        listed.push(finished.stdout);
-    }
-    let Some((untracked, changed)) = listed.split_last() else {
+    let Ok(dirty) = count_dirty(programs, root)? else {
         return Ok(None);
     };
-    let changed: BTreeSet<&[u8]> = changed.iter().flat_map(|output| paths(output)).collect();
-    let dirty = changed.len() + paths(untracked).count();
-    let dirty = u64::try_from(dirty).map_err(InternalError::unexpected)?;
 
     let mut upstream = Vec::new();
     for key in ["remote", "merge"] {
@@ -363,6 +335,72 @@ fn workspace_counts(
         behind: Some(*behind),
         dirty: Some(dirty),
     }))
+}
+
+/// A call of the dirty count that ended in a way that is no answer.
+struct Unanswered {
+    args: &'static [&'static str],
+    finished: Finished,
+}
+
+/// The number of distinct paths that are staged or changed in the checkout at `root`, plus the number of
+/// untracked files, with no path staged while `HEAD` has no commit. The calls stop at the first that gives no
+/// answer.
+fn count_dirty(
+    programs: &dyn RunPrograms,
+    root: &Path,
+) -> Result<Result<u64, Unanswered>, InternalError> {
+    const HEAD: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD"];
+    const STAGED: &[&str] = &["diff", "--cached", "--name-only", "-z", "-M", "HEAD"];
+    const CHANGED: &[&str] = &["diff", "--name-only", "-z"];
+    const UNTRACKED: &[&str] = &["ls-files", "--others", "--exclude-standard", "-z"];
+
+    let finished = git(programs, root, HEAD)?;
+    let has_commit = match finished.exit {
+        Exit::Code(0) => true,
+        Exit::Code(1) => false,
+        _ => {
+            return Ok(Err(Unanswered {
+                args: HEAD,
+                finished,
+            }));
+        }
+    };
+
+    let mut changed = BTreeSet::new();
+    let mut untracked = 0;
+    let staged = has_commit.then_some(STAGED);
+    for args in staged.into_iter().chain([CHANGED, UNTRACKED]) {
+        let finished = git(programs, root, args)?;
+        if finished.exit != Exit::Code(0) {
+            return Ok(Err(Unanswered { args, finished }));
+        }
+        if args == UNTRACKED {
+            untracked = paths(&finished.stdout).count();
+        } else {
+            changed.extend(paths(&finished.stdout).map(<[u8]>::to_vec));
+        }
+    }
+    let dirty = u64::try_from(changed.len() + untracked).map_err(InternalError::unexpected)?;
+    Ok(Ok(dirty))
+}
+
+/// The dirty count of the checkout at `location` of the repository `name`, counted as that of the workspace
+/// root is. A call that gives no answer is a failure of the status probe.
+pub(crate) fn dirty(
+    programs: &dyn RunPrograms,
+    location: &Path,
+    name: &str,
+) -> Result<u64, Failure> {
+    count_dirty(programs, location)?.map_err(|unanswered| {
+        failed(
+            GitOperation::StatusProbe,
+            name,
+            location,
+            unanswered.args,
+            &unanswered.finished,
+        )
+    })
 }
 
 /// `output` less the one newline git ends a value with.
