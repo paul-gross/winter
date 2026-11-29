@@ -888,6 +888,9 @@ pub fn stash_pop(
 /// One `git clean <mode>` in the checkout at `path`, the checkout of the repository `repo`, under the C locale:
 /// the finished call, whatever its exit, and the repo error that carries it.
 ///
+/// `core.quotePath` is on whatever the configuration says, so that git writes a name that is not ASCII quoted,
+/// and two names never read as one.
+///
 /// Opens no span: the caller opens it, since what the call wrote can fail it too.
 pub(crate) fn clean_call(
     programs: &dyn RunPrograms,
@@ -895,7 +898,7 @@ pub(crate) fn clean_call(
     path: &Path,
     mode: &str,
 ) -> Result<(Finished, Box<RepoError>), GitFailure> {
-    let args = ["clean", mode];
+    let args = ["-c", "core.quotePath=true", "clean", mode];
     let env = ["LC_ALL", "LANGUAGE", "LC_MESSAGES"].map(|name| (OsStr::new(name), OsStr::new("C")));
     let finished = run_for(programs, path, &args, None, &env)?;
     let call = call_error(&finished, repo, path, GitOperation::Clean, &args);
