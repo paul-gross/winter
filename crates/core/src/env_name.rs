@@ -12,7 +12,7 @@ use crate::termination::{BranchFault, EnvNameError, ReservedLocation};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
 
 /// The name of the workspace service scope.
-const WORKSPACE_SCOPE: &str = "workspace";
+pub(crate) const WORKSPACE_SCOPE: &str = "workspace";
 
 /// The standalone locations whose first component no environment may take. `workspace` and `projects` are
 /// reserved whatever this holds.

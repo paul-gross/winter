@@ -310,7 +310,7 @@ pub fn reconcile(
 
 pub(crate) type Emit<'a> = dyn FnMut(InitEvent) -> Result<(), Termination> + 'a;
 
-fn error(emit: &mut Emit<'_>, repo: &str, error: String) -> Result<(), Termination> {
+pub(crate) fn error(emit: &mut Emit<'_>, repo: &str, error: String) -> Result<(), Termination> {
     emit(InitEvent::RepoError {
         repo: repo.to_owned(),
         error,

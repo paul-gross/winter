@@ -168,6 +168,28 @@ impl Ended {
         }
     }
 
+    /// A run of JSON events: asserts the exit code `exit_code`, an empty stderr, and a stdout of whole lines,
+    /// and answers each line parsed as JSON.
+    #[track_caller]
+    pub fn events(&self, exit_code: u8, subject: &str) -> Vec<Value> {
+        assert_eq!(
+            self.termination.exit_code(),
+            exit_code,
+            "{subject}: {:?} {}",
+            self.termination,
+            self.stdout
+        );
+        assert_eq!(self.stderr, "", "{subject}: stderr");
+        assert!(self.stdout.ends_with('\n'), "{subject}: {:?}", self.stdout);
+        self.stdout
+            .lines()
+            .map(|line| match serde_json::from_str(line) {
+                Ok(event) => event,
+                Err(error) => panic!("{subject}: {error}: {line:?}"),
+            })
+            .collect()
+    }
+
     /// An ending that wrote nothing: asserts an empty stdout, an empty stderr, and the exit code `exit_code`,
     /// and answers the termination, for the test to match its variant.
     #[track_caller]

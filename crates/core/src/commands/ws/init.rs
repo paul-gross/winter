@@ -3,7 +3,7 @@
 
 use clap::{Arg, ArgAction, ArgMatches};
 
-use crate::bootstrap::{self, BootstrapError, InitError, InitEvent, TextStream};
+use crate::bootstrap::{self, InitError, InitEvent, TextStream};
 use crate::context::Context;
 use crate::diagnostics::{self, Diagnostics};
 use crate::env_create::{self, EnvInitError};
@@ -20,9 +20,6 @@ pub(crate) const REGISTRATION: Registration = Registration::Command {
 };
 
 const TARGET: &str = "target";
-
-/// The name of the workspace service scope, which as a target is refused before anything is read.
-const WORKSPACE_TARGET: &str = "workspace";
 
 fn args(command: clap::Command) -> clap::Command {
     command
@@ -42,10 +39,6 @@ fn args(command: clap::Command) -> clap::Command {
 
 fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let target = matches.get_one::<String>(TARGET);
-    if target.is_some_and(|target| target == WORKSPACE_TARGET) {
-        let refused = BootstrapError::WorkspaceTarget;
-        return Termination::Command(Box::new(CommandError::Bootstrap(refused)));
-    }
     let json = matches.get_flag("json");
     let ports = Ports {
         files: cx.files,
@@ -77,6 +70,10 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
                 Err(EnvInitError::Config(error)) => return Termination::Config(error),
                 Err(EnvInitError::EnvName(error)) => {
                     let refused = CommandError::EnvName(error);
+                    return Termination::Command(Box::new(refused));
+                }
+                Err(EnvInitError::Refused(error)) => {
+                    let refused = CommandError::Bootstrap(error);
                     return Termination::Command(Box::new(refused));
                 }
             }
