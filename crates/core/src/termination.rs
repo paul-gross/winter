@@ -9,6 +9,7 @@ use crate::arguments::SplitError;
 use crate::bootstrap::BootstrapError;
 use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
+use crate::history::HistoryError;
 use crate::ref_tokens::RefTokenError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
@@ -330,6 +331,8 @@ pub enum CommandError {
     RefToken(#[from] RefTokenError),
     #[error(transparent)]
     Split(#[from] SplitError),
+    #[error(transparent)]
+    History(#[from] HistoryError),
 }
 
 /// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
@@ -1063,6 +1066,11 @@ pub enum RepoMessage {
     },
     #[error("nested `{command}` exited with code {returncode}")]
     NestedCommandFailed { command: String, returncode: i32 },
+    #[error("{} is not a git worktree", .path.display())]
+    NotAGitWorktree { path: PathBuf },
+    /// `line` is the first line of the output of `git clean` that the strict parse could not place.
+    #[error("git clean output not recognised at {}: {line}", .path.display())]
+    UnrecognisedClean { path: PathBuf, line: String },
 }
 
 /// The workspace a nested `winter` resolved, as a root mismatch names it.
@@ -1178,6 +1186,14 @@ pub enum GitOperation {
     Diff,
     /// The count of the commits a branch is ahead of the main branch of its remote.
     BranchAheadProbe,
+    /// The count of the commits a move of a pointer would leave behind.
+    AbandonmentProbe,
+    /// The read of the untracked files of a working tree and of the files a ref would write over them.
+    UntrackedProbe,
+    /// The move of the pointer of a checkout to a commit.
+    Reset,
+    /// The listing or the removal of the untracked content of a working tree.
+    Clean,
 }
 
 impl fmt::Display for GitOperation {
@@ -1219,6 +1235,10 @@ impl fmt::Display for GitOperation {
             Self::TrackingAheadBehindProbe => "tracking ahead/behind probe",
             Self::Diff => "diff",
             Self::BranchAheadProbe => "branch ahead probe",
+            Self::AbandonmentProbe => "abandonment probe",
+            Self::UntrackedProbe => "untracked probe",
+            Self::Reset => "reset",
+            Self::Clean => "clean",
         })
     }
 }
@@ -2658,6 +2678,53 @@ mod tests {
 
         assert_eq!(ending.error_type(), Some("Command"));
         assert_eq!(ending.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_history_error_ends_as_a_command_failure() {
+        let ending =
+            Termination::Command(Box::new(CommandError::from(HistoryError::JsonNeedsForce)));
+
+        assert_eq!(ending.error_type(), Some("Command"));
+        assert_eq!(ending.exit_code(), 1);
+        assert_eq!(
+            ending.diagnostic().as_deref(),
+            Some("error: `ws clean --json` needs `--force` or `--dry-run`")
+        );
+    }
+
+    #[test]
+    fn each_history_repo_message_renders_the_specs_wording() {
+        let path = PathBuf::from("/ws/alpha/api");
+        let cases = [
+            (
+                RepoMessage::NotAGitWorktree { path: path.clone() },
+                "/ws/alpha/api is not a git worktree",
+            ),
+            (
+                RepoMessage::UnrecognisedClean {
+                    path,
+                    line: "Deleted notes.txt".into(),
+                },
+                "git clean output not recognised at /ws/alpha/api: Deleted notes.txt",
+            ),
+        ];
+        for (message, text) in cases {
+            assert_eq!(message.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn each_history_git_operation_renders_its_name() {
+        let cases = [
+            (GitOperation::AbandonmentProbe, "abandonment probe"),
+            (GitOperation::UntrackedProbe, "untracked probe"),
+            (GitOperation::Reset, "reset"),
+            (GitOperation::Clean, "clean"),
+        ];
+        for (operation, text) in cases {
+            assert_eq!(operation.to_string(), text);
+        }
     }
 
     #[test]
