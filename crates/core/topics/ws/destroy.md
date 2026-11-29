@@ -42,7 +42,8 @@ keeps the whole environment.
 
 Everything else in the environment directory stays, and the directory with it: other files, clones, and worktrees of
 anything else. The branch `<env>` of each source checkout stays, as do its stashes. Sibling environments, `projects/`,
-and standalones are not changed. When a worktree cannot be removed, the directory, the exclude block, and the index stay.
+and standalones are not changed. When a worktree cannot be removed, the directory, the exclude block, and the index
+stay.
 
 ## Exit codes and recovery
 
