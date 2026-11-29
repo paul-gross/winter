@@ -34,6 +34,8 @@ pub(crate) const STATUS_SPAN: &str = "git status";
 const WRITE_TREE_SPAN: &str = "git write-tree";
 const CHECKOUT_SPAN: &str = "git checkout";
 const FETCH_SPAN: &str = "git fetch";
+const PUSH_SPAN: &str = "git push";
+const UPDATE_REF_SPAN: &str = "git update-ref";
 const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
@@ -95,6 +97,124 @@ pub fn fetch(
         diagnostics,
     )?;
     ended(finished, repo, path, GitOperation::Fetch, &args, &mut *span).map(drop)
+}
+
+/// The branch of the remote `origin` the branch of the checkout at `path` is configured to track, which a push
+/// of it lands on: its `merge` less `refs/heads/`. `None` when `HEAD` is detached, the branch lacks its remote or
+/// its merge ref, the remote is not `origin`, the merge ref is no branch, or its name is not UTF-8, which no
+/// refspec built here could carry whole.
+///
+/// Configuration alone is read, so a branch the remote does not have yet is still the answer.
+pub(crate) fn destination(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Option<String>, GitFailure> {
+    let operation = GitOperation::TrackingRead;
+    let Some(head) = symbolic_head(programs, tracer, repo, path, operation)? else {
+        return Ok(None);
+    };
+    let read = |name| {
+        let key = branch_key(&head, name);
+        let args = [OsStr::new("--get"), key.as_os_str()];
+        config_get(programs, tracer, repo, path, operation, &args)
+    };
+    let (remote, merge) = (read("remote")?, read("merge")?);
+    if remote.as_deref() != Some(OsStr::new("origin")) {
+        return Ok(None);
+    }
+    Ok(merge
+        .and_then(|merge| merge.into_string().ok())
+        .and_then(|merge| merge.strip_prefix("refs/heads/").map(str::to_owned)))
+}
+
+/// Pushes from the checkout at `path`, the checkout of the repository `repo`, to `origin`: `git push -u origin
+/// <refspec>`, or without a `refspec` `git push origin`, which lands where the configuration of the branch says.
+/// The call is bounded and attempted again as [`fetch`] is.
+///
+/// One span covers every attempt. A retry and a timeout value that is unusable are reported through
+/// `diagnostics`.
+pub(crate) fn push(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    repo: &str,
+    path: &Path,
+    refspec: Option<&str>,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(PUSH_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let timeout = remote::timeout(env, diagnostics);
+    let pacing = programs.pacing();
+    let args = match refspec {
+        Some(refspec) => vec!["push", "-u", "origin", refspec],
+        None => vec!["push", "origin"],
+    };
+    let finished = remote::attempts(
+        &mut || run_for(programs, path, &args, Some(timeout), &[]),
+        &mut |duration| (pacing.sleep)(duration),
+        &mut || (pacing.draw)(),
+        diagnostics,
+    )?;
+    ended(finished, repo, path, GitOperation::Push, &args, &mut *span).map(drop)
+}
+
+/// Moves the ref `reference` of the repository of the checkout at `path` from `old` to `new`; git refuses a ref
+/// that no longer names `old`.
+pub(crate) fn update_ref(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    reference: &str,
+    new: &str,
+    old: &str,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(UPDATE_REF_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["update-ref", reference, new, old];
+    let operation = GitOperation::LocalFastForward;
+    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
+}
+
+/// The worktree of the repository of the source checkout at `source`, its own among them, that has the local
+/// branch `branch` checked out; `None` when none has.
+pub(crate) fn worktree_holding(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    source: &Path,
+    branch: &str,
+) -> Result<Option<PathBuf>, GitFailure> {
+    let mut span = tracer.operation(WORKTREE_LIST_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["worktree", "list", "--porcelain"];
+    let operation = GitOperation::LocalFastForward;
+    let finished = succeeded(programs, repo, source, operation, &args, &mut *span)?;
+    let wanted = format!("branch refs/heads/{branch}");
+    let mut worktree = None;
+    for line in finished.stdout.split(|byte| *byte == b'\n') {
+        if let Some(path) = line.strip_prefix(b"worktree ") {
+            worktree = Some(path);
+        } else if line == wanted.as_bytes() {
+            return Ok(worktree.map(|path| PathBuf::from(OsString::from_vec(path.to_vec()))));
+        }
+    }
+    Ok(None)
+}
+
+/// Fast-forwards the branch checked out at `path`, of the repository `repo`, to `target`, for the local copy
+/// of a branch that was pushed: `git merge --ff-only`.
+pub(crate) fn fast_forward_to(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    target: &str,
+) -> Result<(), GitFailure> {
+    let mut span = tracer.operation(MERGE_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let args = ["merge", "--ff-only", target];
+    let operation = GitOperation::LocalFastForward;
+    succeeded(programs, repo, path, operation, &args, &mut *span).map(drop)
 }
 
 /// The variables by which an environment points git at a repository, or at a part of one, other than the one
@@ -1552,6 +1672,40 @@ mod tests {
         fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
             Err(io::Error::other("no git"))
         }
+    }
+
+    /// A git that writes `stdout` and succeeds.
+    struct Writes(&'static str);
+
+    impl RunPrograms for Writes {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: self.0.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn the_holder_of_a_branch_is_the_worktree_whose_record_names_it() {
+        let listing = "worktree /ws/projects/api\nHEAD 1\nbranch refs/heads/main\n\n\
+                       worktree /ws/side\nHEAD 2\ndetached\n\n\
+                       worktree /ws/alpha/api\nHEAD 3\nbranch refs/heads/feat/x\n\n";
+        let holder = |branch| {
+            worktree_holding(
+                &Writes(listing),
+                &NoTrace,
+                "api",
+                Path::new("/ws/projects/api"),
+                branch,
+            )
+            .expect("a listing")
+        };
+
+        assert_eq!(holder("main"), Some(PathBuf::from("/ws/projects/api")));
+        assert_eq!(holder("feat/x"), Some(PathBuf::from("/ws/alpha/api")));
+        assert_eq!(holder("feat"), None);
     }
 
     #[test]

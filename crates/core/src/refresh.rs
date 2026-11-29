@@ -154,9 +154,9 @@ pub(crate) fn source_sync(
 }
 
 /// Refuses a checkout that git does not take for the top of a work tree of its own. Git started in a directory it
-/// does not accept as a repository searches the directories above it, and would fetch into, and fast-forward, the
-/// repository that encloses the checkout; so git is asked which work tree it would act on.
-fn check_checkout(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<(), GitFailure> {
+/// does not accept as a repository searches the directories above it, and would fetch into, push from, or
+/// fast-forward the repository that encloses the checkout; so git is asked which work tree it would act on.
+pub(crate) fn check_checkout(ports: &Ports<'_>, repo: &str, path: &Path) -> Result<(), GitFailure> {
     let message = RepoMessage::CheckoutNotARepository {
         name: repo.to_owned(),
         path: path.to_path_buf(),
