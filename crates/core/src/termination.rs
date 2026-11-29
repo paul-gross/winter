@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use crate::bootstrap::BootstrapError;
 use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
+use crate::ref_tokens::RefTokenError;
 use crate::topics::ContextError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 
@@ -26,6 +27,8 @@ pub enum Termination {
         help: String,
     },
     Command(Box<CommandError>),
+    /// `ws status` could not collect its snapshot.
+    StatusCollection(Box<StatusCollectionError>),
     Config(Box<ConfigError>),
     /// A program run on a repository failed; the diagnostic is the message and the details of the call.
     Repo(Box<RepoError>),
@@ -50,7 +53,7 @@ impl Termination {
             | Self::Aborted { .. }
             | Self::BrokenPipe
             | Self::Internal(_) => 1,
-            Self::Usage(_) | Self::BareGroup { .. } => 2,
+            Self::Usage(_) | Self::BareGroup { .. } | Self::StatusCollection(_) => 2,
         }
     }
 
@@ -65,6 +68,7 @@ impl Termination {
             Self::Usage(error) => Some(error.to_string()),
             Self::BareGroup { help } => Some(help.clone()),
             Self::Command(error) => Some(format!("{ERROR_MARKER}{error}")),
+            Self::StatusCollection(error) => Some(format!("{ERROR_MARKER}{error}")),
             Self::Config(error) => Some(format!("{ERROR_MARKER}{error}")),
             Self::Repo(error) => Some(format!("{ERROR_MARKER}{}", error.detailed())),
             Self::Aborted { .. } => Some(ABORTED_NOTICE.to_owned()),
@@ -85,6 +89,7 @@ impl Termination {
             Self::Usage(_) => Some("Usage"),
             Self::BareGroup { .. } => Some("BareGroup"),
             Self::Command(_) => Some("Command"),
+            Self::StatusCollection(_) => Some("StatusCollection"),
             Self::Config(_) => Some("Config"),
             Self::Repo(_) => Some("Repo"),
             Self::Aborted { .. } => Some("Aborted"),
@@ -169,6 +174,8 @@ pub enum SelectionError {
         .path.display()
     )]
     UnknownEnv { env: String, path: PathBuf },
+    #[error("invalid pattern {}: expected <env>/<repo> (one '/' max)", repr(.pattern))]
+    NotEnvRepo { pattern: String },
 }
 
 /// Why a name cannot address a feature environment.
@@ -318,6 +325,17 @@ pub enum CommandError {
     Bootstrap(#[from] BootstrapError),
     #[error(transparent)]
     EnvName(#[from] EnvNameError),
+    #[error(transparent)]
+    RefToken(#[from] RefTokenError),
+}
+
+/// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
+/// an unexpected one. Its text is that of the failure.
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct StatusCollectionError {
+    #[source]
+    pub source: Box<dyn Error + Send + Sync>,
 }
 
 /// A failure to locate, read, write, or accept the workspace configuration.
@@ -1131,6 +1149,32 @@ pub enum GitOperation {
     SetUpstream,
     /// The removal of a worktree.
     WorktreeRemove,
+    /// The read of the upstream a branch has configured.
+    UpstreamProbe,
+    /// The removal of the upstream of a branch.
+    UnsetUpstream,
+    /// The fast-forward of a source checkout to the main branch of its remote.
+    SourceSync,
+    /// The integration of a target ref into a checkout.
+    Integrate,
+    /// The abort of a merge or rebase that conflicted.
+    Abort,
+    /// The push of the commits of a checkout to a remote.
+    Push,
+    /// The read of the destination a branch tracks.
+    TrackingRead,
+    /// The count of the commits a checkout is ahead of what it tracks.
+    TrackingAheadProbe,
+    /// The fast-forward of a local branch to what was pushed.
+    LocalFastForward,
+    /// The read of the work of a checkout that no remote holds.
+    LocalWorkProbe,
+    /// The count of the commits a checkout is ahead of and behind what it tracks.
+    TrackingAheadBehindProbe,
+    /// The read of the changes of a checkout.
+    Diff,
+    /// The count of the commits a branch is ahead of the main branch of its remote.
+    BranchAheadProbe,
 }
 
 impl fmt::Display for GitOperation {
@@ -1159,6 +1203,19 @@ impl fmt::Display for GitOperation {
             Self::Tracking => "tracking read",
             Self::SetUpstream => "upstream write",
             Self::WorktreeRemove => "worktree removal",
+            Self::UpstreamProbe => "upstream probe",
+            Self::UnsetUpstream => "upstream removal",
+            Self::SourceSync => "source checkout sync",
+            Self::Integrate => "integration",
+            Self::Abort => "abort of a merge or rebase",
+            Self::Push => "push",
+            Self::TrackingRead => "tracking read",
+            Self::TrackingAheadProbe => "tracking-ahead probe",
+            Self::LocalFastForward => "local fast-forward",
+            Self::LocalWorkProbe => "local-work probe",
+            Self::TrackingAheadBehindProbe => "tracking ahead/behind probe",
+            Self::Diff => "diff",
+            Self::BranchAheadProbe => "branch ahead probe",
         })
     }
 }
@@ -1293,6 +1350,12 @@ mod tests {
         }
     }
 
+    fn status_collection() -> StatusCollectionError {
+        StatusCollectionError {
+            source: Box::new(std::io::Error::other("disk on fire")),
+        }
+    }
+
     fn panic() -> InternalError {
         InternalError::Panic {
             message: "index out of range".to_owned(),
@@ -1357,6 +1420,7 @@ mod tests {
                 kind: crate::RepositoryKind::Project,
                 name: "docs".to_owned(),
             }))),
+            Termination::StatusCollection(Box::new(status_collection())),
             Termination::Config(Box::new(root_not_found())),
             Termination::Repo(Box::new(failed_status())),
             Termination::Aborted { interrupted: false },
@@ -1382,6 +1446,7 @@ mod tests {
                 "Usage",
                 "BareGroup",
                 "Command",
+                "StatusCollection",
                 "Config",
                 "Repo",
                 "Aborted",
@@ -2557,6 +2622,52 @@ mod tests {
     }
 
     #[test]
+    fn each_coordinated_git_operation_renders_its_name() {
+        let cases = [
+            (GitOperation::UpstreamProbe, "upstream probe"),
+            (GitOperation::UnsetUpstream, "upstream removal"),
+            (GitOperation::SourceSync, "source checkout sync"),
+            (GitOperation::Integrate, "integration"),
+            (GitOperation::Abort, "abort of a merge or rebase"),
+            (GitOperation::Push, "push"),
+            (GitOperation::TrackingRead, "tracking read"),
+            (GitOperation::TrackingAheadProbe, "tracking-ahead probe"),
+            (GitOperation::LocalFastForward, "local fast-forward"),
+            (GitOperation::LocalWorkProbe, "local-work probe"),
+            (
+                GitOperation::TrackingAheadBehindProbe,
+                "tracking ahead/behind probe",
+            ),
+            (GitOperation::Diff, "diff"),
+            (GitOperation::BranchAheadProbe, "branch ahead probe"),
+        ];
+        for (operation, text) in cases {
+            assert_eq!(operation.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_ref_token_error_ends_as_a_command_failure() {
+        let ending = Termination::Command(Box::new(CommandError::from(RefTokenError::Unknown {
+            token: "mian".to_owned(),
+            r#ref: "{mian}".to_owned(),
+        })));
+
+        assert_eq!(ending.error_type(), Some("Command"));
+        assert_eq!(ending.exit_code(), 1);
+    }
+
+    #[test]
+    fn a_status_collection_failure_exits_2_with_the_text_of_its_cause() {
+        let ending = Termination::StatusCollection(Box::new(status_collection()));
+
+        assert_eq!(ending.exit_code(), 2);
+        assert_eq!(ending.error_type(), Some("StatusCollection"));
+        assert_eq!(ending.diagnostic().as_deref(), Some("error: disk on fire"));
+        assert!(status_collection().source().is_some());
+    }
+
+    #[test]
     fn each_bootstrap_error_renders_its_wording() {
         let initialized = BootstrapError::AlreadyInitialized {
             path: PathBuf::from("/ws/.winter/config.toml"),
@@ -2603,6 +2714,13 @@ mod tests {
             }
             .to_string(),
             "invalid pattern 'a/b': this command takes bare names, not '<segment>/<segment>' (no '/')"
+        );
+        assert_eq!(
+            SelectionError::NotEnvRepo {
+                pattern: "a/b/c".into()
+            }
+            .to_string(),
+            "invalid pattern 'a/b/c': expected <env>/<repo> (one '/' max)"
         );
     }
 

@@ -16,6 +16,7 @@ mod config_model;
 mod confirm;
 mod context;
 mod diagnostics;
+mod diff;
 #[cfg(test)]
 #[path = "../build/discover.rs"]
 mod discover;
@@ -27,14 +28,17 @@ mod env_list;
 mod env_name;
 mod env_selection;
 mod environments;
+mod fan_out;
 mod files;
 mod fingerprint;
 mod git;
 mod groups;
 mod index_lookup;
+mod integration;
 mod locations;
 mod logging;
 mod managed_block;
+mod merge;
 mod nested;
 mod output;
 mod parse;
@@ -44,15 +48,21 @@ mod ports;
 mod process;
 mod programs;
 mod prune;
+mod push;
+mod ref_tokens;
+mod refresh;
 mod registry;
 mod repository_catalog;
 mod state_registry;
+mod status;
+mod targets;
 mod termination;
 #[cfg(test)]
 #[path = "../build/topics.rs"]
 mod topic_sources;
 mod topics;
 mod trace;
+mod tracking;
 mod workspace_exclude;
 mod workspace_files;
 mod workspace_root;
@@ -96,13 +106,14 @@ pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{Call, Exit, Finished, OsPrograms, Pacing, Program, RunPrograms, Stdin};
+pub use ref_tokens::RefTokenError;
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
     ConfigValue, EntryIdent, EnvNameError, EnvVarFault, FileCause, GitOperation, InternalError,
     MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField,
     RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault, ReservedLocation,
-    SelectionError, Termination, TomlParseError, TypedKey, UnsafeReason, Usage, UsageError,
-    UsageRule, ValueType,
+    SelectionError, StatusCollectionError, Termination, TomlParseError, TypedKey, UnsafeReason,
+    Usage, UsageError, UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{

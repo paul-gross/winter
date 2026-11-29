@@ -124,13 +124,13 @@ handler, and there `pending` stays false.
 
 A command file names none of these:
 
-| Area                                 | Names a command file may not hold                                                                                                                                                                                                                                 |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The file port                        | `ReadFiles`, `WriteFiles`, `ScratchFiles`, `OsFiles`                                                                                                                                                                                                              |
-| The program port                     | `RunPrograms`, `OsPrograms`                                                                                                                                                                                                                                       |
-| Modules a domain entry stands on     | `workspace_root`, `workspace_files`, `config_file`, `config_load`, `config_lock`, `config_merge`, `config_model`, `config_edit`, `state_registry`, `environments`, `drift`, `workspace_exclude`, `git::`, `checkout::`, `env_selection`, `worktree::`, `nested::` |
-| File formats                         | `toml::`, `toml_edit`                                                                                                                                                                                                                                             |
-| Writing, and how a failed write ends | `writeln!`, `write!(`, `to_writer`, `InternalError`, `Backtrace`                                                                                                                                                                                                  |
+| Area                                 | Names a command file may not hold                                                                                                                                                                                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The file port                        | `ReadFiles`, `WriteFiles`, `ScratchFiles`, `OsFiles`                                                                                                                                                                                                                                        |
+| The program port                     | `RunPrograms`, `OsPrograms`                                                                                                                                                                                                                                                                 |
+| Modules a domain entry stands on     | `workspace_root`, `workspace_files`, `config_file`, `config_load`, `config_lock`, `config_merge`, `config_model`, `config_edit`, `state_registry`, `environments`, `drift`, `workspace_exclude`, `git::`, `checkout::`, `env_selection`, `worktree::`, `nested::`, `fan_out`, `integration` |
+| File formats                         | `toml::`, `toml_edit`                                                                                                                                                                                                                                                                       |
+| Writing, and how a failed write ends | `writeln!`, `write!(`, `to_writer`, `InternalError`, `Backtrace`                                                                                                                                                                                                                            |
 
 The architecture test checks the names by scanning each file under `crates/core/src/commands/` as text. A test module
 and a comment are checked like the rest, and a failure names the file, the line, and the name.
@@ -237,14 +237,14 @@ is no port: no `Context` and no `Invocation` carries it.
 ## An error
 
 `Termination` has one variant per way an invocation ends, and each error enum it carries has one variant per failure. A
-variant is added by the behaviour that first returns it, in `crates/core/src/termination.rs`. A new variant that carries
-an error type holds it in a `Box`, under the rule on the width of `Termination` in
-[rust.md](../standards/rust.md#errors). A new variant also adds its name, as a literal, to `Termination::error_type`,
-whose match over the variants has no catch-all arm. That function answers the name of every ending whose exit code is
-not 0, for the `error.type` attribute of a trace span. The names are a closed vocabulary: a name is never renamed, and
-never given to another ending. A domain module's own error enum lives in the module; `CommandError` gains a variant that
-wraps it, and `lib.rs` re-exports the enum with the types its variants carry. [rust.md](../standards/rust.md#errors) has
-the rules an error type follows.
+variant is added by the behaviour that first returns it, or ahead of it by the first change of [work built as parallel
+changes](#what-stays-a-shared-edit), in `crates/core/src/termination.rs`. A new variant that carries an error type holds
+it in a `Box`, under the rule on the width of `Termination` in [rust.md](../standards/rust.md#errors). A new variant
+also adds its name, as a literal, to `Termination::error_type`, whose match over the variants has no catch-all arm. That
+function answers the name of every ending whose exit code is not 0, for the `error.type` attribute of a trace span. The
+names are a closed vocabulary: a name is never renamed, and never given to another ending. A domain module's own error
+enum lives in the module; `CommandError` gains a variant that wraps it, and `lib.rs` re-exports the enum with the types
+its variants carry. [rust.md](../standards/rust.md#errors) has the rules an error type follows.
 
 ## A dependency
 
