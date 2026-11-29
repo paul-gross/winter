@@ -4,9 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
-    Advanced, Diagnostics, GitFailure, IntegrateCheckout, Integration, LockEntry, Log, OsFiles,
-    OsPrograms, PinError, PinPorts, PinResult, ProcessEnv, PullMode, RefKind, RepositoryCommon,
-    StandaloneRepository, advance, upsert_lock,
+    Advanced, AutostashStep, Diagnostics, GitFailure, GitOperation, IntegrateCheckout, Integration,
+    LockEntry, Log, OsFiles, OsPrograms, PinError, PinPorts, PinResult, ProcessEnv, PullMode,
+    RefKind, RepoError, RepoMessage, RepositoryCommon, StandaloneRepository, advance, upsert_lock,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -83,7 +83,7 @@ fn standalone(reference: &str) -> StandaloneRepository {
 
 /// An integration that records its calls and answers what it was given, after running `effect` in the checkout.
 struct Recording<'f> {
-    answer: Integration,
+    answer: Cell<Option<Integration>>,
     calls: RefCell<Vec<(String, PullMode, bool)>>,
     effect: Box<dyn Fn(&Path) + 'f>,
     ran: Cell<bool>,
@@ -92,7 +92,7 @@ struct Recording<'f> {
 impl<'f> Recording<'f> {
     fn answering(answer: Integration) -> Self {
         Self {
-            answer,
+            answer: Cell::new(Some(answer)),
             calls: RefCell::default(),
             effect: Box::new(|_| {}),
             ran: Cell::new(false),
@@ -118,7 +118,7 @@ impl IntegrateCheckout for Recording<'_> {
             .borrow_mut()
             .push((target.to_owned(), mode, autostash));
         (self.effect)(path);
-        Ok(self.answer)
+        Ok(self.answer.take().expect("one integration"))
     }
 }
 
@@ -252,20 +252,60 @@ fn every_other_integration_is_returned_with_the_lock_unchanged() {
     let f = fixture();
     f.record("main", RefKind::Branch, &f.first);
     let before = f.lock();
-    for given in [
-        Integration::Merged { commits: 2 },
-        Integration::Rebased { commits: 3 },
-        Integration::UpToDate,
-        Integration::Diverged {
+    let answers: [fn() -> Integration; 4] = [
+        || Integration::Merged { commits: 2 },
+        || Integration::Rebased { commits: 3 },
+        || Integration::UpToDate,
+        || Integration::Diverged {
             ahead: 1,
             behind: 2,
         },
-    ] {
-        let integration = Recording::answering(given);
+    ];
+    for given in answers {
+        let integration = Recording::answering(given());
 
         let (answer, _) = f.advance("main", PullMode::Merge, false, &integration);
 
-        assert_eq!(answer.expect("an answer"), Advanced::Integrated(given));
+        assert_eq!(answer.expect("an answer"), Advanced::Integrated(given()));
+        assert_eq!(f.lock(), before);
+    }
+}
+
+fn refusal() -> Box<RepoError> {
+    Box::new(RepoError {
+        message: RepoMessage::GitFailure {
+            operation: GitOperation::Integrate,
+            repo: "clone".to_owned(),
+        },
+        program: None,
+        subcommand: None,
+        args: Vec::new(),
+        cwd: None,
+        exit: Some(1),
+        stderr: None,
+    })
+}
+
+#[test]
+fn each_refused_integration_is_returned_with_the_lock_unchanged() {
+    let f = fixture();
+    f.record("main", RefKind::Branch, &f.first);
+    let before = f.lock();
+    let answers: [fn() -> Integration; 4] = [
+        || Integration::MissingRef,
+        || Integration::DirtyBlocked,
+        || Integration::AutostashFailed {
+            step: AutostashStep::Save,
+            error: refusal(),
+        },
+        || Integration::AbortFailed { error: refusal() },
+    ];
+    for given in answers {
+        let integration = Recording::answering(given());
+
+        let (answer, _) = f.advance("main", PullMode::Merge, false, &integration);
+
+        assert_eq!(answer.expect("an answer"), Advanced::Integrated(given()));
         assert_eq!(f.lock(), before);
     }
 }
@@ -314,11 +354,11 @@ fn the_stash_is_popped_after_a_fast_forward_and_after_a_diverged_integration() {
 fn a_failed_pop_is_a_warning_naming_the_checkout_and_leaves_the_outcome() {
     let f = fixture();
     std::fs::write(f.clone.join("a.txt"), "mine\n").expect("a change");
-    let given = Integration::Diverged {
+    let given = || Integration::Diverged {
         ahead: 1,
         behind: 1,
     };
-    let integration = Recording::answering(given).with(|_| {
+    let integration = Recording::answering(given()).with(|_| {
         Git::new(&f.tree)
             .expect("git")
             .commit(&f.clone, &commit("theirs\n", None))
@@ -327,7 +367,7 @@ fn a_failed_pop_is_a_warning_naming_the_checkout_and_leaves_the_outcome() {
 
     let (answer, err) = f.advance("main", PullMode::FfOnly, true, &integration);
 
-    assert_eq!(answer.expect("an answer"), Advanced::Integrated(given));
+    assert_eq!(answer.expect("an answer"), Advanced::Integrated(given()));
     assert!(err.contains("clone") && err.contains("stash"), "{err}");
 }
 

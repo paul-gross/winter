@@ -37,13 +37,15 @@ const STASH_PUSH_SPAN: &str = "git stash push";
 const STASH_POP_SPAN: &str = "git stash pop";
 const CONFIG_SPAN: &str = "git config";
 const CLONE_SPAN: &str = "git clone";
-const REV_LIST_SPAN: &str = "git rev-list";
+pub(crate) const REV_LIST_SPAN: &str = "git rev-list";
 const DIFF_SPAN: &str = "git diff";
-const LS_FILES_SPAN: &str = "git ls-files";
+pub(crate) const LS_FILES_SPAN: &str = "git ls-files";
+pub(crate) const MERGE_SPAN: &str = "git merge";
+pub(crate) const REBASE_SPAN: &str = "git rebase";
+pub(crate) const MERGE_BASE_SPAN: &str = "git merge-base";
 const SHOW_REF_SPAN: &str = "git show-ref";
 const SYMBOLIC_REF_SPAN: &str = "git symbolic-ref";
 const BRANCH_SPAN: &str = "git branch";
-const MERGE_SPAN: &str = "git merge";
 const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
@@ -1309,8 +1311,28 @@ fn ended<A: AsRef<OsStr>>(
     )))
 }
 
+/// What one call of git did, whatever its exit, for a caller that reads an outcome from it. The call runs under
+/// the span `span_name`, which is marked failed when `failed` holds of the answer. Only a git that cannot be
+/// started is an error.
+pub(crate) fn observed(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    span_name: &'static str,
+    repo: &str,
+    path: &Path,
+    args: &[&str],
+    failed: fn(&Finished) -> bool,
+) -> Result<Finished, GitFailure> {
+    let mut span = tracer.operation(span_name, &[(REPO_ATTRIBUTE, repo)]);
+    let finished = run(programs, path, args)?;
+    if failed(&finished) {
+        span.failed(REPO_ERROR_TYPE);
+    }
+    Ok(finished)
+}
+
 /// The repo error that carries the finished call of git made for `operation`.
-fn call_error<A: AsRef<OsStr>>(
+pub(crate) fn call_error<A: AsRef<OsStr>>(
     finished: &Finished,
     repo: &str,
     cwd: &Path,
