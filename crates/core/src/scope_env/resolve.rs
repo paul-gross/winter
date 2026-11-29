@@ -311,8 +311,17 @@ impl<'e, 'a> State<'e, 'a> {
             return UnresolvedCause::Undefined { name: owned };
         }
         let pending = missing.contains_key(name);
-        match self.effective.get(name).map(|target| target.value) {
-            Some(EnvValue::Command(command)) if !pending => UnresolvedCause::Unclaimed {
+        // A command entry explains a missing key only to an entry that could have seen what it claimed.
+        let seen_command = self
+            .effective
+            .get(name)
+            .filter(|target| !entry.restricted() || target.restricted())
+            .and_then(|target| match target.value {
+                EnvValue::Command(command) => Some(command),
+                EnvValue::Literal(_) => None,
+            });
+        match seen_command {
+            Some(command) if !pending => UnresolvedCause::Unclaimed {
                 name: owned,
                 why: unclaimed(name, command),
             },
@@ -1058,6 +1067,22 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_entry_is_not_told_why_another_bands_command_left_a_key_unclaimed() {
+        let bands = bands(
+            vec![literal("A", "${_IMPORT}")],
+            vec![command("_IMPORT", EnvFormat::Dotenv)],
+        );
+        let cause = UnresolvedCause::NotVisible {
+            name: "_IMPORT".to_owned(),
+        };
+
+        assert_eq!(
+            failure(&bands, &alpha_identity()),
+            ResolutionError::Unresolved(vec![line("env.workspace.vars", "A", cause)])
+        );
+    }
+
+    #[test]
     fn a_workspace_entry_never_sees_the_port_base() {
         for key in ["A", PORT_BASE] {
             let bands = bands(vec![literal(key, "${WINTER_PORT_BASE}")], Vec::new());
@@ -1104,6 +1129,37 @@ mod tests {
 
         assert_eq!(value(&env, "WINTER_SERVICE_PREFIX"), Some("acme-x"));
         assert_eq!(value(&env, "READ"), Some("acme-x"));
+    }
+
+    #[test]
+    fn a_managed_name_that_an_entry_declares_is_not_read_before_its_claim() {
+        let bands = bands(
+            Vec::new(),
+            vec![
+                literal("READ", "${WINTER_SERVICE_PREFIX}"),
+                literal("WINTER_SERVICE_PREFIX", "other"),
+            ],
+        );
+
+        let env = masked(&bands, &alpha_identity());
+
+        assert_eq!(value(&env, "READ"), Some("other"));
+    }
+
+    #[test]
+    fn a_workspace_entry_reads_the_managed_value_of_a_name_its_own_band_redeclares() {
+        let bands = bands(
+            vec![
+                literal("WINTER_SERVICE_PREFIX", "x"),
+                literal("SEEN", "${WINTER_SERVICE_PREFIX}"),
+            ],
+            Vec::new(),
+        );
+
+        let env = masked(&bands, &alpha_identity());
+
+        assert_eq!(value(&env, "SEEN"), Some("acme"));
+        assert_eq!(value(&env, "WINTER_SERVICE_PREFIX"), Some("x"));
     }
 
     #[test]
