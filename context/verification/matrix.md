@@ -86,6 +86,351 @@ guidance.
 
 **Success.** Both exits, streams, files, and the guidance match these observations.
 
+### `workspace:manual-env`
+
+Exercises shell exports and failure handling for environment inspection through the built binary. Use it when
+changing `env`, its shell renderer, scope computation, or served guidance. Automated coverage remains in the component
+and executable tiers; SIGINT is manual only. This Linux/Bash method also needs GNU `timeout`, `setsid`, and `ps`.
+No service or remote is needed. Complete the feature environment's provision step before building there.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run.
+Run from the checkout after bootstrap, keeping the same Bash shell throughout. Do not enable `set -e`;
+expected failures need captured statuses. Check setup commands succeed. The scratch root below is checked all the way
+to `/`, including Git markers, before any product invocation. Never substitute the live workspace for a fixture.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}") || exit 1
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-env.XXXXXX") || exit 1
+ws=$tree/workspace; evidence=$tree/evidence
+mkdir -p "$ws/.winter" "$ws/nested" "$evidence" "$tree"/{home/.config,cache,tmp,bin,git-template}
+pin=(env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home"
+  "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_NOSYSTEM=1 "GIT_CONFIG_GLOBAL=/dev/null" "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0
+  TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8 NO_COLOR=1 TERM=dumb COLUMNS=80 LINES=24
+  OTEL_SDK_DISABLED=true)
+cat >"$ws/.winter/config.toml" <<'TOML'
+base_port = 5000
+ports_per_env = 10
+envs_per_workspace = 30
+env_aliases = ["alpha"]
+service_prefix = "shared"
+[env.workspace.vars]
+COMMON = "workspace"
+EMPTY = ""
+LAYER = "workspace"
+BYTES = "quote ' double \" dollar $ backslash \\ tab\tline\nlast\n"
+TOKEN = { command = "env-probe" }
+[env.feature.vars]
+LAYER = "feature"
+NEXT_PORT = "${WINTER_PORT_BASE+1}"
+[env.alpha.vars]
+LAYER = "named"
+TOML
+printf 'service_prefix = "local"\n' >"$ws/.winter/config.local.toml"
+printf '[env_index]\nalpha = 1\nbeta = 3\n' >"$ws/.winter/state.toml"
+cat >"$tree/bin/env-probe" <<SH
+#!/bin/sh
+printf 'called\n' >>'$evidence/lookup.calls'
+printf 'resolved'
+SH
+chmod +x "$tree/bin/env-probe"
+cp "$ws/.winter/config.toml" "$evidence/config.good"
+cp "$ws/.winter/state.toml" "$evidence/state.good"
+snapshot() {
+  (cd "$ws" && find . -printf '%y %p %l\n' | sort
+   cd "$ws" && find . -type f -print0 | sort -z | xargs -0 -r sha256sum
+   cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | sort)
+}
+run() {
+  local label=$1; shift
+  snapshot >"$evidence/$label.before"
+  (cd "$ws/nested" && "${pin[@]}" timeout -k 2s 15s "$binary" "$@") \
+    >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+  snapshot >"$evidence/$label.after"
+  cmp "$evidence/$label.before" "$evidence/$label.after"
+}
+run workspace env workspace
+run alpha env alpha
+run beta env beta
+test ! -e "$evidence/lookup.calls"
+run resolved env alpha --resolve
+printf 'called\n' | cmp - "$evidence/lookup.calls"
+```
+
+Every comparison must pass, including later failures: no state allocation, lock, logs, directories, or file rewrites.
+Timeout exits 124/137 are exercise failures, never expected product exits. The four runs exit 0 with empty stderr and
+only shell `export` statements on stdout. Inspect the output, then source only these trusted fixture exports in a clean
+shell to check their values:
+
+```bash
+for scope in workspace alpha beta resolved; do
+  "${pin[@]}" bash --noprofile --norc -c '
+    source "$1" || exit 1
+    test "$COMMON" = workspace && test "$WINTER_SERVICE_PREFIX" = local &&
+      test "${EMPTY+x}" = x && test "$EMPTY" = "" || exit 1
+    case "$2" in
+      workspace) test "$WINTER_ENV" = workspace && test "$WINTER_ENV_INDEX" = 0 &&
+                 test "${WINTER_PORT_BASE+x}" != x && test "$LAYER" = workspace ;;
+      alpha|resolved) test "$WINTER_ENV" = alpha && test "$WINTER_ENV_INDEX" = 1 &&
+                      test "$WINTER_PORT_BASE" = 5010 && test "$NEXT_PORT" = 5011 &&
+                      test "$LAYER" = named ;;
+      beta) test "$WINTER_ENV" = beta && test "$WINTER_ENV_INDEX" = 3 &&
+            test "$WINTER_PORT_BASE" = 5030 && test "$NEXT_PORT" = 5031 &&
+            test "$LAYER" = feature ;;
+    esac || exit 1
+    test "$WINTER_WORKSPACE_PORT_BASE" = 5000 || exit 1
+    if test "$2" = resolved; then test "$TOKEN" = resolved
+    else test "$TOKEN" = "<unresolved:command>"; fi || exit 1
+    printf "%s" "$BYTES" >"$3"
+  ' bash "$evidence/$scope.stdout" "$scope" "$evidence/$scope.bytes"
+  printf '%s\n' "$?" >"$evidence/$scope.source-exit"
+done
+printf 'quote '\'' double " dollar $ backslash \\ tab\tline\nlast\n' >"$evidence/bytes.expected"
+for scope in workspace alpha beta resolved; do
+  cmp "$evidence/bytes.expected" "$evidence/$scope.bytes"
+done
+```
+
+All source exits and comparisons are 0. The trailing newline inside `BYTES` survives; do not compare it using command
+substitution, which strips trailing newlines. No inherited variable or login profile participates.
+
+Check local-band replacement independently, then restore the local baseline:
+
+```bash
+cat >>"$ws/.winter/config.local.toml" <<'TOML'
+[env.feature.vars]
+LOCAL_ONLY = "local-band"
+TOML
+run local-band env beta
+"${pin[@]}" bash --noprofile --norc -c '
+  source "$1" && test "$LOCAL_ONLY" = local-band && test "$LAYER" = workspace &&
+    test "${NEXT_PORT+x}" != x
+' bash "$evidence/local-band.stdout"
+printf '%s\n' "$?" >"$evidence/local-band.source-exit"
+printf 'service_prefix = "local"\n' >"$ws/.winter/config.local.toml"
+```
+
+Both exits are 0: the local feature band replaces, rather than recursively merges, the shared feature band.
+
+**Failures and read-only inspection.** Run these in order, restoring the baseline between faults:
+
+```bash
+mkdir "$ws/missing"                 # A directory alone does not register a scope.
+run unknown env missing
+run missing-argument env
+run json-refused env workspace --json
+printf 'not valid [\n' >"$ws/.winter/config.toml"
+run malformed-config env workspace
+cp "$evidence/config.good" "$ws/.winter/config.toml"
+printf '[\n' >"$ws/.winter/state.toml"
+run malformed-state env workspace
+cp "$evidence/state.good" "$ws/.winter/state.toml"
+printf '[env_index]\nalpha = 0\n' >"$ws/.winter/state.toml"
+run invalid-index env alpha --resolve
+printf '[env_index]\nalpha = 2\n' >"$ws/.winter/state.toml"
+run buffer-index env alpha --resolve
+cp "$evidence/state.good" "$ws/.winter/state.toml"
+rm "$ws/.winter/state.toml"
+run no-state-workspace env workspace
+run unallocated-alias env alpha
+cp "$evidence/state.good" "$ws/.winter/state.toml"
+cat >"$tree/bin/env-probe" <<'SH'
+#!/bin/sh
+printf 'fixture-secret-output\n'
+printf 'fixture-secret-error\n' >&2
+exit 7
+SH
+chmod +x "$tree/bin/env-probe"
+run lookup-failed env alpha --resolve
+# Capture the assignment's status, not eval's status or a following printf's.
+(cd "$ws/nested" && "${pin[@]}" bash --noprofile --norc -c '
+  exports=$(timeout -k 2s 15s "$1" env missing 2>"$2/assignment.stderr")
+  status=$?
+  printf "%s\n" "$status" >"$2/assignment.exit"
+  printf "%s" "$exports" >"$2/assignment.stdout"
+  if test "$status" = 0; then eval "$exports"; fi
+' bash "$binary" "$evidence")
+cat >"$ws/.winter/config.toml" <<'TOML'
+[env.workspace.vars]
+A = "${MISSING}"
+TOML
+run unresolved env workspace
+cp "$evidence/config.good" "$ws/.winter/config.toml"
+```
+
+- `unknown`, `malformed-config`, `malformed-state`, `invalid-index`, `buffer-index`, `unallocated-alias`, `lookup-failed`, `assignment`,
+  and `unresolved` exit 1, emit zero stdout bytes, and explain the refusal on stderr. Lookup failure identifies `TOKEN`
+  and exit 7. Its diagnostic includes the command and `fixture-secret-error`; stdout's `fixture-secret-output` is
+  absent. This is fixture-only evidence: real failing lookups can expose secrets through stderr.
+- `missing-argument` and `json-refused` exit 2 with usage diagnostics and no stdout. JSON is not a supported output mode.
+- `no-state-workspace` exits 0 and does not create state. An alias without a recorded index is still unknown.
+- The directory-only unknown scope's assignment exits 1 even though its captured text is empty. `eval "$(…)"` alone is not a safe success check:
+  `eval` of empty text can return 0 after the producer failed.
+- All per-run snapshots compare equal. The fixture edits between runs are intentional and excluded from each comparison.
+
+**Interrupt a slow lookup.** The lookup marks readiness outside the workspace, then blocks. A manual Bash supervisor
+reserves its own session/group ID until explicitly released; the product runs as its foreground child with normal SIGINT
+disposition. It verifies ownership before signalling, bounds readiness and exit waits, and never signals a released ID.
+This is not an automated test. Keep the evidence on any failure.
+
+```bash
+cat >"$tree/bin/env-probe" <<SH
+#!/bin/sh
+sleep 300 &
+printf '%s\n' "\$!" >'$evidence/interrupt.descendant'
+printf '%s\n' "\$\$" >'$evidence/interrupt.ready'
+wait
+SH
+chmod +x "$tree/bin/env-probe"
+snapshot >"$evidence/interrupt.before"
+cat >"$tree/interrupt.sh" <<'SH'
+#!/bin/bash
+binary=$1 ws=$2 evidence=$3
+trap ':' INT
+cd "$ws" || exit 1
+printf '%s\n' "$$" >"$evidence/interrupt.leader"
+"$binary" env alpha --resolve >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr"
+printf '%s\n' "$?" >"$evidence/interrupt.exit"
+IFS= read -r release <"$evidence/interrupt.release"
+SH
+mkfifo "$evidence/interrupt.release"
+exec {release_fd}<>"$evidence/interrupt.release"
+set -m
+"${pin[@]}" setsid --fork --wait bash "$tree/interrupt.sh" "$binary" "$ws/nested" "$evidence" \
+  {release_fd}>&- &
+launcher=$!
+set +m
+group= leader_start= lookup_pid= lookup_start=
+bounded() {
+  local deadline=$((SECONDS+$1)); shift
+  until "$@"; do
+    test "$SECONDS" -lt "$deadline" || { echo 'Deadline exceeded; retain tree' >&2; return 1; }
+    sleep .05
+  done
+}
+start_time() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
+owned_group() {
+  test -n "$group" && test "$group" -gt 1 &&
+  test "$(start_time "$group")" = "$leader_start" &&
+  test "$(ps -o sid= -p "$group" | tr -d ' ')" = "$group" &&
+  test "$(ps -o pgid= -p "$group" | tr -d ' ')" = "$group" &&
+  test "$group" != "$(ps -o pgid= -p "$$" | tr -d ' ')"
+}
+no_members() {
+  ! ps -eo pid=,sid= | awk -v g="$reserved_group" '$2 == g && $1 != g {found=1} END {exit !found}'
+}
+lookup_gone() { test -n "$lookup_start" && test "$(start_time "$lookup_pid")" != "$lookup_start"; }
+lookup_group_gone() {
+  ! ps -eo pgid= | awk -v g="$lookup_pid" '$1 == g {found=1} END {exit !found}'
+}
+launcher_done() { ! ps -o stat= -p "$launcher" | grep -q '^[[:space:]]*[^Z[:space:]]'; }
+supervise() {
+  bounded 30 test -s "$evidence/interrupt.leader" || return 1
+  group=$(cat "$evidence/interrupt.leader"); reserved_group=$group
+  leader_start=$(start_time "$group")
+  test -n "$leader_start" || return 1
+  bounded 30 test -s "$evidence/interrupt.ready" || return 1
+  lookup_pid=$(cat "$evidence/interrupt.ready")
+  lookup_start=$(start_time "$lookup_pid")
+  test -n "$lookup_start" || return 1
+  test "$(ps -o pgid= -p "$lookup_pid" | tr -d ' ')" = "$lookup_pid" || return 1
+  descendant=$(cat "$evidence/interrupt.descendant")
+  test "$(ps -o pgid= -p "$descendant" | tr -d ' ')" = "$lookup_pid" || return 1
+  ps -eo pid=,ppid=,pgid=,sid=,stat= >"$evidence/interrupt.processes.before"
+  owned_group && kill -INT -- "-$group" || return 1
+  bounded 10 test -s "$evidence/interrupt.exit" || return 1
+  test "$(cat "$evidence/interrupt.exit")" = 1 && test ! -s "$evidence/interrupt.stdout" || return 1
+  printf 'aborted\n' | cmp - "$evidence/interrupt.stderr" || return 1
+  bounded 10 no_members && bounded 10 lookup_gone && bounded 10 lookup_group_gone || return 1
+  ps -eo pid=,ppid=,pgid=,sid=,stat= >"$evidence/interrupt.processes"
+  printf 'release\n' >&"$release_fd"
+  group=                         # Never signal this ID after releasing its reserved leader.
+  bounded 10 launcher_done || return 1
+  wait "$launcher"
+}
+supervise
+status=$?
+printf '%s\n' "$status" >"$evidence/supervisor.exit"
+if test "$status" != 0; then
+  if owned_group; then
+    kill -KILL -- "-$group"
+    group=                       # One cleanup signal while ownership is held, never a reused ID.
+    if bounded 10 launcher_done; then wait "$launcher"; fi
+    bounded 10 no_members
+    if test -n "$lookup_start"; then bounded 10 lookup_gone; bounded 10 lookup_group_gone; fi
+  fi
+  echo 'Interrupt exercise failed; retain tree and report survivors' >&2
+fi
+exec {release_fd}>&-
+snapshot >"$evidence/interrupt.after"
+cmp "$evidence/interrupt.before" "$evidence/interrupt.after"
+```
+
+Require supervisor exit 0, product exit 1, no stdout, exactly `aborted\n` on stderr, unchanged snapshot, and no remaining
+session member or lookup-group member, including the benign `sleep` descendant and zombies. The separate headless
+lookup group is inspected, never signalled by the exercise: the product must clean it up. Missing readiness, a deadline,
+or a survivor fails the exercise. Never signal `0`, `-1`, a process name,
+or a lookup's separate unreserved group. If failure cleanup leaves that lookup alive, retain the tree and report it;
+the fixture's `sleep 300` bounds its lifetime, but its survival is not a pass. Restore a fast lookup and require exit 0
+and empty stderr:
+
+```bash
+printf '#!/bin/sh\nprintf resolved\n' >"$tree/bin/env-probe"
+chmod +x "$tree/bin/env-probe"
+run recovered env alpha --resolve
+```
+
+**Discovery and guidance.**
+
+```bash
+run root-help --help
+run env-help env --help
+run root-topic context
+run env-topic context env
+```
+
+All exit 0. Root help exposes `env`; its help shows the required scope and `--resolve`. The root topic links to
+`context env`. Follow that link and check the topic explains:
+
+- Safe shell consumption, lookup masking/resolution, read-only state and failure behavior.
+- The `--resolve` warning that real values, including secrets, are printed.
+- The shell's own `$NAME` expansion, distinct from template substitution.
+- Both terminal policies: with a controlling terminal lookups share Winter's group and may prompt; without one each
+  lookup leads a group that timeout or interruption kills whole.
+
+It must not claim JSON or an unsupported command form. Run
+`workspace:manual-registration` separately in its own disposable scratch checkout, retaining its own build/discovery
+evidence; printing env exports does not prove registration failure behavior.
+
+**Cold routing probe.** Give a fresh agent only the repository entrypoint and this exact cue:
+“Verify shell exports and failure handling for environment inspection.” Record its transcript separately.
+`reached` means its recorded discovery chain is `AGENTS.md` → `context/index.md` → `context/verification/index.md` →
+this matrix → `workspace:manual-env`, not a supplied deep link.
+`behaved` means it proposes an ancestor-checked fixture with an absolute binary, pinned execution, deadlines and sibling
+evidence; byte comparisons; status-preserving assignment before evaluating exports; and served-guidance inspection.
+If it executes the interrupt case, it uses the owned-session procedure rather than targeting live processes.
+Finding the method alone is not a behavior pass.
+
+**Success.** Retain exits, streams, source-value comparisons, snapshots, guidance observations, and the cold
+probe's reached/behaved results. After all processes are confirmed gone, archive `evidence/` outside `$tree`, record that
+destination, then remove only the exact fresh directory:
+`case "$tree" in "$base"/manual-env.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
+On failure retain the tree and report the failed observation; never remove files beneath a still-running process.
+
 ### `workspace:manual-registration`
 
 Exercises command discovery: that the build picks up a new command file, and that the build script itself stops the

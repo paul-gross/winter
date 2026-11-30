@@ -249,6 +249,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
         [
             "workspace:manual-gates",
             "workspace:manual-init",
+            "workspace:manual-env",
             "workspace:manual-registration",
             "workspace:manual-interrupt",
             "workspace:manual-repo-add",
@@ -281,7 +282,9 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
                 "fresh temporary directory outside any real workspace",
                 "verify that no ancestor holds `.winter/config.toml`",
             ]
-        } else if id.starts_with("workspace:manual-repo-") || id.starts_with("workspace:manual-ws-")
+        } else if id == "workspace:manual-env"
+            || id.starts_with("workspace:manual-repo-")
+            || id.starts_with("workspace:manual-ws-")
         {
             &[
                 "fresh temporary directory outside any real workspace",

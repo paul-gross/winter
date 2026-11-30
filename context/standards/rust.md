@@ -46,8 +46,9 @@ invocation. This rule is checked in review: the scan for tokens does not see it.
 
 The library opens no socket, and names no tracing crate. What it knows of tracing is in `crates/core/src/trace.rs`: the
 settings, read from the environment snapshot at an instant the binary gives it, and the port `CommandTracer`, which
-`run` announces the command to, which can set a string attribute on the open command span, and which opens an operation span, a child of the command span, for a command that wraps
-the calls of one operation, and which answers the trace context a child process continues; `crates/core/src/nested.rs`
+`run` announces the command to, which can set a string attribute on the open command span, and which opens an operation
+span, a child of the command span, for a command that wraps the calls of one operation, and which answers the trace
+context a child process continues; `crates/core/src/nested.rs`
 lays that context, under the variable names `trace.rs` holds, over the environment of a nested CLI call. The binary
 implements that port in `crates/cli/src/trace.rs`, the one source file that names a tracing crate. No source of the
 library or of the binary names an asynchronous runtime or starts one: the HTTP client of the exporter runs its own. This

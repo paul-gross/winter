@@ -876,6 +876,50 @@ fn attribute<'s>(span: &'s ReceivedSpan, key: &str) -> Option<&'s str> {
 }
 
 #[test]
+fn env_attributes_only_the_environment_part_without_disclosing_values() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.workspace.join(".winter/config.toml"),
+        "[env.feature.vars]\nPRIVATE = { command = \"printf private-lookup-sentinel\" }\n\
+         [env.workspace.vars]\nPRIVATE = \"private-literal-sentinel\"\n",
+    )
+    .expect("private fixture values");
+    for (scope, env, exit) in [
+        ("alpha/x", Some("alpha"), 1),
+        ("workspace", None, 0),
+        ("/x", None, 1),
+        ("feature-x", Some("feature-x"), 0),
+    ] {
+        let collector = collector(Answer::Ok);
+        let (ended, _) = fixture.traced(&collector.endpoint(), &["env", scope, "--resolve"], &[]);
+        assert_eq!(ended.exit, Exit::Code(exit), "{scope}: {ended:?}");
+        if exit == 0 {
+            assert!(ended.stdout.contains("private-"), "{ended:?}");
+        }
+        let request = one_request(collector);
+        for private in [
+            "private-lookup-sentinel",
+            "private-literal-sentinel",
+            "PRIVATE",
+        ] {
+            assert!(
+                !request
+                    .body
+                    .windows(private.len())
+                    .any(|bytes| bytes == private.as_bytes()),
+                "trace disclosed {private} for {scope}"
+            );
+        }
+        let export = decode_export(&request.body).expect("a trace export");
+        assert_eq!(export.spans.len(), 1, "{export:?}");
+        let span = &export.spans[0];
+        assert_eq!(span.name, "winter env");
+        assert_eq!(attribute(span, "winter.env"), env, "{scope}: {span:?}");
+        assert_eq!(attribute(span, "winter.command"), Some("winter env"));
+    }
+}
+
+#[test]
 fn a_status_listing_exports_one_git_status_span_per_probe_in_the_one_export() {
     let fixture = probed_fixture(CLEAN_GIT);
     let collector = collector(Answer::Ok);

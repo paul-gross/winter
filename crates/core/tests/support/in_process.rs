@@ -151,6 +151,7 @@ impl InProcess {
             stdout: String::new(),
             stderr: String::from_utf8(stderr).expect("UTF-8 on stderr"),
             announced: tracer.announced.into_inner().expect("the announcement"),
+            command_attributes: tracer.attributes.into_inner().expect("command attributes"),
         }
     }
 }
@@ -163,6 +164,8 @@ pub struct Ended {
     /// The command path the library announced to the tracer of the invocation, or `None` when it announced
     /// none.
     pub announced: Option<Vec<String>>,
+    /// Explicit attributes set on the command span, in call order.
+    pub command_attributes: Vec<(&'static str, String)>,
 }
 
 /// The assertions more than one component test file makes on an ending. Each panics with what it found, at
@@ -269,9 +272,18 @@ pub fn parsed(text: &str) -> Vec<Value> {
 #[derive(Default)]
 struct Recording {
     announced: Mutex<Option<Vec<String>>>,
+    attributes: Mutex<Vec<(&'static str, String)>>,
 }
 
 impl CommandTracer for Recording {
+    fn set_command_attribute(&self, key: &'static str, value: &str) {
+        assert!(self.announced.lock().expect("announcement").is_some());
+        self.attributes
+            .lock()
+            .expect("attributes")
+            .push((key, value.to_owned()));
+    }
+
     fn command_started(&self, command_path: &[String], _: TraceLog) {
         let earlier = self
             .announced

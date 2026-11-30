@@ -171,9 +171,10 @@ starts a process itself. The file and program ports, `Diagnostics`, `Log`, and t
 are re-exported by `lib.rs`, so that an entry test can build them.
 
 `CommandTracer` also accepts string attributes for its open command span; the binary applies them there and `NoTrace`
-ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are `Sync`, so their references may be shared with scoped
-workers. An operation span is created and dropped locally on its worker and need not be `Send`; the command span stays
-open until those operations end. Tracer state locks cover neither an operation handle's lifetime nor exporter work.
+ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are `Sync`, so their references may be
+shared with scoped workers. An operation span is created and dropped locally on its worker and need not be `Send`; the
+command span stays open until those operations end. Tracer state locks cover neither an operation handle's lifetime nor
+exporter work.
 These bounds grant no permission to start a thread. Only `bootstrap.rs`, for reconciliation, and `fan_out.rs` may start
 scoped workers, and every worker must be joined before the call that started it returns, on failure as on success.
 Reconciliation has at most four repositories active at once. Its workers send events and completion messages over a
