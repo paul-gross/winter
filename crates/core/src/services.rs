@@ -137,6 +137,9 @@ mod tests {
     const OLD_DOCKER: &str = "/ws/.winter/config/winter-service-docker/config.toml";
     const OLD_TMUX: &str = "/ws/.winter/config/winter-service-tmux/config.toml";
 
+    /// Neither value is the default, so a call built without the workspace's own is seen.
+    const WORKSPACE: &[u8] = b"service_prefix = \"acme\"\nports_per_env = 7\n";
+
     struct NoPrograms;
     impl RunPrograms for NoPrograms {
         fn run(&self, _: &Call<'_>) -> std::io::Result<Finished> {
@@ -159,7 +162,7 @@ mod tests {
         /// A workspace holding the empty files `configured`, with a provider of each of `providers`.
         fn new(configured: &[&str], providers: Vec<(Backend, Script)>) -> Self {
             let files = configured.iter().fold(
-                MemoryFiles::default().with("/ws/.winter/config.toml", b""),
+                MemoryFiles::default().with("/ws/.winter/config.toml", WORKSPACE),
                 |files, path| files.with(path, b""),
             );
             let workspace = config_load::load(&files, Path::new("/ws")).expect("a workspace");
@@ -276,8 +279,8 @@ mod tests {
     fn declared_call() -> Recorded {
         Recorded::Declared(Context {
             root: "/ws".into(),
-            service_prefix: "winter".into(),
-            ports_per_env: 20,
+            service_prefix: "acme".into(),
+            ports_per_env: 7,
             snapshot: [("KEY".into(), "value".into())].into(),
         })
     }
