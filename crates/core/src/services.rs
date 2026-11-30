@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::diagnostics::{self, Diagnostics};
 use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
-use provider::{
-    Backend, CheckStatus, Declared, DoctorCheck, Invocation, ProviderFailure, ServiceProvider,
-};
+use provider::{Backend, CheckStatus, Declared, DoctorCheck, ProviderFailure, ServiceProvider};
 
 /// The providers of one command, with what each declares.
 pub struct ProviderIndex<'p> {
@@ -121,7 +119,7 @@ fn declared_by(
     diagnostics: &mut Diagnostics<'_>,
     provider: &dyn ServiceProvider,
 ) -> Result<Vec<Declared>, ProviderFailure> {
-    let declared = invoke(ports, diagnostics, |call| provider.declared(call));
+    let declared = provider.declared(&mut ports.invocation(diagnostics));
     if let Err(failure) = &declared {
         let line = format!(
             "warning: {} service provider — {failure}",
@@ -130,26 +128,6 @@ fn declared_by(
         diagnostics::notice(diagnostics.err, &line);
     }
     declared
-}
-
-/// Hands `call` an invocation of this command, over a reborrow of its diagnostics.
-fn invoke<T>(
-    ports: &DispatchPorts<'_>,
-    diagnostics: &mut Diagnostics<'_>,
-    call: impl FnOnce(&mut Invocation<'_, '_>) -> T,
-) -> T {
-    let config = &ports.workspace.config;
-    call(&mut Invocation {
-        root: &ports.workspace.root,
-        service_prefix: &config.service_prefix,
-        ports_per_env: config.ports.ports_per_env,
-        snapshot: ports.snapshot,
-        files: ports.files,
-        host: ports.host,
-        programs: ports.programs,
-        interrupts: ports.interrupts,
-        diagnostics,
-    })
 }
 
 /// One check `winter doctor` takes from the providers.
@@ -186,7 +164,7 @@ pub fn doctor_checks(
             continue;
         };
         any_active = true;
-        if let Err(failure) = invoke(ports, diagnostics, |call| provider.declared(call)) {
+        if let Err(failure) = provider.declared(&mut ports.invocation(diagnostics)) {
             let check = DoctorCheck {
                 name: "configuration",
                 status: CheckStatus::Fail,
@@ -195,7 +173,7 @@ pub fn doctor_checks(
             };
             checks.push(SourcedCheck { source, check });
         }
-        let own = invoke(ports, diagnostics, |call| provider.doctor(call));
+        let own = provider.doctor(&mut ports.invocation(diagnostics));
         checks.extend(own.into_iter().map(|check| SourcedCheck { source, check }));
     }
     if !any_active {
@@ -251,6 +229,7 @@ fn no_provider_check(root: &Path) -> DoctorCheck {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use super::host::MemoryHost;
@@ -406,12 +385,24 @@ mod tests {
 
     type Entry = Option<Result<Vec<Declared>, ProviderFailure>>;
 
-    fn removed(backend: Backend, old: &str, new: &str) -> DispatchError {
-        DispatchError::RemovedLayout {
-            backend,
-            old: PathBuf::from(old),
-            new: PathBuf::from(new),
-        }
+    fn assert_removed(
+        answer: Result<Vec<Backend>, DispatchError>,
+        backend: Backend,
+        old: &str,
+        new: &str,
+    ) {
+        assert!(
+            matches!(
+                &answer,
+                Err(DispatchError::RemovedLayout { backend: refused, old: from, new: to })
+                    if *refused == backend && from == Path::new(old) && to == Path::new(new)
+            ),
+            "{answer:?}"
+        );
+    }
+
+    fn assert_active(answer: Result<Vec<Backend>, DispatchError>, expected: &[Backend]) {
+        assert_eq!(answer.expect("no removed layout"), expected);
     }
 
     fn services(name: &str) -> Vec<Declared> {
@@ -439,25 +430,22 @@ mod tests {
 
     #[test]
     fn no_configuration_activates_no_provider() {
-        assert_eq!(Fixture::every_backend(&[]).active_backends(), Ok(vec![]));
+        assert_active(Fixture::every_backend(&[]).active_backends(), &[]);
     }
 
     #[test]
     fn a_configuration_activates_its_provider_alone() {
-        assert_eq!(
-            Fixture::every_backend(&[TMUX]).active_backends(),
-            Ok(vec![Tmux])
-        );
+        assert_active(Fixture::every_backend(&[TMUX]).active_backends(), &[Tmux]);
     }
 
     #[test]
     fn active_providers_are_in_provider_order_however_files_and_providers_are_listed() {
         let configured = [TMUX, DOCKER, PROCESS_COMPOSE];
-        let expected = Ok(vec![Docker, ProcessCompose, Tmux]);
+        let expected = [Docker, ProcessCompose, Tmux];
 
-        assert_eq!(
+        assert_active(
             Fixture::every_backend(&configured).active_backends(),
-            expected
+            &expected,
         );
         let reversed = Fixture::new(
             &configured,
@@ -465,17 +453,14 @@ mod tests {
                 .map(|b| (b, Script::default()))
                 .into(),
         );
-        assert_eq!(reversed.active_backends(), expected);
+        assert_active(reversed.active_backends(), &expected);
     }
 
     #[test]
     fn an_old_layout_is_refused_with_both_paths_and_no_provider_call() {
         let fixture = Fixture::every_backend(&[OLD_DOCKER]);
 
-        assert_eq!(
-            fixture.active_backends(),
-            Err(removed(Docker, OLD_DOCKER, DOCKER))
-        );
+        assert_removed(fixture.active_backends(), Docker, OLD_DOCKER, DOCKER);
         fixture.assert_no_call();
     }
 
@@ -483,18 +468,15 @@ mod tests {
     fn an_old_layout_of_a_later_backend_is_refused_before_any_provider_call() {
         let fixture = Fixture::every_backend(&[DOCKER, OLD_TMUX]);
 
-        assert_eq!(
-            fixture.active_backends(),
-            Err(removed(Tmux, OLD_TMUX, TMUX))
-        );
+        assert_removed(fixture.active_backends(), Tmux, OLD_TMUX, TMUX);
         fixture.assert_no_call();
     }
 
     #[test]
     fn an_old_layout_beside_the_current_one_is_ignored() {
-        assert_eq!(
+        assert_active(
             Fixture::every_backend(&[OLD_DOCKER, DOCKER]).active_backends(),
-            Ok(vec![Docker])
+            &[Docker],
         );
     }
 
@@ -502,10 +484,7 @@ mod tests {
     fn a_local_configuration_alone_activates_nothing() {
         let local = "/ws/.winter/config/service-tmux/config.local.toml";
 
-        assert_eq!(
-            Fixture::every_backend(&[local]).active_backends(),
-            Ok(vec![])
-        );
+        assert_active(Fixture::every_backend(&[local]).active_backends(), &[]);
     }
 
     #[test]
@@ -514,11 +493,8 @@ mod tests {
             Fixture::new(configured, vec![(Tmux, Script::default())]).active_backends()
         };
 
-        assert_eq!(without_docker(&[DOCKER]), Ok(vec![]));
-        assert_eq!(
-            without_docker(&[OLD_DOCKER]),
-            Err(removed(Docker, OLD_DOCKER, DOCKER))
-        );
+        assert_active(without_docker(&[DOCKER]), &[]);
+        assert_removed(without_docker(&[OLD_DOCKER]), Docker, OLD_DOCKER, DOCKER);
     }
 
     #[test]
