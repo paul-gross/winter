@@ -20,7 +20,7 @@ use crate::process::{Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
 use crate::scope_env::{
     Computed, Consumer, LaunchEnvironment, MANAGED_NAMES, WORKSPACE_SCOPE, compute,
-    launch_environment,
+    launch_environment, unindexed_variables,
 };
 use crate::state_registry;
 use crate::termination::{ConfigError, EnvError, InternalError, repr};
@@ -395,18 +395,9 @@ fn scope_launch(
 /// The launch environment of an environment with no recorded index: no index is derived from its name, so it
 /// has no index and no port base of its own.
 fn unrecorded_environment(workspace: &Workspace, env: &str) -> LaunchEnvironment {
-    let config = &workspace.config;
-    let variable = |name: &str, value: String| (name.to_owned(), value);
     LaunchEnvironment {
         remove: MANAGED_NAMES.to_vec(),
-        env: vec![
-            variable("WINTER_ENV", env.to_owned()),
-            variable(
-                "WINTER_WORKSPACE_PORT_BASE",
-                config.ports.base_port.to_string(),
-            ),
-            variable("WINTER_SERVICE_PREFIX", config.service_prefix.clone()),
-        ],
+        env: unindexed_variables(workspace, env),
     }
 }
 
@@ -489,6 +480,7 @@ mod tests {
     use crate::files::MemoryFiles;
     use crate::logging::Log;
     use crate::programs::{Call, Exit, Finished};
+    use crate::scope_env::IndexFault;
 
     const CONFIG: &str = "service_prefix = \"acme\"\nbase_port = 5000\nports_per_env = 10\n\
         env_aliases = [\"alpha\", \"beta\"]\nenvs_per_workspace = 8\n\n\
@@ -749,6 +741,16 @@ mod tests {
     }
 
     #[test]
+    fn a_glob_selects_the_recorded_envs_and_the_envs_present() {
+        // `delta` is recorded with no directory; `beta` is present and not recorded.
+        let fixture = Fixture::new(LOOKUP, "[env_index]\nalpha = 1\ndelta = 2\n", succeeding());
+
+        fixture.run(Verb::Down, &["*"]);
+
+        assert_eq!(fixture.called(), ["alpha", "beta", "delta"]);
+    }
+
+    #[test]
     fn the_service_filters_of_a_scope_are_one_call_each_and_a_bare_pattern_clears_them() {
         let cases: [(&[&str], &[&str]); 4] = [
             (&["alpha/db", "alpha/api"], &["alpha/db", "alpha/api"]),
@@ -783,6 +785,12 @@ mod tests {
         fixture.run(UP, &["*/db", "workspace"]);
 
         assert_eq!(fixture.called(), ["alpha/db", "beta/db", "workspace"]);
+
+        let fixture = Fixture::succeeding();
+
+        fixture.run(UP, &["*/db", "workspace/api"]);
+
+        assert_eq!(fixture.called(), ["alpha/db", "beta/db", "workspace/api"]);
     }
 
     #[test]
@@ -862,6 +870,118 @@ mod tests {
 
         assert_eq!(outcomes(&answer), (cells(&[("alpha", "ok")]), false));
         assert_eq!(lookup.count(), 1);
+    }
+
+    #[test]
+    fn a_scope_is_kept_apart_for_each_consumer() {
+        let fixture = Fixture::succeeding();
+        let lookup = Lookup::default();
+        let ports = fixture.ports(&lookup);
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut scopes = PerDispatch::new([("alpha".to_owned(), 1)].into());
+        let mut shared = |consumer| {
+            let computed = scopes.get(&ports, &mut diagnostics, "alpha", consumer);
+            let env = launch_environment(computed.as_ref().expect("computed"));
+            variable(&env, "SHARED").map(str::to_owned)
+        };
+
+        let observed = shared(Consumer::Observe);
+        let launched = shared(Consumer::Launch);
+
+        assert_ne!(observed, launched);
+        assert_eq!(launched.as_deref(), Some("value"));
+        assert_eq!(lookup.count(), 1);
+    }
+
+    #[test]
+    fn a_failed_computation_is_kept_and_not_run_again() {
+        let fixture = Fixture::succeeding();
+        let lookup = Lookup {
+            code: 1,
+            ..Lookup::default()
+        };
+        let ports = fixture.ports(&lookup);
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut scopes = PerDispatch::new([("alpha".to_owned(), 1)].into());
+
+        for _ in 0..2 {
+            let computed = scopes.get(&ports, &mut diagnostics, "alpha", Consumer::Launch);
+
+            assert!(computed.is_err(), "{computed:?}");
+        }
+        assert_eq!(lookup.count(), 1);
+    }
+
+    /// Refuses the scope `alpha`, and answers every other from `others`.
+    struct RefusesAlpha {
+        refusal: Result<Computed, EnvError>,
+        others: PerDispatch,
+    }
+
+    impl ScopeEnvs for RefusesAlpha {
+        fn get(
+            &mut self,
+            ports: &DispatchPorts<'_>,
+            diagnostics: &mut Diagnostics<'_>,
+            scope: &str,
+            consumer: Consumer,
+        ) -> &Result<Computed, EnvError> {
+            if scope == "alpha" {
+                &self.refusal
+            } else {
+                self.others.get(ports, diagnostics, scope, consumer)
+            }
+        }
+    }
+
+    #[test]
+    fn a_scope_that_cannot_be_computed_under_down_gets_no_call_and_later_scopes_do() {
+        let fixture = Fixture::succeeding();
+        let lookup = Lookup::default();
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut scopes = RefusesAlpha {
+            refusal: Err(EnvError::RecordedIndex {
+                scope: "alpha".to_owned(),
+                index: 0,
+                fault: IndexFault::Reserved,
+            }),
+            others: PerDispatch::new([("beta".to_owned(), 2)].into()),
+        };
+
+        let answer = dispatch_with(
+            &fixture.ports(&lookup),
+            &mut diagnostics,
+            &fixture.index(),
+            Verb::Down,
+            &owned(&["alpha/db", "alpha/api", "beta"]),
+            &mut scopes,
+        )
+        .expect("a dispatch");
+
+        assert_eq!(
+            outcomes(&answer),
+            (
+                cells(&[
+                    ("alpha/db", "scope"),
+                    ("alpha/api", "not made"),
+                    ("beta", "ok"),
+                ]),
+                false
+            )
+        );
+        assert_eq!(fixture.called(), ["beta"]);
     }
 
     #[test]

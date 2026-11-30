@@ -91,11 +91,15 @@ pub fn identity(
         scope,
         index,
         port_base,
-        // The port base of index 0 is `base_port`.
-        workspace_port_base: ports.base_port,
+        workspace_port_base: workspace_port_base(ports),
         service_prefix: workspace.config.service_prefix.clone(),
         index_fault,
     })
+}
+
+/// The port base of index 0, which is `base_port`.
+fn workspace_port_base(ports: &Ports) -> i64 {
+    ports.base_port
 }
 
 /// How the recorded `index` of a feature falls outside the index layout, if it does.
@@ -127,14 +131,30 @@ pub fn managed_variables(identity: &Identity) -> Vec<(String, String)> {
         Scope::Workspace => WORKSPACE_SCOPE,
         Scope::Feature(name) => name,
     };
-    // One value for each of `MANAGED_NAMES`, in its order.
-    let values = [
+    named([
         Some(env.to_owned()),
         Some(identity.index.to_string()),
         identity.port_base.map(|base| base.to_string()),
         Some(identity.workspace_port_base.to_string()),
         Some(identity.service_prefix.clone()),
-    ];
+    ])
+}
+
+/// The managed variables that need no index, for the environment `env` of `workspace`, in [`MANAGED_NAMES`]
+/// order: it has no `WINTER_ENV_INDEX` and no `WINTER_PORT_BASE`.
+pub(crate) fn unindexed_variables(workspace: &Workspace, env: &str) -> Vec<(String, String)> {
+    named([
+        Some(env.to_owned()),
+        None,
+        None,
+        Some(workspace_port_base(&workspace.config.ports).to_string()),
+        Some(workspace.config.service_prefix.clone()),
+    ])
+}
+
+/// Each value under its name: one value for each of [`MANAGED_NAMES`], in its order, and no variable for an
+/// absent one.
+fn named(values: [Option<String>; MANAGED_NAMES.len()]) -> Vec<(String, String)> {
     MANAGED_NAMES
         .into_iter()
         .zip(values)
