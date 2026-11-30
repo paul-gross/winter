@@ -185,6 +185,7 @@ pub use services::dispatch::{
     Verb, dispatch, dispatch_with,
 };
 pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
+pub use services::observe::{Collected, collect_status};
 pub use services::provider::{
     Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
