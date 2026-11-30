@@ -180,12 +180,14 @@ pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
 };
+pub use services::dispatch::{DispatchError, DispatchPorts};
 pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
 pub use services::provider::{
     Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
     ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
 };
+pub use services::{IndexEntry, ProviderIndex, ReadDeclared, active, declared_index};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
