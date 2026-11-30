@@ -202,8 +202,8 @@ fn root_options_and_no_command_write_nothing_and_end_as_the_bare_root_does() {
     for args in [
         &["-v"][..],
         &["--verbose"],
-        &["--service-orchestrator", "X"],
-        &["-v", "--service-orchestrator", "X"],
+        &["--source-override", "T"],
+        &["-v", "--source-override", "T"],
     ] {
         let ended = InProcess::new(args).run();
 
@@ -219,7 +219,7 @@ fn root_options_and_no_command_write_nothing_and_end_as_the_bare_root_does() {
 fn the_root_help_names_the_visible_root_options() {
     let help = InProcess::new(&["--help"]).run().stdout;
 
-    for option in ["-v, --verbose", "--service-orchestrator", "--version"] {
+    for option in ["-v, --verbose", "--version"] {
         assert!(help.contains(option), "{option}: {help}");
     }
 }
@@ -249,10 +249,6 @@ fn a_repeated_root_option_is_a_usage_error_that_names_it() {
     for (args, option) in [
         (&["-v", "-v"][..], "--verbose"),
         (&["-vv"], "--verbose"),
-        (
-            &["--service-orchestrator", "a", "--service-orchestrator", "b"],
-            "--service-orchestrator",
-        ),
         (
             &["--source-override=a", "--source-override=b"],
             "--source-override",
@@ -315,9 +311,9 @@ fn an_argument_that_is_not_utf_8_is_a_usage_error_of_the_root_wherever_it_stands
 
     for args in [
         vec![bad()],
-        vec!["--service-orchestrator".into(), bad()],
+        vec!["--source-override".into(), bad()],
         vec![
-            "--service-orchestrator".into(),
+            "--source-override".into(),
             bad(),
             "ws".into(),
             "index".into(),

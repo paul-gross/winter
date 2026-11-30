@@ -7,7 +7,7 @@ use std::fmt;
 pub const COMMANDS_DIR: &str = "crates/core/src/commands";
 
 /// The directories a command file may sit in below the commands directory.
-pub const GROUPS: [&str; 4] = ["ext", "repo", "service", "ws"];
+pub const GROUPS: [&str; 3] = ["repo", "service", "ws"];
 
 /// One discovered command file.
 pub struct CommandFile {
@@ -249,6 +249,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_in_a_removed_group_directory_is_refused() {
+        let error = refused("ext/new.rs", &registering);
+
+        assert_eq!(
+            error,
+            DiscoverError::Directory {
+                path: "ext/new.rs".to_owned()
+            }
+        );
+        assert_starts_with_path(&error, "ext/new.rs");
+    }
+
+    #[test]
     fn a_mod_file_is_refused() {
         let error = refused("ws/mod.rs", &registering);
 
@@ -303,8 +316,8 @@ mod tests {
 
     #[test]
     fn group_directories_and_no_entry_at_all_yield_no_command() {
-        let files = classify(&paths(&["ext/", "repo/", "service/", "ws/"]), &registering)
-            .expect("the four groups are allowed");
+        let files = classify(&paths(&["repo/", "service/", "ws/"]), &registering)
+            .expect("the three groups are allowed");
         assert!(files.is_empty());
 
         let files = classify(&[], &registering).expect("no entry breaks no rule");

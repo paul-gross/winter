@@ -6,11 +6,7 @@ pub(crate) struct Group {
     pub about: &'static str,
 }
 
-pub(crate) const GROUPS: [Group; 4] = [
-    Group {
-        name: "ext",
-        about: "Manage extensions",
-    },
+pub(crate) const GROUPS: [Group; 3] = [
     Group {
         name: "repo",
         about: "Manage the repositories of the workspace",
@@ -45,5 +41,6 @@ mod tests {
     fn a_group_is_found_by_its_name_only() {
         assert_eq!(find("ws").map(|group| group.name), Some("ws"));
         assert!(find("agents").is_none());
+        assert!(find("ext").is_none());
     }
 }

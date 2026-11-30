@@ -49,7 +49,7 @@ The build fails when an entry under `commands/` breaks one of these rules, and t
 its error output starts with the offending path:
 
 - The file stem matches `[a-z][a-z0-9_]*`. The command's name is the stem with each `_` replaced by `-`.
-- A directory is one of the four groups: `ext`, `repo`, `service`, `ws`. A group that holds no command does not exist in
+- A directory is one of the three groups: `repo`, `service`, `ws`. A group that holds no command does not exist in
   the tree: help omits it, and its name is an unknown command.
 - A file sits in `commands/` or in one group directory, and nothing sits deeper.
 - Every file is a `.rs` file, and none is `mod.rs`.
@@ -69,7 +69,7 @@ offending entry: an alias of something that is not a command beside it, an alias
 with the name of a group.
 
 An option that takes a value is declared with `allow_hyphen_values(true)`, so that the token after it is its value
-whatever it looks like: `--service-orchestrator -x`. A positional is never given that setting, and a positional that
+whatever it looks like: `--source-override -x`. A positional is never given that setting, and a positional that
 starts with `-` needs `--` before it. The unit test
 `every_value_taking_option_accepts_a_value_that_starts_with_a_hyphen` in `crates/core/src/parse.rs` checks every option
 of the root and of every registered command, and fails naming the command and the option.
