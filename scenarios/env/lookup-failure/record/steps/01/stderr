@@ -1,0 +1,6 @@
+env.workspace.vars key 'FAIL': command `sh ./fail.sh` failed — sh ./fail.sh  (cwd=<ROOT>/ws exit=7) fixture-error
+error: env.workspace.vars key 'FAIL': command `sh ./fail.sh` failed
+  $ sh ./fail.sh
+  cwd: <ROOT>/ws
+  exit 7
+  stderr: fixture-error

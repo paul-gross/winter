@@ -1,0 +1,1 @@
+error: env.workspace.vars key 'RESULT': cannot apply +1 to 'VALUE': its value is not an integer, or the sum does not fit in 64 bits

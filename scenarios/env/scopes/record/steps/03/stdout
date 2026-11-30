@@ -1,0 +1,11 @@
+export WINTER_ENV=alpha
+export WINTER_ENV_INDEX=1
+export WINTER_PORT_BASE=5010
+export WINTER_WORKSPACE_PORT_BASE=5000
+export WINTER_SERVICE_PREFIX=winter
+export COMMON=workspace
+export LAYER=named
+export INT=42
+export FLOAT=1.25
+export MASKED=raw-value
+export OFFSET=5012

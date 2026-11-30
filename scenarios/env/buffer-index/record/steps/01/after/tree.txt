@@ -1,0 +1,8 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d ws
+d ws/.winter
+f - 5d0d4d24059df9b7f743d02c2ebff7c32d4cfcdd ws/.winter/config.toml
+f - 497a71ce9107ece3574b6d0d3f37051b83a1a8ae ws/.winter/state.toml

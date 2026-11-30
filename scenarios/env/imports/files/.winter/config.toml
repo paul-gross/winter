@@ -1,0 +1,7 @@
+base_port = 5000
+ports_per_env = 10
+envs_per_workspace = 30
+[env.workspace.vars]
+RAW = { command = "sh ./raw.sh" }
+_DOT = { command = "sh ./dotenv.sh", format = "dotenv", exports = ["KEEP"] }
+_JSON = { command = "sh ./json.sh", format = "json", exports = ["JKEEP"] }

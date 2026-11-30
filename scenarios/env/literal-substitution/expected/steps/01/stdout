@@ -1,0 +1,6 @@
+export WINTER_ENV=workspace
+export WINTER_ENV_INDEX=0
+export WINTER_WORKSPACE_PORT_BASE=5000
+export WINTER_SERVICE_PREFIX=winter
+export VALUE='${X}'
+export RESULT='${X}'

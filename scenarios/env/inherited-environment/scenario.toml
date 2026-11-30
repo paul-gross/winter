@@ -1,0 +1,9 @@
+summary = "inherited environment"
+
+[[step]]
+args = ["env", "alpha", "--resolve"]
+env = { WINTER_ENV = "stale-caller" }
+
+
+[deviation]
+decision = "decision:running-environments/scope-environment/inherited-environment"

@@ -1,0 +1,8 @@
+summary = "offset redaction"
+
+[[step]]
+args = ["env", "workspace"]
+
+
+[deviation]
+decision = "decision:running-environments/scope-environment/persistent-value-exposure"

@@ -1,0 +1,4 @@
+summary = "lookup failure"
+
+[[step]]
+args = ["env", "workspace", "--resolve"]
