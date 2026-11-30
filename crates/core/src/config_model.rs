@@ -46,8 +46,6 @@ pub struct WorkspaceConfig {
     pub doctor: Option<String>,
     pub lint_scripts: Vec<String>,
     pub git_identity: Option<GitIdentity>,
-    /// Each slot with its providers.
-    pub capabilities: Vec<(String, Vec<String>)>,
     pub keybindings: Keybindings,
     pub dashboard_layout: DashboardLayout,
     pub file_size_limits: FileSizeLimits,
@@ -62,8 +60,6 @@ pub struct WorkspaceConfig {
     pub standalone_repositories: Vec<StandaloneRepository>,
     /// `[provision]` as written; not validated when the configuration is loaded.
     pub provision: RawTable,
-    /// `[[service]]` as written; not validated when the configuration is loaded.
-    pub service: RawArray,
 }
 
 /// The port layout and the env index layout.
@@ -243,15 +239,11 @@ pub struct StandaloneRepository {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawTable(pub(crate) Table);
 
-/// The values of a TOML array, kept as they were parsed.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RawArray(pub(crate) Vec<Value>);
-
 /// The typed configuration of the merged table.
 ///
 /// The parts are built in a fixed order, and the first refusal met ends the build, so one configuration always
 /// gives the same error: the repository entries; the git identity, the key bindings, and the dashboard layout;
-/// the capabilities; the removed keys; `adopt_extensions`; `envs_per_workspace` against `env_aliases`; the
+/// the removed keys; `adopt_extensions`; `envs_per_workspace` against `env_aliases`; the
 /// workspace prefix against each standalone prefix; the file size limits, the env bands, the space, the model
 /// tiers, and the agent overrides; and last the types of `git_excludes` and of `main_branch`.
 pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
@@ -263,8 +255,6 @@ pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
     let git_identity = settings::git_identity(merged)?;
     let keybindings = settings::keybindings(merged);
     let dashboard_layout = settings::dashboard_layout(merged)?;
-
-    let capabilities = settings::capabilities(merged);
 
     settings::removed_keys(merged)?;
 
@@ -295,7 +285,6 @@ pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
         doctor: settings::doctor(merged),
         lint_scripts: settings::lint_scripts(merged),
         git_identity,
-        capabilities,
         keybindings,
         dashboard_layout,
         file_size_limits,
@@ -306,7 +295,6 @@ pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
         project_repositories,
         standalone_repositories,
         provision: settings::provision(merged),
-        service: settings::service(merged),
     })
 }
 

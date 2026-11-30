@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use winter_workspace_core::{
-    ConfigError, EnvVarFault, FileCause, ParseFault, Termination, Usage, UsageError,
+    ConfigError, EnvVarFault, FileCause, ParseFault, RemovedKey, Termination, Usage, UsageError,
 };
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
@@ -528,6 +528,37 @@ fn a_regular_local_configuration_file_without_read_permission_is_a_file_read_err
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_removed_provider_key_in_the_local_file_alone_is_refused_and_nothing_is_written() {
+    for (local, removed) in [
+        (
+            "[capabilities]\nservice = \"tmux\"\n",
+            RemovedKey::Capabilities,
+        ),
+        ("[[service]]\nname = \"api\"\n", RemovedKey::Service),
+    ] {
+        let tree = TempTree::new().expect("an isolated tree");
+        let workspace = WorkspaceBuilder::new(&tree)
+            .config(DEFAULTS)
+            .local_config(local)
+            .build()
+            .expect("a workspace");
+
+        let ended = InProcess::new(&["ws", "index", "alpha"])
+            .cwd(&workspace.root)
+            .run();
+
+        let error = match ended.wrote_nothing(1, "ws index alpha") {
+            Termination::Config(error) => *error,
+            other => panic!("expected a configuration error, got {other:?}"),
+        };
+        assert!(
+            matches!(&error, ConfigError::RemovedKey(seen) if *seen == removed),
+            "{local}: {error:?}"
+        );
+    }
 }
 
 #[test]

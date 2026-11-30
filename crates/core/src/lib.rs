@@ -88,7 +88,7 @@ pub use config_lock::{LockEntry, LockEntryFault, LockError, RefKind, read_lock, 
 pub use config_model::{
     AdoptExtensions, AgentOverride, DashboardLayout, EnvBands, EnvCommand, EnvFormat, EnvValue,
     EnvVar, FileSizeLimits, GitIdentity, Keybindings, LoadMode, ModelTier, Nested, Ports,
-    ProjectRepository, RawArray, RawTable, RepositoryCommon, Space, StandaloneRepository, Vendor,
+    ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository, Vendor,
     VendorModel, Workspace, WorkspaceConfig,
 };
 pub use diagnostics::Diagnostics;

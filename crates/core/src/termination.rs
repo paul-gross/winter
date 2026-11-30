@@ -703,10 +703,24 @@ pub struct TomlParseError(#[from] toml::de::Error);
 /// A key the configuration no longer reads. Each message names what replaces the key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemovedKey {
-    #[error("service_orchestrator is no longer read: declare [capabilities] service instead")]
+    #[error(
+        "service_orchestrator is no longer read: configure the service provider in \
+         .winter/config/service-<backend>/config.toml instead"
+    )]
     ServiceOrchestrator,
     #[error("session_prefix is no longer read: declare service_prefix instead")]
     SessionPrefix,
+    #[error(
+        "[capabilities] is no longer read: configure the service provider in \
+         .winter/config/service-<backend>/config.toml instead"
+    )]
+    Capabilities,
+    /// A `service` key that is anything but an empty array.
+    #[error(
+        "[[service]] is no longer read: declare services in .winter/config/service-<backend>/config.toml \
+         instead"
+    )]
+    Service,
     /// `keys` are the keys found in the removed table; there are none when the table is empty or the value
     /// is no table.
     #[error(
@@ -850,7 +864,6 @@ pub enum MergedTable {
     Git,
     Keybindings,
     Tui,
-    Capabilities,
     Env,
     ModelTiers,
     AgentModelOverrides,
@@ -862,7 +875,6 @@ impl fmt::Display for MergedTable {
             Self::Git => "git",
             Self::Keybindings => "keybindings",
             Self::Tui => "tui",
-            Self::Capabilities => "capabilities",
             Self::Env => "env",
             Self::ModelTiers => "model_tiers",
             Self::AgentModelOverrides => "agent_model_overrides",
@@ -2207,11 +2219,28 @@ mod tests {
             ),
             (
                 ConfigError::RemovedKey(RemovedKey::ServiceOrchestrator),
-                vec!["service_orchestrator", "[capabilities] service"],
+                vec![
+                    "service_orchestrator",
+                    ".winter/config/service-<backend>/config.toml",
+                ],
             ),
             (
                 ConfigError::RemovedKey(RemovedKey::SessionPrefix),
                 vec!["session_prefix", "service_prefix"],
+            ),
+            (
+                ConfigError::RemovedKey(RemovedKey::Capabilities),
+                vec![
+                    "capabilities",
+                    ".winter/config/service-<backend>/config.toml",
+                ],
+            ),
+            (
+                ConfigError::RemovedKey(RemovedKey::Service),
+                vec![
+                    "[[service]]",
+                    ".winter/config/service-<backend>/config.toml",
+                ],
             ),
             (
                 ConfigError::RemovedKey(RemovedKey::EnvVars {
@@ -2665,7 +2694,6 @@ mod tests {
             (MergedTable::Git, "git"),
             (MergedTable::Keybindings, "keybindings"),
             (MergedTable::Tui, "tui"),
-            (MergedTable::Capabilities, "capabilities"),
             (MergedTable::Env, "env"),
             (MergedTable::ModelTiers, "model_tiers"),
             (MergedTable::AgentModelOverrides, "agent_model_overrides"),
@@ -2677,6 +2705,20 @@ mod tests {
         for (table, name) in merged_tables {
             assert_eq!(table.to_string(), name, "{table:?}");
             assert_eq!(TypedKey::Table(table).to_string(), name, "{table:?}");
+        }
+    }
+
+    #[test]
+    fn no_removed_provider_key_names_capabilities_as_its_replacement() {
+        for removed in [
+            RemovedKey::ServiceOrchestrator,
+            RemovedKey::Capabilities,
+            RemovedKey::Service,
+        ] {
+            let message = removed.to_string();
+            let (_, replacement) = message.split_once(": ").expect("a replacement");
+
+            assert!(!replacement.contains("capabilities"), "{message}");
         }
     }
 
