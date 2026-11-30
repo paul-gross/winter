@@ -74,7 +74,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 40] = [
+const COMMAND_FILE_NAMES: [&str; 44] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -83,6 +83,11 @@ const COMMAND_FILE_NAMES: [&str; 40] = [
     // The program port.
     "RunPrograms",
     "OsPrograms",
+    // The provider interface and host port.
+    "ServiceProvider",
+    "ProviderHost",
+    "services::provider",
+    "services::host",
     // The modules a domain entry stands on.
     "workspace_root",
     "workspace_files",
@@ -1491,7 +1496,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_forty() {
+    fn the_names_no_command_file_may_hold_are_these_forty_four() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1501,6 +1506,10 @@ mod tests {
                 "ScratchFiles",
                 "RunPrograms",
                 "OsPrograms",
+                "ServiceProvider",
+                "ProviderHost",
+                "services::provider",
+                "services::host",
                 "workspace_root",
                 "workspace_files",
                 "config_file",
@@ -1537,6 +1546,43 @@ mod tests {
                 "Backtrace",
             ]
         );
+    }
+
+    #[test]
+    fn provider_internals_in_commands_are_named_with_file_line_and_name() {
+        let source = "\
+use crate::ServiceProvider;
+use crate::ProviderHost;
+use crate::services::provider::Target;
+use crate::services::host::Signal;
+";
+
+        let expected = [
+            (1, "ServiceProvider"),
+            (2, "ProviderHost"),
+            (3, "services::provider"),
+            (4, "services::host"),
+        ]
+        .map(|(line, name)| Violation::CommandFileName {
+            file: COMMAND_FILE.to_owned(),
+            line,
+            name,
+        });
+
+        assert_eq!(command_file_names(COMMAND_FILE, source), expected);
+    }
+
+    #[test]
+    fn service_domain_entries_are_not_provider_internals() {
+        let source = "\
+services::service_up();
+services::service_down();
+services::service_status();
+services::service_catalog();
+services::dispatch();
+";
+
+        assert_eq!(command_file_names(COMMAND_FILE, source), []);
     }
 
     #[test]

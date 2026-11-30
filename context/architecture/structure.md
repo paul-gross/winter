@@ -63,6 +63,7 @@ dependency on a workspace package is an edge of [Allowed edges](#allowed-edges).
 | `winter-workspace`              | `winter-workspace-test-support`, a dev-dependency                                                                                  | The tests under `tests/`, and the test modules of `src/interrupt.rs` and `src/trace.rs`                                                                                                                                                                                                                                                                                                                              |
 | `winter-workspace-core`         | `clap` 4.6, without its default features, with `std`, `help`, `usage`, `error-context`, `suggestions`                              | The argument parser of `src/parse.rs`, the registration contract of `src/registry.rs`, the reading of a parsed argument in `src/arguments.rs`, and the arguments a command file declares and reads                                                                                                                                                                                                                   |
 | `winter-workspace-core`         | `thiserror` 2                                                                                                                      | The error types                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `winter-workspace-core` | `time` 0.3, with `formatting` and `parsing` | `OffsetDateTime` in provider log bounds and records and host timestamps; RFC 3339 parsing and timestamp rendering for service logs. |
 | `winter-workspace-core`         | `toml` 1.2, with `preserve_order`                                                                                                  | The parsing of the configuration files and the state file, with the keys of a table kept in the order of the document, and `TomlParseError`, which wraps its error                                                                                                                                                                                                                                                   |
 | `winter-workspace-core`         | `toml_edit` 0.25, without its default features, with `parse` and `display`                                                         | Configuration text edits and appended blocks in `src/config_edit.rs`, the repository array check in `src/repository_catalog.rs`, and the state file edit in `src/state_registry.rs`                                                                                                                                                                                                                                  |
 | `winter-workspace-core`         | `serde` 1                                                                                                                          | The visitor that reads a JSON object's members in order, in `src/scope_env/lookup.rs`                                                                                                                                                                                                                                                                                                                                |
@@ -175,8 +176,11 @@ ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are 
 shared with scoped workers. An operation span is created and dropped locally on its worker and need not be `Send`; the
 command span stays open until those operations end. Tracer state locks cover neither an operation handle's lifetime nor
 exporter work.
-These bounds grant no permission to start a thread. Only `bootstrap.rs`, for reconciliation, and `fan_out.rs` may start
-scoped workers, and every worker must be joined before the call that started it returns, on failure as on success.
+These bounds grant no permission to start a thread. `bootstrap.rs`, for reconciliation, `fan_out.rs`, and `services/`
+may start scoped workers, and every worker must be joined before the call that started it returns, on failure as on
+success. The service workers use `std::thread::scope`: status has at most eight cells active, logs follow has one worker
+per routed provider, and a provider may have follow readers inside its own module. `ServiceProvider`, `ProviderHost`,
+and `LogSink` are `Sync`, as are the shared `ReadFiles`, `RunPrograms`, `Interrupts`, and `ProcessEnv`.
 Reconciliation has at most four repositories active at once. Its workers send events and completion messages over a
 bounded channel, which backpressures producers when full; the calling thread alone delivers events to the sink in
 arrival order, preserving each repository's event order. A sink error stops admission and further output and disconnects
@@ -203,6 +207,36 @@ invocation grants no such authorization: its stdin handle is not the process std
 the permission when starting the child; a denied request uses null input. `Invocation` carries the permission through
 `run` to `OsPrograms::new`; only `main.rs` grants it in production. A domain module never reaches process stdin itself.
 The isolated test exception is owned by [testing.md](../standards/testing.md#tiers).
+
+The service interface stays inside `services/`; command files call domain entries rather than providers or their host.
+The crate root re-exports the interface by name for its callers and tests: `Declared` becomes `DeclaredService` and
+the provider's `Invocation` becomes `ProviderInvocation`. These re-exports remain when callers land.
+`LockGuard` is declared in `files.rs`, where its optional open file releases the lock on drop; an in-memory guard holds
+no file.
+
+| Module | Holds and may call |
+| ------ | ------------------ |
+| `services.rs` | The service domain root; declares `pub(crate)` children `provider` and `host`. |
+| `services/provider.rs` | `ServiceProvider` and the provider request, result, status, log, and doctor types. The interface takes `ReadFiles`, `RunPrograms`, `ProviderHost`, `ProcessEnv`, `Interrupts`, `LaunchEnvironment`, and `Diagnostics`; it performs no OS access itself. |
+| `services/host.rs` | `ProviderHost` and its file identity, process stat, and signal types. The port uses `LockGuard` from `files.rs`; its test-only in-memory implementation scripts files, process observations, signal results, and time. It makes no OS calls. |
+| `services/testing.rs` | The test-only `RecordingProvider`, which records provider calls and returns scripted answers for service callers' unit tests. |
+
+Caller unit tests inject `RecordingProvider` from `services/testing.rs`; backend unit tests inject `MemoryHost` from
+`services/host.rs` and a test implementation of `RunPrograms`, driving the backend through `ServiceProvider`. Keep
+these fixtures pure under `services/`: runtime files, process observations, signals, and time are scripted in memory,
+not obtained from the host. The injected seams let concurrent caller tests inspect recorded calls without starting a
+backend or touching the operating system.
+
+A provider lives in its own module under `services/` and is named nowhere outside it, except its named crate-root
+re-exports. It reads configuration through `ReadFiles`, starts backend programs through `RunPrograms`, and takes
+runtime files, process observations, signals, and clocks through `ProviderHost`. The host's OS file half belongs in
+`files.rs` and its system half in `programs.rs`; adding a host method updates every implementation.
+
+An off-thread provider call owns an `Invocation` with buffered `Diagnostics`, using the command's `Log`. Status
+replays each whole buffer in cell order after the cells return. Logs follow sends complete diagnostic lines through
+its bounded record queue for the calling thread to write; a final partial line is sent with a newline. A provider's
+follow readers route diagnostics through the calling thread of its `logs`. Serial actions reborrow the command's
+diagnostics. These rules grant no thread permission outside `services/`.
 
 `bootstrap::reconcile` owns configuration loading, target eligibility, scheduling, and persistence coordination. It uses
 `bootstrap::checkout` for repository steps, `workspace_exclude` for managed blocks and finalization, and

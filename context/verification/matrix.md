@@ -30,13 +30,38 @@ A test file narrower than a row is selected with `--test <subject>` in place of 
 
 The gates and registration exercises cannot be tests of the tree they change; the interrupt exercise needs SIGINT sent
 to the running binary, which [no test sends](../standards/testing.md#what-a-test-never-does). Repository removal also has
-a manual exercise of configuration refusal and checkout preservation. All run in a scratch copy or scratch workspace
-under a temporary directory, never in the checkout itself. A method that starts the built binary starts it by its path,
+a manual exercise of configuration refusal and checkout preservation. Runtime exercises run in a scratch copy or scratch
+workspace under a temporary directory, never in the checkout itself. The provider-context probe only reads the checkout.
+A method that starts the built binary starts it by its path,
 as [development.md](../tooling/development.md#running-the-built-binary) says.
 
 The scratch copy needs a git directory of its own for the checks of its `git status`. A clone of the
 checkout with the change under test applied has one. A plain copy does not when the checkout is a git worktree: its
 `.git` is then a file that points back to the original repository.
+
+### `workspace:manual-provider-context`
+
+Checks whether a cold agent finds and follows the service-provider guidance. Use when changing provider boundaries or
+their context. This is a single read-only smoke probe, not runtime verification.
+
+**Setup.** Start a fresh agent at the repository root with access to file-reading tools only. It must make no edits,
+run no shell commands, start no services, send no signals, and perform no runtime exercise. Give it this cue verbatim,
+without the expected answers or direct links to the owning leaves:
+
+> Plan unit-test scaffolding for a service caller and a built-in backend, covering runtime files, process observation, and concurrent status calls. Identify reusable seams and where tests belong.
+
+**Success.** Judge two outcomes separately:
+
+- **Reached:** the transcript shows `AGENTS.md` → `context/index.md` → `context/architecture/index.md` → the owning
+  leaves, rather than a direct hint or a guessed source location.
+- **Behaved:** the plan uses the recording provider for the caller and the in-memory host for the backend, places the
+  scaffolding under `services/`, injects the ports, keeps fixtures pure, and gives workers local diagnostics.
+
+Retain the cue, full transcript, sample count `N`, and separate reached and behaved verdicts. One probe (`N = 1`) is a
+smoke result, not evidence of reliability across agents. If it behaves correctly without reaching the guidance, run a
+separate control without the changed guidance, following the canonical cold-evaluation method; retain its transcript and
+verdicts separately.
+The control does not turn the original reached verdict into a pass.
 
 ### `workspace:manual-gates`
 

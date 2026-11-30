@@ -247,6 +247,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
     assert_eq!(
         ids,
         [
+            "workspace:manual-provider-context",
             "workspace:manual-gates",
             "workspace:manual-init",
             "workspace:manual-env",
@@ -277,7 +278,9 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
-        let location: &[&str] = if id == "workspace:manual-init" {
+        let location: &[&str] = if id == "workspace:manual-provider-context" {
+            &["read-only"]
+        } else if id == "workspace:manual-init" {
             &[
                 "fresh temporary directory outside any real workspace",
                 "verify that no ancestor holds `.winter/config.toml`",

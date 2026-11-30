@@ -8,6 +8,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// An exclusive provider lock, released when its open file is dropped.
+#[derive(Debug)]
+pub struct LockGuard {
+    _file: Option<std::fs::File>,
+}
+
+#[cfg(test)]
+impl LockGuard {
+    /// A lock without an operating-system resource, for in-memory hosts.
+    pub(crate) fn empty() -> Self {
+        Self { _file: None }
+    }
+}
+
 /// Reads files.
 pub trait ReadFiles: Sync {
     /// The bytes of the file at `path`, or `Ok(None)` when no such file exists.

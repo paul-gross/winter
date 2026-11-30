@@ -59,8 +59,8 @@ pub(crate) fn notice(err: &mut dyn Write, line: &str) {
 /// What a domain entry that reports borrows from its command file: the stderr handle and the log of the
 /// invocation.
 ///
-/// The command file builds it from its context and hands it to its one call. It is no port: nothing else
-/// carries it.
+/// The command file builds it from its context and hands it to its domain call. Provider invocations
+/// reborrow it; calls on worker threads use their own buffered diagnostics.
 pub struct Diagnostics<'a> {
     pub err: &'a mut dyn Write,
     #[allow(

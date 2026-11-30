@@ -58,6 +58,7 @@ mod registry;
 mod repository_catalog;
 mod restack;
 mod scope_env;
+mod services;
 mod state_registry;
 mod status;
 mod targets;
@@ -104,7 +105,7 @@ pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
-pub use files::{OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
+pub use files::{LockGuard, OsFiles, ReadFiles, ScratchFile, ScratchFiles, WriteFiles};
 pub use git::{
     GitFailure, Sha, ahead_of_main, branch_exists, checkout_branch, checkout_detached, clean,
     clone, common_dir, dirty, fetch, head, local_only, origin_url, pristine, push_default,
@@ -178,6 +179,12 @@ pub use scope_env::{
 pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
+};
+pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
+pub use services::provider::{
+    Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
+    EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
+    ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
 };
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
