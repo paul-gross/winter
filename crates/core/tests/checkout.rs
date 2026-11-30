@@ -100,6 +100,7 @@ fn standalone(name: &str, path: &str, reference: Option<&str>) -> StandaloneRepo
 fn project(name: &str) -> ProjectRepository {
     ProjectRepository {
         common: common(name),
+        explicit_name: true,
         pinned: false,
         nested: None,
     }

@@ -162,6 +162,7 @@ impl<'t> Entry<'t> {
         }
         Ok(ProjectRepository {
             common,
+            explicit_name: self.name.is_some(),
             pinned: self
                 .table
                 .get("pinned")
@@ -463,6 +464,7 @@ mod tests {
                     load: None,
                     entry: None,
                 },
+                explicit_name: true,
                 pinned: false,
                 nested: None,
             }]
@@ -492,6 +494,7 @@ mod tests {
                     load: Some(LoadMode::Lazy),
                     entry: Some(owned(&["docs/index.md", "./a/b"])),
                 },
+                explicit_name: true,
                 pinned: true,
                 nested: None,
             }]

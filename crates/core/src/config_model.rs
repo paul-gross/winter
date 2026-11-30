@@ -214,6 +214,8 @@ pub enum LoadMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRepository {
     pub common: RepositoryCommon,
+    /// Whether the entry declares its `name`; without one, `common.name` is the name its URL gives.
+    pub explicit_name: bool,
     pub pinned: bool,
     pub nested: Option<Nested>,
 }
