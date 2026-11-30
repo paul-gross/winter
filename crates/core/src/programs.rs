@@ -52,11 +52,7 @@ impl ProviderSystem {
             HostSignal::Term => kill_process(pid, Signal::TERM),
             HostSignal::Kill => kill_process(pid, Signal::KILL),
         };
-        result.map_err(|error| match error {
-            Errno::SRCH => SignalError::NoSuchProcess,
-            Errno::PERM => SignalError::NotPermitted,
-            error => SignalError::Other(error.into()),
-        })
+        result.map_err(signal_error)
     }
 
     pub(crate) fn now(&self) -> time::OffsetDateTime {
@@ -73,6 +69,14 @@ impl ProviderSystem {
 
     pub(crate) fn os(&self) -> &'static str {
         std::env::consts::OS
+    }
+}
+
+fn signal_error(error: Errno) -> SignalError {
+    match error {
+        Errno::SRCH => SignalError::NoSuchProcess,
+        Errno::PERM => SignalError::NotPermitted,
+        error => SignalError::Other(error.into()),
     }
 }
 
@@ -831,6 +835,22 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn signal_errors_preserve_the_os_result_without_probing_a_released_pid() {
+        assert!(matches!(
+            signal_error(Errno::SRCH),
+            SignalError::NoSuchProcess
+        ));
+        assert!(matches!(
+            signal_error(Errno::PERM),
+            SignalError::NotPermitted
+        ));
+        let SignalError::Other(error) = signal_error(Errno::INVAL) else {
+            panic!("other errors retain their OS cause");
+        };
+        assert_eq!(error.raw_os_error(), Some(Errno::INVAL.raw_os_error()));
+    }
 
     #[test]
     fn the_provider_clock_does_not_decrease() {

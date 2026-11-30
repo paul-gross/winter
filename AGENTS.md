@@ -15,9 +15,8 @@ workspace.
   `winter-workspace-test-support`; such a test never touches a real workspace, a real repository, the network, or
   anything else outside its tree; the only host programs it runs are git and the base system utilities on the pinned
   `PATH`, and nothing of the developer's own environment reaches it. The exhaustive exceptions are owned by
-  [testing.md](./context/standards/testing.md#what-a-test-never-does): committed scenario reads, the listed trace
-  collector sockets, and the named OS-host/program-port exception. Its [tier rules](./context/standards/testing.md#tiers)
-  also bound the mechanical OS-host unit checks; provider and domain tests use scripted time. No test resolves a name.
+  [testing.md](./context/standards/testing.md#what-a-test-never-does); follow its
+  [tier rules](./context/standards/testing.md#tiers) for permitted host checks and time control. No test resolves a name.
   The driver's own tests in
   `crates/dev/` test the tooling: those of the gates and of the architecture rules read the checkout and start Cargo,
   and those of the record command run in an isolated tree that holds a stand-in checkout, and start git and a stand-in
