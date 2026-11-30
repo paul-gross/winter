@@ -793,4 +793,94 @@ mod tests {
             assert_eq!(fixture.actions(backend), [declared_call(), doctor_call()]);
         }
     }
+
+    fn declared(name: &str, scope: provider::DeclaredScope) -> Declared {
+        Declared {
+            name: name.to_owned(),
+            scope,
+        }
+    }
+
+    fn env_services(names: &[&str]) -> Vec<Declared> {
+        names
+            .iter()
+            .map(|name| declared(name, provider::DeclaredScope::Env))
+            .collect()
+    }
+
+    /// A fixture of docker and tmux, both active, declaring `docker` and `tmux`.
+    fn declaring_pair(docker: Vec<Declared>, tmux: Vec<Declared>) -> Fixture {
+        Fixture::new(
+            &[DOCKER, TMUX],
+            vec![(Docker, declaring(Ok(docker))), (Tmux, declaring(Ok(tmux)))],
+        )
+    }
+
+    /// What `collision` answers over the index of `fixture`, once `change` has had it.
+    fn collided(
+        fixture: &Fixture,
+        change: impl FnOnce(&mut ProviderIndex<'_>),
+    ) -> Option<(String, Backend, Backend)> {
+        let ports = fixture.ports();
+        let providers = active(&ports).expect("no removed layout");
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut index = declared_index(
+            &ports,
+            &mut diagnostics,
+            &providers,
+            ReadDeclared::WhenSeveral,
+        );
+        change(&mut index);
+        index.collision().map(|error| match error {
+            DispatchError::Collision {
+                service,
+                first,
+                second,
+            } => (service, first, second),
+            other => panic!("not a collision: {other:?}"),
+        })
+    }
+
+    #[test]
+    fn a_collision_names_the_first_shared_name_in_provider_then_declaration_order() {
+        let shared = |name: &str| Some((name.to_owned(), Docker, Tmux));
+        let later = declaring_pair(
+            env_services(&["a", "b", "c"]),
+            env_services(&["d", "c", "b"]),
+        );
+        let across_scopes = declaring_pair(
+            vec![declared("a", provider::DeclaredScope::Workspace)],
+            env_services(&["a"]),
+        );
+
+        assert_eq!(collided(&later, |_| {}), shared("c"));
+        assert_eq!(collided(&across_scopes, |_| {}), shared("a"));
+    }
+
+    #[test]
+    fn distinct_names_and_a_name_one_provider_repeats_are_no_collision() {
+        let fixture = declaring_pair(
+            vec![
+                declared("a", provider::DeclaredScope::Env),
+                declared("a", provider::DeclaredScope::Workspace),
+            ],
+            env_services(&["b"]),
+        );
+
+        assert_eq!(collided(&fixture, |_| {}), None);
+    }
+
+    #[test]
+    fn an_unread_entry_is_no_collision() {
+        let fixture = declaring_pair(env_services(&["api"]), env_services(&["api"]));
+
+        assert_eq!(
+            collided(&fixture, |index| index.entries[1].declared = None),
+            None
+        );
+    }
 }

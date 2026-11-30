@@ -1526,56 +1526,6 @@ mod tests {
         }
     }
 
-    fn collided(docker: &[Declared], tmux: &[Declared]) -> Option<(String, Backend, Backend)> {
-        let pair = Pair::new(declaring(Ok(docker.to_vec())), declaring(Ok(tmux.to_vec())));
-        pair.index().0.collision().map(|error| match error {
-            DispatchError::Collision {
-                service,
-                first,
-                second,
-            } => (service, first, second),
-            other => panic!("not a collision: {other:?}"),
-        })
-    }
-
-    #[test]
-    fn a_collision_names_the_first_shared_name_in_provider_then_declaration_order() {
-        let names = |names: &[&str]| names.iter().map(|&n| env_service(n)).collect::<Vec<_>>();
-        let shared = |name: &str| Some((name.to_owned(), Backend::Docker, Backend::Tmux));
-
-        assert_eq!(
-            collided(&names(&["a", "b", "c"]), &names(&["d", "c", "b"])),
-            shared("c")
-        );
-        assert_eq!(
-            collided(&[workspace_service("a")], &names(&["a"])),
-            shared("a")
-        );
-    }
-
-    #[test]
-    fn distinct_names_and_a_name_one_provider_repeats_are_no_collision() {
-        assert_eq!(
-            collided(
-                &[env_service("a"), workspace_service("a")],
-                &[env_service("b")]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn an_unread_entry_is_no_collision() {
-        let pair = Pair::new(
-            declaring(Ok(vec![env_service("api")])),
-            declaring(Ok(vec![env_service("api")])),
-        );
-        let (mut index, _) = pair.index();
-        index.entries[1].declared = None;
-
-        assert!(index.collision().is_none());
-    }
-
     /// A pair whose tmux cannot answer what it declares, and whose tmux `down` fails.
     fn unloadable_tmux() -> Pair {
         Pair::new(
