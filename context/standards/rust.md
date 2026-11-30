@@ -28,9 +28,10 @@ directory from the `Context`. A domain module starts a program through the progr
 [structure.md](../architecture/structure.md#modules) describes.
 
 `programs.rs` is the one library source that reads the monotonic clock, sleeps, and draws a random number, for the
-deadline and the pacing of a remote call. A module that needs one takes it as a parameter the program port supplies, and
-reads no clock of its own. A service module is the exception: it takes the clock and the sleep from the `ProviderHost`
-of `crates/core/src/services/host.rs`. The library otherwise reads no clock.
+deadline and the pacing of a remote call. It also reads the wall clock and supplies monotonic time and sleep for the
+`ProviderHost` of `crates/core/src/services/host.rs`. Service modules take their clock and sleep from that host; a
+provider takes these through `call.host` and never reads a clock or sleeps itself. Provider and domain tests use
+scripted time. Other pacing consumers take the parameters the program port supplies. The library otherwise reads no clock.
 
 The architecture test checks the token table by scanning each source as text. Nothing is exempt: a test module inside
 the library is checked like the rest, and so is a comment. A failure names the file, the line, and the token.
