@@ -461,23 +461,13 @@ mod tests {
 
     #[test]
     fn a_command_is_called_with_the_root_option_values_and_the_logging() {
-        let (termination, stdout, stderr) = run_in_memory(
-            ENTRIES,
-            &[
-                "-v",
-                "--service-orchestrator",
-                "X",
-                "--source-override",
-                "T",
-                "ws",
-                "given",
-            ],
-        );
+        let (termination, stdout, stderr) =
+            run_in_memory(ENTRIES, &["-v", "--source-override", "T", "ws", "given"]);
 
         assert!(matches!(termination, Termination::Success));
         assert_eq!(
             stdout,
-            "RootOptions { service_orchestrator: Some(\"X\"), source_override: Some(\"T\") } \
+            "RootOptions { source_override: Some(\"T\") } \
              | Log { threshold: Debug, switched: true }\n"
         );
         assert_eq!(stderr, "DEBUG parse: command path: ws given\n");
@@ -490,7 +480,7 @@ mod tests {
         assert!(matches!(termination, Termination::Success));
         assert_eq!(
             stdout,
-            "RootOptions { service_orchestrator: None, source_override: None } \
+            "RootOptions { source_override: None } \
              | Log { threshold: Warning, switched: false }\n"
         );
         assert_eq!(stderr, "");

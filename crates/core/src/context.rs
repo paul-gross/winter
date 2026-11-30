@@ -1,6 +1,5 @@
 //! What a command receives.
 
-use std::ffi::OsString;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -52,9 +51,6 @@ pub(crate) struct Invoked {
 #[allow(dead_code, reason = "as Context")]
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RootOptions {
-    /// The effective provider override: the root option when its value is not empty, else the variable
-    /// `WINTER_SERVICE_ORCHESTRATOR` when it is set and not empty, its bytes as given.
-    pub service_orchestrator: Option<OsString>,
     /// The value of `--source-override` as given.
     pub source_override: Option<String>,
 }

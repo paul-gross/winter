@@ -4,7 +4,7 @@
 //! answer.
 
 use std::error::Error;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgMatches};
@@ -44,27 +44,14 @@ pub(crate) enum Stage {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RootArgs {
     pub verbose: bool,
-    pub service_orchestrator: Option<String>,
     pub source_override: Option<String>,
 }
 
 /// The one place the root's arguments and the environment become values.
 ///
-/// The provider override is the root option when its value is not empty, else the variable when it is set and
-/// not empty, with its bytes as given. The source override is the option's value as given.
+/// The source override is the option's value as given.
 pub(crate) fn root_values(args: &RootArgs, env: &ProcessEnv) -> (RootOptions, Log) {
-    let typed = args
-        .service_orchestrator
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(OsString::from);
-    let service_orchestrator = typed.or_else(|| {
-        env.get(SERVICE_ORCHESTRATOR_VARIABLE)
-            .filter(|value| !value.is_empty())
-            .map(OsStr::to_os_string)
-    });
     let options = RootOptions {
-        service_orchestrator,
         source_override: args.source_override.clone(),
     };
     (
@@ -73,11 +60,9 @@ pub(crate) fn root_values(args: &RootArgs, env: &ProcessEnv) -> (RootOptions, Lo
     )
 }
 
-const SERVICE_ORCHESTRATOR_VARIABLE: &str = "WINTER_SERVICE_ORCHESTRATOR";
 const LOG_LEVEL_VARIABLE: &str = "WINTER_LOG_LEVEL";
 
 const VERBOSE: &str = "verbose";
-const SERVICE_ORCHESTRATOR: &str = "service-orchestrator";
 const SOURCE_OVERRIDE: &str = "source-override";
 
 /// What the command line asks for.
@@ -384,7 +369,6 @@ fn stage(path: Vec<String>, usage: Usage, root: RootArgs) -> Stage {
 fn root_args(matches: &ArgMatches) -> RootArgs {
     RootArgs {
         verbose: matches.get_flag(VERBOSE),
-        service_orchestrator: matches.get_one::<String>(SERVICE_ORCHESTRATOR).cloned(),
         source_override: matches.get_one::<String>(SOURCE_OVERRIDE).cloned(),
     }
 }
@@ -439,13 +423,6 @@ fn root_options(node: clap::Command) -> clap::Command {
             .long("verbose")
             .action(ArgAction::SetTrue)
             .help("Log at debug level on stderr; wins over WINTER_LOG_LEVEL"),
-    )
-    .arg(
-        Arg::new(SERVICE_ORCHESTRATOR)
-            .long("service-orchestrator")
-            .value_name("PATH_OR_NAME")
-            .allow_hyphen_values(true)
-            .help("Use this service provider for this invocation"),
     )
     .arg(
         Arg::new(SOURCE_OVERRIDE)
@@ -1717,84 +1694,59 @@ mod tests {
     }
 
     #[test]
-    fn the_orchestrator_option_gives_the_override() {
-        let (options, _) = values(&["--service-orchestrator", "X", "ws", "index", "NAME"], &[]);
-        assert_eq!(options.service_orchestrator, Some(OsString::from("X")));
-
-        let (options, _) = values(
+    fn the_removed_orchestrator_option_is_an_unknown_root_option() {
+        for args in [
+            &["--service-orchestrator", "X", "ws", "index", "NAME"][..],
             &["--service-orchestrator=X", "ws", "index", "NAME"],
-            &[("WINTER_SERVICE_ORCHESTRATOR", b"Y")],
-        );
-        assert_eq!(options.service_orchestrator, Some(OsString::from("X")));
+        ] {
+            let parsed = parsed(REGISTRY, args);
+
+            assert!(
+                matches!(parsed.stage, Stage::Root),
+                "{args:?}: {:?}",
+                parsed.stage
+            );
+            let (command_path, usage, fault) = usage_of(parsed);
+            assert!(command_path.is_empty(), "{args:?}");
+            assert_eq!(usage.help_command, "winter-workspace --help", "{args:?}");
+            assert!(
+                matches!(&fault, ParseFault::UnknownOption { name } if name == "--service-orchestrator"),
+                "{args:?}: {fault:?}"
+            );
+        }
     }
 
     #[test]
-    fn an_empty_orchestrator_option_falls_back_to_the_variable() {
-        let (options, _) = values(
-            &["--service-orchestrator", "", "ws", "index", "NAME"],
-            &[("WINTER_SERVICE_ORCHESTRATOR", b"Y")],
-        );
+    fn the_orchestrator_variable_changes_no_root_value() {
+        let args = ["--source-override", "T", "ws", "index", "NAME"];
 
-        assert_eq!(options.service_orchestrator, Some(OsString::from("Y")));
+        for value in [&b"Y"[..], b"", b"pro\xffvider"] {
+            assert_eq!(
+                values(&args, &[("WINTER_SERVICE_ORCHESTRATOR", value)]).0,
+                values(&args, &[]).0,
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
-    fn no_orchestrator_option_and_an_empty_or_absent_variable_give_no_override() {
-        let args = ["ws", "index", "NAME"];
-
-        assert_eq!(
-            values(&args, &[("WINTER_SERVICE_ORCHESTRATOR", b"")])
-                .0
-                .service_orchestrator,
-            None
-        );
-        assert_eq!(values(&args, &[]).0.service_orchestrator, None);
-        let empty = ["--service-orchestrator", "", "ws", "index", "NAME"];
-        assert_eq!(
-            values(&empty, &[("WINTER_SERVICE_ORCHESTRATOR", b"")])
-                .0
-                .service_orchestrator,
-            None
-        );
-    }
-
-    #[test]
-    fn an_orchestrator_variable_that_is_not_utf_8_is_kept_as_its_bytes() {
-        let (options, _) = values(
-            &["ws", "index", "NAME"],
-            &[("WINTER_SERVICE_ORCHESTRATOR", b"pro\xffvider")],
-        );
-
-        assert_eq!(
-            options.service_orchestrator,
-            Some(OsString::from_vec(b"pro\xffvider".to_vec()))
-        );
-    }
-
-    #[test]
-    fn an_orchestrator_value_may_start_with_a_hyphen() {
+    fn a_root_option_value_may_start_with_a_hyphen() {
         for (args, value) in [
             (
-                &["--service-orchestrator", "-x", "ws", "index", "NAME"][..],
+                &["--source-override", "-x", "ws", "index", "NAME"][..],
                 "-x",
             ),
             (
-                &["--service-orchestrator", "--help", "ws", "index", "NAME"],
+                &["--source-override", "--help", "ws", "index", "NAME"],
                 "--help",
             ),
             (
-                &["--service-orchestrator", "--version", "ws", "index", "NAME"],
+                &["--source-override", "--version", "ws", "index", "NAME"],
                 "--version",
             ),
-            (
-                &["--service-orchestrator", "--", "ws", "index", "NAME"],
-                "--",
-            ),
-            (
-                &["--service-orchestrator", "-v", "ws", "index", "NAME"],
-                "-v",
-            ),
-            (&["--service-orchestrator=-x", "ws", "index", "NAME"], "-x"),
+            (&["--source-override", "--", "ws", "index", "NAME"], "--"),
+            (&["--source-override", "-v", "ws", "index", "NAME"], "-v"),
+            (&["--source-override=-x", "ws", "index", "NAME"], "-x"),
         ] {
             let parsed = parsed(REGISTRY, args);
             assert!(
@@ -1804,7 +1756,7 @@ mod tests {
             );
             assert_eq!(path_of(&parsed.stage), ["ws", "index"], "{args:?}");
             assert_eq!(
-                root_of(&parsed).service_orchestrator.as_deref(),
+                root_of(&parsed).source_override.as_deref(),
                 Some(value),
                 "{args:?}"
             );
@@ -1836,7 +1788,6 @@ mod tests {
             root_of(&parsed),
             &RootArgs {
                 verbose: true,
-                service_orchestrator: None,
                 source_override: None
             }
         );
@@ -1851,15 +1802,9 @@ mod tests {
     fn the_root_options_are_kept_whatever_ends_the_line_after_a_command_name() {
         let all = RootArgs {
             verbose: true,
-            service_orchestrator: Some("--help".to_owned()),
-            source_override: Some("ws".to_owned()),
+            source_override: Some("--help".to_owned()),
         };
-        let given = [
-            "--service-orchestrator",
-            "--help",
-            "-v",
-            "--source-override=ws",
-        ];
+        let given = ["--source-override", "--help", "-v"];
         for after in [
             &["ws", "index", "NAME"][..],
             &["ws", "index", "--bogus"],
@@ -1887,25 +1832,8 @@ mod tests {
             (&["-v", "-v", "ws", "index", "--bogus"], "--verbose"),
             (&["-v", "-v"], "--verbose"),
             (
-                &[
-                    "--service-orchestrator",
-                    "a",
-                    "--service-orchestrator",
-                    "b",
-                    "ws",
-                    "index",
-                    "NAME",
-                ],
-                "--service-orchestrator",
-            ),
-            (
-                &[
-                    "--service-orchestrator=a",
-                    "--service-orchestrator=b",
-                    "ws",
-                    "index",
-                ],
-                "--service-orchestrator",
+                &["--source-override=a", "--source-override=b", "ws", "index"],
+                "--source-override",
             ),
             (
                 &[
@@ -1939,47 +1867,46 @@ mod tests {
 
     #[test]
     fn a_repeated_root_option_decides_before_a_help_or_a_fault_that_follows_it() {
-        for option in ["--service-orchestrator", "--source-override"] {
-            for tail in [
-                &["ws", "index", "--help"][..],
-                &["ws", "--help"],
-                &["ws", "index", "--bogus"],
-                &["ws", "nope"],
-                &["--bogus"],
-                &["nope"],
-                &["--help"],
-                &["--version"],
-                &[],
-            ] {
-                let args: Vec<&str> = [option, "a", option, "b"]
-                    .into_iter()
-                    .chain(tail.iter().copied())
-                    .collect();
+        let option = "--source-override";
+        for tail in [
+            &["ws", "index", "--help"][..],
+            &["ws", "--help"],
+            &["ws", "index", "--bogus"],
+            &["ws", "nope"],
+            &["--bogus"],
+            &["nope"],
+            &["--help"],
+            &["--version"],
+            &[],
+        ] {
+            let args: Vec<&str> = [option, "a", option, "b"]
+                .into_iter()
+                .chain(tail.iter().copied())
+                .collect();
 
-                let parsed = parsed(REGISTRY, &args);
+            let parsed = parsed(REGISTRY, &args);
 
-                assert!(
-                    matches!(parsed.stage, Stage::Root),
-                    "{args:?}: {:?}",
-                    parsed.stage
-                );
-                let (command_path, usage, fault) = usage_of(parsed);
-                assert!(command_path.is_empty(), "{args:?}");
-                assert_eq!(usage.help_command, "winter-workspace --help", "{args:?}");
-                assert!(
-                    matches!(&fault, ParseFault::RepeatedOption { option: named } if named == option),
-                    "{args:?}: {fault:?}"
-                );
-            }
-
-            // Given a second time without a value, it is the repeat that is refused, not the missing value.
-            let (command_path, fault) = fault_of(parsed(REGISTRY, &[option, "a", option]));
-            assert!(command_path.is_empty(), "{option}");
+            assert!(
+                matches!(parsed.stage, Stage::Root),
+                "{args:?}: {:?}",
+                parsed.stage
+            );
+            let (command_path, usage, fault) = usage_of(parsed);
+            assert!(command_path.is_empty(), "{args:?}");
+            assert_eq!(usage.help_command, "winter-workspace --help", "{args:?}");
             assert!(
                 matches!(&fault, ParseFault::RepeatedOption { option: named } if named == option),
-                "{option}: {fault:?}"
+                "{args:?}: {fault:?}"
             );
         }
+
+        // Given a second time without a value, it is the repeat that is refused, not the missing value.
+        let (command_path, fault) = fault_of(parsed(REGISTRY, &[option, "a", option]));
+        assert!(command_path.is_empty(), "{option}");
+        assert!(
+            matches!(&fault, ParseFault::RepeatedOption { option: named } if named == option),
+            "{option}: {fault:?}"
+        );
     }
 
     #[test]
@@ -2014,9 +1941,9 @@ mod tests {
                 "--verbose",
             ),
             (
-                &["ws", "index", "NAME", "--service-orchestrator", "X"],
+                &["ws", "index", "NAME", "--source-override", "T"],
                 &["ws", "index"],
-                "--service-orchestrator",
+                "--source-override",
             ),
             (&["ws", "-v", "index", "NAME"], &["ws"], "-v"),
             (
@@ -2040,11 +1967,10 @@ mod tests {
         let help = help_of(REGISTRY, &["--help"]);
         for args in [
             &["-v"][..],
-            &["--service-orchestrator", "X"],
-            &["-v", "--service-orchestrator", "X"],
-            &["--service-orchestrator", "ws"],
-            &["--service-orchestrator", "--help"],
             &["--source-override", "T"],
+            &["-v", "--source-override", "T"],
+            &["--source-override", "ws"],
+            &["--source-override", "--help"],
         ] {
             let parsed = parsed(REGISTRY, args);
 
@@ -2068,9 +1994,9 @@ mod tests {
             &["-vx", "ws", "index", "NAME"],
             &["-xv", "ws", "index", "NAME"],
             &["-v=x", "ws", "index", "NAME"],
-            &["--service-orchestrator"],
-            &["-v", "--service-orchestrator"],
-            &["--service-orchestrator", "ws", "index", "NAME"],
+            &["--source-override"],
+            &["-v", "--source-override"],
+            &["--source-override", "ws", "index", "NAME"],
             &["--help=x", "ws", "index", "NAME"],
             &["--version=x", "ws", "index", "NAME"],
             &["-", "ws", "index", "NAME"],
@@ -2135,15 +2061,15 @@ mod tests {
 
     #[test]
     fn the_faults_of_the_root_options_are_classed() {
-        let (_, fault) = fault_of(parsed(REGISTRY, &["--service-orchestrator"]));
+        let (_, fault) = fault_of(parsed(REGISTRY, &["--source-override"]));
         assert!(
-            matches!(&fault, ParseFault::MissingOptionValue { option } if option.contains("--service-orchestrator")),
+            matches!(&fault, ParseFault::MissingOptionValue { option } if option.contains("--source-override")),
             "{fault:?}"
         );
 
         let (_, fault) = fault_of(parsed(
             REGISTRY,
-            &["--service-orchestrator", "ws", "index", "NAME"],
+            &["--source-override", "ws", "index", "NAME"],
         ));
         assert!(
             matches!(&fault, ParseFault::UnknownCommand { name } if name == "index"),
@@ -2236,10 +2162,7 @@ mod tests {
             (&[b"ws", b"--help", bad], &["ws"]),
             (&[bad], &[]),
             (&[bad, b"ws", b"index", b"NAME"], &[]),
-            (
-                &[b"--service-orchestrator", bad, b"ws", b"index", b"NAME"],
-                &[],
-            ),
+            (&[b"--source-override", bad, b"ws", b"index", b"NAME"], &[]),
             (&[b"--help", bad], &[]),
             (&[b"--version", bad], &[]),
             (&[b"--bogus", b"ws", b"index", bad], &[]),
@@ -2275,7 +2198,7 @@ mod tests {
             REGISTRY,
             &[
                 b"-v",
-                b"--service-orchestrator",
+                b"--source-override",
                 b"X",
                 b"ws",
                 b"index",
@@ -2289,8 +2212,7 @@ mod tests {
             root_of(&parsed),
             &RootArgs {
                 verbose: true,
-                service_orchestrator: Some("X".to_owned()),
-                source_override: None
+                source_override: Some("X".to_owned())
             }
         );
         let (command_path, fault) = fault_of(parsed);
@@ -2311,16 +2233,15 @@ mod tests {
             &["ws", "index", "NAME"][..],
             &["-v", "ws", "index", "NAME"],
             &["--verbose", "ws", "index", "NAME"],
-            &["--service-orchestrator", "ws", "ws", "index", "NAME"],
-            &["--service-orchestrator", "--help", "ws", "index", "NAME"],
-            &["--service-orchestrator", "--bogus", "ws", "index", "NAME"],
-            &["--service-orchestrator", "-v", "-v", "ws", "index", "NAME"],
-            &["--service-orchestrator=", "ws", "index", "NAME"],
-            &["--service-orchestrator", "--", "ws", "index", "NAME"],
+            &["--source-override", "ws", "ws", "index", "NAME"],
+            &["--source-override", "--help", "ws", "index", "NAME"],
+            &["--source-override", "--bogus", "ws", "index", "NAME"],
+            &["--source-override", "-v", "-v", "ws", "index", "NAME"],
+            &["--source-override=", "ws", "index", "NAME"],
+            &["--source-override", "--", "ws", "index", "NAME"],
             &[
                 "--source-override",
-                "--service-orchestrator",
-                "--service-orchestrator",
+                "--source-override",
                 "-v",
                 "ws",
                 "index",
@@ -2328,8 +2249,6 @@ mod tests {
             ],
             &[
                 "-v",
-                "--service-orchestrator",
-                "X",
                 "--source-override",
                 "T",
                 "repo",
@@ -2337,7 +2256,7 @@ mod tests {
                 "project/a",
             ],
             &["-v"],
-            &["--service-orchestrator", "ws"],
+            &["--source-override", "ws"],
             &["ws"],
         ] {
             let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
@@ -2585,13 +2504,11 @@ mod tests {
 
     #[test]
     fn no_line_of_root_tokens_before_a_command_ends_as_an_internal_failure() {
-        const TOKENS: [&[u8]; 16] = [
+        const TOKENS: [&[u8]; 14] = [
             b"-v",
             b"--verbose",
             b"-vv",
             b"--verbose=x",
-            b"--service-orchestrator",
-            b"--service-orchestrator=a",
             b"--source-override",
             b"--source-override=",
             b"--help",

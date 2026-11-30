@@ -745,16 +745,16 @@ fn a_repeated_option_is_refused_as_a_repeated_option_and_nothing_is_looked_up() 
         ),
         (
             &[
-                "--service-orchestrator",
+                "--source-override",
                 "a",
-                "--service-orchestrator",
+                "--source-override",
                 "b",
                 "ws",
                 "index",
                 "feature-x",
             ],
             &[],
-            "--service-orchestrator",
+            "--source-override",
         ),
     ] {
         let ended = InProcess::new(args).cwd(&workspace.root).run();
@@ -773,8 +773,8 @@ fn a_root_option_after_the_command_name_is_a_usage_error_of_ws_index() {
     for (args, name) in [
         (&["ws", "index", "-v", "feature-x"][..], "-v"),
         (
-            &["ws", "index", "feature-x", "--service-orchestrator", "X"],
-            "--service-orchestrator",
+            &["ws", "index", "feature-x", "--source-override", "T"],
+            "--source-override",
         ),
     ] {
         let (command_path, usage, fault) = usage_error(args);
@@ -786,6 +786,22 @@ fn a_root_option_after_the_command_name_is_a_usage_error_of_ws_index() {
         );
         assert_usage_of(&usage, &["ws", "index", "--help"]);
     }
+}
+
+#[test]
+fn the_removed_orchestrator_option_is_a_usage_error_that_prints_nothing() {
+    let ended = InProcess::new(&["--service-orchestrator", "X", "ws", "index", "alpha"])
+        .cwd(Path::new("/"))
+        .run();
+
+    let (command_path, usage, fault) =
+        usage_parts(ended, "--service-orchestrator X ws index alpha");
+    assert!(command_path.is_empty(), "{command_path:?}");
+    assert!(
+        matches!(&fault, ParseFault::UnknownOption { name } if name == "--service-orchestrator"),
+        "{fault:?}"
+    );
+    assert_usage_of(&usage, &["--help"]);
 }
 
 #[test]
@@ -801,11 +817,10 @@ fn the_root_options_before_the_command_name_are_accepted_and_change_no_result() 
     for options in [
         &["-v"][..],
         &["--verbose"],
-        &["--service-orchestrator", "X"],
-        &["--service-orchestrator", "-x"],
-        &["--service-orchestrator", ""],
         &["--source-override", "T"],
-        &["-v", "--service-orchestrator=X", "--source-override=T"],
+        &["--source-override", "-x"],
+        &["--source-override", ""],
+        &["-v", "--source-override=T"],
     ] {
         let args: Vec<&str> = options
             .iter()
@@ -944,29 +959,28 @@ fn an_argument_of_ws_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up
 
 #[test]
 fn a_repeated_root_option_is_refused_though_a_help_or_a_fault_follows_it() {
-    for option in ["--service-orchestrator", "--source-override"] {
-        for tail in [
-            &["ws", "index", "--help"][..],
-            &["ws", "--help"],
-            &["ws", "index", "--bogus"],
-            &["ws", "nope"],
-            &["--bogus"],
-            &["nope"],
-        ] {
-            let args: Vec<&str> = [option, "a", option, "b"]
-                .into_iter()
-                .chain(tail.iter().copied())
-                .collect();
+    let option = "--source-override";
+    for tail in [
+        &["ws", "index", "--help"][..],
+        &["ws", "--help"],
+        &["ws", "index", "--bogus"],
+        &["ws", "nope"],
+        &["--bogus"],
+        &["nope"],
+    ] {
+        let args: Vec<&str> = [option, "a", option, "b"]
+            .into_iter()
+            .chain(tail.iter().copied())
+            .collect();
 
-            let (command_path, usage, fault) = usage_error(&args);
+        let (command_path, usage, fault) = usage_error(&args);
 
-            assert!(command_path.is_empty(), "{args:?}: {command_path:?}");
-            assert_usage_of(&usage, &["--help"]);
-            assert!(
-                matches!(&fault, ParseFault::RepeatedOption { option: named } if named == option),
-                "{args:?}: {fault:?}"
-            );
-        }
+        assert!(command_path.is_empty(), "{args:?}: {command_path:?}");
+        assert_usage_of(&usage, &["--help"]);
+        assert!(
+            matches!(&fault, ParseFault::RepeatedOption { option: named } if named == option),
+            "{args:?}: {fault:?}"
+        );
     }
 }
 
