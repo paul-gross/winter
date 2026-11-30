@@ -1369,8 +1369,8 @@ pub enum RepoMessage {
         root: PathBuf,
         reported: Option<String>,
     },
-    /// `path` is a configuration file of the nested workspace that could not be read, is not valid TOML, or
-    /// holds a value the other file cannot be layered over; `cause` tells which.
+    /// `path` is a configuration file of the nested workspace that could not be read or looked at, is not valid
+    /// TOML, or holds a value the other file cannot be layered over; `cause` tells which.
     #[error("nested workspace config {} cannot be loaded: {cause}", .path.display())]
     NestedConfigUnreadable { path: PathBuf, cause: String },
     /// `cause` is the text of the error that kept the command from starting.

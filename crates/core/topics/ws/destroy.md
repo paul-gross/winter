@@ -56,7 +56,9 @@ After the refusals, and before anything is removed, each nested workspace is ret
 environments is destroyed by its own `winter ws destroy <env>`, with `--force` when `--force` was given, and every one is
 attempted. When all of them succeed, `winter service down workspace` runs in each nested workspace that binds a service
 provider: one that holds `.winter/config/service-<backend>/config.toml`, or its old
-`.winter/config/winter-service-<backend>/config.toml`, for `docker`, `process-compose`, or `tmux`.
+`.winter/config/winter-service-<backend>/config.toml`, for `docker`, `process-compose`, or `tmux`. When none of these is
+found and one cannot be looked at, as under a directory that cannot be searched, the stop counts as failed, and so does
+the preview of `--dry-run`.
 A failure of either keeps the environment, its exclude block, and its index, with `--force` too. What a nested workspace
 has already destroyed or stopped stays so.
 

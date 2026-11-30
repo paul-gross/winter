@@ -188,12 +188,26 @@ impl<'p> Nesting<'p> {
 
     /// Whether the nested workspace at `root` binds a service provider: it holds the configuration file of one
     /// of [`SERVICE_BACKENDS`], under its current name or that of the old layout. No file is read: nothing is
-    /// parsed or started, and no preflight runs.
+    /// parsed or started, and no preflight runs. When none is found and one of them cannot be looked at, so that
+    /// it may be there, that is a refusal.
     pub fn binds_service(&self, root: &Path) -> Result<bool, Box<RepoError>> {
-        Ok(SERVICE_BACKENDS
+        let files = self.ports.files;
+        let mut unchecked = None;
+        for file in SERVICE_BACKENDS
             .iter()
             .flat_map(|backend| provider_configs(root, backend))
-            .any(|file| self.ports.files.is_file(&file)))
+        {
+            if files.is_file(&file) {
+                return Ok(true);
+            }
+            if !files.exists(&file) && !files.missing(&file) {
+                unchecked.get_or_insert(file);
+            }
+        }
+        match unchecked {
+            Some(file) => Err(unreadable(root, &file, "it cannot be looked at".to_owned())),
+            None => Ok(false),
+        }
     }
 
     /// The refusals made before any nested call, in order. Answers `root` resolved.
@@ -571,6 +585,8 @@ mod tests {
             "/child/.winter/config/service-docker/config.toml",
             "/child/.winter/config/service-process-compose/config.toml",
             "/child/.winter/config/service-tmux/config.toml",
+            "/child/.winter/config/winter-service-docker/config.toml",
+            "/child/.winter/config/winter-service-process-compose/config.toml",
             "/child/.winter/config/winter-service-tmux/config.toml",
         ] {
             let files = MemoryFiles::default().with(file, b"not toml");
@@ -592,6 +608,25 @@ mod tests {
         ] {
             assert_eq!(bound(&files), Ok(false));
         }
+    }
+
+    #[test]
+    fn a_provider_configuration_that_cannot_be_looked_at_is_a_refusal_unless_another_is_found() {
+        const LOOP: &str = "/child/.winter/config/service-docker/config.toml";
+        let files = MemoryFiles::default().link(LOOP, LOOP);
+
+        let error = bound(&files).expect_err("a refusal");
+
+        assert!(
+            matches!(
+                &error.message,
+                RepoMessage::NestedConfigUnreadable { path, .. } if path == Path::new(LOOP)
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.cwd.as_deref(), Some(Path::new("/child")));
+        let files = files.with("/child/.winter/config/service-tmux/config.toml", b"");
+        assert_eq!(bound(&files), Ok(true));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The names of the files and the directories of a workspace, each relative to a workspace root, and the text
-//! rules of their paths.
+//! The names of the files and the directories of a workspace, the paths those names give under a root, the
+//! backends of the service providers, and the text rules of paths. Nothing here reads the file system.
 
 use std::path::{Component, Path, PathBuf};
 

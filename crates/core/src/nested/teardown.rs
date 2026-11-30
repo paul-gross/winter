@@ -396,7 +396,11 @@ mod tests {
         let files = MemoryFiles::default()
             .with("/ws/alpha/web/.winter/config.toml", b"")
             .with("/ws/alpha/web/.winter/config/service-tmux/config.toml", b"")
-            .with("/ws/alpha/api/.winter/config.toml", b"not toml");
+            .with("/ws/alpha/api/.winter/config.toml", b"")
+            .link(
+                "/ws/alpha/api/.winter/config/service-tmux/config.toml",
+                "config.toml",
+            );
         let ports = Ports {
             files: &files,
             writer: &OsFiles,
@@ -442,6 +446,7 @@ mod tests {
                 "web error: nested env a",
                 "web $ winter service down workspace",
                 "web error: nested workspace services",
+                "api error: nested workspace services",
             ]
         );
     }
