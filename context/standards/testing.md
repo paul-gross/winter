@@ -307,6 +307,12 @@ owned-child fixture: an absolute executable path, a working directory inside its
 populated only from its pinned environment. It may run `/bin/sh`, base utilities on the pinned `PATH`, or stand-ins
 written inside the tree. This permits no arbitrary host program or inherited stdin.
 
+To test the host's post-reap existence probe without risking a reused host PID, an ignored, guarded child-test fixture
+may run through `invoke` under `unshare` in a fresh user and PID namespace. The fixture is the namespace's sole
+supervisor: it starts and reaps one owned child, starts no other process before probing that child's namespace PID, and
+then exits. Thus no process can acquire that PID before the probe. This test needs unprivileged user and PID namespaces;
+failure to create them is a test failure, not a skipped assertion. All other process tests keep the owned-child rule.
+
 Descendants are witnessed through a FIFO in the isolated tree, held open for reading by the test: after readiness,
 EOF establishes that every writer is gone, within a bounded deadline. Tests do not inspect descendant `/proc` files
 or probe or signal descendant PIDs. A guarded child fixture through `invoke` can contain descendants in the runner's

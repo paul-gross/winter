@@ -22,6 +22,8 @@ Run from the repository root, after the bootstrap of [development.md](../tooling
 
 A test file narrower than a row is selected with `--test <subject>` in place of `--test '*'`, or of `--tests` in the
 `workspace:executable-test` row. That row does not select the recorded-scenario target, which belongs to the full gate.
+The OS-host component target needs `unshare` and unprivileged user and PID namespaces for its safe post-reap probe;
+an unavailable namespace fails that test.
 
 [testing.md](../standards/testing.md#tiers) describes the tiers behind the first three rows, and
 [development.md](../tooling/development.md#the-gates) the steps of the two gates.

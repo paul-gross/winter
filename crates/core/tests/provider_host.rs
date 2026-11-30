@@ -175,9 +175,138 @@ fn process_observation_and_signals_are_confined_to_an_owned_child() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(ended.signal(), Some(15));
-    // A reaped child is no longer present for an existence probe.
+    // Never probe after reaping: another process may now own this PID.
+    // The separate private-namespace fixture safely exercises a post-reap probe.
+}
+
+#[test]
+fn stat_accepts_non_utf8_comm_and_preserves_each_field() {
+    let tree = TempTree::new().expect("isolated tree");
+    let host = OsProviderHost::new();
+    let name = OsStr::from_bytes(b"odd ) \xff");
+    let executable = tree.root().join("bin").join(name);
+    tree.executable(&executable, "#!/bin/sh\nkill -STOP $$\nexit 0\n")
+        .expect("non-UTF-8 child fixture");
+    let child = OwnedChild(
+        Command::new(&executable)
+            .current_dir(tree.root().join("ws"))
+            .env_clear()
+            .envs(tree.env().variables())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("start owned child"),
+    );
+    let pid = child.0.id();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    // Observe the known fixture name, not the subject's last-parenthesis parser.
+    // The child stops itself and remains stopped until its owning guard kills it.
+    let prefix = [format!("{pid} (").as_bytes(), name.as_bytes(), b") "].concat();
+    let fields = loop {
+        let raw = std::fs::read(format!("/proc/{pid}/stat")).expect("owned child stat");
+        if let Some(tail) = raw.strip_prefix(prefix.as_slice()) {
+            let tail = std::str::from_utf8(tail).expect("numeric stat fields");
+            if tail.starts_with("T ") {
+                break tail
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "child must stop with its non-UTF-8 name"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let stat = host
+        .stat(pid)
+        .expect("non-UTF-8 comm is not a malformed stat");
+    assert_eq!(stat.state, 'T', "self-stopped child");
+    assert_eq!(stat.ppid, std::process::id());
+    assert_eq!(stat.pgrp, pid);
+    assert_eq!(
+        stat.session,
+        rustix::process::getsid(None)
+            .expect("inherited session")
+            .as_raw_pid() as u32
+    );
+    let start_ticks = fields[19].parse::<u64>().expect("kernel start ticks");
+    assert!(start_ticks > 0);
+    assert_eq!(stat.start_ticks, start_ticks, "kernel field 22");
+}
+
+#[test]
+fn probe_reports_no_such_process_after_reaping_in_a_private_pid_namespace() {
+    let tree = TempTree::new().expect("isolated tree");
+    let mut invocation = tree.invocation(std::path::Path::new("/usr/bin/unshare"));
+    invocation.args = [
+        "--user",
+        "--map-root-user",
+        "--pid",
+        "--fork",
+        "--kill-child=KILL",
+    ]
+    .map(Into::into)
+    .to_vec();
+    invocation
+        .args
+        .push(std::env::current_exe().expect("test binary").into());
+    invocation.args.extend(
+        [
+            "--ignored",
+            "--exact",
+            "reaped_probe_fixture",
+            "--test-threads=1",
+        ]
+        .map(Into::into),
+    );
+    invocation
+        .env
+        .set("WINTER_TEST_FIXTURE", "reaped_probe_fixture");
+    invocation.env.set(
+        "WINTER_TEST_TMPDIR",
+        tree.root().join("tmp").to_str().expect("tree path"),
+    );
+    invocation.timeout = Duration::from_secs(10);
+    let observed =
+        winter_workspace_test_support::invoke(invocation).expect("bounded PID namespace fixture");
+    assert_eq!(
+        observed.exit,
+        winter_workspace_test_support::Exit::Code(0),
+        "requires unprivileged user/PID namespaces: {observed:?}"
+    );
+}
+
+#[test]
+#[ignore]
+fn reaped_probe_fixture() {
+    if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok("reaped_probe_fixture") {
+        return;
+    }
+    assert_eq!(std::process::id(), 1, "must be private namespace init");
+    let tree = TempTree::new().expect("isolated tree");
+    let mut child = OwnedChild(
+        Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .current_dir(tree.root().join("ws"))
+            .env_clear()
+            .envs(tree.env().variables())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sole namespace child"),
+    );
+    let pid = child.0.id();
+    assert!(child.0.wait().expect("reap sole child").success());
+    // Only this test binary remains in the namespace, and it starts no more
+    // processes. Outside processes cannot acquire this namespace-local PID.
+    // No /proc reads: the inherited mount describes the outer namespace.
     assert!(matches!(
-        host.signal(pid, Signal::Probe),
+        OsProviderHost::new().signal(pid, Signal::Probe),
         Err(SignalError::NoSuchProcess)
     ));
 }

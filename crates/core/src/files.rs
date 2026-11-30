@@ -140,8 +140,10 @@ impl ProviderHost for OsProviderHost {
     }
 
     fn stat(&self, pid: u32) -> Option<ProcStat> {
-        let bytes = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let (_, fields) = bytes.rsplit_once(')')?;
+        let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        // comm is arbitrary bytes and may itself contain closing parentheses.
+        let end = bytes.iter().rposition(|byte| *byte == b')')?;
+        let fields = std::str::from_utf8(&bytes[end + 1..]).ok()?;
         let fields: Vec<_> = fields.split_whitespace().collect();
         Some(ProcStat {
             state: fields.first()?.chars().next()?,
