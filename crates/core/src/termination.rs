@@ -11,6 +11,7 @@ use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
 use crate::history::HistoryError;
 use crate::merge::MergeOptionError;
+use crate::provision::{HandlerScope, Stage};
 use crate::push::PinnedScopeError;
 use crate::ref_tokens::RefTokenError;
 use crate::refresh::{PullModeError, ScopeError};
@@ -364,6 +365,98 @@ pub enum CommandError {
     PullMode(#[from] PullModeError),
     #[error(transparent)]
     Chain(#[from] ChainError),
+    #[error(transparent)]
+    Provision(#[from] ProvisionCommandError),
+}
+
+/// A refusal of `provision` or `clean` before any phase starts.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProvisionCommandError {
+    #[error("--reset and --destroy are mutually exclusive")]
+    ResetWithDestroy,
+    #[error("--seed requires --stage resource")]
+    SeedWithoutResourceStage,
+    /// `flag` is `--reset` or `--destroy`.
+    #[error("--seed cannot be used with {flag}")]
+    SeedWithAction { flag: &'static str },
+    #[error("--seed cannot be used with --name")]
+    SeedWithName,
+    /// `flag` is `--reset` or `--destroy`.
+    #[error("{flag} requires --stage or --name")]
+    ActionWithoutTarget { flag: &'static str },
+    #[error(
+        "invalid --name {}: expected <scope>.<name> with both parts non-empty",
+        repr(.selector)
+    )]
+    SelectorShape { selector: String },
+    #[error(
+        "invalid --name {}: unknown scope {}; expected workspace, feature, or worktree",
+        repr(.selector),
+        repr(.token)
+    )]
+    SelectorScope { selector: String, token: String },
+    #[error(
+        "--name {} matches nothing: no {scope} handler is named {}",
+        repr(.selector),
+        repr(.name)
+    )]
+    SelectorUnmatched {
+        selector: String,
+        scope: HandlerScope,
+        name: String,
+    },
+    #[error(
+        "--name {} selects a handler of the {resolved} stage, not of --stage {given}",
+        repr(.selector)
+    )]
+    SelectorStage {
+        selector: String,
+        resolved: Stage,
+        given: Stage,
+    },
+    #[error(
+        "environment {env} does not exist (expected {}); run `winter ws init {env}`",
+        .path.display()
+    )]
+    EnvMissing { env: String, path: PathBuf },
+    /// A required-service token of the handler `label`, and of `name` when it has one.
+    #[error(
+        "handler {label}{}: required service {}: {fault}",
+        named(.name),
+        repr(.token)
+    )]
+    ServiceToken {
+        label: String,
+        name: Option<String>,
+        token: String,
+        fault: TokenFault,
+    },
+}
+
+/// What is wrong with one required-service token.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TokenFault {
+    #[error("it must be <scope>/<service> with both parts non-empty")]
+    Shape,
+    /// A feature scope other than the environment of the phase.
+    #[error(
+        "it names the environment {}, which is not the one being provisioned",
+        repr(.env)
+    )]
+    OtherEnv { env: String },
+    /// A feature scope in a token of a workspace-scope handler.
+    #[error(
+        "it names the environment {}, and a workspace-scope handler can require workspace services only",
+        repr(.env)
+    )]
+    EnvInWorkspacePhase { env: String },
+}
+
+/// What follows a handler's label in a message to name it; nothing for an unnamed handler.
+fn named(name: &Option<String>) -> String {
+    name.as_deref()
+        .map(|name| format!(" named {}", repr(name)))
+        .unwrap_or_default()
 }
 
 /// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
@@ -458,6 +551,137 @@ pub enum ConfigError {
         agent: String,
         fault: AgentOverrideFault,
     },
+    #[error(transparent)]
+    ProvisionEntry(ProvisionEntryError),
+}
+
+/// A way the `[provision]` table of the workspace configuration is malformed. `key` is the sub-target and
+/// `index` counts its entries from 0.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProvisionEntryError {
+    #[error(
+        "[provision] has an unknown sub-target {}: the sub-targets are dependency, resource, and data",
+        repr(.key)
+    )]
+    UnknownSubtarget { key: String },
+    #[error("provision.{key} must be an array of tables, found a value of type {found}")]
+    NotTableList { key: String, found: ValueType },
+    #[error("provision.{key}[{index}] must be a table, found a value of type {found}")]
+    NotTable {
+        key: String,
+        index: usize,
+        found: ValueType,
+    },
+    #[error("provision.{key}[{index}]: unknown keys: {}", listed(.keys))]
+    UnknownKeys {
+        key: String,
+        index: usize,
+        keys: Vec<String>,
+    },
+    #[error(
+        "provision.{key}[{index}]: scope is required: workspace, feature-environment, or feature-worktree"
+    )]
+    MissingScope { key: String, index: usize },
+    #[error(
+        "provision.{key}[{index}]: scope must be workspace, feature-environment, or feature-worktree, not the {value}"
+    )]
+    InvalidScope {
+        key: String,
+        index: usize,
+        value: ConfigValue,
+    },
+    #[error("provision.{key}[{index}]: {field} {fault}")]
+    Command {
+        key: String,
+        index: usize,
+        field: CommandField,
+        fault: CommandFault,
+    },
+    #[error("provision.{key}[{index}]: required_services is allowed only under resource and data")]
+    RequiredServicesNotAllowed { key: String, index: usize },
+    #[error("provision.{key}[{index}]: required_services must be an array of strings")]
+    RequiredServicesType { key: String, index: usize },
+    #[error(
+        "provision.{key}[{index}]: project is allowed only with scope feature-environment, not {scope}"
+    )]
+    ProjectNotAllowed {
+        key: String,
+        index: usize,
+        scope: String,
+    },
+    #[error("provision.{key}[{index}]: project must be a non-empty string")]
+    ProjectType { key: String, index: usize },
+    /// `declared` are the explicit names of the declared project repositories.
+    #[error(
+        "provision.{key}[{index}]: project {} is not the name of a declared project repository{}",
+        repr(.project),
+        declared_names(.declared)
+    )]
+    ProjectUnknown {
+        key: String,
+        index: usize,
+        project: String,
+        declared: Vec<String>,
+    },
+    #[error("provision.{key}[{index}]: name must be a non-empty string")]
+    NameType { key: String, index: usize },
+    #[error(
+        "provision.{key}[{index}]: name {} is already used by another handler of scope {scope}",
+        repr(.name)
+    )]
+    NameDuplicate {
+        key: String,
+        index: usize,
+        name: String,
+        scope: String,
+    },
+}
+
+/// What follows the refusal of a project to list the names it could have been.
+fn declared_names(declared: &[String]) -> String {
+    if declared.is_empty() {
+        "; no project repository declares a name".to_owned()
+    } else {
+        format!("; the declared names are: {}", listed(declared))
+    }
+}
+
+/// A key of a `[provision]` entry that holds a command. It renders as the key's name in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandField {
+    Apply,
+    Destroy,
+    Reset,
+    Clean,
+}
+
+impl fmt::Display for CommandField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Apply => "apply",
+            Self::Destroy => "destroy",
+            Self::Reset => "reset",
+            Self::Clean => "clean",
+        })
+    }
+}
+
+/// What is wrong with a command of a `[provision]` entry. It reads after the name of its field, and `item`
+/// counts the items of an array from 0.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommandFault {
+    #[error("is required")]
+    Missing,
+    #[error("is an empty string")]
+    EmptyString,
+    #[error("is an empty array")]
+    EmptyList,
+    #[error("item {item} must be a string, found a value of type {found}")]
+    ItemNotString { item: usize, found: ValueType },
+    #[error("item {item} is an empty string")]
+    EmptyItem { item: usize },
+    #[error("must be a string or an array of strings, found a value of type {found}")]
+    WrongType { found: ValueType },
 }
 
 /// Why a TOML file could not be loaded.
@@ -1936,6 +2160,7 @@ mod tests {
             ConfigError::ModelTier { .. } => "ModelTier",
             ConfigError::AgentOverridesNotTable { .. } => "AgentOverridesNotTable",
             ConfigError::AgentOverride { .. } => "AgentOverride",
+            ConfigError::ProvisionEntry(_) => "ProvisionEntry",
         }
     }
 
@@ -3267,5 +3492,292 @@ mod tests {
             error.to_string(),
             "/ws/.winter/config.lock: unsupported lock file version"
         );
+    }
+
+    #[test]
+    fn each_provision_command_error_renders_its_wording() {
+        let selector = || "feature.db".to_owned();
+        let cases = [
+            (
+                ProvisionCommandError::ResetWithDestroy,
+                "--reset and --destroy are mutually exclusive",
+            ),
+            (
+                ProvisionCommandError::SeedWithoutResourceStage,
+                "--seed requires --stage resource",
+            ),
+            (
+                ProvisionCommandError::SeedWithAction { flag: "--reset" },
+                "--seed cannot be used with --reset",
+            ),
+            (
+                ProvisionCommandError::SeedWithAction { flag: "--destroy" },
+                "--seed cannot be used with --destroy",
+            ),
+            (
+                ProvisionCommandError::SeedWithName,
+                "--seed cannot be used with --name",
+            ),
+            (
+                ProvisionCommandError::ActionWithoutTarget { flag: "--destroy" },
+                "--destroy requires --stage or --name",
+            ),
+            (
+                ProvisionCommandError::SelectorShape {
+                    selector: "db".to_owned(),
+                },
+                "invalid --name 'db': expected <scope>.<name> with both parts non-empty",
+            ),
+            (
+                ProvisionCommandError::SelectorScope {
+                    selector: "env.db".to_owned(),
+                    token: "env".to_owned(),
+                },
+                "invalid --name 'env.db': unknown scope 'env'; expected workspace, feature, or worktree",
+            ),
+            (
+                ProvisionCommandError::SelectorUnmatched {
+                    selector: selector(),
+                    scope: HandlerScope::Environment,
+                    name: "db".to_owned(),
+                },
+                "--name 'feature.db' matches nothing: no feature-environment handler is named 'db'",
+            ),
+            (
+                ProvisionCommandError::SelectorStage {
+                    selector: selector(),
+                    resolved: Stage::Resource,
+                    given: Stage::Data,
+                },
+                "--name 'feature.db' selects a handler of the resource stage, not of --stage data",
+            ),
+            (
+                ProvisionCommandError::EnvMissing {
+                    env: "alpha".to_owned(),
+                    path: PathBuf::from("/ws/alpha"),
+                },
+                "environment alpha does not exist (expected /ws/alpha); run `winter ws init alpha`",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_service_token_error_names_the_label_the_name_the_token_and_the_fault() {
+        let faults = [
+            (
+                TokenFault::Shape,
+                "it must be <scope>/<service> with both parts non-empty",
+            ),
+            (
+                TokenFault::OtherEnv {
+                    env: "beta".to_owned(),
+                },
+                "it names the environment 'beta', which is not the one being provisioned",
+            ),
+            (
+                TokenFault::EnvInWorkspacePhase {
+                    env: "beta".to_owned(),
+                },
+                "it names the environment 'beta', and a workspace-scope handler can require workspace services only",
+            ),
+        ];
+        for (fault, reason) in faults {
+            for (name, handler) in [
+                (None, "handler project/data[workspace]"),
+                (
+                    Some("seed".to_owned()),
+                    "handler project/data[workspace] named 'seed'",
+                ),
+            ] {
+                let error = ProvisionCommandError::ServiceToken {
+                    label: "project/data[workspace]".to_owned(),
+                    name,
+                    token: "beta/db".to_owned(),
+                    fault: fault.clone(),
+                };
+
+                assert_eq!(
+                    error.to_string(),
+                    format!("{handler}: required service 'beta/db': {reason}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_provision_entry_error_names_the_sub_target_the_index_and_what_is_wrong() {
+        let key = || "data".to_owned();
+        let command = |field, fault| ProvisionEntryError::Command {
+            key: key(),
+            index: 0,
+            field,
+            fault,
+        };
+        let cases = [
+            (
+                ProvisionEntryError::UnknownSubtarget {
+                    key: "seeds".to_owned(),
+                },
+                "[provision] has an unknown sub-target 'seeds': the sub-targets are dependency, resource, and data",
+            ),
+            (
+                ProvisionEntryError::NotTableList {
+                    key: key(),
+                    found: ValueType::String,
+                },
+                "provision.data must be an array of tables, found a value of type string",
+            ),
+            (
+                ProvisionEntryError::NotTable {
+                    key: key(),
+                    index: 0,
+                    found: ValueType::Integer,
+                },
+                "provision.data[0] must be a table, found a value of type integer",
+            ),
+            (
+                ProvisionEntryError::UnknownKeys {
+                    key: key(),
+                    index: 1,
+                    keys: strings(&["when", "retry"]),
+                },
+                "provision.data[1]: unknown keys: when, retry",
+            ),
+            (
+                ProvisionEntryError::MissingScope {
+                    key: key(),
+                    index: 0,
+                },
+                "provision.data[0]: scope is required: workspace, feature-environment, or feature-worktree",
+            ),
+            (
+                ProvisionEntryError::InvalidScope {
+                    key: key(),
+                    index: 0,
+                    value: value("\"env\"", ValueType::String),
+                },
+                "provision.data[0]: scope must be workspace, feature-environment, or feature-worktree, not the string \"env\"",
+            ),
+            (
+                command(CommandField::Apply, CommandFault::Missing),
+                "provision.data[0]: apply is required",
+            ),
+            (
+                command(CommandField::Destroy, CommandFault::EmptyString),
+                "provision.data[0]: destroy is an empty string",
+            ),
+            (
+                command(CommandField::Reset, CommandFault::EmptyList),
+                "provision.data[0]: reset is an empty array",
+            ),
+            (
+                command(
+                    CommandField::Clean,
+                    CommandFault::ItemNotString {
+                        item: 0,
+                        found: ValueType::Boolean,
+                    },
+                ),
+                "provision.data[0]: clean item 0 must be a string, found a value of type boolean",
+            ),
+            (
+                command(CommandField::Apply, CommandFault::EmptyItem { item: 2 }),
+                "provision.data[0]: apply item 2 is an empty string",
+            ),
+            (
+                command(
+                    CommandField::Apply,
+                    CommandFault::WrongType {
+                        found: ValueType::Table,
+                    },
+                ),
+                "provision.data[0]: apply must be a string or an array of strings, found a value of type table",
+            ),
+            (
+                ProvisionEntryError::RequiredServicesNotAllowed {
+                    key: "dependency".to_owned(),
+                    index: 0,
+                },
+                "provision.dependency[0]: required_services is allowed only under resource and data",
+            ),
+            (
+                ProvisionEntryError::RequiredServicesType {
+                    key: key(),
+                    index: 0,
+                },
+                "provision.data[0]: required_services must be an array of strings",
+            ),
+            (
+                ProvisionEntryError::ProjectNotAllowed {
+                    key: key(),
+                    index: 0,
+                    scope: "workspace".to_owned(),
+                },
+                "provision.data[0]: project is allowed only with scope feature-environment, not workspace",
+            ),
+            (
+                ProvisionEntryError::ProjectType {
+                    key: key(),
+                    index: 0,
+                },
+                "provision.data[0]: project must be a non-empty string",
+            ),
+            (
+                ProvisionEntryError::ProjectUnknown {
+                    key: key(),
+                    index: 0,
+                    project: "docs".to_owned(),
+                    declared: strings(&["api", "web"]),
+                },
+                "provision.data[0]: project 'docs' is not the name of a declared project repository; the declared names are: api, web",
+            ),
+            (
+                ProvisionEntryError::ProjectUnknown {
+                    key: key(),
+                    index: 0,
+                    project: "docs".to_owned(),
+                    declared: Vec::new(),
+                },
+                "provision.data[0]: project 'docs' is not the name of a declared project repository; no project repository declares a name",
+            ),
+            (
+                ProvisionEntryError::NameType {
+                    key: key(),
+                    index: 0,
+                },
+                "provision.data[0]: name must be a non-empty string",
+            ),
+            (
+                ProvisionEntryError::NameDuplicate {
+                    key: key(),
+                    index: 3,
+                    name: "seed".to_owned(),
+                    scope: "workspace".to_owned(),
+                },
+                "provision.data[3]: name 'seed' is already used by another handler of scope workspace",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(ConfigError::ProvisionEntry(error).to_string(), text);
+        }
+    }
+
+    #[test]
+    fn the_provision_errors_end_with_exit_code_1() {
+        let command = CommandError::from(ProvisionCommandError::SeedWithName);
+        let text = format!("error: {command}");
+        let ending = Termination::Command(Box::new(command));
+        assert_eq!(ending.exit_code(), 1);
+        assert_eq!(ending.diagnostic(), Some(text));
+
+        let config = ConfigError::ProvisionEntry(ProvisionEntryError::NameType {
+            key: "data".to_owned(),
+            index: 0,
+        });
+        assert_eq!(Termination::Config(Box::new(config)).exit_code(), 1);
     }
 }
