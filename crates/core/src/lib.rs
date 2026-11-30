@@ -142,7 +142,7 @@ pub use provision::events::{
 };
 pub use provision::execute::{
     CwdRun, HandlerOutcome, NotAttempted, PhaseOutcome, Precondition, Status, StepRef,
-    Stop as ProvisionStop,
+    Stop as ProvisionStop, run_leg,
 };
 pub use provision::plan::{
     Notice, Phase, PhaseScope, Plan as ProvisionPlan, Selector, ServiceToken, Shared, StagePlan,
