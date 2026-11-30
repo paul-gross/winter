@@ -129,14 +129,25 @@ fn a_working_directory_that_does_not_exist_is_a_command_that_cannot_start() {
     let fixture = Fixture::new();
     fs::remove_dir(fixture.tree.workspace_dir().join("alpha/web")).expect("removed");
 
-    let (outcome, sent) =
-        fixture.apply("scope = 'feature-worktree'\napply = 'echo ran'\n", &NoTrace);
+    let spans = Spans::default();
+
+    let (outcome, sent) = fixture.apply("scope = 'feature-worktree'\napply = 'echo ran'\n", &spans);
 
     let error = outcome.error.clone().expect("an error");
     assert!(error.starts_with("provision command — "), "{error}");
     // `api`, which follows `web`, is not attempted.
     assert_eq!(sent, [Sent::Error(error)]);
     assert!(outcome.runs.is_empty(), "{outcome:?}");
+    assert_eq!(
+        *spans.1.lock().expect("the failed spans"),
+        [(0, "RepoError".to_owned())]
+    );
+    let opened = spans.0.lock().expect("the spans");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(
+        opened[0].1.iter().all(|(key, _)| key != "winter.exit_code"),
+        "{opened:?}"
+    );
 }
 
 #[test]

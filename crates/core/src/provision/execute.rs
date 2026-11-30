@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 
 use crate::config_model::Workspace;
 use crate::diagnostics::Diagnostics;
-use crate::git::REPO_ERROR_TYPE;
+use crate::git::{REPO_ATTRIBUTE, REPO_ERROR_TYPE};
 use crate::programs::{Call, Exit, Group, Program, RunPrograms, Stdin};
 use crate::provision::events::{ProvisionEvent, ProvisionSink};
 use crate::provision::plan::PhaseScope;
 use crate::provision::{Action, Handler, HandlerScope, Stage};
 use crate::scope_env::{Computed, launch_environment};
 use crate::termination::{EnvError, Termination};
-use crate::trace::{CommandTracer, OperationSpan, TRACEPARENT, TRACESTATE};
+use crate::trace::{CommandTracer, ENV_ATTRIBUTE, OperationSpan, lay_context};
 
 /// How a phase ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +170,7 @@ pub(crate) fn working_directories(
 /// for an action it does not declare, nothing runs and nothing is sent.
 #[allow(
     clippy::too_many_arguments,
-    reason = "each is a separate input of the leg, and no two travel together elsewhere"
+    reason = "the leg's ports, its inputs, and the sink, each owned by its caller"
 )]
 pub fn run_leg(
     programs: &dyn RunPrograms,
@@ -215,10 +215,10 @@ pub fn run_leg(
         if handler.scope != HandlerScope::Workspace
             && let PhaseScope::Env(env) = scope
         {
-            attributes.push(("winter.env", env));
+            attributes.push((ENV_ATTRIBUTE, env));
         }
         if let Some(repo) = &directory.repo {
-            attributes.push(("winter.repo", repo));
+            attributes.push((REPO_ATTRIBUTE, repo));
         }
         let mut span = tracer.operation(span_name, &attributes);
         let environment = HandlerEnvironment::new(&workspace.root, computed, span.as_ref());
@@ -320,54 +320,44 @@ fn stream_command(
 /// How the environment of the handler commands of one working directory differs from that of the invocation:
 /// the names taken out first, then the variables laid over.
 struct HandlerEnvironment {
-    remove: Vec<&'static str>,
+    remove: Vec<OsString>,
     /// Laid in order, so a later name wins over an earlier one.
-    env: Vec<(String, OsString)>,
+    env: Vec<(OsString, OsString)>,
 }
 
 impl HandlerEnvironment {
     /// The launch environment of `computed`, then the extension names of the workspace at `root`, then the
-    /// trace context of `span`. Without a context, `TRACEPARENT` and `TRACESTATE` are left as they stand.
+    /// trace context of `span`, as [`lay_context`] lays it.
     fn new(root: &Path, computed: &Computed, span: &dyn OperationSpan) -> Self {
         let launch = launch_environment(computed);
-        let mut remove = launch.remove;
-        let mut env: Vec<(String, OsString)> = launch
+        let mut remove: Vec<OsString> = launch.remove.into_iter().map(OsString::from).collect();
+        let mut env: Vec<(OsString, OsString)> = launch
             .env
             .into_iter()
-            .map(|(name, value)| (name, value.into()))
+            .map(|(name, value)| (name.into(), value.into()))
             .collect();
         env.extend([
-            ("WINTER_WORKSPACE_DIR".to_owned(), root.into()),
-            ("WINTER_EXT_DIR".to_owned(), root.into()),
-            ("WINTER_EXT_PREFIX".to_owned(), "project".into()),
+            ("WINTER_WORKSPACE_DIR".into(), root.into()),
+            ("WINTER_EXT_DIR".into(), root.into()),
+            ("WINTER_EXT_PREFIX".into(), "project".into()),
             (
-                "WINTER_EXT_CONFIG_DIR".to_owned(),
+                "WINTER_EXT_CONFIG_DIR".into(),
                 root.join(".winter/config").into(),
             ),
         ]);
-        if let Some((traceparent, tracestate)) = span.child_context() {
-            env.push((TRACEPARENT.to_owned(), traceparent.into()));
-            match tracestate {
-                Some(tracestate) => env.push((TRACESTATE.to_owned(), tracestate.into())),
-                // A state from the snapshot or from a band belongs to another parent.
-                None => {
-                    env.retain(|(name, _)| name != TRACESTATE);
-                    remove.push(TRACESTATE);
-                }
-            }
-        }
+        lay_context(span.child_context(), &mut env, &mut remove);
         Self { remove, env }
     }
 
     fn overlay(&self) -> Vec<(&OsStr, &OsStr)> {
         self.env
             .iter()
-            .map(|(name, value)| (OsStr::new(name), value.as_os_str()))
+            .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
             .collect()
     }
 
     fn removed(&self) -> Vec<&OsStr> {
-        self.remove.iter().map(OsStr::new).collect()
+        self.remove.iter().map(OsString::as_os_str).collect()
     }
 }
 
@@ -469,8 +459,8 @@ mod tests {
         }
     }
 
-    /// A program port that records each streamed call and starts nothing. Each call writes one line, its
-    /// command.
+    /// A program port that records each streamed call and starts nothing. Each call writes two lines: its
+    /// command, then `end`.
     #[derive(Default)]
     struct Recording {
         calls: Mutex<Vec<Started>>,
@@ -526,6 +516,7 @@ mod tests {
                 return Err(io::Error::other("no such directory"));
             }
             line(call.args[0].as_encoded_bytes());
+            line(b"end");
             let exit = self
                 .exits
                 .iter()
@@ -535,8 +526,10 @@ mod tests {
         }
     }
 
-    /// A tracer whose operation spans answer one context.
-    struct Context(Option<&'static str>);
+    /// A tracer that records the name of each operation span, whose spans answer one context with the state it
+    /// holds.
+    #[derive(Default)]
+    struct Context(Option<&'static str>, Mutex<Vec<&'static str>>);
 
     struct ContextSpan(Option<&'static str>);
 
@@ -553,15 +546,16 @@ mod tests {
 
         fn operation(
             &self,
-            _: &'static str,
+            name: &'static str,
             _: &[(&'static str, &str)],
         ) -> Box<dyn OperationSpan + '_> {
+            self.1.lock().expect("the names").push(name);
             Box::new(ContextSpan(self.0))
         }
     }
 
     /// The leg of `handler` under `scope`, and the events it sent as their NDJSON lines. The sink refuses the
-    /// first event of the type `refuse`.
+    /// first event of the type `refuse`, and that one alone.
     fn leg(
         programs: &Recording,
         tracer: &dyn CommandTracer,
@@ -572,6 +566,7 @@ mod tests {
         refuse: Option<&str>,
     ) -> (Result<HandlerOutcome, Termination>, Vec<String>) {
         let mut events = Vec::new();
+        let mut refuse = refuse;
         let mut err = Vec::new();
         let outcome = run_leg(
             programs,
@@ -587,7 +582,7 @@ mod tests {
             computed,
             &mut |event, _| {
                 let line = crate::provision::events::json(event);
-                let refused = refuse.is_some_and(|kind| line["type"] == kind);
+                let refused = refuse.take_if(|kind| line["type"] == *kind).is_some();
                 events.push(line.to_string());
                 if refused {
                     Err(Termination::BrokenPipe)
@@ -676,13 +671,31 @@ mod tests {
                 error: None,
             }
         );
-        let directory = [
-            "execution_started",
-            "execution_output_line",
-            "execution_output_line",
-            "execution_completed",
-        ];
-        assert_eq!(types(&events), [directory, directory].concat());
+        let events: Vec<serde_json::Value> = events
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .collect();
+        let label = "project/dependency[feature-worktree]";
+        let output = |line: &str| serde_json::json!({"type": "execution_output_line", "label": label, "line": line});
+        let directory = |cwd: &str| {
+            [
+                serde_json::json!({
+                    "type": "execution_started", "label": label, "action": "apply", "cwd": cwd,
+                }),
+                output("first"),
+                output("end"),
+                output("second"),
+                output("end"),
+                serde_json::json!({
+                    "type": "execution_completed", "label": label, "action": "apply",
+                    "exit_status": 0,
+                }),
+            ]
+        };
+        assert_eq!(
+            events,
+            [directory("/ws/alpha/web"), directory("/ws/alpha/api")].concat()
+        );
     }
 
     #[test]
@@ -708,18 +721,28 @@ mod tests {
         );
         assert!(!outcome.ok());
         assert_eq!(outcome.error, None);
-        assert!(events[2].contains("\"exit_status\":2"), "{}", events[2]);
+        assert_eq!(types(&events)[3], "execution_completed");
+        assert!(events[3].contains("\"exit_status\":2"), "{}", events[3]);
     }
 
     #[test]
-    fn an_action_runs_its_own_commands_and_an_undeclared_one_runs_nothing() {
-        let handler = handler("scope = \"workspace\"\napply = \"up\"\ndestroy = \"down\"\n");
-        for (action, started) in [(Action::Destroy, Some("down")), (Action::Reset, None)] {
+    fn each_action_runs_its_own_commands_under_its_own_span_name() {
+        let handler = handler(
+            "scope = \"workspace\"\napply = \"up\"\ndestroy = \"down\"\nreset = \"again\"\n\
+             clean = \"sweep\"\n",
+        );
+        for (action, command, span) in [
+            (Action::Apply, "up", "provision handler apply"),
+            (Action::Destroy, "down", "provision handler destroy"),
+            (Action::Reset, "again", "provision handler reset"),
+            (Action::Clean, "sweep", "provision handler clean"),
+        ] {
             let programs = Recording::default();
+            let tracer = Context::default();
 
-            let (outcome, events) = leg(
+            let (outcome, _) = leg(
                 &programs,
-                &NoTrace,
+                &tracer,
                 &PhaseScope::Workspace,
                 &handler,
                 action,
@@ -727,14 +750,29 @@ mod tests {
                 None,
             );
 
-            let outcome = outcome.expect("an outcome");
-            assert_eq!(outcome.action, action);
-            assert_eq!(
-                programs.starts(),
-                started.map_or(Vec::new(), |command| owned(&[("/ws", command)]))
-            );
-            assert_eq!(events.is_empty(), started.is_none(), "{events:?}");
+            assert_eq!(outcome.expect("an outcome").action, action);
+            assert_eq!(programs.starts(), owned(&[("/ws", command)]), "{action}");
+            assert_eq!(*tracer.1.lock().expect("the names"), [span], "{action}");
         }
+    }
+
+    #[test]
+    fn an_action_the_handler_does_not_declare_runs_and_sends_nothing() {
+        let programs = Recording::default();
+
+        let (outcome, events) = leg(
+            &programs,
+            &NoTrace,
+            &PhaseScope::Workspace,
+            &handler("scope = \"workspace\"\napply = \"up\"\n"),
+            Action::Reset,
+            &computed(&[]),
+            None,
+        );
+
+        assert_eq!(outcome.expect("an outcome").runs, []);
+        assert_eq!(programs.starts(), []);
+        assert_eq!(events, Vec::<String>::new());
     }
 
     #[test]
@@ -874,10 +912,10 @@ mod tests {
             |parent: &str, state: Option<&str>| (Some(parent.to_owned()), state.map(str::to_owned));
 
         assert_eq!(
-            state(&Context(Some("span-state"))),
+            state(&Context(Some("span-state"), Mutex::default())),
             pair("span-parent", Some("span-state"))
         );
-        assert_eq!(state(&Context(None)), pair("span-parent", None));
+        assert_eq!(state(&Context::default()), pair("span-parent", None));
         // With no context, both stand as the snapshot and the band give them.
         assert_eq!(state(&NoTrace), pair("caller-parent", Some("band-state")));
     }
@@ -912,7 +950,7 @@ mod tests {
             ("execution_started", 0, 1),
             ("execution_output_line", 1, 2),
             // Both commands of the first directory ran before its completion.
-            ("execution_completed", 2, 4),
+            ("execution_completed", 2, 6),
         ] {
             let programs = Recording::default();
 

@@ -21,7 +21,7 @@ use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::programs::{Call, Exit, Finished, Group, Program, Stdin};
 use crate::termination::{ConfigError, RepoError, RepoMessage};
-use crate::trace::{CommandTracer, TRACEPARENT, TRACESTATE};
+use crate::trace::{CommandTracer, lay_context};
 use crate::workspace_files::{
     CONFIG_FILE, LOCAL_CONFIG_FILE, SERVICE_BACKENDS, provider_configs, standalone_location,
     without_dot_parts,
@@ -107,14 +107,7 @@ pub fn child_environment(
     scrub
         .env
         .push((CHAIN.into(), OsString::from_vec(roots.join(&b':'))));
-    if let Some((traceparent, tracestate)) = tracer.child_context() {
-        scrub.env.push((TRACEPARENT.into(), traceparent.into()));
-        match tracestate {
-            Some(tracestate) => scrub.env.push((TRACESTATE.into(), tracestate.into())),
-            // An overlay cannot unset a name, and the snapshot's state belongs to another parent.
-            None => scrub.remove.push(TRACESTATE.into()),
-        }
-    }
+    lay_context(tracer.child_context(), &mut scrub.env, &mut scrub.remove);
     scrub
 }
 
