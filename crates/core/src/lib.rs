@@ -180,7 +180,10 @@ pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
 };
-pub use services::dispatch::{DispatchError, DispatchPorts};
+pub use services::dispatch::{
+    CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PerDispatch, ScopeEnvs,
+    Verb, dispatch, dispatch_with,
+};
 pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
 pub use services::provider::{
     Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,

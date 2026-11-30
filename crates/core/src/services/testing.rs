@@ -49,6 +49,8 @@ pub(crate) enum Recorded {
 #[derive(Default)]
 pub(crate) struct Script {
     pub calls: Vec<Recorded>,
+    /// Whether each `up` and `down` call notes an interrupt while it runs.
+    pub interrupting: bool,
     pub declared: VecDeque<Result<Vec<Declared>, ProviderFailure>>,
     pub up: VecDeque<Result<(), ProviderFailure>>,
     pub down: VecDeque<Result<(), ProviderFailure>>,
@@ -103,6 +105,9 @@ impl ServiceProvider for RecordingProvider {
             env.clone(),
             budget,
         ));
+        if script.interrupting {
+            call.interrupts.note();
+        }
         script.up.pop_front().expect("scripted up")
     }
 
@@ -118,6 +123,9 @@ impl ServiceProvider for RecordingProvider {
             target.clone(),
             env.clone(),
         ));
+        if script.interrupting {
+            call.interrupts.note();
+        }
         script.down.pop_front().expect("scripted down")
     }
 
