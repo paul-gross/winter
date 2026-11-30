@@ -281,7 +281,7 @@ pub fn print(
         .map_err(|error| EnvCommandError::Config(Box::new(error)))?;
     let registry = state_registry::read(ports.files, &workspace.root)
         .map_err(|error| EnvCommandError::Config(Box::new(error)))?;
-    let Computed::Complete(env) = compute(
+    match compute(
         ports,
         interrupts,
         &workspace,
@@ -290,8 +290,11 @@ pub fn print(
         Consumer::Print { resolve },
         diagnostics,
     )
-    .map_err(|error| EnvCommandError::Env(Box::new(error)))?;
-    Ok(env)
+    .map_err(|error| EnvCommandError::Env(Box::new(error)))?
+    {
+        Computed::Complete(env) => Ok(env),
+        Computed::Degraded { cause, .. } => Err(EnvCommandError::Env(Box::new(cause))),
+    }
 }
 
 #[cfg(test)]
