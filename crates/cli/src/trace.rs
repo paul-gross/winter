@@ -272,6 +272,15 @@ fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
 }
 
 impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
+    fn set_command_attribute(&self, key: &'static str, value: &str) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let State::Open { span, .. } = &mut *state
+            && span.is_recording()
+        {
+            span.set_attribute(KeyValue::new(key, value.to_owned()));
+        }
+    }
+
     /// Opens a child of the command span, recorded only when the command span is. The span is ended when the
     /// handle drops, and is sent in the command span's one export.
     fn operation(
@@ -885,6 +894,75 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn command_attributes_are_owned_without_changing_children_or_exporting_early() {
+        let probe = probe(TraceSettings::On(on()), Exporter::Records);
+        probe.tracer.set_command_attribute("before", "ignored");
+        assert_eq!(probe.built.load(Ordering::SeqCst), 0);
+        announce(&probe.tracer, Logging::Debug);
+        let tracer: &dyn CommandTracer = &probe.tracer;
+        tracer.set_command_attribute("winter.env", &String::from("feature"));
+        {
+            let _child = tracer.operation("operation", &[]);
+            tracer.set_command_attribute("winter.scope", &String::from("project"));
+        }
+        assert!(probe.handed.spans().is_empty());
+        assert_eq!(finished(&probe.tracer, None), "");
+        tracer.set_command_attribute("after", "ignored");
+        assert_eq!(finished(&probe.tracer, None), "");
+
+        let spans = probe.handed.spans();
+        assert_eq!(spans.len(), 2);
+        let command = spans
+            .iter()
+            .find(|span| span.name == "winter ws index")
+            .expect("command");
+        assert_eq!(
+            attributes(command),
+            pairs(&[
+                ("winter.command", "winter ws index"),
+                ("winter.env", "feature"),
+                ("winter.scope", "project")
+            ])
+        );
+        let child = spans
+            .iter()
+            .find(|span| span.name == "operation")
+            .expect("child");
+        assert!(attributes(child).is_empty());
+        assert_eq!(child.parent_span_id, command.span_context.span_id());
+        probe.handed.exported_on();
+        assert_eq!(probe.built.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn command_attributes_are_inert_without_a_recording_command() {
+        let unsampled = TraceConfig {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00".to_owned()),
+            ..on()
+        };
+        for (settings, exporter, builds) in [
+            (TraceSettings::Off, Exporter::Records, 0),
+            (
+                TraceSettings::Unavailable("unavailable".to_owned()),
+                Exporter::Records,
+                0,
+            ),
+            (TraceSettings::On(on()), Exporter::CannotBeBuilt, 1),
+            (TraceSettings::On(unsampled), Exporter::Records, 1),
+        ] {
+            let probe = probe(settings, exporter);
+            probe.tracer.set_command_attribute("winter.env", "before");
+            assert_eq!(probe.built.load(Ordering::SeqCst), 0);
+            announce(&probe.tracer, Logging::Unswitched);
+            probe.tracer.set_command_attribute("winter.env", "during");
+            assert_eq!(finished(&probe.tracer, None), "");
+            probe.tracer.set_command_attribute("winter.env", "after");
+            assert_eq!(probe.built.load(Ordering::SeqCst), builds);
+            assert!(probe.handed.spans().is_empty());
+        }
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! and the computation that joins them for a consumer.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use crate::config_load;
 use crate::config_model::{Ports, Workspace};
 use crate::diagnostics::{self, Diagnostics};
 use crate::env_index;
@@ -10,6 +12,7 @@ use crate::ports;
 use crate::process::Interrupts;
 use crate::scope_env::lookup::{LookupError, LookupFailure, run_lookup};
 use crate::scope_env::resolve::{Lookups, ResolutionError, ScopeEnv, resolve};
+use crate::state_registry;
 use crate::termination::{ConfigError, EnvError, repr};
 
 pub(crate) mod lookup;
@@ -260,6 +263,35 @@ pub enum EnvCommandError {
     Config(Box<ConfigError>),
     #[error(transparent)]
     Env(Box<EnvError>),
+}
+
+/// Loads the workspace of `start` and its registry, then computes the variables for printing.
+///
+/// Configuration and registry failures precede scope validation, even for the workspace scope. No index is
+/// allocated and no file is written. Command entries run only when `resolve` is true.
+pub fn print(
+    ports: &ports::Ports<'_>,
+    interrupts: &Interrupts,
+    start: &Path,
+    scope: &str,
+    resolve: bool,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Result<ScopeEnv, EnvCommandError> {
+    let workspace = config_load::load(ports.files, start)
+        .map_err(|error| EnvCommandError::Config(Box::new(error)))?;
+    let registry = state_registry::read(ports.files, &workspace.root)
+        .map_err(|error| EnvCommandError::Config(Box::new(error)))?;
+    let Computed::Complete(env) = compute(
+        ports,
+        interrupts,
+        &workspace,
+        &registry,
+        scope,
+        Consumer::Print { resolve },
+        diagnostics,
+    )
+    .map_err(|error| EnvCommandError::Env(Box::new(error)))?;
+    Ok(env)
 }
 
 #[cfg(test)]

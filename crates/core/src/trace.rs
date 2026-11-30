@@ -124,6 +124,14 @@ pub trait CommandTracer: Sync {
     /// at the root never calls it.
     fn command_started(&self, command_path: &[String], log: TraceLog);
 
+    /// Sets a string attribute on the recording command span. Calls before it opens, after it ends, or
+    /// while tracing is off or unavailable do nothing.
+    /// The key and value are explicitly selected metadata; callers must not attach runtime values or output.
+    /// The default does nothing, so existing tracers need not implement it.
+    fn set_command_attribute(&self, key: &'static str, value: &str) {
+        let _ = (key, value);
+    }
+
     /// Opens an operation span, a child of the command span, that ends when the handle drops. With tracing
     /// off, or the command span not recording, it records nothing. The default body returns a span that
     /// records nothing, so a tracer that asserts nothing about operations needs no change.
@@ -895,6 +903,20 @@ mod tests {
     #[test]
     fn a_tracer_that_does_not_answer_a_child_context_gives_none() {
         assert_eq!(NoTrace.child_context(), None);
+    }
+
+    #[test]
+    fn command_attributes_are_optional_and_no_trace_is_inert() {
+        struct Existing;
+        impl CommandTracer for Existing {
+            fn command_started(&self, _: &[String], _: TraceLog) {}
+        }
+
+        for tracer in [&NoTrace as &dyn CommandTracer, &Existing] {
+            tracer.set_command_attribute("winter.env", &String::from("feature"));
+            tracer.set_command_attribute("winter.env", "replacement");
+            assert_eq!(tracer.child_context(), None);
+        }
     }
 
     #[test]

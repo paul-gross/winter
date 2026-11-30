@@ -329,6 +329,12 @@ command file built, and writes through `crates/core/src/diagnostics.rs`: `reposi
 notice that way before it returns its list, and `locations::list` a record for each git call that failed. `Diagnostics`
 is no port: no `Context` and no `Invocation` carries it.
 
+`scope_env::print`, re-exported as `print_env`, loads the whole workspace configuration, reads its registry, then
+calls `compute` with `Consumer::Print`. It returns `ScopeEnv`, and neither allocates an index nor writes a file.
+Configuration and registry failures precede scope validation, even for `workspace`. Its `EnvCommandError::Config`
+and `EnvCommandError::Env` carry the boxed configuration and computation errors respectively, for the caller to hand
+on unchanged.
+
 ## An error
 
 `Termination` has one variant per way an invocation ends, and each error enum it carries has one variant per failure. A
