@@ -6,7 +6,6 @@ skills_dir = []
 doctor = 3
 lint = 5
 provision = "none"
-service = "none"
 
 [keybindings]
 leader = 1
@@ -15,9 +14,6 @@ bindings = "none"
 
 [tui]
 dashboard = "none"
-
-[capabilities]
-service = 7
 
 [core_checks.file_size]
 injected_bytes = "big"

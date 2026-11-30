@@ -6,11 +6,10 @@ use crate::config_model::{REPOSITORY_ARRAYS, is_empty_form, value_type};
 use crate::termination::{ConfigError, MergedTable, TypedKey};
 
 /// The top-level tables the local file merges into the shared one, in the order they are merged.
-const MERGED_TABLES: [MergedTable; 7] = [
+const MERGED_TABLES: [MergedTable; 6] = [
     MergedTable::Git,
     MergedTable::Keybindings,
     MergedTable::Tui,
-    MergedTable::Capabilities,
     MergedTable::Env,
     MergedTable::ModelTiers,
     MergedTable::AgentModelOverrides,
@@ -211,16 +210,13 @@ mod tests {
     }
 
     #[test]
-    fn a_local_capability_slot_replaces_the_shared_list_and_the_other_slots_survive() {
+    fn a_local_child_replaces_the_shared_list_and_the_other_children_survive() {
         let document = merged(
-            "[capabilities]\nservice = [\"tmux\", \"docker\"]\nother = \"x\"\n",
-            "[capabilities]\nservice = \"docker\"\n",
+            "[tui]\nlist = [\"a\", \"b\"]\nother = \"x\"\n",
+            "[tui]\nlist = \"b\"\n",
         );
 
-        assert_eq!(
-            document,
-            table("[capabilities]\nservice = \"docker\"\nother = \"x\"\n")
-        );
+        assert_eq!(document, table("[tui]\nlist = \"b\"\nother = \"x\"\n"));
     }
 
     #[test]
@@ -346,9 +342,9 @@ mod tests {
     #[test]
     fn the_shared_keys_keep_their_places_and_the_keys_of_the_local_file_alone_follow() {
         let document = merged(
-            "zeta = 1\n\n[tui]\nkept = 1\n\n[capabilities]\nservice = \"a\"\nother = \"b\"\n\n\
+            "zeta = 1\n\n[tui]\nkept = 1\n\n[model_tiers]\nfirst = \"a\"\nother = \"b\"\n\n\
              [[project_repository]]\nname = \"one\"\n\n[alpha]\n",
-            "omega = 1\nzeta = 2\nbase_port = 3\n\n[env]\n\n[capabilities]\nnew = \"c\"\nother = \"d\"\n\
+            "omega = 1\nzeta = 2\nbase_port = 3\n\n[env]\n\n[model_tiers]\nnew = \"c\"\nother = \"d\"\n\
              early = \"e\"\n\n[git]\n\n[[project_repository]]\nname = \"two\"\n",
         );
 
@@ -358,7 +354,7 @@ mod tests {
             [
                 "zeta",
                 "tui",
-                "capabilities",
+                "model_tiers",
                 "project_repository",
                 "alpha",
                 "git",
@@ -368,8 +364,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            keys(document["capabilities"].as_table().expect("a table")),
-            ["service", "other", "new", "early"]
+            keys(document["model_tiers"].as_table().expect("a table")),
+            ["first", "other", "new", "early"]
         );
     }
 

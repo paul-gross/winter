@@ -1,16 +1,16 @@
 //! The top-level keys and the small tables no other child of the model owns: the git identity, the key
-//! bindings, the dashboard layout, the capabilities, the file size limits, the artifact space, the removed
-//! keys, and the raw `provision` and `service`.
+//! bindings, the dashboard layout, the file size limits, the artifact space, the removed keys, and the raw
+//! `provision`.
 //!
 //! A key that falls back is read as its default, with no message, when its value is of a type it does not
-//! take. `keybindings`, `tui`, `capabilities`, `core_checks`, and `space`, and the tables inside them, are
+//! take. `keybindings`, `tui`, `core_checks`, and `space`, and the tables inside them, are
 //! read as absent when they are not tables.
 
 use toml::{Table, Value};
 
 use super::{
-    AdoptExtensions, DashboardLayout, FileSizeLimits, GitIdentity, Keybindings, RawArray, RawTable,
-    Space, config_value, integer_or, is_empty_form, string, string_list, strings, wrong_type,
+    AdoptExtensions, DashboardLayout, FileSizeLimits, GitIdentity, Keybindings, RawTable, Space,
+    config_value, integer_or, is_empty_form, string, string_list, strings, wrong_type,
 };
 use crate::termination::{ChoiceKey, ConfigError, MergedTable, RemovedKey, TypedKey};
 
@@ -125,37 +125,23 @@ pub(super) fn dashboard_layout(merged: &Table) -> Result<DashboardLayout, Config
     }
 }
 
-/// The slots of `[capabilities]` in document order, each with its providers.
-///
-/// A slot takes one string or an array of them: items that are not strings or are empty are dropped, and a
-/// provider named again is kept once, at its first place. A slot left with no provider is dropped. A slot
-/// name is not checked.
-pub(super) fn capabilities(merged: &Table) -> Vec<(String, Vec<String>)> {
-    let Some(table) = table_at(merged, "capabilities") else {
-        return Vec::new();
-    };
-    table
-        .iter()
-        .filter_map(|(slot, value)| {
-            let mut providers: Vec<String> = Vec::new();
-            for provider in string_list(value) {
-                if !providers.contains(&provider) {
-                    providers.push(provider);
-                }
-            }
-            (!providers.is_empty()).then(|| (slot.clone(), providers))
-        })
-        .collect()
-}
-
-/// Refuses a key that was removed, whatever its value: `service_orchestrator`, then `session_prefix`, each
-/// as [`ConfigError::RemovedKey`].
+/// Refuses a key that was removed, each as [`ConfigError::RemovedKey`]: `service_orchestrator`, then
+/// `session_prefix`, then `capabilities`, whatever their values; then `service`, unless it is an empty array.
 pub(super) fn removed_keys(merged: &Table) -> Result<(), ConfigError> {
     if merged.contains_key("service_orchestrator") {
         return Err(ConfigError::RemovedKey(RemovedKey::ServiceOrchestrator));
     }
     if merged.contains_key("session_prefix") {
         return Err(ConfigError::RemovedKey(RemovedKey::SessionPrefix));
+    }
+    if merged.contains_key("capabilities") {
+        return Err(ConfigError::RemovedKey(RemovedKey::Capabilities));
+    }
+    let declares_a_service = merged
+        .get("service")
+        .is_some_and(|service| service.as_array().is_none_or(|entries| !entries.is_empty()));
+    if declares_a_service {
+        return Err(ConfigError::RemovedKey(RemovedKey::Service));
     }
     Ok(())
 }
@@ -285,17 +271,6 @@ pub(super) fn lint_scripts(merged: &Table) -> Vec<String> {
 /// `[provision]` as written, and an empty table when the key is absent or its value is no table.
 pub(super) fn provision(merged: &Table) -> RawTable {
     RawTable(table_at(merged, "provision").cloned().unwrap_or_default())
-}
-
-/// `[[service]]` as written, and no entry when the key is absent or its value is no array.
-pub(super) fn service(merged: &Table) -> RawArray {
-    RawArray(
-        merged
-            .get("service")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-    )
 }
 
 #[cfg(test)]
@@ -580,51 +555,6 @@ mod tests {
     }
 
     #[test]
-    fn a_capability_slot_takes_one_string_or_an_array_and_the_slots_keep_document_order() {
-        let read = capabilities(&table(
-            "[capabilities]\nservice = [\"tmux\", \"docker\"]\nagent = \"claude\"\n",
-        ));
-
-        assert_eq!(
-            read,
-            [
-                ("service".to_owned(), owned(&["tmux", "docker"])),
-                ("agent".to_owned(), owned(&["claude"])),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_provider_named_again_is_kept_once_and_items_that_are_no_provider_are_dropped() {
-        let read = capabilities(&table(
-            "[capabilities]\nservice = [\"tmux\", 7, \"\", \"docker\", \"tmux\", [\"deep\"]]\n",
-        ));
-
-        assert_eq!(read, [("service".to_owned(), owned(&["tmux", "docker"]))]);
-    }
-
-    #[test]
-    fn a_capability_slot_left_with_no_provider_is_dropped() {
-        for value in [
-            "\"\"",
-            "[]",
-            "[\"\", 7]",
-            "7",
-            "true",
-            "1.5",
-            "{ name = \"tmux\" }",
-        ] {
-            let read = capabilities(&table(&format!(
-                "[capabilities]\nservice = {value}\nagent = \"claude\"\n"
-            )));
-
-            assert_eq!(read, [("agent".to_owned(), owned(&["claude"]))], "{value}");
-        }
-        assert_eq!(capabilities(&table("")), []);
-        assert_eq!(capabilities(&table("[capabilities]\n")), []);
-    }
-
-    #[test]
     fn a_removed_key_is_refused_whatever_its_value_and_nothing_else_is() {
         assert!(removed_keys(&table("service_prefix = \"winter\"\n")).is_ok());
         for value in ["\"tmux\"", "\"\"", "false", "[]", "{}"] {
@@ -648,6 +578,60 @@ mod tests {
     }
 
     #[test]
+    fn capabilities_and_a_declared_service_are_refused_naming_the_key() {
+        for (text, removed) in [
+            ("[capabilities]\n", RemovedKey::Capabilities),
+            (
+                "[capabilities]\nservice = \"tmux\"\n",
+                RemovedKey::Capabilities,
+            ),
+            ("capabilities = \"x\"\n", RemovedKey::Capabilities),
+            ("[[service]]\nname = \"api\"\n", RemovedKey::Service),
+            ("service = \"none\"\n", RemovedKey::Service),
+            ("service = 7\n", RemovedKey::Service),
+        ] {
+            let error = removed_keys(&table(text)).expect_err("a refusal");
+
+            assert!(
+                matches!(&error, ConfigError::RemovedKey(seen) if *seen == removed),
+                "{text}: {error:?}"
+            );
+            let key = if removed == RemovedKey::Service {
+                "service"
+            } else {
+                "capabilities"
+            };
+            assert!(error.to_string().contains(key), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_service_array_and_no_key_pass() {
+        for text in ["", "service = []\n"] {
+            assert!(removed_keys(&table(text)).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_empty_local_service_array_replaces_the_shared_entries_and_loads() {
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"[[service]]\nname = \"api\"\n")
+            .with("/ws/.winter/config.local.toml", b"service = []\n");
+
+        load(&files, Path::new("/ws")).expect("a workspace");
+    }
+
+    #[test]
+    fn capabilities_is_refused_before_service() {
+        let error = removed_keys(&table("service = 7\ncapabilities = 7\n")).expect_err("a refusal");
+
+        assert!(
+            matches!(error, ConfigError::RemovedKey(RemovedKey::Capabilities)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn service_orchestrator_is_refused_before_session_prefix() {
         let error = removed_keys(&table(
             "session_prefix = \"old\"\nservice_orchestrator = \"tmux\"\n",
@@ -665,17 +649,20 @@ mod tests {
 
     #[test]
     fn a_removed_key_in_the_local_file_alone_is_refused_and_the_message_names_its_replacement() {
+        const PROVIDER_CONFIG: &str = ".winter/config/service-<backend>/config.toml";
         for (key, removed, replacement) in [
             (
                 "service_orchestrator",
                 RemovedKey::ServiceOrchestrator,
-                "[capabilities] service",
+                PROVIDER_CONFIG,
             ),
             (
                 "session_prefix",
                 RemovedKey::SessionPrefix,
                 "service_prefix",
             ),
+            ("capabilities", RemovedKey::Capabilities, PROVIDER_CONFIG),
+            ("service", RemovedKey::Service, PROVIDER_CONFIG),
         ] {
             let files = MemoryFiles::default()
                 .with("/ws/.winter/config.toml", b"base_port = 5000\n")
@@ -890,44 +877,12 @@ mod tests {
     }
 
     #[test]
-    fn service_is_kept_as_written_and_is_empty_when_absent_or_no_array() {
-        let declared = table("[[service]]\nname = \"web\"\nunknown = 7\n\n[[service]]\n");
-        let mixed = table("service = [\"web\", 7]\n");
-
-        assert_eq!(
-            service(&declared),
-            RawArray(declared["service"].as_array().expect("an array").clone())
-        );
-        assert_eq!(service(&declared).0.len(), 2);
-        assert_eq!(
-            service(&mixed),
-            RawArray(mixed["service"].as_array().expect("an array").clone())
-        );
-        assert_eq!(service(&table("")), RawArray(Vec::new()));
-        for value in [
-            "\"web\"",
-            "7",
-            "1.5",
-            "true",
-            "{ name = \"web\" }",
-            "1979-05-27",
-        ] {
-            assert_eq!(
-                service(&table(&format!("service = {value}\n"))),
-                RawArray(Vec::new()),
-                "{value}"
-            );
-        }
-    }
-
-    #[test]
     fn a_table_or_a_sub_table_that_is_a_string_loads_as_the_defaults_of_its_keys() {
         let defaults = build(&Table::new()).expect("the defaults");
 
         for text in [
             "keybindings = \"none\"\n",
             "tui = \"none\"\n",
-            "capabilities = \"none\"\n",
             "core_checks = \"none\"\n",
             "space = \"none\"\n",
             "[tui]\ndashboard = \"none\"\n",
@@ -947,7 +902,7 @@ mod tests {
     fn a_table_that_is_of_another_type_than_a_string_reads_as_absent_too() {
         let defaults = build(&Table::new()).expect("the defaults");
 
-        for key in ["keybindings", "tui", "capabilities", "core_checks", "space"] {
+        for key in ["keybindings", "tui", "core_checks", "space"] {
             for value in NOT_A_TABLE {
                 let config = build(&table(&format!("{key} = {value}\n"))).expect("a configuration");
 
