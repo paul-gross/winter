@@ -1,0 +1,1 @@
+winter env: error computing environment for 'workspace': env.workspace.vars key 'RESULT': cannot apply +1 to non-integer value of 'VALUE' ('fixture-secret-nonnumeric').

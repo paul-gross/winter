@@ -1,0 +1,6 @@
+base_port = 5000
+ports_per_env = 10
+envs_per_workspace = 30
+[env.workspace.vars]
+VALUE = "two words"
+RESULT = { command = "sh ./word.sh ${VALUE}" }

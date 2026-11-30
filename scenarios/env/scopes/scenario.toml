@@ -1,0 +1,10 @@
+summary = "scopes"
+
+[[step]]
+args = ["env", "workspace"]
+
+[[step]]
+args = ["env", "alpha"]
+
+[[step]]
+args = ["env", "alpha", "--resolve"]

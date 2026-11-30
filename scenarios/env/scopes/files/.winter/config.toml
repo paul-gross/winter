@@ -1,0 +1,16 @@
+base_port = 5000
+ports_per_env = 10
+envs_per_workspace = 30
+[env.workspace.vars]
+COMMON = "workspace"
+LAYER = "workspace"
+INT = 42
+FLOAT = 1.25
+MASKED = { command = "sh ./raw.sh" }
+[env.feature.vars]
+LAYER = "feature"
+OFFSET = "${WINTER_PORT_BASE+2}"
+[env.alpha.vars]
+LAYER = "named"
+[env.beta.vars]
+UNREAD = "${NEVER_DEFINED}"

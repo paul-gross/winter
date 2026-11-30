@@ -1,0 +1,9 @@
+export WINTER_ENV=workspace
+export WINTER_ENV_INDEX=0
+export WINTER_WORKSPACE_PORT_BASE=5000
+export WINTER_SERVICE_PREFIX=winter
+export MASKED='<unresolved:command>'
+export COMMON=workspace
+export LAYER=workspace
+export INT=42
+export FLOAT=1.25

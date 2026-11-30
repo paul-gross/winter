@@ -1,0 +1,8 @@
+summary = "json scalars"
+
+[[step]]
+args = ["env", "workspace", "--resolve"]
+
+
+[deviation]
+decision = "decision:running-environments/scope-environment/resolution-compatibility"

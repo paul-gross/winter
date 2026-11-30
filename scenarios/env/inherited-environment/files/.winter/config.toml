@@ -1,0 +1,6 @@
+base_port = 5000
+ports_per_env = 10
+envs_per_workspace = 30
+[env.feature.vars]
+WINTER_ENV = "${PROBED}"
+PROBED = { command = "sh ./probe.sh" }

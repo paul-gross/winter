@@ -1,0 +1,10 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d ws
+d ws/.winter
+f - 50344e332119b02c2cf7f6c55de17f9fbb503fd6 ws/.winter/config.toml
+f - ace97d4a38771c93a0c11814ee9099626d703884 ws/.winter/state.toml
+d ws/missing
+f - 7218324797ea94e3d5a1d421e6d85ee3366370dd ws/missing/marker
