@@ -138,7 +138,7 @@ pub use programs::{
 };
 pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
-    Stage,
+    Stage, parse_handlers,
 };
 pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use push::PinnedScopeError;

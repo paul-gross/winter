@@ -511,6 +511,7 @@ mod tests {
                 load: None,
                 entry: None,
             },
+            explicit_name: true,
             pinned: false,
             nested: None,
         }

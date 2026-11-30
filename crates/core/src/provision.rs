@@ -1,7 +1,13 @@
 //! Provisioning: the handlers the workspace configuration declares, and what one `provision` or `clean`
 //! invocation asks of them.
 
+use std::collections::BTreeSet;
 use std::fmt;
+
+use toml::{Table, Value};
+
+use crate::config_model::{ProjectRepository, RawTable, config_value, value_type};
+use crate::termination::{CommandFault, CommandField, ProvisionEntryError};
 
 pub(crate) mod events;
 pub(crate) mod execute;
@@ -94,6 +100,234 @@ impl Handler {
     }
 }
 
+/// The keys a `[provision]` entry may hold.
+const ENTRY_KEYS: [&str; 8] = [
+    "name",
+    "scope",
+    "apply",
+    "destroy",
+    "reset",
+    "clean",
+    "required_services",
+    "project",
+];
+
+/// The handlers that `provision`, the `[provision]` table as written, declares: those of each stage of
+/// [`CHAIN`] in turn, each stage in declaration order. `projects` are the declared project repositories, and a
+/// `project` of an entry is the `name` one of them declares.
+///
+/// The table is read once, in document order, and the first fault found is the one answered. For each key: a
+/// key that names no stage, then a value that is not an array. For each entry of it: an element that is not a
+/// table; unknown keys; `scope` absent, then invalid; `apply`, then each of `destroy`, `reset`, and `clean`
+/// that is present; `required_services` under `dependency`, then not an array of strings; `project` with
+/// another scope than `feature-environment`, then not a non-empty string, then naming no project; `name` not
+/// a non-empty string, then already used by an entry of the same scope.
+pub fn parse_handlers(
+    provision: &RawTable,
+    projects: &[ProjectRepository],
+) -> Result<Vec<Handler>, ProvisionEntryError> {
+    let declared: BTreeSet<&str> = projects
+        .iter()
+        .filter(|project| project.explicit_name)
+        .map(|project| project.common.name.as_str())
+        .collect();
+    let mut handlers: Vec<Handler> = Vec::new();
+    for (key, value) in &provision.0 {
+        let Some(stage) = CHAIN.into_iter().find(|stage| stage.to_string() == *key) else {
+            return Err(ProvisionEntryError::UnknownSubtarget { key: key.clone() });
+        };
+        let Value::Array(elements) = value else {
+            return Err(ProvisionEntryError::NotTableList {
+                key: key.clone(),
+                found: value_type(value),
+            });
+        };
+        for (index, element) in elements.iter().enumerate() {
+            let Value::Table(entry) = element else {
+                return Err(ProvisionEntryError::NotTable {
+                    key: key.clone(),
+                    index,
+                    found: value_type(element),
+                });
+            };
+            let handler = handler(stage, index, entry, &declared)?;
+            if let Some(name) = &handler.name
+                && handlers.iter().any(|earlier| {
+                    earlier.scope == handler.scope && earlier.name.as_ref() == Some(name)
+                })
+            {
+                return Err(ProvisionEntryError::NameDuplicate {
+                    key: key.clone(),
+                    index,
+                    name: name.clone(),
+                    scope: handler.scope.to_string(),
+                });
+            }
+            handlers.push(handler);
+        }
+    }
+    // The sort is stable, so a stage keeps its declaration order.
+    handlers.sort_by_key(|handler| CHAIN.iter().position(|stage| *stage == handler.stage));
+    Ok(handlers)
+}
+
+/// The handler that `entry`, at `index` of the list of `stage`, declares. `declared` are the names a `project`
+/// may take. Whether its name is already used is for the caller.
+fn handler(
+    stage: Stage,
+    index: usize,
+    entry: &Table,
+    declared: &BTreeSet<&str>,
+) -> Result<Handler, ProvisionEntryError> {
+    let key = stage.to_string();
+
+    let mut unknown: Vec<String> = entry
+        .keys()
+        .filter(|field| !ENTRY_KEYS.contains(&field.as_str()))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort();
+        return Err(ProvisionEntryError::UnknownKeys {
+            key,
+            index,
+            keys: unknown,
+        });
+    }
+
+    let Some(scope) = entry.get("scope") else {
+        return Err(ProvisionEntryError::MissingScope { key, index });
+    };
+    let scope = match scope.as_str() {
+        Some("workspace") => HandlerScope::Workspace,
+        Some("feature-environment") => HandlerScope::Environment,
+        Some("feature-worktree") => HandlerScope::Worktree,
+        _ => {
+            return Err(ProvisionEntryError::InvalidScope {
+                key,
+                index,
+                value: config_value(scope),
+            });
+        }
+    };
+
+    let optional = |field: CommandField| {
+        entry
+            .get(&field.to_string())
+            .map(commands)
+            .transpose()
+            .map_err(|fault| ProvisionEntryError::Command {
+                key: key.clone(),
+                index,
+                field,
+                fault,
+            })
+    };
+    let Some(apply) = optional(CommandField::Apply)? else {
+        return Err(ProvisionEntryError::Command {
+            key,
+            index,
+            field: CommandField::Apply,
+            fault: CommandFault::Missing,
+        });
+    };
+    let destroy = optional(CommandField::Destroy)?;
+    let reset = optional(CommandField::Reset)?;
+    let clean = optional(CommandField::Clean)?;
+
+    let required_services = match entry.get("required_services") {
+        None => Vec::new(),
+        Some(_) if stage == Stage::Dependency => {
+            return Err(ProvisionEntryError::RequiredServicesNotAllowed { key, index });
+        }
+        Some(value) => value
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| ProvisionEntryError::RequiredServicesType {
+                key: key.clone(),
+                index,
+            })?,
+    };
+
+    let project = match entry.get("project") {
+        None => None,
+        Some(_) if scope != HandlerScope::Environment => {
+            return Err(ProvisionEntryError::ProjectNotAllowed {
+                key,
+                index,
+                scope: scope.to_string(),
+            });
+        }
+        Some(value) => {
+            let Some(project) = value.as_str().filter(|project| !project.is_empty()) else {
+                return Err(ProvisionEntryError::ProjectType { key, index });
+            };
+            if !declared.contains(project) {
+                return Err(ProvisionEntryError::ProjectUnknown {
+                    key,
+                    index,
+                    project: project.to_owned(),
+                    declared: declared.iter().map(|&name| name.to_owned()).collect(),
+                });
+            }
+            Some(project.to_owned())
+        }
+    };
+
+    let name = match entry.get("name") {
+        None => None,
+        Some(value) => match value.as_str().filter(|name| !name.is_empty()) {
+            Some(name) => Some(name.to_owned()),
+            None => return Err(ProvisionEntryError::NameType { key, index }),
+        },
+    };
+
+    Ok(Handler {
+        stage,
+        index,
+        scope,
+        name,
+        apply,
+        destroy,
+        reset,
+        clean,
+        required_services,
+        project,
+    })
+}
+
+/// The commands `value` holds: a non-empty string is one command, and a non-empty array of non-empty strings
+/// is its items. No list it answers is empty.
+fn commands(value: &Value) -> Result<Vec<String>, CommandFault> {
+    match value {
+        Value::String(command) if command.is_empty() => Err(CommandFault::EmptyString),
+        Value::String(command) => Ok(vec![command.clone()]),
+        Value::Array(items) if items.is_empty() => Err(CommandFault::EmptyList),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(item, value)| match value {
+                Value::String(command) if command.is_empty() => {
+                    Err(CommandFault::EmptyItem { item })
+                }
+                Value::String(command) => Ok(command.clone()),
+                _ => Err(CommandFault::ItemNotString {
+                    item,
+                    found: value_type(value),
+                }),
+            })
+            .collect(),
+        _ => Err(CommandFault::WrongType {
+            found: value_type(value),
+        }),
+    }
+}
+
 /// What one invocation of `provision` or `clean` asks for. Preview and execution select from the same value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -122,6 +356,394 @@ pub enum CheckMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config_model::{build, table};
+    use crate::termination::{ConfigValue, ValueType};
+
+    /// Two projects with an explicit name, declared out of the order of their names, and one declared by its
+    /// URL alone.
+    const PROJECTS: &str = "[[project_repository]]\nname = \"web\"\n\
+        [[project_repository]]\nname = \"api\"\nurl = \"https://fixture.invalid/api.git\"\n\
+        [[project_repository]]\nurl = \"https://fixture.invalid/tools.git\"\n";
+
+    /// The parse of the `[provision]` table of the configuration that holds [`PROJECTS`] and `text`.
+    fn parsed(text: &str) -> Result<Vec<Handler>, ProvisionEntryError> {
+        let config =
+            build(&table(&format!("{text}\n{PROJECTS}"))).expect("a configuration that loads");
+        parse_handlers(&config.provision, &config.project_repositories)
+    }
+
+    fn fault_of(text: &str) -> ProvisionEntryError {
+        parsed(text).expect_err("a fault")
+    }
+
+    /// The fault of a `[[provision.data]]` entry that holds the lines `lines`.
+    fn data_fault(lines: &str) -> ProvisionEntryError {
+        fault_of(&format!("[[provision.data]]\n{lines}"))
+    }
+
+    fn command_fault(field: CommandField, fault: CommandFault) -> ProvisionEntryError {
+        ProvisionEntryError::Command {
+            key: "data".to_owned(),
+            index: 0,
+            field,
+            fault,
+        }
+    }
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|&item| item.to_owned()).collect()
+    }
+
+    #[test]
+    fn an_unknown_sub_target_is_refused() {
+        assert_eq!(
+            fault_of("[[provision.database]]\nscope = \"workspace\"\n"),
+            ProvisionEntryError::UnknownSubtarget {
+                key: "database".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_sub_target_that_is_not_an_array_is_refused() {
+        assert_eq!(
+            fault_of("[provision.data]\nscope = \"workspace\"\n"),
+            ProvisionEntryError::NotTableList {
+                key: "data".to_owned(),
+                found: ValueType::Table,
+            }
+        );
+    }
+
+    #[test]
+    fn an_entry_that_is_not_a_table_is_refused() {
+        assert_eq!(
+            fault_of("[provision]\ndata = [{ scope = \"workspace\", apply = \"a\" }, \"make\"]\n"),
+            ProvisionEntryError::NotTable {
+                key: "data".to_owned(),
+                index: 1,
+                found: ValueType::String,
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_sorted() {
+        assert_eq!(
+            data_fault("scope = \"workspace\"\napply = \"a\"\nzeta = 1\nrun = \"b\"\n"),
+            ProvisionEntryError::UnknownKeys {
+                key: "data".to_owned(),
+                index: 0,
+                keys: owned(&["run", "zeta"]),
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_reported_before_a_missing_apply() {
+        assert_eq!(
+            data_fault("scope = \"workspace\"\nrun = \"b\"\n"),
+            ProvisionEntryError::UnknownKeys {
+                key: "data".to_owned(),
+                index: 0,
+                keys: owned(&["run"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_scope_is_refused() {
+        assert_eq!(
+            data_fault("apply = \"a\"\n"),
+            ProvisionEntryError::MissingScope {
+                key: "data".to_owned(),
+                index: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_scope_outside_the_set_is_refused() {
+        for (written, text, found) in [
+            ("\"env\"", "\"env\"", ValueType::String),
+            ("1", "1", ValueType::Integer),
+        ] {
+            assert_eq!(
+                data_fault(&format!("scope = {written}\napply = \"a\"\n")),
+                ProvisionEntryError::InvalidScope {
+                    key: "data".to_owned(),
+                    index: 0,
+                    value: ConfigValue {
+                        text: text.to_owned(),
+                        found,
+                    },
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_apply_is_refused() {
+        assert_eq!(
+            data_fault("scope = \"workspace\"\n"),
+            command_fault(CommandField::Apply, CommandFault::Missing)
+        );
+    }
+
+    #[test]
+    fn each_fault_of_each_command_field_is_refused() {
+        let faults = [
+            ("\"\"", CommandFault::EmptyString),
+            ("[]", CommandFault::EmptyList),
+            (
+                "[\"a\", 2]",
+                CommandFault::ItemNotString {
+                    item: 1,
+                    found: ValueType::Integer,
+                },
+            ),
+            ("[\"a\", \"\"]", CommandFault::EmptyItem { item: 1 }),
+            (
+                "true",
+                CommandFault::WrongType {
+                    found: ValueType::Boolean,
+                },
+            ),
+        ];
+        for field in [
+            CommandField::Apply,
+            CommandField::Destroy,
+            CommandField::Reset,
+            CommandField::Clean,
+        ] {
+            let apply = if field == CommandField::Apply {
+                ""
+            } else {
+                "apply = \"a\"\n"
+            };
+            for (written, fault) in &faults {
+                assert_eq!(
+                    data_fault(&format!(
+                        "scope = \"workspace\"\n{apply}{field} = {written}\n"
+                    )),
+                    command_fault(field, fault.clone()),
+                    "{field} = {written}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn required_services_under_dependency_are_refused() {
+        assert_eq!(
+            fault_of(
+                "[[provision.dependency]]\nscope = \"workspace\"\napply = \"a\"\n\
+                 required_services = []\n"
+            ),
+            ProvisionEntryError::RequiredServicesNotAllowed {
+                key: "dependency".to_owned(),
+                index: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn required_services_that_are_no_array_of_strings_are_refused() {
+        for written in ["\"workspace/db\"", "[\"workspace/db\", 1]"] {
+            assert_eq!(
+                data_fault(&format!(
+                    "scope = \"workspace\"\napply = \"a\"\nrequired_services = {written}\n"
+                )),
+                ProvisionEntryError::RequiredServicesType {
+                    key: "data".to_owned(),
+                    index: 0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_with_another_scope_is_refused() {
+        for scope in ["workspace", "feature-worktree"] {
+            assert_eq!(
+                data_fault(&format!(
+                    "scope = \"{scope}\"\napply = \"a\"\nproject = \"api\"\n"
+                )),
+                ProvisionEntryError::ProjectNotAllowed {
+                    key: "data".to_owned(),
+                    index: 0,
+                    scope: scope.to_owned(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_that_is_no_non_empty_string_is_refused() {
+        for written in ["1", "\"\""] {
+            assert_eq!(
+                data_fault(&format!(
+                    "scope = \"feature-environment\"\napply = \"a\"\nproject = {written}\n"
+                )),
+                ProvisionEntryError::ProjectType {
+                    key: "data".to_owned(),
+                    index: 0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_that_no_repository_names_is_refused_with_the_explicit_names() {
+        // `tools` is the name the URL of the third repository gives, and no `name` declares it.
+        for project in ["db", "tools"] {
+            assert_eq!(
+                data_fault(&format!(
+                    "scope = \"feature-environment\"\napply = \"a\"\nproject = \"{project}\"\n"
+                )),
+                ProvisionEntryError::ProjectUnknown {
+                    key: "data".to_owned(),
+                    index: 0,
+                    project: project.to_owned(),
+                    declared: owned(&["api", "web"]),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_non_empty_string_is_refused() {
+        for written in ["1", "\"\""] {
+            assert_eq!(
+                data_fault(&format!(
+                    "scope = \"workspace\"\napply = \"a\"\nname = {written}\n"
+                )),
+                ProvisionEntryError::NameType {
+                    key: "data".to_owned(),
+                    index: 0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_used_twice_in_one_scope_is_refused_across_the_sub_targets() {
+        let entry = "scope = \"workspace\"\napply = \"a\"\nname = \"db\"\n";
+
+        assert_eq!(
+            fault_of(&format!(
+                "[[provision.resource]]\n{entry}[[provision.data]]\n{entry}"
+            )),
+            ProvisionEntryError::NameDuplicate {
+                key: "data".to_owned(),
+                index: 0,
+                name: "db".to_owned(),
+                scope: "workspace".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn one_name_serves_a_handler_of_each_scope() {
+        let handlers = parsed(
+            "[[provision.data]]\nscope = \"workspace\"\napply = \"a\"\nname = \"db\"\n\
+             [[provision.data]]\nscope = \"feature-environment\"\napply = \"a\"\nname = \"db\"\n",
+        )
+        .expect("two handlers");
+
+        assert_eq!(
+            handlers
+                .iter()
+                .map(|handler| (handler.scope, handler.name.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (HandlerScope::Workspace, Some("db")),
+                (HandlerScope::Environment, Some("db")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_fault_in_document_order_is_the_one_answered() {
+        assert_eq!(
+            fault_of("[[provision.data]]\napply = \"a\"\n[[provision.other]]\n"),
+            ProvisionEntryError::MissingScope {
+                key: "data".to_owned(),
+                index: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_string_is_one_command_and_an_array_is_its_items() {
+        let handlers = parsed(
+            "[[provision.data]]\nscope = \"workspace\"\napply = \"make\"\n\
+             destroy = [\"a\", \"b\"]\n",
+        )
+        .expect("one handler");
+
+        assert_eq!(handlers[0].apply, owned(&["make"]));
+        assert_eq!(handlers[0].destroy, Some(owned(&["a", "b"])));
+    }
+
+    #[test]
+    fn every_key_of_an_entry_is_read() {
+        assert_eq!(
+            parsed(
+                "[[provision.resource]]\nname = \"db\"\nscope = \"feature-environment\"\n\
+                 apply = [\"a\", \"b\"]\ndestroy = \"c\"\nreset = \"d\"\nclean = \"e\"\n\
+                 required_services = [\"workspace/db\", \"anything\"]\nproject = \"api\"\n"
+            ),
+            Ok(vec![Handler {
+                stage: Stage::Resource,
+                index: 0,
+                scope: HandlerScope::Environment,
+                name: Some("db".to_owned()),
+                apply: owned(&["a", "b"]),
+                destroy: Some(owned(&["c"])),
+                reset: Some(owned(&["d"])),
+                clean: Some(owned(&["e"])),
+                required_services: owned(&["workspace/db", "anything"]),
+                project: Some("api".to_owned()),
+            }])
+        );
+    }
+
+    #[test]
+    fn handlers_come_out_by_stage_and_then_in_declaration_order() {
+        let entry = |stage: &str, command: &str| {
+            format!("[[provision.{stage}]]\nscope = \"feature-worktree\"\napply = \"{command}\"\n")
+        };
+        let text = [
+            entry("data", "a"),
+            entry("resource", "b"),
+            entry("dependency", "c"),
+            entry("data", "d"),
+            entry("dependency", "e"),
+        ]
+        .concat();
+
+        let handlers = parsed(&text).expect("five handlers");
+
+        assert_eq!(
+            handlers
+                .iter()
+                .map(|handler| (handler.stage, handler.index, handler.apply[0].as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Stage::Dependency, 0, "c"),
+                (Stage::Dependency, 1, "e"),
+                (Stage::Resource, 0, "b"),
+                (Stage::Data, 0, "a"),
+                (Stage::Data, 1, "d"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_absent_provision_table_declares_no_handler() {
+        assert_eq!(parsed(""), Ok(Vec::new()));
+    }
 
     fn handler(index: usize, stage: Stage, scope: HandlerScope) -> Handler {
         Handler {
