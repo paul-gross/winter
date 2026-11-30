@@ -61,7 +61,8 @@ pub(crate) struct Script {
 
 pub(crate) struct RecordingProvider {
     pub backend: Backend,
-    pub script: Mutex<Script>,
+    /// Shared, so a test that boxes the provider keeps a handle on what it recorded.
+    pub script: Arc<Mutex<Script>>,
     /// Synchronizes inside status, after recording but before returning, without holding the mutex.
     pub status_barrier: Option<Arc<Barrier>>,
 }
@@ -70,7 +71,7 @@ impl RecordingProvider {
     pub fn new(backend: Backend, script: Script) -> Self {
         Self {
             backend,
-            script: Mutex::new(script),
+            script: Arc::new(Mutex::new(script)),
             status_barrier: None,
         }
     }

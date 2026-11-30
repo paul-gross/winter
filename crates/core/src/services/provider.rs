@@ -11,6 +11,7 @@ use crate::files::ReadFiles;
 use crate::process::{Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
 use crate::scope_env::LaunchEnvironment;
+use crate::workspace_files::SERVICE_BACKENDS;
 
 /// Declaration order is provider order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -18,6 +19,17 @@ pub enum Backend {
     Docker,
     ProcessCompose,
     Tmux,
+}
+
+impl Backend {
+    /// Every backend, in provider order.
+    pub(crate) const ALL: [Self; 3] = [Self::Docker, Self::ProcessCompose, Self::Tmux];
+
+    /// The name the backend's configuration directory and its diagnostics carry.
+    pub(crate) fn name(self) -> &'static str {
+        // `SERVICE_BACKENDS` is in provider order, which is declaration order.
+        SERVICE_BACKENDS[self as usize]
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +208,17 @@ pub trait LogSink: Sync {
 
 #[cfg(test)]
 mod tests {
-    use super::Backend;
+    use super::{Backend, SERVICE_BACKENDS};
+
+    #[test]
+    fn backend_names_are_the_service_backends_in_provider_order() {
+        assert_eq!(Backend::ALL.map(Backend::name), SERVICE_BACKENDS);
+        assert_eq!(
+            [Backend::Docker, Backend::ProcessCompose, Backend::Tmux].map(Backend::name),
+            ["docker", "process-compose", "tmux"]
+        );
+        assert!(Backend::ALL.is_sorted());
+    }
 
     #[test]
     fn backend_order_is_provider_order() {

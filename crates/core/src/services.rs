@@ -1,6 +1,441 @@
-//! Service provider interfaces and their host port.
+//! The service domain: which providers are active, and what they declare.
 
+pub(crate) mod dispatch;
 pub(crate) mod host;
 pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod testing;
+
+use crate::diagnostics::{self, Diagnostics};
+use crate::workspace_files::provider_configs;
+use dispatch::{DispatchError, DispatchPorts};
+use provider::{Backend, Declared, Invocation, ProviderFailure, ServiceProvider};
+
+/// The providers of one command, with what each declares.
+pub struct ProviderIndex<'p> {
+    /// The active providers, in provider order; none when no provider is active.
+    pub entries: Vec<IndexEntry<'p>>,
+}
+
+/// One active provider of a [`ProviderIndex`].
+pub struct IndexEntry<'p> {
+    pub provider: &'p dyn ServiceProvider,
+    /// `None` when the declarations were not read.
+    pub declared: Option<Result<Vec<Declared>, ProviderFailure>>,
+}
+
+/// When [`declared_index`] reads what the providers declare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadDeclared {
+    Always,
+    /// Only when two or more providers are active: one alone owns every service.
+    WhenSeveral,
+}
+
+/// The providers of `ports` whose configuration file exists, in provider order; none is no active provider.
+///
+/// A configuration left under the old directory name alone, for any backend, refuses before any method of any
+/// provider is called.
+pub fn active<'p>(
+    ports: &DispatchPorts<'p>,
+) -> Result<Vec<&'p dyn ServiceProvider>, DispatchError> {
+    let mut configured = Vec::new();
+    for backend in Backend::ALL {
+        let [current, old] = provider_configs(&ports.workspace.root, backend.name());
+        if ports.files.exists(&current) {
+            configured.push(backend);
+        } else if ports.files.exists(&old) {
+            return Err(DispatchError::RemovedLayout {
+                backend,
+                old,
+                new: current,
+            });
+        }
+    }
+    let providers = ports.providers;
+    Ok(configured
+        .into_iter()
+        .filter_map(|backend| {
+            providers
+                .iter()
+                .find(|provider| provider.backend() == backend)
+        })
+        .map(|provider| provider.as_ref() as &dyn ServiceProvider)
+        .collect())
+}
+
+/// One entry for each of `active`, in its order, with each `declared` called once where `read` asks for it.
+///
+/// A failed `declared` is kept in its entry and warned about on stderr.
+pub fn declared_index<'p>(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    active: &[&'p dyn ServiceProvider],
+    read: ReadDeclared,
+) -> ProviderIndex<'p> {
+    let wanted = match read {
+        ReadDeclared::Always => true,
+        ReadDeclared::WhenSeveral => active.len() > 1,
+    };
+    let entries = active
+        .iter()
+        .map(|&provider| IndexEntry {
+            provider,
+            declared: wanted.then(|| declared_by(ports, diagnostics, provider)),
+        })
+        .collect();
+    ProviderIndex { entries }
+}
+
+fn declared_by(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    provider: &dyn ServiceProvider,
+) -> Result<Vec<Declared>, ProviderFailure> {
+    let config = &ports.workspace.config;
+    let declared = provider.declared(&mut Invocation {
+        root: &ports.workspace.root,
+        service_prefix: &config.service_prefix,
+        ports_per_env: config.ports.ports_per_env,
+        snapshot: ports.snapshot,
+        files: ports.files,
+        host: ports.host,
+        programs: ports.programs,
+        interrupts: ports.interrupts,
+        diagnostics: &mut *diagnostics,
+    });
+    if let Err(failure) = &declared {
+        let line = format!(
+            "warning: {} service provider — {failure}",
+            provider.backend().name()
+        );
+        diagnostics::notice(diagnostics.err, &line);
+    }
+    declared
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use super::host::MemoryHost;
+    use super::testing::{Context, Recorded, RecordingProvider, Script};
+    use super::*;
+    use crate::config_load;
+    use crate::config_model::Workspace;
+    use crate::files::MemoryFiles;
+    use crate::logging::Log;
+    use crate::process::{Interrupts, ProcessEnv};
+    use crate::programs::{Call, Finished, RunPrograms};
+
+    use Backend::{Docker, ProcessCompose, Tmux};
+
+    const DOCKER: &str = "/ws/.winter/config/service-docker/config.toml";
+    const PROCESS_COMPOSE: &str = "/ws/.winter/config/service-process-compose/config.toml";
+    const TMUX: &str = "/ws/.winter/config/service-tmux/config.toml";
+    const OLD_DOCKER: &str = "/ws/.winter/config/winter-service-docker/config.toml";
+    const OLD_TMUX: &str = "/ws/.winter/config/winter-service-tmux/config.toml";
+
+    struct NoPrograms;
+    impl RunPrograms for NoPrograms {
+        fn run(&self, _: &Call<'_>) -> std::io::Result<Finished> {
+            panic!("the activation and the index start no program")
+        }
+    }
+
+    /// The ports of one command over an in-memory workspace and recording providers.
+    struct Fixture {
+        files: MemoryFiles,
+        workspace: Workspace,
+        providers: Vec<Box<dyn ServiceProvider>>,
+        scripts: Vec<(Backend, Arc<Mutex<Script>>)>,
+        snapshot: ProcessEnv,
+        host: MemoryHost,
+        interrupts: Interrupts,
+    }
+
+    impl Fixture {
+        /// A workspace holding the empty files `configured`, with a provider of each of `providers`.
+        fn new(configured: &[&str], providers: Vec<(Backend, Script)>) -> Self {
+            let files = configured.iter().fold(
+                MemoryFiles::default().with("/ws/.winter/config.toml", b""),
+                |files, path| files.with(path, b""),
+            );
+            let workspace = config_load::load(&files, Path::new("/ws")).expect("a workspace");
+            let mut scripts = Vec::new();
+            let providers = providers
+                .into_iter()
+                .map(|(backend, script)| {
+                    let provider = RecordingProvider::new(backend, script);
+                    scripts.push((backend, Arc::clone(&provider.script)));
+                    Box::new(provider) as Box<dyn ServiceProvider>
+                })
+                .collect();
+            Self {
+                files,
+                workspace,
+                providers,
+                scripts,
+                snapshot: ProcessEnv::from_vars([("KEY".into(), "value".into())]),
+                host: MemoryHost::default(),
+                interrupts: Interrupts::new(),
+            }
+        }
+
+        /// A fixture with an unscripted provider of every backend.
+        fn every_backend(configured: &[&str]) -> Self {
+            Self::new(
+                configured,
+                Backend::ALL.map(|b| (b, Script::default())).into(),
+            )
+        }
+
+        fn ports(&self) -> DispatchPorts<'_> {
+            DispatchPorts {
+                providers: &self.providers,
+                workspace: &self.workspace,
+                snapshot: &self.snapshot,
+                files: &self.files,
+                host: &self.host,
+                programs: &NoPrograms,
+                interrupts: &self.interrupts,
+            }
+        }
+
+        fn calls(&self, backend: Backend) -> Vec<Recorded> {
+            let (_, script) = self
+                .scripts
+                .iter()
+                .find(|(held, _)| *held == backend)
+                .expect("a provider of the backend");
+            script.lock().unwrap().calls.clone()
+        }
+
+        fn declared_calls(&self, backend: Backend) -> Vec<Recorded> {
+            let mut calls = self.calls(backend);
+            calls.retain(|call| matches!(call, Recorded::Declared(_)));
+            calls
+        }
+
+        fn assert_no_call(&self) {
+            for (backend, _) in &self.scripts {
+                assert_eq!(self.calls(*backend), [], "{backend:?}");
+            }
+        }
+
+        fn active_backends(&self) -> Result<Vec<Backend>, DispatchError> {
+            Ok(active(&self.ports())?
+                .into_iter()
+                .map(ServiceProvider::backend)
+                .collect())
+        }
+
+        /// The index of the active providers, and what building it wrote to stderr.
+        fn index(&self, read: ReadDeclared) -> (Vec<(Backend, Entry)>, String) {
+            let ports = self.ports();
+            let providers = active(&ports).expect("no removed layout");
+            let mut err = Vec::new();
+            let mut diagnostics = Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            };
+            let entries = declared_index(&ports, &mut diagnostics, &providers, read)
+                .entries
+                .into_iter()
+                .map(|entry| (entry.provider.backend(), entry.declared))
+                .collect();
+            (entries, String::from_utf8(err).expect("UTF-8"))
+        }
+    }
+
+    type Entry = Option<Result<Vec<Declared>, ProviderFailure>>;
+
+    fn removed(backend: Backend, old: &str, new: &str) -> DispatchError {
+        DispatchError::RemovedLayout {
+            backend,
+            old: PathBuf::from(old),
+            new: PathBuf::from(new),
+        }
+    }
+
+    fn services(name: &str) -> Vec<Declared> {
+        vec![Declared {
+            name: name.to_owned(),
+            scope: provider::DeclaredScope::Env,
+        }]
+    }
+
+    fn declaring(answer: Result<Vec<Declared>, ProviderFailure>) -> Script {
+        Script {
+            declared: [answer].into(),
+            ..Script::default()
+        }
+    }
+
+    fn declared_call() -> Recorded {
+        Recorded::Declared(Context {
+            root: "/ws".into(),
+            service_prefix: "winter".into(),
+            ports_per_env: 20,
+            snapshot: [("KEY".into(), "value".into())].into(),
+        })
+    }
+
+    #[test]
+    fn no_configuration_activates_no_provider() {
+        assert_eq!(Fixture::every_backend(&[]).active_backends(), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_configuration_activates_its_provider_alone() {
+        assert_eq!(
+            Fixture::every_backend(&[TMUX]).active_backends(),
+            Ok(vec![Tmux])
+        );
+    }
+
+    #[test]
+    fn active_providers_are_in_provider_order_however_files_and_providers_are_listed() {
+        let configured = [TMUX, DOCKER, PROCESS_COMPOSE];
+        let expected = Ok(vec![Docker, ProcessCompose, Tmux]);
+
+        assert_eq!(
+            Fixture::every_backend(&configured).active_backends(),
+            expected
+        );
+        let reversed = Fixture::new(
+            &configured,
+            [Tmux, ProcessCompose, Docker]
+                .map(|b| (b, Script::default()))
+                .into(),
+        );
+        assert_eq!(reversed.active_backends(), expected);
+    }
+
+    #[test]
+    fn an_old_layout_is_refused_with_both_paths_and_no_provider_call() {
+        let fixture = Fixture::every_backend(&[OLD_DOCKER]);
+
+        assert_eq!(
+            fixture.active_backends(),
+            Err(removed(Docker, OLD_DOCKER, DOCKER))
+        );
+        fixture.assert_no_call();
+    }
+
+    #[test]
+    fn an_old_layout_of_a_later_backend_is_refused_before_any_provider_call() {
+        let fixture = Fixture::every_backend(&[DOCKER, OLD_TMUX]);
+
+        assert_eq!(
+            fixture.active_backends(),
+            Err(removed(Tmux, OLD_TMUX, TMUX))
+        );
+        fixture.assert_no_call();
+    }
+
+    #[test]
+    fn an_old_layout_beside_the_current_one_is_ignored() {
+        assert_eq!(
+            Fixture::every_backend(&[OLD_DOCKER, DOCKER]).active_backends(),
+            Ok(vec![Docker])
+        );
+    }
+
+    #[test]
+    fn a_local_configuration_alone_activates_nothing() {
+        let local = "/ws/.winter/config/service-tmux/config.local.toml";
+
+        assert_eq!(
+            Fixture::every_backend(&[local]).active_backends(),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn a_backend_with_no_implementation_is_not_active_and_its_old_layout_is_still_refused() {
+        let without_docker = |configured: &[&str]| {
+            Fixture::new(configured, vec![(Tmux, Script::default())]).active_backends()
+        };
+
+        assert_eq!(without_docker(&[DOCKER]), Ok(vec![]));
+        assert_eq!(
+            without_docker(&[OLD_DOCKER]),
+            Err(removed(Docker, OLD_DOCKER, DOCKER))
+        );
+    }
+
+    #[test]
+    fn one_active_provider_is_not_read_when_several_are_asked_for() {
+        let fixture = Fixture::every_backend(&[TMUX]);
+
+        assert_eq!(
+            fixture.index(ReadDeclared::WhenSeveral),
+            (vec![(Tmux, None)], String::new())
+        );
+        assert_eq!(fixture.declared_calls(Tmux), []);
+    }
+
+    #[test]
+    fn one_active_provider_is_read_once_when_always_asked_for() {
+        let fixture = Fixture::new(&[TMUX], vec![(Tmux, declaring(Ok(services("api"))))]);
+
+        assert_eq!(
+            fixture.index(ReadDeclared::Always),
+            (vec![(Tmux, Some(Ok(services("api"))))], String::new())
+        );
+        assert_eq!(fixture.declared_calls(Tmux), [declared_call()]);
+    }
+
+    #[test]
+    fn several_active_providers_are_each_read_once_in_provider_order() {
+        let fixture = Fixture::new(
+            &[DOCKER, TMUX],
+            vec![
+                (Tmux, declaring(Ok(services("api")))),
+                (Docker, declaring(Ok(services("db")))),
+            ],
+        );
+
+        assert_eq!(
+            fixture.index(ReadDeclared::WhenSeveral),
+            (
+                vec![
+                    (Docker, Some(Ok(services("db")))),
+                    (Tmux, Some(Ok(services("api")))),
+                ],
+                String::new()
+            )
+        );
+        for backend in [Docker, Tmux] {
+            assert_eq!(fixture.declared_calls(backend), [declared_call()]);
+        }
+    }
+
+    #[test]
+    fn a_failed_declared_is_kept_and_warned_about_once() {
+        let failure = ProviderFailure {
+            exit: 1,
+            message: "config.toml: no such key".to_owned(),
+        };
+        let fixture = Fixture::new(
+            &[DOCKER, TMUX],
+            vec![
+                (Docker, declaring(Ok(services("db")))),
+                (Tmux, declaring(Err(failure.clone()))),
+            ],
+        );
+
+        assert_eq!(
+            fixture.index(ReadDeclared::WhenSeveral),
+            (
+                vec![
+                    (Docker, Some(Ok(services("db")))),
+                    (Tmux, Some(Err(failure))),
+                ],
+                "warning: tmux service provider — config.toml: no such key\n".to_owned()
+            )
+        );
+    }
+}
