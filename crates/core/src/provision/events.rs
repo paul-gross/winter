@@ -15,7 +15,7 @@ use crate::provision::plan::Notice;
 use crate::provision::preview::Unverified;
 use crate::provision::{Action, HandlerScope, Stage};
 use crate::scope_env::WORKSPACE_SCOPE;
-use crate::termination::Termination;
+use crate::termination::{ProvisionCommandError, Termination};
 
 /// The `source` of every handler: the workspace configuration declares them all.
 const SOURCE: &str = "project";
@@ -353,11 +353,15 @@ fn notice_name(notice: &WarnKind) -> &'static str {
 fn warning(notice: &WarnKind, name: Option<&str>) -> String {
     match notice {
         WarnKind::Notice(notice) => notice.message(name),
-        WarnKind::ProjectMissing { project, path } => format!(
-            "project worktree {project} does not exist (expected {})",
-            path.display()
-        ),
+        WarnKind::ProjectMissing { project, path } => missing_worktree(project, path),
     }
+}
+
+fn missing_worktree(project: &str, path: &Path) -> String {
+    format!(
+        "project worktree {project} does not exist (expected {})",
+        path.display()
+    )
 }
 
 fn unverified_name(unverified: &Unverified) -> &'static str {
@@ -385,19 +389,23 @@ fn stop_kind(stop: &Stop) -> &'static str {
 
 fn stop_message(stop: &Stop) -> String {
     match stop {
-        Stop::Precondition(Precondition::EnvMissing { env, path }) => format!(
-            "environment {env} does not exist (expected {}); run `winter ws init {env}`",
-            path.display()
-        ),
+        // The wording of the refusal for the same condition.
+        Stop::Precondition(Precondition::EnvMissing { env, path }) => {
+            ProvisionCommandError::EnvMissing {
+                env: env.clone(),
+                path: path.clone(),
+            }
+            .to_string()
+        }
         Stop::Precondition(Precondition::ProjectWorktreeMissing {
             label,
             name,
             project,
             path,
         }) => format!(
-            "{}: project worktree {project} does not exist (expected {})",
+            "{}: {}",
             titled(label, name.as_deref()),
-            path.display()
+            missing_worktree(project, path)
         ),
         // The error does not always name its scope.
         Stop::Precondition(Precondition::Scope { scope, error }) => {
@@ -421,8 +429,11 @@ mod tests {
     use serde_json::json as expected;
 
     use super::*;
+    use crate::programs::Exit;
     use crate::provision::execute::CwdRun;
     use crate::provision::plan::PhaseScope;
+    use crate::scope_env::lookup::{LookupError, LookupFailure};
+    use crate::scope_env::resolve::ResolutionError;
     use crate::termination::EnvError;
 
     const LABEL: &str = "project/resource[feature-environment]";
@@ -635,14 +646,33 @@ mod tests {
             project: "api".to_owned(),
             path: PathBuf::from("/ws/alpha/api"),
         };
-        for (notice, wire) in [
-            (WarnKind::Notice(Notice::NoDestroy), "no_destroy"),
-            (WarnKind::Notice(Notice::NoClean), "no_clean"),
-            (WarnKind::Notice(Notice::ResetDegraded), "reset_degraded"),
-            (WarnKind::Notice(Notice::SharedSkipped), "shared_skipped"),
-            (missing, "project_missing"),
+        for (notice, wire, message) in [
+            (
+                WarnKind::Notice(Notice::NoDestroy),
+                "no_destroy",
+                "no destroy command declared — skipping",
+            ),
+            (
+                WarnKind::Notice(Notice::NoClean),
+                "no_clean",
+                "no clean command declared — skipping",
+            ),
+            (
+                WarnKind::Notice(Notice::ResetDegraded),
+                "reset_degraded",
+                "no reset or destroy command declared — degrading to apply",
+            ),
+            (
+                WarnKind::Notice(Notice::SharedSkipped),
+                "shared_skipped",
+                "workspace-scope handler shared by every environment — skipped; select it with --name workspace.db",
+            ),
+            (
+                missing,
+                "project_missing",
+                "project worktree api does not exist (expected /ws/alpha/api)",
+            ),
         ] {
-            let message = warning(&notice, Some("db"));
             assert_eq!(
                 json(&warn(Some("db"), notice)),
                 expected!({
@@ -762,6 +792,29 @@ mod tests {
             assert_eq!(line["aborted_at"], Value::Null);
             assert_eq!(line["stop"], expected!({"kind": kind, "message": message}));
         }
+    }
+
+    #[test]
+    fn a_failed_lookup_precondition_gives_the_details_of_the_call() {
+        let lookup = LookupError {
+            band: "[env.feature]".to_owned(),
+            key: "TOKEN".to_owned(),
+            command: "fetch token".into(),
+            cwd: Path::new("/ws").into(),
+            failure: LookupFailure::Exit {
+                exit: Exit::Code(2),
+                stderr: "denied".to_owned(),
+            },
+        };
+        let stop = Stop::Precondition(Precondition::Scope {
+            scope: "alpha".to_owned(),
+            error: Box::new(EnvError::Resolution(ResolutionError::Lookup(lookup))),
+        });
+        let line = json(&outcome(Status::Error, None, Some(stop), Vec::new()));
+        assert_eq!(
+            line["stop"]["message"],
+            "scope alpha: [env.feature] key 'TOKEN': command `fetch token` failed\n  cwd: /ws\n  exit 2\n  stderr: denied"
+        );
     }
 
     #[test]
