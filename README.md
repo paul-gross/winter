@@ -88,7 +88,8 @@ work, and with more than one pattern or any glob it asks first: `--force` does n
 `--dry-run` only reports, naming also the nested environments that would be destroyed and the nested workspaces whose
 services would be stopped, and `--json` prints one event per line. A nested workspace that cannot be read keeps its
 environment, with `--force` too. Before anything is removed, each nested workspace's environments are destroyed by its
-own `ws destroy`, and then its workspace services are stopped where it binds a service; a failure of either keeps the
+own `ws destroy`, and then its workspace services are stopped where it holds a service provider's configuration file,
+`.winter/config/service-<backend>/config.toml` or its old `winter-service-<backend>/` counterpart; a failure of either keeps the
 environment, with `--force` too.
 It exits 1 when any environment failed. Like the other mutating commands, it must only be exercised in the scratch
 locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context ws/destroy`.

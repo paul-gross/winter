@@ -23,7 +23,8 @@ use crate::programs::{Call, Exit, Finished, Group, Program, Stdin};
 use crate::termination::{ConfigError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, TRACEPARENT, TRACESTATE};
 use crate::workspace_files::{
-    CONFIG_FILE, LOCAL_CONFIG_FILE, standalone_location, without_dot_parts,
+    CONFIG_FILE, LOCAL_CONFIG_FILE, SERVICE_BACKENDS, provider_configs, standalone_location,
+    without_dot_parts,
 };
 
 use self::state::{NestedState, ShapeFault};
@@ -185,14 +186,14 @@ impl<'p> Nesting<'p> {
         .map(Exit::number)
     }
 
-    /// Whether the configuration of the nested workspace at `root`, the local file laid over the shared one,
-    /// binds a service provider. Only the two files are read: nothing is started and no preflight runs, and an
-    /// absent file holds no key.
+    /// Whether the nested workspace at `root` binds a service provider: it holds the configuration file of one
+    /// of [`SERVICE_BACKENDS`], under its current name or that of the old layout. No file is read: nothing is
+    /// parsed or started, and no preflight runs.
     pub fn binds_service(&self, root: &Path) -> Result<bool, Box<RepoError>> {
-        let merged = self.child_config(root)?;
-        Ok(config_model::capabilities(&merged)
+        Ok(SERVICE_BACKENDS
             .iter()
-            .any(|(slot, _)| slot == "service"))
+            .flat_map(|backend| provider_configs(root, backend))
+            .any(|file| self.ports.files.is_file(&file)))
     }
 
     /// The refusals made before any nested call, in order. Answers `root` resolved.
@@ -564,81 +565,32 @@ mod tests {
         Nesting::new(&ports, &snapshot, Path::new("/own")).binds_service(Path::new("/child"))
     }
 
-    const SHARED: &str = "/child/.winter/config.toml";
-    const LOCAL: &str = "/child/.winter/config.local.toml";
-
     #[test]
-    fn a_service_named_as_a_string_or_in_an_array_is_bound() {
-        for text in [
-            "service = 'tmux'",
-            "service = ['docker']",
-            "service = ['', 'docker']",
+    fn the_configuration_file_of_any_provider_binds_a_service() {
+        for file in [
+            "/child/.winter/config/service-docker/config.toml",
+            "/child/.winter/config/service-process-compose/config.toml",
+            "/child/.winter/config/service-tmux/config.toml",
+            "/child/.winter/config/winter-service-tmux/config.toml",
         ] {
-            let text = format!("[capabilities]\n{text}\n");
-            let files = MemoryFiles::default().with(SHARED, text.as_bytes());
+            let files = MemoryFiles::default().with(file, b"not toml");
 
-            assert_eq!(bound(&files), Ok(true), "{text}");
+            assert_eq!(bound(&files), Ok(true), "{file}");
         }
     }
 
     #[test]
-    fn no_named_service_is_none_bound() {
-        for text in [
-            "[capabilities]\nservice = ''\n",
-            "[capabilities]\nservice = []\n",
-            "[capabilities]\nservice = ['']\n",
-            "[capabilities]\nservice = 7\n",
-            "[capabilities]\nagent = 'claude'\n",
-            "capabilities = 'tmux'\n",
-            "service = 'tmux'\n",
-        ] {
-            let files = MemoryFiles::default().with(SHARED, text.as_bytes());
-
-            assert_eq!(bound(&files), Ok(false), "{text}");
-        }
-        assert_eq!(bound(&MemoryFiles::default().dir("/child")), Ok(false));
-    }
-
-    #[test]
-    fn the_local_file_is_laid_over_the_shared_one() {
-        let binding = b"[capabilities]\nservice = 'tmux'\n";
-        for (shared, local, held) in [
-            (
-                &b"[capabilities]\nagent = 'claude'\n"[..],
-                &binding[..],
-                true,
+    fn a_child_with_no_provider_configuration_binds_no_service() {
+        for files in [
+            MemoryFiles::default().dir("/child"),
+            MemoryFiles::default()
+                .with("/child/.winter/config/service-tmux/config.local.toml", b""),
+            MemoryFiles::default().with(
+                "/child/.winter/config.toml",
+                b"[capabilities]\nservice = 'tmux'\n",
             ),
-            (b"", binding, true),
-            (binding, b"[capabilities]\nservice = []\n", false),
-            (binding, b"[capabilities]\nagent = 'claude'\n", true),
         ] {
-            let files = MemoryFiles::default()
-                .with(SHARED, shared)
-                .with(LOCAL, local);
-
-            assert_eq!(bound(&files), Ok(held), "{shared:?} {local:?}");
-        }
-        assert_eq!(
-            bound(&MemoryFiles::default().with(LOCAL, binding)),
-            Ok(true)
-        );
-    }
-
-    #[test]
-    fn a_config_file_that_is_not_toml_is_unreadable() {
-        for file in [SHARED, LOCAL] {
-            let files = MemoryFiles::default().with(file, b"[capabilities\n");
-
-            let error = bound(&files).expect_err("a refusal");
-
-            assert!(
-                matches!(
-                    &error.message,
-                    RepoMessage::NestedConfigUnreadable { path, .. } if path == Path::new(file)
-                ),
-                "{error:?}"
-            );
-            assert_eq!(error.cwd.as_deref(), Some(Path::new("/child")));
+            assert_eq!(bound(&files), Ok(false));
         }
     }
 

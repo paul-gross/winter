@@ -60,6 +60,16 @@ fn outer(
     deeper: &[(&str, String)],
     plain: &[&str],
 ) -> TempTree {
+    outer_holding(nested_projects, deeper, plain, &[])
+}
+
+/// [`outer`], with each of `files` committed in each nested project beside its configuration.
+fn outer_holding(
+    nested_projects: &[(&str, String)],
+    deeper: &[(&str, String)],
+    plain: &[&str],
+    files: &[&str],
+) -> TempTree {
     let tree = TempTree::new().expect("an isolated tree");
     let entries: String = nested_projects
         .iter()
@@ -69,9 +79,10 @@ fn outer(
         .config(&format!("{OUTER}{entries}"))
         .root_repository("");
     for (name, config) in nested_projects {
-        builder = builder
-            .remote(name, vec![workspace_commit(config)])
-            .project(name);
+        let mut seed = workspace_commit(config);
+        seed.files
+            .extend(files.iter().map(|&file| (file.to_owned(), Vec::new())));
+        builder = builder.remote(name, vec![seed]).project(name);
     }
     for (name, config) in deeper {
         builder = builder.remote(name, vec![workspace_commit(config)]);
@@ -447,7 +458,9 @@ fn a_child_env_that_cannot_be_torn_down_keeps_the_outer_env_until_it_can() {
 
 #[test]
 fn a_failed_stop_of_the_childs_services_keeps_the_outer_env() {
-    let tree = one_level("[capabilities]\nservice = 'tmux'\n");
+    let child = format!("{CHILD}{}", project("api"));
+    let provider = ".winter/config/service-tmux/config.toml";
+    let tree = outer_holding(&[("child", child)], &[], &["api"], &[provider]);
     succeed(&tree, "", &["ws", "init", "alpha"]);
     forget_runs(&tree);
 
