@@ -163,7 +163,9 @@ pub use scope_env::resolve::{
     Lookups, PLACEHOLDER, ResolutionError, ScopeEnv, Unclaimed, Unresolved, UnresolvedCause,
     resolve as resolve_scope,
 };
-pub use scope_env::{Computed, Consumer, LaunchEnvironment, compute, launch_environment, print as print_env};
+pub use scope_env::{
+    Computed, Consumer, LaunchEnvironment, compute, launch_environment, print as print_env,
+};
 pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
