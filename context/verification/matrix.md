@@ -1372,9 +1372,9 @@ rewrite them.
 
     Expect exit 0, empty stderr, and on stdout, in this order, `would destroy nested env beta` at `eta/api/beta`, the
     same for `gamma`, `would stop nested workspace services` at `eta/api`, and `would remove worktree`. A `snapshot`
-    equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`. `nested-preview-old`,
-    where the child holds only `winter-service-tmux/config.toml`, exits 0 and still prints `would stop nested workspace
-    services` at `eta/api`.
+    equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`.
+    `nested-preview-old`, where the child holds only `winter-service-tmux/config.toml`, exits 0 and still prints
+    `would stop nested workspace services` at `eta/api`.
 
 11. **Nested retirement.** Replace the stand-in with one that answers by command, report one clean child environment
     `beta`, and give the nested workspace a service provider:
