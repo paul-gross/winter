@@ -6,6 +6,9 @@ workspace.
 ## Standing rules
 
 - Run `cargo dev gate slice` before handing a change over; run `cargo dev gate full` before a merge.
+- Before searching for how to verify behavior, follow `context/index.md` → `context/verification/index.md` → the
+  matrix. Follow applicable manual exercises as well as automated tests, and report their fixture, safety, and evidence
+  approach.
 - A command is one file under `crates/core/src/commands/`; no registry is edited.
 - The library returns values; only the binary package touches process streams, environment, sockets, and exit.
 - Tests of the library, the binary, and the support package run in an isolated tree from

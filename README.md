@@ -15,6 +15,11 @@ cargo build
 
 The binary is written to `target/debug/winter-workspace`.
 
+`env SCOPE [--resolve]` prints POSIX-shell `export` lines for `workspace` or a registered feature environment.
+Without `--resolve`, command values are masked and no lookup runs; with it, configured lookups run and real values,
+including secrets, are printed. Read `winter-workspace context env` for shell evaluation, configuration layering, and
+lookup timeout and terminal behavior.
+
 `init` creates a workspace in the directory it is started in: `.winter/config.toml`, `AGENTS.md`, and `CLAUDE.md`. A
 directory that already holds `.winter/config.toml` is refused. Like the other mutating commands, it must only be
 exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read `winter-workspace context init` for what
@@ -227,6 +232,8 @@ and it is off unless the environment switches it on.
     the attribute `winter.command`.
   - The attribute `error.type` when the exit code is not 0: one name from a fixed list that says how the invocation
     ended, such as `Usage`.
+  - For `env`, the attribute `winter.env`: the part of SCOPE before the first `/`, unless it is empty or `workspace`.
+    This can include an unregistered name, even when the command fails.
   - The instants the span started and ended, and its ids. The start is the time `WINTER_LAUNCH_TIME` gives when that
     variable holds a valid one. When `TRACEPARENT` names a sampled trace, the trace id and the parent span id are the
     ones it gives.
@@ -237,8 +244,9 @@ and it is off unless the environment switches it on.
     header is not sent, and a log record under a logging switch names it, without its value.
   - What the tracing library and the HTTP client add of their own, such as the name of the instrumentation scope and a
     `User-Agent` header.
-- **What is never sent.** No argument, no option value, no path, no message, nothing a command wrote, and no value of
-  the environment other than those named in this section.
+- **What is never sent.** Apart from the scope prefix disclosed as `winter.env`, no argument or option value is sent.
+  No path, message, command output, lookup command line, or resolved scope value is sent, and no value of the
+  environment other than those named in this section.
 - **Redirects.** A redirect the collector answers is followed, so the request and the configured headers can go to an
   address the collector names.
 - **Proxies.** The HTTP client reads the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in
