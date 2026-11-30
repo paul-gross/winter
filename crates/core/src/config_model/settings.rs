@@ -596,8 +596,9 @@ mod tests {
                 matches!(&error, ConfigError::RemovedKey(seen) if *seen == removed),
                 "{text}: {error:?}"
             );
+            // The replacement path holds the word `service`, so the key is looked for as the table it names.
             let key = if removed == RemovedKey::Service {
-                "service"
+                "[[service]]"
             } else {
                 "capabilities"
             };
@@ -650,19 +651,31 @@ mod tests {
     #[test]
     fn a_removed_key_in_the_local_file_alone_is_refused_and_the_message_names_its_replacement() {
         const PROVIDER_CONFIG: &str = ".winter/config/service-<backend>/config.toml";
-        for (key, removed, replacement) in [
+        for (key, named, removed, replacement) in [
             (
+                "service_orchestrator",
                 "service_orchestrator",
                 RemovedKey::ServiceOrchestrator,
                 PROVIDER_CONFIG,
             ),
             (
                 "session_prefix",
+                "session_prefix",
                 RemovedKey::SessionPrefix,
                 "service_prefix",
             ),
-            ("capabilities", RemovedKey::Capabilities, PROVIDER_CONFIG),
-            ("service", RemovedKey::Service, PROVIDER_CONFIG),
+            (
+                "capabilities",
+                "capabilities",
+                RemovedKey::Capabilities,
+                PROVIDER_CONFIG,
+            ),
+            (
+                "service",
+                "[[service]]",
+                RemovedKey::Service,
+                PROVIDER_CONFIG,
+            ),
         ] {
             let files = MemoryFiles::default()
                 .with("/ws/.winter/config.toml", b"base_port = 5000\n")
@@ -678,7 +691,7 @@ mod tests {
                 "{key}: {error:?}"
             );
             let message = error.to_string();
-            assert!(message.contains(key), "{message}");
+            assert!(message.contains(named), "{message}");
             assert!(message.contains(replacement), "{message}");
         }
     }

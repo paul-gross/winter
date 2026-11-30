@@ -852,6 +852,36 @@ fn a_child_that_binds_no_service_previews_no_service_stop() {
 }
 
 #[test]
+fn a_provider_configuration_that_cannot_be_looked_at_fails_the_preview_and_keeps_the_environment() {
+    let f = fixture();
+    f.binds_service("child");
+    let provider = f
+        .child_root("child")
+        .join(".winter/config/service-tmux/config.toml");
+    fs::remove_file(&provider).expect("the provider configuration");
+    std::os::unix::fs::symlink("config.toml", &provider).expect("a link to itself");
+    let before = f.files();
+
+    for dry_run in [true, false] {
+        let ran = f.destroy(true, dry_run);
+
+        assert!(!ran.success, "{:?}", ran.events);
+        let errors = ran.errors();
+        assert_eq!(errors[0].0, "child", "{errors:?}");
+        assert!(
+            errors[0].1.starts_with("nested workspace services — "),
+            "{errors:?}"
+        );
+        assert!(
+            errors[0].1.contains(&provider.display().to_string()),
+            "{errors:?}"
+        );
+        assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(f.files(), before);
+    }
+}
+
+#[test]
 fn a_child_configuration_that_is_not_toml_does_not_fail_the_preview_of_its_services() {
     let f = fixture();
     for name in ["child", "other"] {
