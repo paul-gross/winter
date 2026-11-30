@@ -29,7 +29,7 @@ pub enum Status {
 }
 
 /// How one phase of a run ended.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PhaseOutcome {
     pub scope: PhaseScope,
     pub status: Status,
@@ -50,7 +50,7 @@ pub struct StepRef {
 }
 
 /// Why a phase ended before its plan did.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Stop {
     Precondition(Precondition),
     Interrupted,
@@ -58,7 +58,7 @@ pub enum Stop {
 }
 
 /// Something a phase needs that is not there.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Precondition {
     /// `path`, `<root>/<env>`, is not a directory.
     EnvMissing { env: String, path: PathBuf },
@@ -98,7 +98,8 @@ pub struct HandlerOutcome {
     pub service_check: Option<String>,
     /// One per working directory that ran, in order.
     pub runs: Vec<CwdRun>,
-    /// A command that could not start.
+    /// Why the leg failed short of an exit: a command that could not start, or, under clean, a project
+    /// worktree that is not there, for which no command is tried.
     pub error: Option<String>,
 }
 
@@ -111,7 +112,21 @@ pub struct CwdRun {
 }
 
 impl HandlerOutcome {
-    /// No command failed to start, and every working directory that ran exited 0.
+    /// The outcome of the leg `action` of `handler` before anything of it has run.
+    fn unrun(handler: &Handler, action: Action) -> Self {
+        Self {
+            stage: handler.stage,
+            scope: handler.scope,
+            label: handler.label(),
+            name: handler.name.clone(),
+            action,
+            service_check: None,
+            runs: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// The leg holds no [`error`](Self::error), and every working directory that ran exited 0.
     pub fn ok(&self) -> bool {
         self.error.is_none() && self.runs.iter().all(|run| run.exit == 0)
     }
@@ -242,16 +257,7 @@ pub fn run_leg(
     sink: &mut ProvisionSink<'_>,
 ) -> Result<HandlerOutcome, Termination> {
     let label = handler.label();
-    let mut outcome = HandlerOutcome {
-        stage: handler.stage,
-        scope: handler.scope,
-        label: label.clone(),
-        name: handler.name.clone(),
-        action,
-        service_check: None,
-        runs: Vec::new(),
-        error: None,
-    };
+    let mut outcome = HandlerOutcome::unrun(handler, action);
     let commands = match action {
         Action::Apply => Some(&handler.apply),
         Action::Destroy => handler.destroy.as_ref(),
@@ -427,16 +433,15 @@ impl Run<'_, '_, '_, '_> {
             };
             self.started(phase, envs)?;
             let outcome = match &held {
-                Some(cause) => {
-                    self.unstarted(phase, Stop::NotAttempted(cause.clone()), &BTreeSet::new())
-                }
+                Some(cause) => self.unstarted(phase, Stop::NotAttempted(cause.clone())),
                 None => {
                     let outcome = self.phase(phase)?;
                     held = holds_back(&outcome);
                     outcome
                 }
             };
-            outcomes.extend(self.finished(outcome)?);
+            self.send(&ProvisionEvent::Finished(outcome.clone()))?;
+            outcomes.push(outcome);
         }
         for phase in &plan.missing {
             // A missing environment is never the workspace.
@@ -448,8 +453,8 @@ impl Run<'_, '_, '_, '_> {
                 env: env.clone(),
                 path: self.workspace.root.join(env),
             });
-            let outcome = self.unstarted(phase, stop, &BTreeSet::new());
-            self.finished(outcome)?;
+            let outcome = self.unstarted(phase, stop);
+            self.send(&ProvisionEvent::Finished(outcome))?;
         }
         Ok(outcomes)
     }
@@ -464,29 +469,14 @@ impl Run<'_, '_, '_, '_> {
         self.send(&event)
     }
 
-    /// Sends the closing event of `outcome`, and gives the outcome back from the event, which holds it.
-    fn finished(&mut self, outcome: PhaseOutcome) -> Result<Option<PhaseOutcome>, Termination> {
-        let event = ProvisionEvent::Finished(outcome);
-        self.send(&event)?;
-        Ok(match event {
-            ProvisionEvent::Finished(outcome) => Some(outcome),
-            _ => None,
-        })
-    }
-
-    /// The outcome of `phase` stopped by `stop`, having started the steps of `started` alone.
-    fn unstarted(
-        &self,
-        phase: &Phase,
-        stop: Stop,
-        started: &BTreeSet<(usize, usize)>,
-    ) -> PhaseOutcome {
+    /// The outcome of `phase` stopped by `stop` before any step of it started.
+    fn unstarted(&self, phase: &Phase, stop: Stop) -> PhaseOutcome {
         PhaseOutcome {
             scope: phase.scope.clone(),
             status: Status::Error,
             aborted_at: None,
             stop: Some(stop),
-            not_attempted: not_attempted(self.plan, phase, started),
+            not_attempted: not_attempted(self.plan, phase, &BTreeSet::new()),
         }
     }
 
@@ -498,7 +488,7 @@ impl Run<'_, '_, '_, '_> {
             if !self.ports.files.is_dir(&path) {
                 let env = env.clone();
                 let stop = Stop::Precondition(Precondition::EnvMissing { env, path });
-                return Ok(self.unstarted(phase, stop, &progress.started));
+                return Ok(self.unstarted(phase, stop));
             }
         }
         self.stages(phase, &mut progress)?;
@@ -598,14 +588,8 @@ impl Run<'_, '_, '_, '_> {
                         error: error.clone(),
                     })?;
                     HandlerOutcome {
-                        stage: handler.stage,
-                        scope: handler.scope,
-                        label: handler.label(),
-                        name: handler.name.clone(),
-                        action: leg,
-                        service_check: None,
-                        runs: Vec::new(),
                         error: Some(error),
+                        ..HandlerOutcome::unrun(handler, leg)
                     }
                 }
                 Some((project, path)) => {
@@ -1906,66 +1890,76 @@ mod tests {
         assert_eq!(commands(&programs), ["beta create"]);
     }
 
-    /// A resource handler with the project `api`, one with none after it, and a data handler.
+    /// A resource handler with the project `api`, one with none after it, and a data handler with none.
     fn projected() -> String {
         [
-            entry(
-                "resource",
-                "feature-environment",
-                "inside",
-                "project = \"api\"\napply = \"up\"\nclean = \"sweep-inside\"",
-            ),
-            entry(
-                "resource",
-                "feature-environment",
-                "outside",
-                "apply = \"up-outside\"\nclean = \"sweep-outside\"",
-            ),
+            ("resource", "inside", "project = \"api\"\n"),
+            ("resource", "outside", ""),
+            ("data", "later", ""),
         ]
+        .map(|(stage, name, project)| {
+            entry(
+                stage,
+                "feature-environment",
+                name,
+                &format!(
+                    "{project}apply = \"up-{name}\"\ndestroy = \"down-{name}\"\n\
+                     reset = \"again-{name}\"\nclean = \"sweep-{name}\""
+                ),
+            )
+        })
         .concat()
     }
 
     #[test]
-    fn a_missing_project_worktree_stops_an_apply_before_any_command_of_its_handler() {
-        let programs = Recording::default();
+    fn a_missing_project_worktree_stops_the_phase_before_any_command_of_its_handler() {
+        for action in [Action::Apply, Action::Destroy, Action::Reset] {
+            let programs = Recording::default();
 
-        let (outcomes, events) = completed(
-            &programs,
-            Setup {
-                entries: projected(),
-                envs: &["alpha", "beta"],
-                dirs: &["alpha", "beta/api"],
-                ..Setup::default()
-            },
-        );
+            let (outcomes, events) = completed(
+                &programs,
+                Setup {
+                    entries: projected(),
+                    action,
+                    envs: &["alpha", "beta"],
+                    dirs: &["alpha", "beta/api"],
+                    ..Setup::default()
+                },
+            );
 
-        assert_eq!(commands(&programs), Vec::<String>::new());
-        assert_eq!(
-            brief(&events)[..5],
-            [
-                "started alpha",
-                "subtarget_started dependency",
-                "no_handlers dependency",
-                "subtarget_started resource",
-                "finished error",
-            ]
-        );
-        assert!(
-            matches!(
-                &outcomes[0].stop,
-                Some(Stop::Precondition(Precondition::ProjectWorktreeMissing { project, path, .. }))
-                    if project == "api" && path == Path::new("/ws/alpha/api")
-            ),
-            "{outcomes:?}"
-        );
-        assert_eq!(names(&outcomes[0].not_attempted), ["inside", "outside"]);
-        assert!(
-            matches!(
-                outcomes[1].stop,
-                Some(Stop::NotAttempted(NotAttempted::EarlierPrecondition { .. }))
-            ),
-            "{outcomes:?}"
-        );
+            assert_eq!(commands(&programs), Vec::<String>::new(), "{action}");
+            assert_eq!(
+                brief(&events)[..5],
+                [
+                    "started alpha",
+                    "subtarget_started dependency",
+                    "no_handlers dependency",
+                    "subtarget_started resource",
+                    "finished error",
+                ],
+                "{action}"
+            );
+            assert!(
+                matches!(
+                    &outcomes[0].stop,
+                    Some(Stop::Precondition(Precondition::ProjectWorktreeMissing { project, path, .. }))
+                        if project == "api" && path == Path::new("/ws/alpha/api")
+                ),
+                "{action}: {outcomes:?}"
+            );
+            assert_eq!(
+                names(&outcomes[0].not_attempted),
+                ["inside", "outside", "later"],
+                "{action}"
+            );
+            assert!(
+                matches!(
+                    outcomes[1].stop,
+                    Some(Stop::NotAttempted(NotAttempted::EarlierPrecondition { .. }))
+                ),
+                "{action}: {outcomes:?}"
+            );
+        }
     }
 
     #[test]
@@ -1981,7 +1975,10 @@ mod tests {
             },
         );
 
-        assert_eq!(commands(&programs), ["alpha sweep-outside"]);
+        assert_eq!(
+            commands(&programs),
+            ["alpha sweep-outside", "alpha sweep-later"]
+        );
         assert_eq!(
             brief(&events)[4..6],
             [
@@ -1992,6 +1989,53 @@ mod tests {
         assert_eq!(outcomes[0].status, Status::Error);
         assert!(outcomes[0].stop.is_none());
         assert_eq!(names(&outcomes[0].not_attempted), ["inside"]);
+    }
+
+    #[test]
+    fn the_scope_is_computed_before_the_project_worktree_is_looked_for() {
+        let inside = entry(
+            "resource",
+            "feature-environment",
+            "inside",
+            "project = \"api\"\napply = \"up\"\nclean = \"sweep\"",
+        );
+        for action in [Action::Apply, Action::Clean] {
+            // Neither the record of `gamma` nor its `api` is there.
+            let (outcomes, _) = completed(
+                &Recording::default(),
+                Setup {
+                    entries: inside.clone(),
+                    action,
+                    envs: &["gamma"],
+                    dirs: &["gamma"],
+                    ..Setup::default()
+                },
+            );
+
+            assert!(
+                matches!(
+                    outcomes[0].stop,
+                    Some(Stop::Precondition(Precondition::Scope { .. }))
+                ),
+                "{action}: {outcomes:?}"
+            );
+        }
+        let programs = Recording::default();
+
+        completed(
+            &programs,
+            Setup {
+                entries: inside,
+                action: Action::Clean,
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(commands(&programs), Vec::<String>::new());
+        assert_eq!(
+            *programs.lookups.lock().expect("the lookups"),
+            ["read-shared", "read-token"]
+        );
     }
 
     #[test]
