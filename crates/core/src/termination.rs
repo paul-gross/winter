@@ -1178,7 +1178,7 @@ pub(crate) fn call_details(
 
 /// Why the variables of a scope could not be computed. No variant carries a resolved value or a rendered
 /// command.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum EnvError {
     #[error("unknown scope {}: no env by that name is registered", repr(.scope))]
     UnknownScope { scope: String },

@@ -65,9 +65,10 @@ Choose the lowest tier that can make the claim:
 - A component test of `run_lookup` runs its command entries through `OsPrograms` with a snapshot built from its tree's
   `PinnedEnv::variables`: base utilities on the pinned `PATH`, `/bin/sh`, and stand-ins of its tree's `bin/`. It notes
   an interrupt in an `Interrupts` of its own.
-- A component test of `run_leg` runs its handler commands through `OsPrograms` with a snapshot built from its tree's
-  `PinnedEnv::variables`: `/bin/sh` and base utilities on the pinned `PATH`, working directories inside its tree, and
-  stdin not inherited, as `OsPrograms::new` with `false` gives.
+- A component test of `run_leg` or `run_provision` runs its handler commands through `OsPrograms` with a snapshot built
+  from its tree's `PinnedEnv::variables`: `/bin/sh` and base utilities on the pinned `PATH`, working directories inside
+  its tree, and stdin not inherited, as `OsPrograms::new` with `false` gives. `run_provision` also runs the command
+  entries of its scopes, as a component test of `run_lookup` does.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no

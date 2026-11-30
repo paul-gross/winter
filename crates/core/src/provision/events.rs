@@ -357,7 +357,7 @@ fn warning(notice: &WarnKind, name: Option<&str>) -> String {
     }
 }
 
-fn missing_worktree(project: &str, path: &Path) -> String {
+pub(crate) fn missing_worktree(project: &str, path: &Path) -> String {
     format!(
         "project worktree {project} does not exist (expected {})",
         path.display()
