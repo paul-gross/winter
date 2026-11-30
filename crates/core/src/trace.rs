@@ -4,6 +4,7 @@
 //! Nothing here reads a clock, opens a socket, or names a tracing crate: the instant is an argument, the
 //! environment is the snapshot, and the host's tracer is behind the port.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::Write;
 
@@ -25,6 +26,8 @@ const RESOURCE_ATTRIBUTES: &str = "OTEL_RESOURCE_ATTRIBUTES";
 /// The variables that hand a process the W3C trace context it continues. The settings read the first alone.
 pub(crate) const TRACEPARENT: &str = "TRACEPARENT";
 pub(crate) const TRACESTATE: &str = "TRACESTATE";
+/// The span attribute that names the feature environment an operation works on.
+pub(crate) const ENV_ATTRIBUTE: &str = "winter.env";
 const LAUNCH_TIME: &str = "WINTER_LAUNCH_TIME";
 
 /// The header the export sets itself: a configured one of this name is not sent.
@@ -152,6 +155,28 @@ pub trait CommandTracer: Sync {
     /// command span not recording. The default body answers `None`.
     fn child_context(&self) -> Option<(String, Option<String>)> {
         None
+    }
+}
+
+/// Lays the trace `context` a child process continues over `env`, the variables a call lays after it takes out
+/// the names of `remove`. A context without a `tracestate` takes `TRACESTATE` out of both, because one that is
+/// held belongs to another parent. Without a context, both names are left as they stand.
+pub(crate) fn lay_context(
+    context: Option<(String, Option<String>)>,
+    env: &mut Vec<(OsString, OsString)>,
+    remove: &mut Vec<OsString>,
+) {
+    let Some((traceparent, tracestate)) = context else {
+        return;
+    };
+    env.push((TRACEPARENT.into(), traceparent.into()));
+    match tracestate {
+        Some(tracestate) => env.push((TRACESTATE.into(), tracestate.into())),
+        None => {
+            env.retain(|(name, _)| name != TRACESTATE);
+            // An overlay cannot unset a name.
+            remove.push(TRACESTATE.into());
+        }
     }
 }
 
