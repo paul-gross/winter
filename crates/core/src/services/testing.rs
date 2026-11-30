@@ -1,12 +1,23 @@
-//! In-memory provider double shared by service unit tests.
+//! The in-memory provider double and the dispatch fixture shared by service unit tests.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::dispatch::DispatchPorts;
+use super::host::MemoryHost;
 use super::provider::*;
+use super::{IndexEntry, ProviderIndex, ReadDeclared, declared_index};
+use crate::config_load;
+use crate::config_model::Workspace;
+use crate::diagnostics::Diagnostics;
+use crate::files::MemoryFiles;
+use crate::logging::Log;
+use crate::process::{Interrupts, ProcessEnv};
+use crate::programs::{Call, Exit, Finished, RunPrograms};
 use crate::scope_env::LaunchEnvironment;
 
 /// Owned invocation values, not references to a worker's temporary invocation.
@@ -54,19 +65,23 @@ pub(crate) struct Script {
     pub declared: VecDeque<Result<Vec<Declared>, ProviderFailure>>,
     pub up: VecDeque<Result<(), ProviderFailure>>,
     pub down: VecDeque<Result<(), ProviderFailure>>,
-    pub status: VecDeque<Result<StatusDocument, ProviderFailure>>,
+    /// Each answer is given to the first call for its target, whatever order the calls arrive in.
+    pub status: Vec<(Target, Result<StatusDocument, ProviderFailure>)>,
     pub restart: VecDeque<Result<(), ProviderFailure>>,
     pub logs: VecDeque<(Vec<LogRecord>, Result<(), ProviderFailure>)>,
     pub doctor: VecDeque<Vec<DoctorCheck>>,
     pub env_state: VecDeque<Vec<PathBuf>>,
 }
 
+/// Run inside a `status` call, with the call's invocation and target.
+pub(crate) type StatusHook = Box<dyn Fn(&mut Invocation<'_, '_>, &Target) + Send + Sync>;
+
 pub(crate) struct RecordingProvider {
     pub backend: Backend,
     /// Shared, so a test that boxes the provider keeps a handle on what it recorded.
     pub script: Arc<Mutex<Script>>,
-    /// Synchronizes inside status, after recording but before returning, without holding the mutex.
-    pub status_barrier: Option<Arc<Barrier>>,
+    /// Run after a `status` call is recorded and before it returns, without holding the mutex.
+    pub status_hook: Option<StatusHook>,
 }
 
 impl RecordingProvider {
@@ -74,7 +89,7 @@ impl RecordingProvider {
         Self {
             backend,
             script: Arc::new(Mutex::new(script)),
-            status_barrier: None,
+            status_hook: None,
         }
     }
 }
@@ -142,10 +157,15 @@ impl ServiceProvider for RecordingProvider {
                 target.clone(),
                 env.clone(),
             ));
-            script.status.pop_front().expect("scripted status")
+            let at = script
+                .status
+                .iter()
+                .position(|(held, _)| held == target)
+                .expect("scripted status");
+            script.status.remove(at).1
         };
-        if let Some(barrier) = &self.status_barrier {
-            barrier.wait();
+        if let Some(hook) = &self.status_hook {
+            hook(call, target);
         }
         result
     }
@@ -201,15 +221,222 @@ impl ServiceProvider for RecordingProvider {
     }
 }
 
+pub(crate) const CONFIG: &str = "service_prefix = \"acme\"\nbase_port = 5000\nports_per_env = 10\n\
+    env_aliases = [\"alpha\", \"beta\"]\nenvs_per_workspace = 8\n\n\
+    [[project_repository]]\nname = \"api\"\n";
+/// One command entry, so each computation for a launch runs one program.
+pub(crate) const LOOKUP: &str = "[env.workspace.vars]\nSHARED = { command = \"read-shared\" }\n";
+pub(crate) const STATE: &str = "[env_index]\nalpha = 1\nbeta = 2\n";
+
+/// A program port that counts its calls. Each exits with `code`, and notes an interrupt in `interrupt`
+/// when there is one.
+#[derive(Default)]
+pub(crate) struct Lookup<'a> {
+    pub(crate) calls: Mutex<usize>,
+    pub(crate) code: i32,
+    pub(crate) interrupt: Option<&'a Interrupts>,
+}
+
+impl Lookup<'_> {
+    pub(crate) fn count(&self) -> usize {
+        *self.calls.lock().unwrap()
+    }
+}
+
+impl RunPrograms for Lookup<'_> {
+    fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+        *self.calls.lock().unwrap() += 1;
+        if let Some(interrupts) = self.interrupt {
+            interrupts.note();
+        }
+        Ok(Finished {
+            exit: Exit::Code(self.code),
+            stdout: b"value".to_vec(),
+            stderr: Vec::new(),
+        })
+    }
+}
+
+/// The environments `alpha` and `beta`, recorded and present, and a directory `gamma` that is neither.
+pub(crate) fn files(bands: &str, state: &str) -> MemoryFiles {
+    MemoryFiles::default()
+        .with(
+            "/ws/.winter/config.toml",
+            format!("{CONFIG}\n{bands}").as_bytes(),
+        )
+        .with("/ws/.winter/state.toml", state.as_bytes())
+        .dir("/ws/alpha/api")
+        .dir("/ws/beta/api")
+        .dir("/ws/gamma")
+}
+
+/// One dispatch's ports over an in-memory workspace and one recording provider.
+pub(crate) struct Fixture {
+    pub(crate) files: MemoryFiles,
+    pub(crate) workspace: Workspace,
+    pub(crate) snapshot: ProcessEnv,
+    pub(crate) host: MemoryHost,
+    pub(crate) interrupts: Interrupts,
+    pub(crate) provider: RecordingProvider,
+    pub(crate) script: Arc<Mutex<Script>>,
+}
+
+impl Fixture {
+    pub(crate) fn new(bands: &str, state: &str, script: Script) -> Self {
+        Self::over(files(bands, state), script)
+    }
+
+    pub(crate) fn over(files: MemoryFiles, script: Script) -> Self {
+        let workspace = config_load::load(&files, Path::new("/ws")).expect("a workspace");
+        let provider = RecordingProvider::new(Backend::Tmux, script);
+        let script = Arc::clone(&provider.script);
+        Self {
+            files,
+            workspace,
+            snapshot: ProcessEnv::from_vars([("WINTER_ENV".into(), "beta".into())]),
+            host: MemoryHost::default(),
+            interrupts: Interrupts::new(),
+            provider,
+            script,
+        }
+    }
+
+    /// A fixture of one command entry whose `up` and `down` calls all succeed.
+    pub(crate) fn succeeding() -> Self {
+        Self::new(LOOKUP, STATE, succeeding())
+    }
+
+    pub(crate) fn ports<'a>(&'a self, programs: &'a dyn RunPrograms) -> DispatchPorts<'a> {
+        DispatchPorts {
+            providers: &[],
+            workspace: &self.workspace,
+            snapshot: &self.snapshot,
+            files: &self.files,
+            host: &self.host,
+            programs,
+            interrupts: &self.interrupts,
+        }
+    }
+
+    pub(crate) fn index(&self) -> ProviderIndex<'_> {
+        ProviderIndex {
+            entries: vec![IndexEntry {
+                provider: &self.provider,
+                declared: None,
+            }],
+        }
+    }
+}
+
+pub(crate) fn succeeding() -> Script {
+    Script {
+        up: std::iter::repeat_n(Ok(()), 8).collect(),
+        down: std::iter::repeat_n(Ok(()), 8).collect(),
+        ..Script::default()
+    }
+}
+
+pub(crate) fn failure() -> ProviderFailure {
+    ProviderFailure {
+        exit: 3,
+        message: "it failed".to_owned(),
+    }
+}
+
+pub(crate) fn owned(patterns: &[&str]) -> Vec<String> {
+    patterns.iter().map(|&p| p.to_owned()).collect()
+}
+
+pub(crate) fn shown(target: &Target) -> String {
+    match &target.service {
+        Some(service) => format!("{}/{service}", target.scope),
+        None => target.scope.clone(),
+    }
+}
+
+pub(crate) fn service(name: &str, scope: DeclaredScope) -> Declared {
+    Declared {
+        name: name.to_owned(),
+        scope,
+    }
+}
+
+pub(crate) fn env_service(name: &str) -> Declared {
+    service(name, DeclaredScope::Env)
+}
+
+pub(crate) fn workspace_service(name: &str) -> Declared {
+    service(name, DeclaredScope::Workspace)
+}
+
+/// A script whose one `declared` answers `declared` and whose `up` and `down` calls all succeed.
+pub(crate) fn declaring(declared: Result<Vec<Declared>, ProviderFailure>) -> Script {
+    Script {
+        declared: [declared].into(),
+        ..succeeding()
+    }
+}
+
+/// The ports of one dispatch over two active providers, docker and tmux.
+pub(crate) struct Pair {
+    pub(crate) tmux: Fixture,
+    pub(crate) docker: RecordingProvider,
+}
+
+impl Pair {
+    pub(crate) fn new(docker: Script, tmux: Script) -> Self {
+        Self {
+            tmux: Fixture::new(LOOKUP, STATE, tmux),
+            docker: RecordingProvider::new(Backend::Docker, docker),
+        }
+    }
+
+    /// Docker declaring the workspace service `db`, and tmux the env service `api`.
+    pub(crate) fn split() -> Self {
+        Self::new(
+            declaring(Ok(vec![workspace_service("db")])),
+            declaring(Ok(vec![env_service("api")])),
+        )
+    }
+
+    /// Docker declaring the env service `db`, and tmux the env service `api`.
+    pub(crate) fn both_env() -> Self {
+        Self::new(
+            declaring(Ok(vec![env_service("db")])),
+            declaring(Ok(vec![env_service("api")])),
+        )
+    }
+
+    /// The index of the two providers, and what reading it wrote to stderr.
+    pub(crate) fn index(&self) -> (ProviderIndex<'_>, String) {
+        let mut err = Vec::new();
+        let index = declared_index(
+            &self.tmux.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &[&self.docker, &self.tmux.provider],
+            ReadDeclared::WhenSeveral,
+        );
+        (index, String::from_utf8(err).expect("UTF-8"))
+    }
+}
+
+/// A program port for the reading of an index, which starts no program.
+pub(crate) struct NoLookup;
+
+impl RunPrograms for NoLookup {
+    fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+        panic!("an index starts no program")
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use super::*;
-    use crate::diagnostics::Diagnostics;
-    use crate::files::MemoryFiles;
-    use crate::logging::Log;
-    use crate::process::{Interrupts, ProcessEnv};
-    use crate::programs::{Call, Finished, RunPrograms};
-    use crate::services::host::MemoryHost;
 
     struct NoPrograms;
     impl RunPrograms for NoPrograms {
@@ -276,11 +503,17 @@ mod tests {
         let mut provider = RecordingProvider::new(
             Backend::Docker,
             Script {
-                status: [Ok(StatusDocument { envs: vec![] }), Err(failure())].into(),
+                status: vec![
+                    (target("beta"), Err(failure())),
+                    (target("alpha"), Ok(StatusDocument { envs: vec![] })),
+                ],
                 ..Script::default()
             },
         );
-        provider.status_barrier = Some(Arc::new(Barrier::new(2)));
+        let both = Barrier::new(2);
+        provider.status_hook = Some(Box::new(move |_, _| {
+            both.wait();
+        }));
         let shared: &dyn ServiceProvider = &provider;
         let results = std::thread::scope(|threads| {
             let first = threads
@@ -289,8 +522,10 @@ mod tests {
                 .spawn(|| with_call(|call| shared.status(call, &target("beta"), &env("beta"))));
             [first.join().unwrap(), second.join().unwrap()]
         });
-        assert!(results.contains(&Ok(StatusDocument { envs: vec![] })));
-        assert!(results.contains(&Err(failure())));
+        assert_eq!(
+            results,
+            [Ok(StatusDocument { envs: vec![] }), Err(failure())]
+        );
         let script = provider.script.lock().unwrap();
         assert_eq!(script.calls.len(), 2);
         for scope in ["alpha", "beta"] {

@@ -56,6 +56,15 @@ pub(crate) fn notice(err: &mut dyn Write, line: &str) {
     let _ = err.write_all(whole.as_bytes());
 }
 
+/// Writes `buffered` to `err` as it stands: what a call off the calling thread wrote to a buffer of its own,
+/// through this module's writers.
+///
+/// It is handed to `err` whole, in one `write_all`, and a write that fails is ignored.
+pub(crate) fn replay(err: &mut dyn Write, buffered: &[u8]) {
+    // What stderr refuses is lost and nothing else changes.
+    let _ = err.write_all(buffered);
+}
+
 /// What a domain entry that reports borrows from its command file: the stderr handle and the log of the
 /// invocation.
 ///

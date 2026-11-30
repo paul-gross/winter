@@ -2,6 +2,7 @@
 
 pub(crate) mod dispatch;
 pub(crate) mod host;
+pub(crate) mod observe;
 pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod testing;

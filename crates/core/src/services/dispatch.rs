@@ -298,13 +298,13 @@ pub fn dispatch_with(
 }
 
 /// One pattern, split at its first `/`.
-struct PatternParts<'a> {
+pub(super) struct PatternParts<'a> {
     scope: &'a str,
-    service: Option<&'a str>,
+    pub(super) service: Option<&'a str>,
 }
 
 impl<'a> PatternParts<'a> {
-    fn of(pattern: &'a str) -> Self {
+    pub(super) fn of(pattern: &'a str) -> Self {
         match pattern.split_once('/') {
             Some((scope, service)) => Self {
                 scope,
@@ -318,7 +318,7 @@ impl<'a> PatternParts<'a> {
     }
 
     /// Whether the scope half selects the scope named `scope`. Only the literal name selects the workspace.
-    fn matches(&self, scope: &str) -> bool {
+    pub(super) fn matches(&self, scope: &str) -> bool {
         if scope == WORKSPACE_SCOPE {
             self.scope == WORKSPACE_SCOPE
         } else {
@@ -328,7 +328,7 @@ impl<'a> PatternParts<'a> {
 }
 
 /// The scopes `patterns` select, each once: the environments in name order, then the workspace.
-fn selected_scopes(
+pub(super) fn selected_scopes(
     ports: &DispatchPorts<'_>,
     registry: &[(String, i64)],
     patterns: &[PatternParts<'_>],
@@ -366,7 +366,7 @@ fn selected_scopes(
 
 /// The targets of the calls one provider gets for the scope named `scope`: the whole scope when a bare
 /// pattern matches it, else each service pattern of a matching scope half once, in the order first given.
-fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target> {
+pub(super) fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target> {
     let target = |service: Option<&str>| Target {
         scope: scope.to_owned(),
         service: service.map(str::to_owned),
@@ -387,16 +387,16 @@ fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target> {
 }
 
 /// Whether the provider of `entry`, one of several, gets calls for the scope named `scope`.
-fn takes_part(
+pub(super) fn takes_part(
     entry: &IndexEntry<'_>,
     scope: &str,
     patterns: &[PatternParts<'_>],
-    verb: Verb,
+    consumer: Consumer,
 ) -> bool {
     let Some(Ok(declared)) = &entry.declared else {
-        // What it owns is unknown. A `down` still reaches it, so that its own failure to load is that call's
-        // failure and its services never pass for stopped.
-        return verb == Verb::Down;
+        // What it owns is unknown. An observation, which `down` and `status` are, still reaches it, so that its
+        // own failure to load is that call's failure and its services never pass for stopped.
+        return consumer == Consumer::Observe;
     };
     let kind = if scope == WORKSPACE_SCOPE {
         DeclaredScope::Workspace
@@ -420,7 +420,7 @@ fn takes_part(
 ///
 /// An environment the registry does not record still gets its calls under [`Consumer::Observe`], with the
 /// variables that need no index, and one warning.
-fn scope_launch(
+pub(super) fn scope_launch(
     ports: &DispatchPorts<'_>,
     diagnostics: &mut Diagnostics<'_>,
     scopes: &mut dyn ScopeEnvs,
@@ -475,7 +475,7 @@ fn fan_out(
         let mut launch = None;
         let mut refused = false;
         for entry in &index.entries {
-            if !sole && !takes_part(entry, &scope, &patterns, verb) {
+            if !sole && !takes_part(entry, &scope, &patterns, verb.consumer()) {
                 continue;
             }
             let backend = entry.provider.backend();
@@ -528,27 +528,19 @@ fn fan_out(
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    use super::super::host::MemoryHost;
-    use super::super::provider::Declared;
-    use super::super::testing::{Recorded, RecordingProvider, Script};
+    use super::super::testing::{
+        Fixture, LOOKUP, Lookup, NoLookup, Pair, Recorded, STATE, Script, declaring, env_service,
+        failure, files, owned, shown, succeeding,
+    };
     use super::super::{ReadDeclared, declared_index};
     use super::*;
-    use crate::config_load;
-    use crate::files::MemoryFiles;
     use crate::logging::Log;
-    use crate::programs::{Call, Exit, Finished};
     use crate::scope_env::IndexFault;
 
-    const CONFIG: &str = "service_prefix = \"acme\"\nbase_port = 5000\nports_per_env = 10\n\
-        env_aliases = [\"alpha\", \"beta\"]\nenvs_per_workspace = 8\n\n\
-        [[project_repository]]\nname = \"api\"\n";
-    /// One command entry, so each computation for a launch runs one program.
-    const LOOKUP: &str = "[env.workspace.vars]\nSHARED = { command = \"read-shared\" }\n";
     /// An entry that cannot be resolved.
     const UNRESOLVABLE: &str = "[env.workspace.vars]\nURL = \"${MISSING}\"\n";
-    const STATE: &str = "[env_index]\nalpha = 1\nbeta = 2\n";
     const BUDGET: Duration = Duration::from_secs(30);
     const UP: Verb = Verb::Up { budget: BUDGET };
 
@@ -568,105 +560,7 @@ mod tests {
         );
     }
 
-    /// A program port that counts its calls. Each exits with `code`, and notes an interrupt in `interrupt`
-    /// when there is one.
-    #[derive(Default)]
-    struct Lookup<'a> {
-        calls: Mutex<usize>,
-        code: i32,
-        interrupt: Option<&'a Interrupts>,
-    }
-
-    impl Lookup<'_> {
-        fn count(&self) -> usize {
-            *self.calls.lock().unwrap()
-        }
-    }
-
-    impl RunPrograms for Lookup<'_> {
-        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
-            *self.calls.lock().unwrap() += 1;
-            if let Some(interrupts) = self.interrupt {
-                interrupts.note();
-            }
-            Ok(Finished {
-                exit: Exit::Code(self.code),
-                stdout: b"value".to_vec(),
-                stderr: Vec::new(),
-            })
-        }
-    }
-
-    /// The environments `alpha` and `beta`, recorded and present, and a directory `gamma` that is neither.
-    fn files(bands: &str, state: &str) -> MemoryFiles {
-        MemoryFiles::default()
-            .with(
-                "/ws/.winter/config.toml",
-                format!("{CONFIG}\n{bands}").as_bytes(),
-            )
-            .with("/ws/.winter/state.toml", state.as_bytes())
-            .dir("/ws/alpha/api")
-            .dir("/ws/beta/api")
-            .dir("/ws/gamma")
-    }
-
-    /// One dispatch's ports over an in-memory workspace and one recording provider.
-    struct Fixture {
-        files: MemoryFiles,
-        workspace: Workspace,
-        snapshot: ProcessEnv,
-        host: MemoryHost,
-        interrupts: Interrupts,
-        provider: RecordingProvider,
-        script: Arc<Mutex<Script>>,
-    }
-
     impl Fixture {
-        fn new(bands: &str, state: &str, script: Script) -> Self {
-            Self::over(files(bands, state), script)
-        }
-
-        fn over(files: MemoryFiles, script: Script) -> Self {
-            let workspace = config_load::load(&files, Path::new("/ws")).expect("a workspace");
-            let provider = RecordingProvider::new(Backend::Tmux, script);
-            let script = Arc::clone(&provider.script);
-            Self {
-                files,
-                workspace,
-                snapshot: ProcessEnv::from_vars([("WINTER_ENV".into(), "beta".into())]),
-                host: MemoryHost::default(),
-                interrupts: Interrupts::new(),
-                provider,
-                script,
-            }
-        }
-
-        /// A fixture of one command entry whose `up` and `down` calls all succeed.
-        fn succeeding() -> Self {
-            Self::new(LOOKUP, STATE, succeeding())
-        }
-
-        fn ports<'a>(&'a self, programs: &'a dyn RunPrograms) -> DispatchPorts<'a> {
-            DispatchPorts {
-                providers: &[],
-                workspace: &self.workspace,
-                snapshot: &self.snapshot,
-                files: &self.files,
-                host: &self.host,
-                programs,
-                interrupts: &self.interrupts,
-            }
-        }
-
-        fn index(&self) -> ProviderIndex<'_> {
-            ProviderIndex {
-                entries: vec![IndexEntry {
-                    provider: &self.provider,
-                    declared: None,
-                }],
-            }
-        }
-
         /// The answer of [`dispatch`], and what it wrote to stderr.
         fn run_with(
             &self,
@@ -715,32 +609,6 @@ mod tests {
         }
     }
 
-    fn succeeding() -> Script {
-        Script {
-            up: std::iter::repeat_n(Ok(()), 8).collect(),
-            down: std::iter::repeat_n(Ok(()), 8).collect(),
-            ..Script::default()
-        }
-    }
-
-    fn failure() -> ProviderFailure {
-        ProviderFailure {
-            exit: 3,
-            message: "it failed".to_owned(),
-        }
-    }
-
-    fn owned(patterns: &[&str]) -> Vec<String> {
-        patterns.iter().map(|&p| p.to_owned()).collect()
-    }
-
-    fn shown(target: &Target) -> String {
-        match &target.service {
-            Some(service) => format!("{}/{service}", target.scope),
-            None => target.scope.clone(),
-        }
-    }
-
     /// Each cell call with the kind of its result, and whether the fan-out was interrupted.
     fn outcomes(answer: &Dispatched) -> (Vec<(String, &'static str)>, bool) {
         let Dispatched::Ran { cells, interrupted } = answer else {
@@ -777,6 +645,68 @@ mod tests {
             .iter()
             .find(|(held, _)| held == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    impl Pair {
+        /// The answer of a dispatch over a new index, and what the dispatch wrote to stderr.
+        fn run(
+            &self,
+            verb: Verb,
+            patterns: &[&str],
+        ) -> (Result<Dispatched, DispatchError>, String) {
+            dispatched(&self.tmux, &self.index().0, verb, patterns)
+        }
+
+        /// The target of each `up` and `down` call of docker, then of tmux.
+        fn called(&self) -> [Vec<String>; 2] {
+            [
+                targets_called(&self.docker.script),
+                targets_called(&self.tmux.script),
+            ]
+        }
+    }
+
+    fn dispatched(
+        fixture: &Fixture,
+        index: &ProviderIndex<'_>,
+        verb: Verb,
+        patterns: &[&str],
+    ) -> (Result<Dispatched, DispatchError>, String) {
+        let mut err = Vec::new();
+        let answer = dispatch(
+            &fixture.ports(&Lookup::default()),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            index,
+            verb,
+            &owned(patterns),
+        );
+        (answer, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    fn targets_called(script: &Mutex<Script>) -> Vec<String> {
+        let script = script.lock().unwrap();
+        script
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                Recorded::Up(_, target, _, _) | Recorded::Down(_, target, _) => Some(shown(target)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The provider and target of each cell call of `answer`.
+    fn routed(answer: &Dispatched) -> Vec<(Backend, String)> {
+        let Dispatched::Ran { cells, .. } = answer else {
+            panic!("no cell ran: {answer:?}");
+        };
+        cells
+            .iter()
+            .map(|cell| (cell.backend, shown(&cell.target)))
+            .collect()
     }
 
     #[test]
@@ -1301,144 +1231,6 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(fixture.called(), [""; 0]);
-    }
-
-    fn service(name: &str, scope: DeclaredScope) -> Declared {
-        Declared {
-            name: name.to_owned(),
-            scope,
-        }
-    }
-
-    fn env_service(name: &str) -> Declared {
-        service(name, DeclaredScope::Env)
-    }
-
-    fn workspace_service(name: &str) -> Declared {
-        service(name, DeclaredScope::Workspace)
-    }
-
-    /// A script whose one `declared` answers `declared` and whose `up` and `down` calls all succeed.
-    fn declaring(declared: Result<Vec<Declared>, ProviderFailure>) -> Script {
-        Script {
-            declared: [declared].into(),
-            ..succeeding()
-        }
-    }
-
-    /// The ports of one dispatch over two active providers, docker and tmux.
-    struct Pair {
-        tmux: Fixture,
-        docker: RecordingProvider,
-    }
-
-    impl Pair {
-        fn new(docker: Script, tmux: Script) -> Self {
-            Self {
-                tmux: Fixture::new(LOOKUP, STATE, tmux),
-                docker: RecordingProvider::new(Backend::Docker, docker),
-            }
-        }
-
-        /// Docker declaring the workspace service `db`, and tmux the env service `api`.
-        fn split() -> Self {
-            Self::new(
-                declaring(Ok(vec![workspace_service("db")])),
-                declaring(Ok(vec![env_service("api")])),
-            )
-        }
-
-        /// Docker declaring the env service `db`, and tmux the env service `api`.
-        fn both_env() -> Self {
-            Self::new(
-                declaring(Ok(vec![env_service("db")])),
-                declaring(Ok(vec![env_service("api")])),
-            )
-        }
-
-        /// The index of the two providers, and what reading it wrote to stderr.
-        fn index(&self) -> (ProviderIndex<'_>, String) {
-            let mut err = Vec::new();
-            let index = declared_index(
-                &self.tmux.ports(&NoLookup),
-                &mut Diagnostics {
-                    err: &mut err,
-                    log: Log::DEFAULT,
-                },
-                &[&self.docker, &self.tmux.provider],
-                ReadDeclared::WhenSeveral,
-            );
-            (index, String::from_utf8(err).expect("UTF-8"))
-        }
-
-        /// The answer of a dispatch over a new index, and what the dispatch wrote to stderr.
-        fn run(
-            &self,
-            verb: Verb,
-            patterns: &[&str],
-        ) -> (Result<Dispatched, DispatchError>, String) {
-            dispatched(&self.tmux, &self.index().0, verb, patterns)
-        }
-
-        /// The target of each `up` and `down` call of docker, then of tmux.
-        fn called(&self) -> [Vec<String>; 2] {
-            [
-                targets_called(&self.docker.script),
-                targets_called(&self.tmux.script),
-            ]
-        }
-    }
-
-    /// A program port for the reading of an index, which starts no program.
-    struct NoLookup;
-
-    impl RunPrograms for NoLookup {
-        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
-            panic!("an index starts no program")
-        }
-    }
-
-    fn dispatched(
-        fixture: &Fixture,
-        index: &ProviderIndex<'_>,
-        verb: Verb,
-        patterns: &[&str],
-    ) -> (Result<Dispatched, DispatchError>, String) {
-        let mut err = Vec::new();
-        let answer = dispatch(
-            &fixture.ports(&Lookup::default()),
-            &mut Diagnostics {
-                err: &mut err,
-                log: Log::DEFAULT,
-            },
-            index,
-            verb,
-            &owned(patterns),
-        );
-        (answer, String::from_utf8(err).expect("UTF-8"))
-    }
-
-    fn targets_called(script: &Mutex<Script>) -> Vec<String> {
-        let script = script.lock().unwrap();
-        script
-            .calls
-            .iter()
-            .filter_map(|call| match call {
-                Recorded::Up(_, target, _, _) | Recorded::Down(_, target, _) => Some(shown(target)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// The provider and target of each cell call of `answer`.
-    fn routed(answer: &Dispatched) -> Vec<(Backend, String)> {
-        let Dispatched::Ran { cells, .. } = answer else {
-            panic!("no cell ran: {answer:?}");
-        };
-        cells
-            .iter()
-            .map(|cell| (cell.backend, shown(&cell.target)))
-            .collect()
     }
 
     #[test]
