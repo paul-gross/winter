@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use super::dispatch::DispatchPorts;
@@ -71,6 +71,45 @@ pub(crate) struct Script {
     pub logs: VecDeque<(Vec<LogRecord>, Result<(), ProviderFailure>)>,
     pub doctor: VecDeque<Vec<DoctorCheck>>,
     pub env_state: VecDeque<Vec<PathBuf>>,
+}
+
+/// How long a wait on a [`Gate`] lasts before the test fails rather than hangs.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// State that concurrent calls change and wait on, with no wait unbounded.
+#[derive(Default)]
+pub(crate) struct Gate<S> {
+    state: Mutex<S>,
+    changed: Condvar,
+}
+
+impl<S> Gate<S> {
+    pub(crate) fn read(&self) -> MutexGuard<'_, S> {
+        self.state.lock().expect("gate")
+    }
+
+    pub(crate) fn change(&self, change: impl FnOnce(&mut S)) {
+        change(&mut self.read());
+        self.changed.notify_all();
+    }
+
+    /// Waits until `ready` holds, and fails the test where it does not within [`PATIENCE`].
+    pub(crate) fn wait_until(&self, ready: impl Fn(&S) -> bool) -> MutexGuard<'_, S> {
+        let (state, waited) = self
+            .changed
+            .wait_timeout_while(self.read(), PATIENCE, |state| !ready(state))
+            .expect("gate");
+        assert!(!waited.timed_out(), "the awaited state never came");
+        state
+    }
+
+    /// Waits for `grace`, or less where `ready` comes to hold; for what must not happen.
+    pub(crate) fn linger(&self, grace: Duration, ready: impl Fn(&S) -> bool) {
+        let _ = self
+            .changed
+            .wait_timeout_while(self.read(), grace, |state| !ready(state))
+            .expect("gate");
+    }
 }
 
 /// Run inside a `status` call, with the call's invocation and target.
@@ -434,8 +473,6 @@ impl RunPrograms for NoLookup {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Barrier;
-
     use super::*;
 
     struct NoPrograms;
@@ -510,9 +547,10 @@ mod tests {
                 ..Script::default()
             },
         );
-        let both = Barrier::new(2);
+        let entered = Gate::<usize>::default();
         provider.status_hook = Some(Box::new(move |_, _| {
-            both.wait();
+            entered.change(|entered| *entered += 1);
+            drop(entered.wait_until(|entered| *entered == 2));
         }));
         let shared: &dyn ServiceProvider = &provider;
         let results = std::thread::scope(|threads| {

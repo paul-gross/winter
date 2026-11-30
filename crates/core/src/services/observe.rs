@@ -1,6 +1,7 @@
 //! Collecting `status` from the service providers: which cells the patterns select, the concurrent calls,
 //! and the one document their answers make.
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -59,6 +60,7 @@ struct Answer {
 /// [`dispatch_with`](super::dispatch::dispatch_with) for a `down`, except that no pattern selects every scope.
 /// A provider gets one call for a scope: for the service the patterns name, when they name exactly one, and
 /// else for every service of the scope, whose answer is then narrowed to the patterns when they name several.
+/// An env of a narrowed answer that no provider is left with a service for is not in the document.
 ///
 /// At most eight calls run at once, each on a thread of its own scope that is joined before this returns.
 /// What the calls write is written to `diagnostics` after all have returned, each call's lines together, in
@@ -96,6 +98,7 @@ pub fn collect_status(
 
     let mut document = StatusDocument { envs: Vec::new() };
     let mut cells = Vec::with_capacity(planned.len());
+    let mut narrowed = BTreeSet::new();
     for (cell, answer) in planned.into_iter().zip(answers) {
         let result = match (cell.launch, answer) {
             (Err(unmade), _) => unmade,
@@ -107,6 +110,7 @@ pub fn collect_status(
                     Ok(mut answered) => {
                         if cell.narrow {
                             narrow(&mut answered, &patterns);
+                            narrowed.extend(answered.envs.iter().map(|env| env.env.clone()));
                         }
                         merge(&mut document, answered);
                         CellResult::Ok
@@ -121,6 +125,11 @@ pub fn collect_status(
             result,
         });
     }
+    // Judged after the merge, so that an env one provider is left with nothing for still gives its session and
+    // port base to the services of another.
+    document
+        .envs
+        .retain(|env| !env.services.is_empty() || !narrowed.contains(&env.env));
     Ok(Collected::Ran {
         document,
         cells,
@@ -252,13 +261,13 @@ fn merge(document: &mut StatusDocument, answered: StatusDocument) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Barrier, Condvar, Mutex};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use super::super::provider::{Backend, EnvStatus, Health, ServiceStatus, State};
     use super::super::testing::{
-        Fixture, LOOKUP, Lookup, Pair, Recorded, STATE, Script, StatusHook, declaring, env_service,
-        failure, owned, shown, workspace_service,
+        Fixture, Gate, LOOKUP, Lookup, Pair, Recorded, STATE, Script, StatusHook, declaring,
+        env_service, failure, owned, shown, workspace_service,
     };
     use super::super::{IndexEntry, ProviderIndex};
     use super::*;
@@ -523,6 +532,75 @@ mod tests {
     }
 
     #[test]
+    fn an_env_the_narrowing_leaves_with_no_service_is_not_in_the_document() {
+        let script = Script {
+            status: vec![
+                (
+                    parsed("alpha/*"),
+                    Ok(document(vec![env_status("alpha", None, None, &["web"])])),
+                ),
+                (
+                    parsed("beta/api"),
+                    Ok(document(vec![env_status("beta", None, None, &[])])),
+                ),
+            ],
+            ..Script::default()
+        };
+        let fixture = Fixture::new(LOOKUP, STATE, script);
+
+        let (answer, _) = collect(
+            &fixture,
+            &fixture.index(),
+            &Lookup::default(),
+            &["alpha/api", "alpha/db", "beta/api"],
+        );
+
+        // The answer for `beta` is not narrowed, so it stands as given.
+        assert_eq!(
+            ran(answer).0,
+            document(vec![env_status("beta", None, None, &[])])
+        );
+    }
+
+    #[test]
+    fn a_provider_the_narrowing_leaves_with_nothing_still_gives_its_session_and_port_base() {
+        let docker = document(vec![env_status(
+            "alpha",
+            Some("winter-alpha"),
+            Some(2),
+            &["cache"],
+        )]);
+        let tmux = document(vec![env_status("alpha", None, None, &["api"])]);
+        let pair = Pair::new(
+            Script {
+                status: vec![(parsed("alpha/*"), Ok(docker))],
+                ..declaring(Ok(vec![env_service("api")]))
+            },
+            Script {
+                status: vec![(parsed("alpha/*"), Ok(tmux))],
+                ..declaring(Ok(vec![env_service("db")]))
+            },
+        );
+
+        let (answer, _) = collect(
+            &pair.tmux,
+            &pair.index().0,
+            &Lookup::default(),
+            &["alpha/api", "alpha/db"],
+        );
+
+        assert_eq!(
+            ran(answer).0,
+            document(vec![env_status(
+                "alpha",
+                Some("winter-alpha"),
+                Some(2),
+                &["api"],
+            )])
+        );
+    }
+
+    #[test]
     fn the_documents_of_a_scope_are_merged_in_cell_order() {
         let docker = document(vec![env_status("alpha", None, Some(1), &["db", "api"])]);
         let tmux = document(vec![env_status(
@@ -584,9 +662,12 @@ mod tests {
         assert_eq!(err, "");
     }
 
+    /// How long a call is held for one past the bound to arrive.
+    const GRACE: Duration = Duration::from_millis(100);
+
     /// How many calls have been entered, are running, and may return.
     #[derive(Default)]
-    struct Gate {
+    struct Flight {
         entered: usize,
         running: usize,
         most: usize,
@@ -598,42 +679,29 @@ mod tests {
         let targets: Vec<String> = (1..=12).map(|n| format!("e{n:02}/*")).collect();
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         let mut fixture = Fixture::new(LOOKUP, TWELVE, answering(&targets));
-        let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
-        let hooked = Arc::clone(&gate);
+        let flight = Arc::new(Gate::<Flight>::default());
+        let hooked = Arc::clone(&flight);
         let hook: StatusHook = Box::new(move |_, _| {
-            let (state, changed) = &*hooked;
-            let mut state = state.lock().unwrap();
-            state.entered += 1;
-            state.running += 1;
-            state.most = state.most.max(state.running);
-            changed.notify_all();
-            let mut state = changed
-                .wait_while(state, |state| state.permits == 0)
-                .unwrap();
-            state.permits -= 1;
-            state.running -= 1;
+            hooked.change(|flight| {
+                flight.entered += 1;
+                flight.running += 1;
+                flight.most = flight.most.max(flight.running);
+            });
+            let mut flight = hooked.wait_until(|flight| flight.permits > 0);
+            flight.permits -= 1;
+            flight.running -= 1;
         });
         fixture.provider.status_hook = Some(hook);
 
         let answer = std::thread::scope(|threads| {
             threads.spawn(|| {
-                let (state, changed) = &*gate;
                 for released in 0..12 {
                     let started = 12.min(AT_ONCE + released);
-                    let mut held = changed
-                        .wait_while(state.lock().unwrap(), |state| state.entered < started)
-                        .unwrap();
+                    drop(flight.wait_until(|flight| flight.entered >= started));
                     if released == 0 {
-                        // Gives a ninth call, were one started, the time to arrive.
-                        held = changed
-                            .wait_timeout_while(held, Duration::from_millis(100), |state| {
-                                state.entered == AT_ONCE
-                            })
-                            .unwrap()
-                            .0;
+                        flight.linger(GRACE, |flight| flight.entered > AT_ONCE);
                     }
-                    held.permits += 1;
-                    changed.notify_all();
+                    flight.change(|flight| flight.permits += 1);
                 }
             });
             collect(&fixture, &fixture.index(), &Lookup::default(), &["e*"]).0
@@ -641,7 +709,7 @@ mod tests {
 
         assert_eq!(outcomes(&ran(answer).1), tmux(&targets));
         assert_eq!(status_calls(&fixture.script), targets);
-        assert_eq!(gate.0.lock().unwrap().most, 8);
+        assert_eq!(flight.read().most, 8);
     }
 
     #[test]
@@ -653,7 +721,7 @@ mod tests {
             switched: true,
         };
         // The calls finish last cell first.
-        let turn = (Mutex::new(0), Condvar::new());
+        let turn = Gate::<usize>::default();
         fixture.provider.status_hook = Some(Box::new(move |call, target| {
             assert_eq!(call.diagnostics.log, log);
             let rank = match target.scope.as_str() {
@@ -662,13 +730,9 @@ mod tests {
                 _ => 2,
             };
             diagnostics::notice(call.diagnostics.err, &format!("{} starts", target.scope));
-            let (finished, changed) = &turn;
-            let mut finished = changed
-                .wait_while(finished.lock().unwrap(), |finished| *finished < rank)
-                .unwrap();
+            drop(turn.wait_until(|finished| *finished >= rank));
             diagnostics::notice(call.diagnostics.err, &format!("{} ends", target.scope));
-            *finished += 1;
-            changed.notify_all();
+            turn.change(|finished| *finished += 1);
         }));
         let mut err = Vec::new();
 
@@ -691,12 +755,15 @@ mod tests {
         let targets: Vec<String> = (1..=12).map(|n| format!("e{n:02}/*")).collect();
         let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
         let mut fixture = Fixture::new(LOOKUP, TWELVE, answering(&targets));
-        let first = Barrier::new(AT_ONCE);
+        // Entered, then noted.
+        let calls = Gate::<(usize, usize)>::default();
         fixture.provider.status_hook = Some(Box::new(move |call, _| {
             // Every one of the first eight is running before the interrupt, and none returns before it.
-            first.wait();
+            calls.change(|calls| calls.0 += 1);
+            drop(calls.wait_until(|calls| calls.0 >= AT_ONCE));
             call.interrupts.note();
-            first.wait();
+            calls.change(|calls| calls.1 += 1);
+            drop(calls.wait_until(|calls| calls.1 >= AT_ONCE));
         }));
 
         let (answer, _) = collect(&fixture, &fixture.index(), &Lookup::default(), &["e*"]);
