@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 
 use crate::config_model::{Ports, Workspace};
-use crate::diagnostics::Diagnostics;
+use crate::diagnostics::{self, Diagnostics};
 use crate::env_index;
 use crate::ports;
 use crate::process::Interrupts;
 use crate::scope_env::lookup::{LookupError, LookupFailure, run_lookup};
 use crate::scope_env::resolve::{Lookups, ResolutionError, ScopeEnv, resolve};
-use crate::termination::{ConfigError, EnvError};
+use crate::termination::{ConfigError, EnvError, repr};
 
 pub(crate) mod lookup;
 pub(crate) mod resolve;
@@ -139,12 +139,19 @@ pub fn managed_variables(identity: &Identity) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What the variables of a scope are computed for, which decides whether its command entries run.
+/// What the variables of a scope are computed for, which decides whether its command entries run and what a
+/// failure is answered with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Consumer {
     /// Printing the variables. A command entry runs only with `resolve`; without it each is masked, as
     /// [`Lookups::Mask`] does.
     Print { resolve: bool },
+    /// Starting a workload with the variables. Each command entry runs, and nothing short of the whole answer
+    /// is one.
+    Launch,
+    /// Stopping or inspecting what was started with the variables. No command entry runs, and the managed
+    /// variables are answered even when the bands cannot be.
+    Observe,
 }
 
 /// The variables [`compute`] answers.
@@ -153,6 +160,9 @@ pub enum Computed {
     /// Never a partial answer: each entry of the bands of the scope resolved or was masked. That promises no key
     /// for each entry.
     Complete(ScopeEnv),
+    /// Answered to [`Consumer::Observe`] alone: the managed variables of the scope, and the failure that stopped
+    /// its bands.
+    Degraded { managed: ScopeEnv, cause: EnvError },
 }
 
 /// The variables of the scope named `scope`, for `consumer`: its [`identity`], then the bands of `workspace`
@@ -161,9 +171,13 @@ pub enum Computed {
 ///
 /// Nothing is kept between calls: each runs its lookups again.
 ///
-/// Under [`Consumer::Print`] an unknown scope, a recorded index outside the layout, and a resolution or lookup
-/// failure are each the answer, and nothing is written to the diagnostics. An interrupted lookup ends the
-/// computation at once as [`EnvError::Interrupted`]: no later entry runs.
+/// An unknown scope is the answer to every consumer. Under [`Consumer::Print`] and [`Consumer::Launch`] so are a
+/// recorded index outside the layout and a resolution or lookup failure, and nothing is written to the
+/// diagnostics. An interrupted lookup ends the computation at once as [`EnvError::Interrupted`]: no later entry
+/// runs.
+///
+/// Under [`Consumer::Observe`] a recorded index outside the layout is warned and used as recorded, and a
+/// resolution failure is warned and answered as [`Computed::Degraded`].
 ///
 /// Precondition: as [`identity`].
 pub fn compute(
@@ -173,31 +187,70 @@ pub fn compute(
     registry: &BTreeMap<String, i64>,
     scope: &str,
     consumer: Consumer,
-    _diagnostics: &mut Diagnostics<'_>,
+    diagnostics: &mut Diagnostics<'_>,
 ) -> Result<Computed, EnvError> {
     let identity = identity(workspace, registry, scope)?;
     if let Some(fault) = identity.index_fault {
-        return Err(EnvError::RecordedIndex {
+        let refusal = EnvError::RecordedIndex {
             scope: scope.to_owned(),
             index: identity.index,
             fault,
-        });
+        };
+        if consumer != Consumer::Observe {
+            return Err(refusal);
+        }
+        let line = format!("warning: {refusal}; observing with the recorded index");
+        diagnostics::notice(diagnostics.err, &line);
     }
     let lookups = match consumer {
-        Consumer::Print { resolve: true } => Lookups::Run,
-        Consumer::Print { resolve: false } => Lookups::Mask,
+        Consumer::Launch | Consumer::Print { resolve: true } => Lookups::Run,
+        Consumer::Observe | Consumer::Print { resolve: false } => Lookups::Mask,
     };
-    let env = resolve(&workspace.config.env, &identity, lookups, &mut |request| {
+    let resolved = resolve(&workspace.config.env, &identity, lookups, &mut |request| {
         run_lookup(ports.programs, interrupts, &workspace.root, request)
-    })
-    .map_err(|error| match error {
-        ResolutionError::Lookup(LookupError {
+    });
+    match resolved {
+        Ok(env) => Ok(Computed::Complete(env)),
+        Err(ResolutionError::Lookup(LookupError {
             failure: LookupFailure::Interrupted,
             ..
-        }) => EnvError::Interrupted,
-        error => EnvError::Resolution(error),
-    })?;
-    Ok(Computed::Complete(env))
+        })) => Err(EnvError::Interrupted),
+        Err(error) if consumer == Consumer::Observe => {
+            let line = format!(
+                "warning: scope {}: observing with the managed variables only: {error}",
+                repr(scope)
+            );
+            diagnostics::notice(diagnostics.err, &line);
+            Ok(Computed::Degraded {
+                managed: ScopeEnv {
+                    vars: managed_variables(&identity),
+                },
+                cause: EnvError::Resolution(error),
+            })
+        }
+        Err(error) => Err(EnvError::Resolution(error)),
+    }
+}
+
+/// What a process started with the variables of a scope has done to the environment it would otherwise get.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchEnvironment {
+    /// The names to take out first: every managed name, so that none of another scope's survives.
+    pub remove: Vec<&'static str>,
+    /// The variables to lay over what is left.
+    pub env: Vec<(String, String)>,
+}
+
+/// The [`LaunchEnvironment`] of `computed`: its variables, or only the managed ones of a degraded answer.
+pub fn launch_environment(computed: &Computed) -> LaunchEnvironment {
+    let scope_env = match computed {
+        Computed::Complete(env) => env,
+        Computed::Degraded { managed, .. } => managed,
+    };
+    LaunchEnvironment {
+        remove: MANAGED_NAMES.to_vec(),
+        env: scope_env.vars.clone(),
+    }
 }
 
 /// The failure of the domain entry of `winter env`.
@@ -496,7 +549,9 @@ mod tests {
 
     /// The value `answer` holds under `name`.
     fn value<'a>(answer: &'a Computed, name: &str) -> Option<&'a str> {
-        let Computed::Complete(env) = answer;
+        let Computed::Complete(env) = answer else {
+            panic!("not complete: {answer:?}");
+        };
         env.vars
             .iter()
             .find(|(held, _)| held == name)
@@ -666,5 +721,295 @@ mod tests {
         assert!(matches!(answer, Err(EnvError::Interrupted)), "{answer:?}");
         assert_eq!(programs.started(), ["read-shared"]);
         assert_eq!(err, b"");
+    }
+
+    /// What `compute` answers `consumer`, what it wrote to its diagnostics, and the programs it started.
+    fn consumed(
+        bands: &str,
+        state: &str,
+        scope: &str,
+        consumer: Consumer,
+    ) -> (Result<Computed, EnvError>, String, Vec<String>) {
+        let programs = Recording::default();
+        let (answer, err) = computed(&programs, &Interrupts::new(), bands, state, scope, consumer);
+        let err = String::from_utf8(err).expect("UTF-8");
+        (answer, err, programs.started())
+    }
+
+    /// The managed variables and the cause of a degraded answer.
+    fn degraded(answer: Result<Computed, EnvError>) -> (Vec<(String, String)>, EnvError) {
+        match answer {
+            Ok(Computed::Degraded { managed, cause }) => (managed.vars, cause),
+            other => panic!("not degraded: {other:?}"),
+        }
+    }
+
+    const UNDEFINED: &str = "[env.feature.vars]\nURL = \"${MISSING}\"\n";
+
+    #[test]
+    fn launching_starts_a_command_entry_that_observing_only_masks() {
+        let bands = "[env.feature.vars]\nTOKEN = { command = \"read-token\" }\n";
+        let state = "[env_index]\nalpha = 1\n";
+
+        let (launched, err, started) = consumed(bands, state, "alpha", Consumer::Launch);
+
+        let launched = launched.expect("the variables");
+        assert_eq!(value(&launched, "TOKEN"), Some("read-token"));
+        assert_eq!(started, ["read-token"]);
+        assert_eq!(err, "");
+
+        let (observed, err, started) = consumed(bands, state, "alpha", Consumer::Observe);
+
+        let observed = observed.expect("the variables");
+        assert_eq!(value(&observed, "TOKEN"), Some(PLACEHOLDER));
+        assert_eq!(started, Vec::<String>::new());
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn launching_refuses_every_failure_and_warns_of_none() {
+        type Expected = fn(&EnvError) -> bool;
+        let recorded = "[env_index]\nfeature-x = 1\n";
+        let refusals: [(&str, &str, Expected); 5] = [
+            ("[env.feature.vars]\nA = \"${a.b}\"\n", recorded, |error| {
+                matches!(error, EnvError::Resolution(ResolutionError::Token { .. }))
+            }),
+            (
+                "[env.feature.vars]\nA = { command = \"read-a\" }\n\
+                 B = { command = \"echo ${A}\", shell = true }\n",
+                recorded,
+                |error| {
+                    matches!(
+                        error,
+                        EnvError::Resolution(ResolutionError::ShellReference { .. })
+                    )
+                },
+            ),
+            (UNDEFINED, recorded, |error| {
+                matches!(error, EnvError::Resolution(ResolutionError::Unresolved(_)))
+            }),
+            ("", "[env_index]\nfeature-x = 3\n", |error| {
+                matches!(error, EnvError::RecordedIndex { index: 3, .. })
+            }),
+            ("", "", |error| {
+                matches!(error, EnvError::UnknownScope { .. })
+            }),
+        ];
+
+        for (bands, state, expected) in refusals {
+            let (answer, err, _) = consumed(bands, state, "feature-x", Consumer::Launch);
+
+            let error = answer.expect_err("a refusal");
+            assert!(expected(&error), "{bands}{state}: {error:?}");
+            assert_eq!(err, "", "{bands}{state}");
+        }
+    }
+
+    #[test]
+    fn launching_with_a_failing_lookup_is_a_resolution_failure() {
+        let programs = Recording {
+            code: 2,
+            ..Recording::default()
+        };
+
+        let (answer, err) = computed(
+            &programs,
+            &Interrupts::new(),
+            LOOKUPS,
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Launch,
+        );
+
+        assert!(
+            matches!(
+                answer,
+                Err(EnvError::Resolution(ResolutionError::Lookup(_)))
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(err, b"");
+    }
+
+    #[test]
+    fn an_interrupted_launch_is_not_a_resolution_failure() {
+        let interrupts = Interrupts::new();
+        let programs = Recording {
+            interrupt: Some(&interrupts),
+            ..Recording::default()
+        };
+
+        let (answer, err) = computed(
+            &programs,
+            &interrupts,
+            LOOKUPS,
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Launch,
+        );
+
+        assert!(matches!(answer, Err(EnvError::Interrupted)), "{answer:?}");
+        assert_eq!(programs.started(), ["read-shared"]);
+        assert_eq!(err, b"");
+    }
+
+    #[test]
+    fn observing_a_recorded_index_fault_warns_once_and_uses_the_index() {
+        let (answer, err, _) = consumed(
+            "",
+            "[env_index]\nfeature-x = 0\n",
+            "feature-x",
+            Consumer::Observe,
+        );
+
+        let answer = answer.expect("the variables");
+        assert_eq!(value(&answer, "WINTER_ENV_INDEX"), Some("0"));
+        assert_eq!(
+            err,
+            "warning: scope 'feature-x' has the recorded index 0: it is reserved for the workspace scope; \
+             observing with the recorded index\n"
+        );
+    }
+
+    #[test]
+    fn observing_a_port_base_that_does_not_fit_names_the_feature_without_one() {
+        let state = format!("[env_index]\nfeature-x = {}\n", i64::MAX);
+
+        let (answer, err, _) = consumed("", &state, "feature-x", Consumer::Observe);
+
+        let answer = answer.expect("the variables");
+        assert_eq!(value(&answer, "WINTER_ENV"), Some("feature-x"));
+        assert_eq!(value(&answer, "WINTER_PORT_BASE"), None);
+        assert_eq!(err.matches("warning: ").count(), 1, "{err}");
+        assert!(err.contains("it is outside the index layout"), "{err}");
+    }
+
+    #[test]
+    fn observing_an_undefined_reference_degrades_to_the_managed_variables() {
+        let (answer, err, _) = consumed(
+            UNDEFINED,
+            "[env_index]\nfeature-x = 4\n",
+            "feature-x",
+            Consumer::Observe,
+        );
+
+        let (managed, cause) = degraded(answer);
+        assert_eq!(managed, managed_variables(&recorded(4)));
+        assert!(
+            matches!(cause, EnvError::Resolution(ResolutionError::Unresolved(_))),
+            "{cause:?}"
+        );
+        assert_eq!(err.matches("warning: ").count(), 1, "{err}");
+        for named in ["scope 'feature-x'", "env.feature.vars key 'URL'"] {
+            assert!(err.contains(named), "{named}: {err}");
+        }
+    }
+
+    #[test]
+    fn observing_an_unrecorded_name_is_an_unknown_scope() {
+        let (answer, err, _) = consumed(LOOKUPS, "", "feature-x", Consumer::Observe);
+
+        assert!(
+            matches!(answer, Err(EnvError::UnknownScope { .. })),
+            "{answer:?}"
+        );
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn no_warning_holds_a_value_of_the_bands() {
+        let failures = [
+            "BAD = \"secret-token ${a.b}\"",
+            "BAD = \"secret-undefined ${MISSING}\"",
+            "BAD = \"${SECRET+1}\"",
+            "BAD = \"secret-cycle ${BAD}\"",
+        ];
+
+        for failure in failures {
+            let bands = format!(
+                "[env.workspace.vars]\nSECRET = \"secret-literal\"\n\n\
+                 [env.feature.vars]\nHIDDEN = {{ command = \"secret-command\" }}\n{failure}\n"
+            );
+
+            // Index 3 is the buffer slot, so the index is warned as well.
+            let (answer, err, _) = consumed(
+                &bands,
+                "[env_index]\nfeature-x = 3\n",
+                "feature-x",
+                Consumer::Observe,
+            );
+
+            degraded(answer);
+            assert_eq!(err.matches("warning: ").count(), 2, "{failure}: {err}");
+            assert!(!err.contains("secret-"), "{failure}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_launch_environment_removes_every_managed_name_and_lays_the_scope_over() {
+        let (answer, _, _) = consumed(
+            "[env.feature.vars]\nTOKEN = { command = \"read-token\" }\n",
+            "",
+            WORKSPACE_SCOPE,
+            Consumer::Observe,
+        );
+        let answer = answer.expect("the variables");
+
+        let launch = launch_environment(&answer);
+
+        assert_eq!(
+            launch.remove,
+            [
+                "WINTER_ENV",
+                "WINTER_ENV_INDEX",
+                "WINTER_PORT_BASE",
+                "WINTER_WORKSPACE_PORT_BASE",
+                "WINTER_SERVICE_PREFIX",
+            ]
+        );
+        assert_eq!(
+            launch.env,
+            pairs(&[
+                ("WINTER_ENV", "workspace"),
+                ("WINTER_ENV_INDEX", "0"),
+                ("WINTER_WORKSPACE_PORT_BASE", "5000"),
+                ("WINTER_SERVICE_PREFIX", "acme"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_masked_command_entry_is_laid_over_as_the_placeholder() {
+        let (answer, _, _) = consumed(
+            "[env.feature.vars]\nTOKEN = { command = \"read-token\" }\n",
+            "[env_index]\nalpha = 1\n",
+            "alpha",
+            Consumer::Observe,
+        );
+
+        let launch = launch_environment(&answer.expect("the variables"));
+
+        assert!(
+            launch
+                .env
+                .contains(&("TOKEN".to_owned(), PLACEHOLDER.to_owned())),
+            "{:?}",
+            launch.env
+        );
+    }
+
+    #[test]
+    fn a_degraded_answer_launches_with_the_managed_variables_alone() {
+        let (answer, _, _) = consumed(
+            "[env.feature.vars]\nKEPT = \"kept\"\nURL = \"${MISSING}\"\n",
+            "[env_index]\nfeature-x = 4\n",
+            "feature-x",
+            Consumer::Observe,
+        );
+
+        let launch = launch_environment(&answer.expect("a degraded answer"));
+
+        assert_eq!(launch.remove, MANAGED_NAMES);
+        assert_eq!(launch.env, managed_variables(&recorded(4)));
     }
 }
