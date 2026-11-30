@@ -136,6 +136,10 @@ pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms, Stdin,
 };
+pub use provision::plan::{
+    Notice, Phase, PhaseScope, Plan as ProvisionPlan, Selector, ServiceToken, Shared, StagePlan,
+    Step as ProvisionStep, build as build_plan, selector as parse_selector,
+};
 pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
     Stage, parse_handlers,
