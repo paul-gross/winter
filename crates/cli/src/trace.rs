@@ -385,6 +385,17 @@ impl OperationSpan for Operation {
             .set_attribute(KeyValue::new(ERROR_TYPE_ATTRIBUTE, error_type));
         self.span.set_status(Status::error(""));
     }
+
+    fn set_attribute(&mut self, key: &'static str, value: &str) {
+        self.span
+            .set_attribute(KeyValue::new(key, value.to_owned()));
+    }
+
+    /// The context of this operation span as [`injected`] gives it. It is recording: it is a child of a
+    /// recording command span, under a sampler that follows its parent.
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        injected(&Context::new().with_remote_span_context(self.span.span_context().clone()))
+    }
 }
 
 /// Builds the provider over `exporter` and opens the command span of `command_path`.
@@ -1220,6 +1231,45 @@ mod tests {
             ))
         );
         assert_eq!(probe.tracer.child_context(), None);
+    }
+
+    #[test]
+    fn an_operation_span_answers_its_own_child_context_and_takes_an_attribute_after_it_opened() {
+        let probe = probe(TraceSettings::On(on()), Exporter::Records);
+        announce(&probe.tracer, Logging::Unswitched);
+        let tracer: &dyn CommandTracer = &probe.tracer;
+        let context = {
+            let mut span = tracer.operation("operation", &[("winter.repo", "api")]);
+            span.set_attribute("winter.exit_code", &String::from("2"));
+            span.child_context()
+        };
+        finished(&probe.tracer, None);
+
+        let spans = probe.handed.spans();
+        let find = |name: &str| {
+            spans
+                .iter()
+                .find(|span| span.name == name)
+                .expect("a span")
+                .clone()
+        };
+        let command = find("winter ws index").span_context;
+        let operation = find("operation");
+        assert_eq!(
+            context,
+            Some((
+                format!(
+                    "00-{}-{}-01",
+                    command.trace_id(),
+                    operation.span_context.span_id()
+                ),
+                None
+            ))
+        );
+        assert_eq!(
+            attributes(&operation),
+            pairs(&[("winter.repo", "api"), ("winter.exit_code", "2")])
+        );
     }
 
     #[test]

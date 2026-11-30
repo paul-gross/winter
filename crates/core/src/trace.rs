@@ -147,7 +147,8 @@ pub trait CommandTracer: Sync {
     }
 
     /// The W3C trace context a child process continues: the `traceparent`, and the `tracestate` when there is
-    /// one. It is that of the command span, which parents every operation span. `None` with tracing off or the
+    /// one. It is that of the command span, which parents every operation span; a child of one operation takes
+    /// [`OperationSpan::child_context`] instead. `None` with tracing off or the
     /// command span not recording. The default body answers `None`.
     fn child_context(&self) -> Option<(String, Option<String>)> {
         None
@@ -159,6 +160,19 @@ pub trait OperationSpan {
     /// Marks the span failed: an error status with no description, and the attribute `error.type` set to
     /// `error_type`.
     fn failed(&mut self, error_type: &'static str);
+
+    /// Sets a string attribute on this span, for a value known only after it opened. The key and value follow
+    /// the rule of [`CommandTracer::operation`]. The default does nothing.
+    fn set_attribute(&mut self, key: &'static str, value: &str) {
+        let _ = (key, value);
+    }
+
+    /// The W3C trace context a child process of this operation continues, in the form of
+    /// [`CommandTracer::child_context`] but naming this span. `None` when the span records nothing. The default
+    /// body answers `None`.
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        None
+    }
 }
 
 /// The operation span of a tracer that records nothing.
@@ -903,6 +917,20 @@ mod tests {
     #[test]
     fn a_tracer_that_does_not_answer_a_child_context_gives_none() {
         assert_eq!(NoTrace.child_context(), None);
+    }
+
+    #[test]
+    fn an_operation_span_by_default_takes_no_attribute_and_answers_no_child_context() {
+        struct Marks;
+        impl OperationSpan for Marks {
+            fn failed(&mut self, _: &'static str) {}
+        }
+
+        let mut unrecorded = NoTrace.operation("operation", &[]);
+        for span in [&mut Marks as &mut dyn OperationSpan, unrecorded.as_mut()] {
+            span.set_attribute("winter.exit_code", "0");
+            assert_eq!(span.child_context(), None);
+        }
     }
 
     #[test]
