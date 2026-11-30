@@ -187,7 +187,9 @@ pub use services::provider::{
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
     ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
 };
-pub use services::{IndexEntry, ProviderIndex, ReadDeclared, active, declared_index};
+pub use services::{
+    IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
+};
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,

@@ -1,4 +1,4 @@
-//! The service domain: which providers are active, and what they declare.
+//! The service domain: which providers are active, what they declare, and what `winter doctor` takes from them.
 
 pub(crate) mod dispatch;
 pub(crate) mod host;
@@ -6,10 +6,14 @@ pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod testing;
 
+use std::path::Path;
+
 use crate::diagnostics::{self, Diagnostics};
 use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
-use provider::{Backend, Declared, Invocation, ProviderFailure, ServiceProvider};
+use provider::{
+    Backend, CheckStatus, Declared, DoctorCheck, Invocation, ProviderFailure, ServiceProvider,
+};
 
 /// The providers of one command, with what each declares.
 pub struct ProviderIndex<'p> {
@@ -92,18 +96,7 @@ fn declared_by(
     diagnostics: &mut Diagnostics<'_>,
     provider: &dyn ServiceProvider,
 ) -> Result<Vec<Declared>, ProviderFailure> {
-    let config = &ports.workspace.config;
-    let declared = provider.declared(&mut Invocation {
-        root: &ports.workspace.root,
-        service_prefix: &config.service_prefix,
-        ports_per_env: config.ports.ports_per_env,
-        snapshot: ports.snapshot,
-        files: ports.files,
-        host: ports.host,
-        programs: ports.programs,
-        interrupts: ports.interrupts,
-        diagnostics: &mut *diagnostics,
-    });
+    let declared = invoke(ports, diagnostics, |call| provider.declared(call));
     if let Err(failure) = &declared {
         let line = format!(
             "warning: {} service provider — {failure}",
@@ -114,9 +107,129 @@ fn declared_by(
     declared
 }
 
+/// Hands `call` an invocation of this command, over a reborrow of its diagnostics.
+fn invoke<T>(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    call: impl FnOnce(&mut Invocation<'_, '_>) -> T,
+) -> T {
+    let config = &ports.workspace.config;
+    call(&mut Invocation {
+        root: &ports.workspace.root,
+        service_prefix: &config.service_prefix,
+        ports_per_env: config.ports.ports_per_env,
+        snapshot: ports.snapshot,
+        files: ports.files,
+        host: ports.host,
+        programs: ports.programs,
+        interrupts: ports.interrupts,
+        diagnostics,
+    })
+}
+
+/// One check `winter doctor` takes from the providers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcedCheck {
+    /// `service-<backend>`, or `services` for the check that is no backend's.
+    pub source: &'static str,
+    pub check: DoctorCheck,
+}
+
+/// The providers' checks for `winter doctor`, in provider order; reads only.
+///
+/// A configuration left under the old directory name alone is that backend's one failed check. An active provider
+/// gives a failed check where its `declared` fails, then its own checks. With no active provider, one warning
+/// follows whatever the backends gave. Nothing is written to `diagnostics` here; a provider may write to it.
+pub fn doctor_checks(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Vec<SourcedCheck> {
+    let mut checks = Vec::new();
+    let mut any_active = false;
+    for backend in Backend::ALL {
+        let source = check_source(backend);
+        let [current, old] = provider_configs(&ports.workspace.root, backend.name());
+        if !ports.files.exists(&current) {
+            if ports.files.exists(&old) {
+                let check = removed_layout_check(&old, &current);
+                checks.push(SourcedCheck { source, check });
+            }
+            continue;
+        }
+        let Some(provider) = ports
+            .providers
+            .iter()
+            .find(|provider| provider.backend() == backend)
+        else {
+            continue;
+        };
+        any_active = true;
+        if let Err(failure) = invoke(ports, diagnostics, |call| provider.declared(call)) {
+            let check = DoctorCheck {
+                name: "configuration",
+                status: CheckStatus::Fail,
+                message: Some(failure.message),
+                remediation: Some(format!("correct {}", current.display())),
+            };
+            checks.push(SourcedCheck { source, check });
+        }
+        let own = invoke(ports, diagnostics, |call| provider.doctor(call));
+        checks.extend(own.into_iter().map(|check| SourcedCheck { source, check }));
+    }
+    if !any_active {
+        checks.push(SourcedCheck {
+            source: "services",
+            check: no_provider_check(&ports.workspace.root),
+        });
+    }
+    checks
+}
+
+fn check_source(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Docker => "service-docker",
+        Backend::ProcessCompose => "service-process-compose",
+        Backend::Tmux => "service-tmux",
+    }
+}
+
+fn removed_layout_check(old: &Path, new: &Path) -> DoctorCheck {
+    let directory = |file: &Path| file.parent().unwrap_or(file).display().to_string();
+    DoctorCheck {
+        name: "configuration layout",
+        status: CheckStatus::Fail,
+        message: Some(format!(
+            "{} is in a layout that is no longer read; the configuration is read from {}",
+            old.display(),
+            new.display()
+        )),
+        remediation: Some(format!(
+            "move the directory {} to {}",
+            directory(old),
+            directory(new)
+        )),
+    }
+}
+
+fn no_provider_check(root: &Path) -> DoctorCheck {
+    let paths = Backend::ALL.map(|backend| {
+        let [current, _] = provider_configs(root, backend.name());
+        current.display().to_string()
+    });
+    DoctorCheck {
+        name: "providers",
+        status: CheckStatus::Warn,
+        message: Some("no service provider is active".to_owned()),
+        remediation: Some(format!(
+            "to activate a provider, create its configuration: {}",
+            paths.join(", ")
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use super::host::MemoryHost;
@@ -232,6 +345,24 @@ mod tests {
                 .into_iter()
                 .map(ServiceProvider::backend)
                 .collect())
+        }
+
+        /// The doctor checks, and what taking them wrote to stderr.
+        fn doctor(&self) -> (Vec<SourcedCheck>, String) {
+            let mut err = Vec::new();
+            let mut diagnostics = Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            };
+            let checks = doctor_checks(&self.ports(), &mut diagnostics);
+            (checks, String::from_utf8(err).expect("UTF-8"))
+        }
+
+        /// The methods called on the provider of `backend`, its identification apart.
+        fn actions(&self, backend: Backend) -> Vec<Recorded> {
+            let mut calls = self.calls(backend);
+            calls.retain(|call| *call != Recorded::Backend);
+            calls
         }
 
         /// The index of the active providers, and what building it wrote to stderr.
@@ -440,5 +571,190 @@ mod tests {
                 "warning: tmux service provider — config.toml: no such key\n".to_owned()
             )
         );
+    }
+
+    fn check(name: &'static str, status: CheckStatus) -> DoctorCheck {
+        DoctorCheck {
+            name,
+            status,
+            message: Some(format!("{name} message")),
+            remediation: None,
+        }
+    }
+
+    fn sourced(source: &'static str, check: DoctorCheck) -> SourcedCheck {
+        SourcedCheck { source, check }
+    }
+
+    /// A provider whose `declared` answers `declared` and whose `doctor` answers `checks`.
+    fn examined(
+        declared: Result<Vec<Declared>, ProviderFailure>,
+        checks: Vec<DoctorCheck>,
+    ) -> Script {
+        Script {
+            declared: [declared].into(),
+            doctor: [checks].into(),
+            ..Script::default()
+        }
+    }
+
+    fn doctor_call() -> Recorded {
+        let Recorded::Declared(context) = declared_call() else {
+            unreachable!("declared_call is a declared call");
+        };
+        Recorded::Doctor(context)
+    }
+
+    fn two_checks() -> Vec<DoctorCheck> {
+        vec![
+            check("tmux version", CheckStatus::Pass),
+            check("session", CheckStatus::Warn),
+        ]
+    }
+
+    fn tmux_checks() -> [SourcedCheck; 2] {
+        [
+            sourced("service-tmux", check("tmux version", CheckStatus::Pass)),
+            sourced("service-tmux", check("session", CheckStatus::Warn)),
+        ]
+    }
+
+    fn no_provider() -> SourcedCheck {
+        sourced(
+            "services",
+            DoctorCheck {
+                name: "providers",
+                status: CheckStatus::Warn,
+                message: Some("no service provider is active".to_owned()),
+                remediation: Some(format!(
+                    "to activate a provider, create its configuration: {DOCKER}, {PROCESS_COMPOSE}, {TMUX}"
+                )),
+            },
+        )
+    }
+
+    fn docker_layout() -> SourcedCheck {
+        sourced(
+            "service-docker",
+            DoctorCheck {
+                name: "configuration layout",
+                status: CheckStatus::Fail,
+                message: Some(format!(
+                    "{OLD_DOCKER} is in a layout that is no longer read; the configuration is read from {DOCKER}"
+                )),
+                remediation: Some(
+                    "move the directory /ws/.winter/config/winter-service-docker to \
+                     /ws/.winter/config/service-docker"
+                        .to_owned(),
+                ),
+            },
+        )
+    }
+
+    #[test]
+    fn doctor_with_no_configuration_warns_once_and_calls_no_provider() {
+        let fixture = Fixture::every_backend(&[]);
+
+        assert_eq!(fixture.doctor(), (vec![no_provider()], String::new()));
+        fixture.assert_no_call();
+    }
+
+    #[test]
+    fn doctor_answers_an_active_providers_checks_under_its_source() {
+        let fixture = Fixture::new(
+            &[TMUX],
+            vec![(Tmux, examined(Ok(services("api")), two_checks()))],
+        );
+
+        assert_eq!(fixture.doctor(), (tmux_checks().into(), String::new()));
+        assert_eq!(fixture.actions(Tmux), [declared_call(), doctor_call()]);
+    }
+
+    #[test]
+    fn doctor_answers_a_failed_declared_before_the_providers_checks_and_writes_nothing() {
+        let failure = ProviderFailure {
+            exit: 1,
+            message: "config.toml: no such key".to_owned(),
+        };
+        let fixture = Fixture::new(&[TMUX], vec![(Tmux, examined(Err(failure), two_checks()))]);
+        let configuration = sourced(
+            "service-tmux",
+            DoctorCheck {
+                name: "configuration",
+                status: CheckStatus::Fail,
+                message: Some("config.toml: no such key".to_owned()),
+                remediation: Some(format!("correct {TMUX}")),
+            },
+        );
+        let [version, session] = tmux_checks();
+
+        assert_eq!(
+            fixture.doctor(),
+            (vec![configuration, version, session], String::new())
+        );
+    }
+
+    #[test]
+    fn doctor_goes_on_past_an_old_layout_and_calls_nothing_on_its_provider() {
+        let fixture = Fixture::new(
+            &[OLD_DOCKER, TMUX],
+            vec![
+                (Docker, Script::default()),
+                (Tmux, examined(Ok(services("api")), two_checks())),
+            ],
+        );
+        let [version, session] = tmux_checks();
+
+        assert_eq!(
+            fixture.doctor(),
+            (vec![docker_layout(), version, session], String::new())
+        );
+        assert_eq!(fixture.actions(Docker), []);
+    }
+
+    #[test]
+    fn doctor_warns_of_no_active_provider_after_an_old_layout() {
+        let fixture = Fixture::every_backend(&[OLD_DOCKER]);
+
+        assert_eq!(
+            fixture.doctor(),
+            (vec![docker_layout(), no_provider()], String::new())
+        );
+        fixture.assert_no_call();
+    }
+
+    #[test]
+    fn doctor_does_not_count_a_backend_with_no_implementation_as_active() {
+        let fixture = Fixture::new(&[DOCKER], vec![(Tmux, Script::default())]);
+
+        assert_eq!(fixture.doctor(), (vec![no_provider()], String::new()));
+        assert_eq!(fixture.actions(Tmux), []);
+    }
+
+    #[test]
+    fn doctor_asks_every_active_provider_in_provider_order_and_acts_on_none() {
+        let answering = |name| examined(Ok(services("api")), vec![check(name, CheckStatus::Pass)]);
+        let fixture = Fixture::new(
+            &[TMUX, PROCESS_COMPOSE, DOCKER],
+            vec![
+                (Tmux, answering("t")),
+                (ProcessCompose, answering("p")),
+                (Docker, answering("d")),
+            ],
+        );
+
+        assert_eq!(
+            fixture.doctor().0,
+            [
+                ("service-docker", "d"),
+                ("service-process-compose", "p"),
+                ("service-tmux", "t"),
+            ]
+            .map(|(source, name)| sourced(source, check(name, CheckStatus::Pass)))
+        );
+        for backend in Backend::ALL {
+            // Neither up, down, status, restart, nor logs is among them.
+            assert_eq!(fixture.actions(backend), [declared_call(), doctor_call()]);
+        }
     }
 }
