@@ -233,6 +233,9 @@ pub(crate) fn working_directories(
 /// is reported as [`ProvisionEvent::ExecutionError`] and held in [`HandlerOutcome::error`]. Each directory has
 /// one operation span, whose context its commands continue.
 ///
+/// `interrupts` is read after each command: once one is pending, no later command or directory starts, and the
+/// directory that was running completes with the exit of its last command. A running command is sent nothing.
+///
 /// The answer holds no service check, and no [`ProvisionEvent::HandlerResult`] is sent: both are the caller's.
 ///
 /// The error is that of a `sink` that refused an event, and it is the only one. Nothing is sent after the
@@ -254,6 +257,7 @@ pub fn run_leg(
     handler: &Handler,
     action: Action,
     computed: &Computed,
+    interrupts: &Interrupts,
     sink: &mut ProvisionSink<'_>,
 ) -> Result<HandlerOutcome, Termination> {
     let label = handler.label();
@@ -327,7 +331,7 @@ pub fn run_leg(
                     return Ok(outcome);
                 }
             }
-            if exit != Some(0) {
+            if exit != Some(0) || interrupts.pending() {
                 break;
             }
         }
@@ -351,6 +355,9 @@ pub fn run_leg(
             },
             diagnostics,
         )?;
+        if interrupts.pending() {
+            break;
+        }
     }
     Ok(outcome)
 }
@@ -363,8 +370,14 @@ pub fn run_leg(
 /// that is not [`Status::Ok`] leaves every Env phase unattempted, and a precondition other than a missing
 /// environment leaves every later phase unattempted. Nothing a handler did is undone.
 ///
-/// No required service is checked, and `interrupts` is only handed to the computation of a scope: one that an
-/// interrupt ended is, like any other that failed, a [`Precondition::Scope`].
+/// No required service is checked.
+///
+/// `interrupts` is read after each command and after each [`Scopes::launch`]. Once one is pending, nothing later
+/// starts: the running handler's result is sent with the runs it made, its phase ends with [`Stop::Interrupted`],
+/// [`Status::Aborted`] at its stage when the leg is an apply and [`Status::Error`] otherwise, every later phase is
+/// [`NotAttempted::Interrupted`], the missing environments are reported, and the answer is
+/// [`Executed::Interrupted`]. The caller defers the interrupt around the call; without that, an interrupt ends
+/// the process before any of this.
 ///
 /// The first event the sink refuses ends the run as [`Executed::Stopped`]: a command already running is read to
 /// its end, nothing later starts, and nothing more is sent.
@@ -389,6 +402,7 @@ pub fn run(
         sink,
     };
     match run.phases() {
+        Ok(outcomes) if outcomes.iter().any(interrupted) => Executed::Interrupted(outcomes),
         Ok(outcomes) => Executed::Completed(outcomes),
         Err(termination) => Executed::Stopped(termination),
     }
@@ -414,6 +428,14 @@ struct Progress {
     failed: bool,
     aborted_at: Option<Stage>,
     stop: Option<Stop>,
+}
+
+impl Progress {
+    /// Ends the phase on an interrupt that arrived during the leg `leg` of a handler of `stage`.
+    fn interrupt(&mut self, leg: Action, stage: Stage) {
+        self.stop = Some(Stop::Interrupted);
+        self.aborted_at = (leg == Action::Apply).then_some(stage);
+    }
 }
 
 impl Run<'_, '_, '_, '_> {
@@ -493,6 +515,7 @@ impl Run<'_, '_, '_, '_> {
         }
         self.stages(phase, &mut progress)?;
         let status = match (&progress.stop, progress.aborted_at) {
+            (Some(Stop::Interrupted), Some(_)) => Status::Aborted,
             (Some(_), _) => Status::Error,
             (None, Some(_)) => Status::Aborted,
             (None, None) if progress.failed => Status::Error,
@@ -529,7 +552,8 @@ impl Run<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// Warns of the notice of `step`, then runs its legs until one fails or a precondition is not met.
+    /// Warns of the notice of `step`, then runs its legs until one fails, a precondition is not met, or an
+    /// interrupt is pending.
     fn step(
         &mut self,
         phase: &Phase,
@@ -550,13 +574,18 @@ impl Run<'_, '_, '_, '_> {
         }
         for &leg in &step.legs {
             let scope = scope_name(&phase.scope);
-            let computed = match self.scopes.launch(
+            let launched = self.scopes.launch(
                 self.ports,
                 self.interrupts,
                 self.workspace,
                 self.diagnostics,
                 scope,
-            ) {
+            );
+            if self.interrupts.pending() || matches!(launched, Err(EnvError::Interrupted)) {
+                progress.interrupt(leg, handler.stage);
+                return Ok(());
+            }
+            let computed = match launched {
                 Ok(computed) => computed,
                 Err(error) => {
                     progress.stop = Some(Stop::Precondition(Precondition::Scope {
@@ -578,6 +607,7 @@ impl Run<'_, '_, '_, '_> {
                         handler,
                         leg,
                         computed,
+                        self.interrupts,
                         self.sink,
                     )?
                 }
@@ -605,6 +635,10 @@ impl Run<'_, '_, '_, '_> {
             };
             let ok = outcome.ok();
             self.send(&ProvisionEvent::HandlerResult(outcome))?;
+            if self.interrupts.pending() {
+                progress.interrupt(leg, handler.stage);
+                return Ok(());
+            }
             if !ok {
                 progress.failed = true;
                 // The status follows the action of the leg, not that of the run.
@@ -658,9 +692,15 @@ fn not_attempted(plan: &Plan, phase: &Phase, started: &BTreeSet<(usize, usize)>)
     left
 }
 
+/// The phase of `outcome` ended on an interrupt.
+fn interrupted(outcome: &PhaseOutcome) -> bool {
+    matches!(outcome.stop, Some(Stop::Interrupted))
+}
+
 /// Why `outcome` leaves every later phase unattempted, when it does.
 fn holds_back(outcome: &PhaseOutcome) -> Option<NotAttempted> {
     match (&outcome.scope, &outcome.stop) {
+        (_, Some(Stop::Interrupted)) => Some(NotAttempted::Interrupted),
         (PhaseScope::Workspace, _) => {
             (outcome.status != Status::Ok).then_some(NotAttempted::WorkspacePhase)
         }
@@ -852,9 +892,32 @@ mod tests {
         cannot_start_in: Option<&'static str>,
         /// The program of each captured call.
         lookups: Mutex<Vec<String>>,
+        /// The interrupt of the invocation.
+        interrupts: Interrupts,
+        /// The command or lookup during which an interrupt arrives.
+        interrupt_during: Option<&'static str>,
     }
 
     impl Recording {
+        /// A port during whose call of `program` an interrupt arrives, over a deferred interrupt.
+        fn interrupting(program: &'static str) -> Self {
+            let programs = Self {
+                interrupt_during: Some(program),
+                ..Self::default()
+            };
+            programs.interrupts.defer();
+            programs
+        }
+
+        fn interrupt_at(&self, program: &OsStr) {
+            if self
+                .interrupt_during
+                .is_some_and(|during| program == during)
+            {
+                self.interrupts.note();
+            }
+        }
+
         fn calls(&self) -> Vec<Started> {
             self.calls.lock().expect("the calls").clone()
         }
@@ -879,6 +942,7 @@ mod tests {
                 .lock()
                 .expect("the lookups")
                 .push(call.args[0].to_string_lossy().into_owned());
+            self.interrupt_at(call.args[0]);
             Ok(Finished {
                 exit: Exit::Code(0),
                 stdout: b"found".to_vec(),
@@ -909,6 +973,7 @@ mod tests {
             }
             line(call.args[0].as_encoded_bytes());
             line(b"end");
+            self.interrupt_at(call.args[0]);
             let exit = self
                 .exits
                 .iter()
@@ -972,6 +1037,7 @@ mod tests {
             handler,
             action,
             computed,
+            &programs.interrupts,
             &mut |event, _| {
                 let line = crate::provision::events::json(event);
                 let refused = refuse.take_if(|kind| line["type"] == *kind).is_some();
@@ -1465,7 +1531,7 @@ mod tests {
             },
             &workspace,
             &plan,
-            &Interrupts::new(),
+            &programs.interrupts,
             &mut scopes,
             &mut |event, _| {
                 let line = crate::provision::events::json(event);
@@ -2131,6 +2197,258 @@ mod tests {
             assert_eq!(programs.calls().len(), started, "{refused}");
             assert_eq!(events.last().expect("an event")["type"], refused);
         }
+    }
+
+    fn interrupted_run(
+        programs: &Recording,
+        setup: Setup,
+    ) -> (Vec<PhaseOutcome>, Vec<serde_json::Value>) {
+        match ran(programs, setup) {
+            (Executed::Interrupted(outcomes), events) => (outcomes, events),
+            (executed, _) => panic!("not interrupted: {executed:?}"),
+        }
+    }
+
+    /// A resource handler of two commands and one after it, then a data handler, each also removable.
+    fn interruptible() -> String {
+        [
+            ("resource", "pair", "[\"first\", \"second\"]"),
+            ("resource", "after", "\"after\""),
+            ("data", "load", "\"load\""),
+        ]
+        .map(|(stage, name, commands)| {
+            entry(
+                stage,
+                "feature-environment",
+                name,
+                &format!("apply = {commands}\ndestroy = {commands}"),
+            )
+        })
+        .concat()
+    }
+
+    #[test]
+    fn an_interrupt_lets_nothing_later_start_and_closes_every_phase() {
+        let programs = Recording::interrupting("first");
+
+        let (outcomes, events) = interrupted_run(
+            &programs,
+            Setup {
+                entries: interruptible(),
+                envs: &["alpha", "beta", "gamma"],
+                dirs: &["alpha", "beta", "gamma"],
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(commands(&programs), ["alpha first"]);
+        assert_eq!(
+            brief(&events),
+            [
+                "started alpha",
+                "subtarget_started dependency",
+                "no_handlers dependency",
+                "subtarget_started resource",
+                "execution_started /ws/alpha",
+                "execution_output_line first",
+                "execution_output_line end",
+                "execution_completed 0",
+                "handler_result pair apply 0",
+                "finished aborted",
+                "started beta",
+                "finished error",
+                "started gamma",
+                "finished error",
+            ]
+        );
+        assert_eq!(events[9]["stop"]["kind"], "interrupted");
+        assert_eq!(events[11]["stop"]["kind"], "not_attempted");
+        assert_eq!(events[13]["stop"]["kind"], "not_attempted");
+        assert_eq!(names(&outcomes[0].not_attempted), ["after", "load"]);
+        for outcome in &outcomes[1..] {
+            assert!(
+                matches!(
+                    outcome.stop,
+                    Some(Stop::NotAttempted(NotAttempted::Interrupted))
+                ),
+                "{outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_interrupted_phase_is_aborted_at_its_stage_under_apply_and_in_error_under_destroy() {
+        // A destroy takes the stages and their handlers in the order of the chain.
+        for (action, during, status, aborted_at) in [
+            (
+                Action::Apply,
+                "first",
+                Status::Aborted,
+                Some(Stage::Resource),
+            ),
+            (Action::Destroy, "first", Status::Error, None),
+        ] {
+            let programs = Recording::interrupting(during);
+
+            let (outcomes, _) = interrupted_run(
+                &programs,
+                Setup {
+                    entries: interruptible(),
+                    action,
+                    ..Setup::default()
+                },
+            );
+
+            assert_eq!(outcomes[0].status, status, "{action}");
+            assert_eq!(outcomes[0].aborted_at, aborted_at, "{action}");
+            assert!(interrupted(&outcomes[0]), "{action}: {outcomes:?}");
+        }
+    }
+
+    #[test]
+    fn an_interrupt_during_the_last_command_of_a_run_still_ends_it_as_interrupted() {
+        let programs = Recording::interrupting("load");
+
+        let (outcomes, _) = interrupted_run(
+            &programs,
+            Setup {
+                entries: applying("data", "load"),
+                ..Setup::default()
+            },
+        );
+
+        assert!(interrupted(&outcomes[0]), "{outcomes:?}");
+        assert!(outcomes[0].not_attempted.is_empty());
+    }
+
+    #[test]
+    fn an_interrupt_starts_no_later_working_directory() {
+        let programs = Recording::interrupting("sweep");
+        let entries = entry(
+            "resource",
+            "feature-worktree",
+            "trees",
+            "apply = \"up\"\nclean = \"sweep\"",
+        );
+
+        let (outcomes, events) = interrupted_run(
+            &programs,
+            Setup {
+                entries,
+                action: Action::Clean,
+                dirs: &["alpha"],
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(commands(&programs), ["alpha/web sweep"]);
+        assert!(
+            brief(&events).contains(&"handler_result trees clean 0".to_owned()),
+            "{events:?}"
+        );
+        assert_eq!(outcomes[0].status, Status::Error);
+    }
+
+    #[test]
+    fn an_interrupted_destroy_leg_of_a_reset_starts_no_apply_leg() {
+        let programs = Recording::interrupting("down");
+
+        let (outcomes, _) = interrupted_run(
+            &programs,
+            Setup {
+                entries: entry(
+                    "resource",
+                    "feature-environment",
+                    "pair",
+                    "apply = \"up\"\ndestroy = \"down\"",
+                ),
+                action: Action::Reset,
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(commands(&programs), ["alpha down"]);
+        assert_eq!(outcomes[0].status, Status::Error);
+        assert_eq!(outcomes[0].aborted_at, None);
+    }
+
+    #[test]
+    fn an_interrupted_workspace_phase_leaves_every_environment_unattempted_for_the_interrupt() {
+        let programs = Recording::interrupting("shared");
+        let entries = [
+            entry("resource", "workspace", "shared", "apply = \"shared\""),
+            applying("data", "load"),
+        ]
+        .concat();
+
+        let (outcomes, _) = interrupted_run(
+            &programs,
+            Setup {
+                entries,
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(programs.starts(), owned(&[("/ws", "shared")]));
+        assert!(
+            matches!(
+                outcomes[1].stop,
+                Some(Stop::NotAttempted(NotAttempted::Interrupted))
+            ),
+            "{outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_lookup_ends_the_run_as_an_interrupt_and_no_precondition() {
+        let programs = Recording::interrupting("read-shared");
+
+        let (outcomes, events) = interrupted_run(
+            &programs,
+            Setup {
+                entries: applying("resource", "create"),
+                envs: &["alpha", "beta"],
+                ..Setup::default()
+            },
+        );
+
+        assert_eq!(commands(&programs), Vec::<String>::new());
+        assert_eq!(
+            *programs.lookups.lock().expect("the lookups"),
+            ["read-shared"]
+        );
+        assert!(interrupted(&outcomes[0]), "{outcomes:?}");
+        assert_eq!(outcomes[0].status, Status::Aborted);
+        assert_eq!(outcomes[0].aborted_at, Some(Stage::Resource));
+        assert_eq!(names(&outcomes[0].not_attempted), ["create"]);
+        assert!(
+            events.iter().all(|event| event["type"] != "handler_result"
+                && event["stop"]["kind"] != "precondition"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_environment_is_still_reported_after_an_interrupt() {
+        let programs = Recording::interrupting("create");
+
+        let (_, events) = interrupted_run(
+            &programs,
+            Setup {
+                entries: applying("resource", "create"),
+                missing: &["delta"],
+                ..Setup::default()
+            },
+        );
+
+        let briefs = brief(&events);
+        assert_eq!(
+            briefs[briefs.len() - 2..],
+            ["started delta", "finished error"]
+        );
+        let last = events.last().expect("an event");
+        assert_eq!(last["stop"]["kind"], "precondition");
+        assert_eq!(last["not_attempted"][0]["name"], "create");
     }
 
     fn outcome(exits: &[i32], error: Option<&str>) -> HandlerOutcome {
