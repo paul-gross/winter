@@ -1197,7 +1197,7 @@ pub enum EnvError {
 
 impl EnvError {
     /// The message, and for a failed lookup one line for each detail of its call that is present.
-    fn detailed(&self) -> String {
+    pub(crate) fn detailed(&self) -> String {
         match self {
             Self::Resolution(ResolutionError::Lookup(error)) => error.detailed(),
             _ => self.to_string(),

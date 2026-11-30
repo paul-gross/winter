@@ -136,10 +136,19 @@ pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms, Stdin,
 };
+pub use provision::events::{
+    PlannedLeg, ProvisionEvent, ProvisionSink, TextStream as ProvisionTextStream, WarnKind,
+    json as provision_json, text as provision_text,
+};
+pub use provision::execute::{
+    CwdRun, HandlerOutcome, NotAttempted, PhaseOutcome, Precondition, Status, StepRef,
+    Stop as ProvisionStop,
+};
 pub use provision::plan::{
     Notice, Phase, PhaseScope, Plan as ProvisionPlan, Selector, ServiceToken, Shared, StagePlan,
     Step as ProvisionStep, build as build_plan, selector as parse_selector,
 };
+pub use provision::preview::Unverified;
 pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
     Stage, parse_handlers,
