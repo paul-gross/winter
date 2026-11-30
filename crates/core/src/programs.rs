@@ -19,6 +19,62 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 
 use crate::process::{Interrupts, ProcessEnv};
+use crate::services::host::{Signal as HostSignal, SignalError};
+
+/// The system half of the provider host; file and process-table reads stay in the file adapter.
+pub(crate) struct ProviderSystem {
+    origin: Instant,
+}
+
+impl ProviderSystem {
+    pub(crate) fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+        }
+    }
+
+    pub(crate) fn is_executable(&self, path: &Path) -> bool {
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    }
+
+    pub(crate) fn uid(&self) -> u32 {
+        rustix::process::getuid().as_raw()
+    }
+
+    pub(crate) fn signal(&self, pid: u32, signal: HostSignal) -> Result<(), SignalError> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .filter(|pid| *pid > 0)
+            .and_then(Pid::from_raw)
+            .ok_or(SignalError::NoSuchProcess)?;
+        let result = match signal {
+            HostSignal::Probe => rustix::process::test_kill_process(pid),
+            HostSignal::Term => kill_process(pid, Signal::TERM),
+            HostSignal::Kill => kill_process(pid, Signal::KILL),
+        };
+        result.map_err(|error| match error {
+            Errno::SRCH => SignalError::NoSuchProcess,
+            Errno::PERM => SignalError::NotPermitted,
+            error => SignalError::Other(error.into()),
+        })
+    }
+
+    pub(crate) fn now(&self) -> time::OffsetDateTime {
+        time::OffsetDateTime::now_utc()
+    }
+
+    pub(crate) fn monotonic(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    pub(crate) fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    pub(crate) fn os(&self) -> &'static str {
+        std::env::consts::OS
+    }
+}
 
 /// A program the library starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -775,6 +831,27 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn the_provider_clock_does_not_decrease() {
+        let host = ProviderSystem::new();
+        let before = host.monotonic();
+        assert!(host.monotonic() >= before);
+    }
+
+    #[test]
+    fn the_provider_sleep_advances_the_monotonic_clock() {
+        let host = ProviderSystem::new();
+        let before = host.monotonic();
+        let duration = Duration::from_millis(10);
+        host.sleep(duration);
+        assert!(host.monotonic() - before >= duration);
+    }
+
+    #[test]
+    fn the_provider_answers_the_compiled_operating_system() {
+        assert_eq!(ProviderSystem::new().os(), std::env::consts::OS);
+    }
 
     fn found(path: Option<&str>, executables: &[&str]) -> (Option<PathBuf>, Vec<PathBuf>) {
         let asked = RefCell::new(Vec::new());

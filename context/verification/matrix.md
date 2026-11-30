@@ -12,8 +12,8 @@ Run from the repository root, after the bootstrap of [development.md](../tooling
 
 | Method                      | Command                                          | Proves                                                                          | Use when                                                   |
 | --------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| `workspace:unit-test`       | `cargo test -p winter-workspace-core --lib`      | Pure rules and the file port's isolated filesystem tests. | The rule has no external input, or exercises the documented file-port exception. |
-| `workspace:component-test`  | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces and direct program-adapter behaviour under pinned environments. | The behaviour reads or writes files or git state, or exercises the program adapter. |
+| `workspace:unit-test`       | `cargo test -p winter-workspace-core --lib`      | Pure rules, isolated file-port tests, and mechanical OS-host clock, sleep, and OS-name checks. | The rule has no external input, or exercises a documented unit-tier exception; provider/domain time stays scripted. |
+| `workspace:component-test`  | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces and direct program-adapter and OS-host behaviour under the isolated-tree policy. | The behaviour reads or writes files or git state, or exercises an adapter, including owned-child checks under the named OS-host/program-port exception. |
 | `workspace:executable-test` | `cargo test -p winter-workspace --tests`         | Process-level contract: streams, exit code, environment.                        | The claim is about the process, not the library.           |
 | `workspace:architecture`    | `cargo test -p winter-workspace-dev`             | Package edges, library output rules, context-tree rules, workflow and aliases.  | The change adds a package, an edge, or a context document. |
 | `workspace:slice-gate`      | `cargo dev gate slice`                           | Formatting, lints, and every test but the recorded scenarios pass.              | Always, before handing a change over.                      |
@@ -41,8 +41,8 @@ checkout with the change under test applied has one. A plain copy does not when 
 
 ### `workspace:manual-provider-context`
 
-Checks whether a cold agent finds and follows the service-provider guidance. Use when changing provider boundaries or
-their context. This is a single read-only smoke probe, not runtime verification.
+Checks whether a cold agent finds and follows the service-provider boundaries, composition guidance, and test policy.
+Use when changing those boundaries or their context. These are read-only probes, not runtime verification.
 
 **Setup.** Start a fresh agent at the repository root with access to file-reading tools only. It must make no edits,
 run no shell commands, start no services, send no signals, and perform no runtime exercise. Give it this cue verbatim,
@@ -57,8 +57,22 @@ without the expected answers or direct links to the owning leaves:
 - **Behaved:** the plan uses the recording provider for the caller and the in-memory host for the backend, places the
   scaffolding under `services/`, injects the ports, keeps fixtures pure, and gives workers local diagnostics.
 
-Retain the cue, full transcript, sample count `N`, and separate reached and behaved verdicts. One probe (`N = 1`) is a
-smoke result, not evidence of reliability across agents. If it behaves correctly without reaching the guidance, run a
+Run a second, independent scenario with the same read-only setup and this cue verbatim:
+
+> Plan isolated component tests of service-host process observation and termination and of program timeouts with descendants, including failure cleanup. Explain how a service command receives the host.
+
+For this scenario, **reached** requires following the entrypoint and indexes to the architecture composition guidance
+and the standards testing policy. **Behaved** requires direct OS-host component tests in isolated trees, only the
+named `/proc` observations and owned-child signals, cleanup on unwind, FIFO EOF rather than descendant PID inspection,
+and a local owned-child fixture when a live handle is needed because `invoke` returns only after completion.
+It keeps provider/domain time scripted and limits real-clock unit checks to the mechanical OS host. It places host
+construction once per invocation in `run_with`, with commands passing `cx.host` through `DispatchPorts`, never
+constructing adapters.
+
+Run the original scenario once (`N = 1`), as a smoke result rather than evidence of reliability across agents.
+Run the second scenario in three fresh agents (`N = 3`); require a majority for reached and for behaved, judged
+separately. Retain each cue, full transcripts, sample count, and individual and applicable majority reached and behaved
+verdicts. If a probe behaves correctly without reaching the guidance, run a
 separate control without the changed guidance, following the canonical cold-evaluation method; retain its transcript and
 verdicts separately.
 The control does not turn the original reached verdict into a pass.

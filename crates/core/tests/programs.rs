@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, getpgrp, kill_process};
+use rustix::process::getpgrp;
 use winter_workspace_core::{
     Call, Exit, Finished, Interrupts, OsPrograms, ProcessEnv, ProcessGroup, Program, RunPrograms,
     Stdin,
@@ -601,26 +601,6 @@ fn the_timeout_line_of_argv_names_its_program_once() {
     );
 }
 
-/// The state and the process group of the process `pid`, or `None` when there is none.
-fn process(pid: i32) -> Option<(char, i32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
-    let state = fields.next()?.chars().next()?;
-    Some((state, fields.nth(1)?.parse().ok()?))
-}
-
-/// Whether the process `pid` runs: one that waits for its parent to reap it is gone.
-fn alive(pid: i32) -> bool {
-    process(pid).is_some_and(|(state, _)| !matches!(state, 'Z' | 'X'))
-}
-
-fn group_is_alive(group: i32) -> bool {
-    std::fs::read_dir("/proc")
-        .expect("the process table")
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
-        .any(|pid| process(pid).is_some_and(|(_, held)| held == group) && alive(pid))
-}
-
 /// Looks at `held` until it is true, within a bounded time.
 #[track_caller]
 fn eventually(subject: &str, held: impl Fn() -> bool) {
@@ -631,10 +611,91 @@ fn eventually(subject: &str, held: impl Fn() -> bool) {
     }
 }
 
-fn end(pid: i32) {
-    let pid = Pid::from_raw(pid).expect("a process id");
-    kill_process(pid, Signal::KILL).expect("end the surviving process");
+/// Only fixture writers hold this FIFO. Readiness must be consumed before EOF
+/// says anything about their lifetime; no process-table scan is needed.
+struct Lifetime(std::fs::File);
+
+impl Lifetime {
+    fn ready(&mut self) {
+        let mut remaining = 2;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while remaining != 0 {
+            let mut byte = [0];
+            match self.0.read(&mut byte) {
+                Ok(1) => {
+                    assert_eq!(byte, [b'r']);
+                    remaining -= 1;
+                }
+                Ok(0) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                other => panic!("read lifetime readiness: {other:?}"),
+            }
+            assert!(Instant::now() < deadline, "both fixture writers ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn held(&mut self) {
+        let error = self
+            .0
+            .read(&mut [0])
+            .expect_err("a fixture writer survives");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    fn ended(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.0.read(&mut [0]) {
+                Ok(0) => return,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                other => panic!("read lifetime EOF: {other:?}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture writers must close witness"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
+
+/// Removal is a durable release: a child starting after its owner unwinds also
+/// sees it. Unlike a FIFO open, checking this channel cannot block at startup.
+struct Release(std::path::PathBuf);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn lifetime(tree: &TempTree, programs: &OsPrograms) -> (Lifetime, Release) {
+    let args = [OsStr::new("mkfifo witness")];
+    assert_eq!(
+        programs.run(&shell(tree, &args)).expect("fifos").exit,
+        Exit::Code(0)
+    );
+    let anchor = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tree.root().join("witness"))
+        .expect("witness anchor");
+    let reader = std::fs::File::open(tree.root().join("witness")).expect("witness reader");
+    rustix::io::ioctl_fionbio(&reader, true).expect("nonblocking witness");
+    drop(anchor);
+    let control = tree.root().join("control");
+    std::fs::write(&control, b"held").expect("owned release channel");
+    (Lifetime(reader), Release(control))
+}
+
+// Both shells and every polling sleep inherit fd 3. EOF claims only these
+// writers, not arbitrary group members. Read/write open cannot block if the
+// reader has already unwound. The child waits for release, never a fixed stall.
+const HELD_CHILD: &str = "exec 3<>witness; printf r >&3; \
+    sh -c 'printf r >&3; : > ready; while [ -f control ]; do sleep 0.01; done' & wait";
+const ESCAPED_CHILD: &str = "exec 3<>witness; printf r >&3; \
+    setsid sh -c 'printf r >&3; : > ready; while [ -f control ]; do sleep 0.01; done' & wait";
 
 /// The numbers a child wrote.
 fn numbers(written: &[u8]) -> Vec<i32> {
@@ -696,56 +757,78 @@ fn a_child_of_a_shared_group_is_in_that_of_this_process() {
 }
 
 #[test]
-fn the_timeout_of_a_child_of_its_own_group_kills_the_whole_group() {
+fn the_timeout_of_a_child_of_its_own_group_kills_all_fixture_writers() {
     let (tree, programs) = pinned();
-
-    let (finished, _) = expired(
-        &tree,
-        &programs,
-        ProcessGroup::Own,
-        "echo $$; sleep 60 & wait",
-    );
-
-    let group = numbers(&finished.stdout)[0];
-    eventually("the group is gone", || !group_is_alive(group));
+    let (mut witness, _control) = lifetime(&tree, &programs);
+    expired(&tree, &programs, ProcessGroup::Own, HELD_CHILD);
+    witness.ready();
+    witness.ended();
 }
 
 #[test]
 fn a_descendant_that_left_the_group_with_the_pipes_does_not_delay_the_timeout() {
     let (tree, programs) = pinned();
-
-    let (finished, took) = expired(
-        &tree,
-        &programs,
-        ProcessGroup::Own,
-        "setsid sleep 60 & echo $!; wait",
-    );
-
-    let escaped = numbers(&finished.stdout)[0];
-    let survived = alive(escaped);
-    end(escaped);
-    assert!(survived);
+    let (mut witness, control) = lifetime(&tree, &programs);
+    let (_, took) = expired(&tree, &programs, ProcessGroup::Own, ESCAPED_CHILD);
+    witness.ready();
+    witness.held();
     assert!(took < Duration::from_secs(3), "{took:?}");
+    drop(control);
+    witness.ended();
 }
 
 #[test]
 fn the_timeout_of_a_child_of_a_shared_group_kills_the_child_alone() {
     let (tree, programs) = pinned();
-
-    let (finished, took) = expired(
-        &tree,
-        &programs,
-        ProcessGroup::Shared,
-        "sleep 60 & echo \"$$ $!\"; wait",
-    );
-
-    let ids = numbers(&finished.stdout);
-    let (shell, sleep) = (ids[0], ids[1]);
-    let survived = alive(sleep);
-    end(sleep);
-    assert!(survived);
-    assert!(!alive(shell));
+    let (mut witness, control) = lifetime(&tree, &programs);
+    // `expired` asserts the reaped direct child's signal exit.
+    let (_, took) = expired(&tree, &programs, ProcessGroup::Shared, HELD_CHILD);
+    witness.ready();
+    witness.held();
     assert!(took < Duration::from_secs(3), "{took:?}");
+    drop(control);
+    witness.ended();
+}
+
+#[test]
+fn an_escaped_fixture_is_released_when_its_control_owner_unwinds() {
+    let (tree, programs) = pinned();
+    let (mut witness, control) = lifetime(&tree, &programs);
+    let mut reached_failure = false;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _control = control;
+        expired(&tree, &programs, ProcessGroup::Own, ESCAPED_CHILD);
+        witness.ready();
+        witness.held();
+        reached_failure = true;
+        panic!("deliberate assertion failure while the escaped writer survives");
+    }));
+    assert!(failed.is_err());
+    assert!(
+        reached_failure,
+        "the escaped writer survived before unwinding"
+    );
+    witness.ended();
+}
+
+#[test]
+fn an_escaped_fixture_starting_after_its_owner_unwinds_does_not_block() {
+    let (tree, programs) = pinned();
+    let (witness, control) = lifetime(&tree, &programs);
+    let failed = std::panic::catch_unwind(|| {
+        let _witness = witness;
+        let _control = control;
+        panic!("deliberate failure before either fixture opens its channel");
+    });
+    assert!(failed.is_err());
+    // No witness reader or control owner remains. A late-starting escaped
+    // descendant must nevertheless finish, and close the captured streams.
+    let args = [OsStr::new(ESCAPED_CHILD)];
+    let mut call = shell(&tree, &args);
+    call.group = ProcessGroup::Own;
+    let finished = programs.run(&call).expect("late fixture");
+    assert_eq!(finished.exit, Exit::Code(0), "{finished:?}");
+    assert_eq!(finished.stderr, b"");
 }
 
 /// Runs `script`, which creates the file `ready` once it is set up, with the interrupt deferred, notes an
@@ -786,21 +869,22 @@ fn interrupted(
 }
 
 #[test]
-fn an_interrupt_kills_the_group_of_a_child_of_its_own_group() {
+fn an_interrupt_kills_all_fixture_writers_in_the_childs_own_group() {
     let (tree, programs) = pinned();
+    let (mut witness, _control) = lifetime(&tree, &programs);
 
     let (finished, took) = interrupted(
         &tree,
         &programs,
         ProcessGroup::Own,
         Some(Duration::from_secs(30)),
-        "echo $$; sleep 60 & : > ready; wait",
+        HELD_CHILD,
     );
 
     assert!(took < Duration::from_millis(200), "{took:?}");
     assert_eq!(finished.stderr, b"", "no timeout line");
-    let group = numbers(&finished.stdout)[0];
-    eventually("the group is gone", || !group_is_alive(group));
+    witness.ready();
+    witness.ended();
 }
 
 #[test]
@@ -812,12 +896,12 @@ fn an_interrupt_kills_a_child_of_a_shared_group() {
         &programs,
         ProcessGroup::Shared,
         Some(Duration::from_secs(30)),
-        "echo $$; echo partial >&2; : > ready; exec sleep 60",
+        "echo partial >&2; : > ready; exec sleep 60",
     );
 
     assert!(took < Duration::from_millis(200), "{took:?}");
     assert_eq!(finished.stderr, b"partial\n");
-    assert!(!alive(numbers(&finished.stdout)[0]));
+    // `interrupted` asserts the reaped direct child's signal exit.
 }
 
 #[test]

@@ -3,10 +3,182 @@
 //! Reading and writing are separate authorities: a module that takes only [`ReadFiles`] cannot change a file.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use time::OffsetDateTime;
+
+use crate::programs::ProviderSystem;
+use crate::services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
+
+/// The operating system's provider host, with one monotonic origin per invocation.
+pub struct OsProviderHost {
+    system: ProviderSystem,
+}
+
+impl OsProviderHost {
+    pub fn new() -> Self {
+        Self {
+            system: ProviderSystem::new(),
+        }
+    }
+}
+
+impl Default for OsProviderHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProviderHost for OsProviderHost {
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        self.system.is_executable(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        accept_kind(std::fs::create_dir(path), io::ErrorKind::AlreadyExists)
+    }
+
+    fn create_dir_all(&self, path: &Path, mode: u32) -> io::Result<()> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(mode)
+            .create(path)
+    }
+
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".tmp");
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, path)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        accept_kind(std::fs::remove_file(path), io::ErrorKind::NotFound)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        accept_kind(std::fs::remove_dir_all(path), io::ErrorKind::NotFound)
+    }
+
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        match std::fs::read_dir(path) {
+            Ok(entries) => entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn file_id(&self, path: &Path) -> Option<FileId> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(FileId {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            len: metadata.len(),
+            modified: metadata.modified().ok()?.into(),
+        })
+    }
+
+    fn read_from(&self, path: &Path, offset: u64, max: usize) -> io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        file.take(max as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<LockGuard> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        lock_exclusive(&file)?;
+        Ok(LockGuard { _file: Some(file) })
+    }
+
+    fn uid(&self) -> u32 {
+        self.system.uid()
+    }
+
+    fn pids(&self) -> Vec<u32> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+
+    fn cmdline(&self, pid: u32) -> Option<Vec<Vec<u8>>> {
+        let bytes = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        if bytes.is_empty() {
+            return Some(Vec::new());
+        }
+        let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+        Some(bytes.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
+    }
+
+    fn stat(&self, pid: u32) -> Option<ProcStat> {
+        let bytes = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, fields) = bytes.rsplit_once(')')?;
+        let fields: Vec<_> = fields.split_whitespace().collect();
+        Some(ProcStat {
+            state: fields.first()?.chars().next()?,
+            ppid: fields.get(1)?.parse().ok()?,
+            pgrp: fields.get(2)?.parse().ok()?,
+            session: fields.get(3)?.parse().ok()?,
+            start_ticks: fields.get(19)?.parse().ok()?,
+        })
+    }
+
+    fn signal(&self, pid: u32, signal: Signal) -> Result<(), SignalError> {
+        self.system.signal(pid, signal)
+    }
+
+    fn now(&self) -> OffsetDateTime {
+        self.system.now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.system.monotonic()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.system.sleep(duration);
+    }
+
+    fn os(&self) -> &'static str {
+        self.system.os()
+    }
+}
+
+fn accept_kind(result: io::Result<()>, kind: io::ErrorKind) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == kind => Ok(()),
+        other => other,
+    }
+}
 
 /// An exclusive provider lock, released when its open file is dropped.
 #[derive(Debug)]

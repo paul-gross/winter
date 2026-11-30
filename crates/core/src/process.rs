@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::context::Context;
 use crate::diagnostics::{self, Record};
-use crate::files::OsFiles;
+use crate::files::{OsFiles, OsProviderHost};
 use crate::logging::Level;
 use crate::output;
 use crate::parse::{self, Outcome, Parsed, Stage};
@@ -223,6 +223,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
             };
             let programs = OsPrograms::new(&env, inherit_stdin)
                 .with_controlling_terminal(has_controlling_terminal);
+            let host = OsProviderHost::new();
             let mut cx = Context {
                 cwd: &cwd,
                 env: &env,
@@ -236,6 +237,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 file_writer: &OsFiles,
                 scratch: &OsFiles,
                 programs: &programs,
+                host: &host,
                 tracer,
                 invoked: &invoked,
                 root: &options,

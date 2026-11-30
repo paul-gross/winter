@@ -7,6 +7,7 @@ use crate::files::{ReadFiles, ScratchFiles, WriteFiles};
 use crate::logging::Log;
 use crate::process::{Identity, Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
+use crate::services::host::ProviderHost;
 use crate::termination::Usage;
 use crate::trace::CommandTracer;
 
@@ -30,6 +31,7 @@ pub(crate) struct Context<'a> {
     pub file_writer: &'a dyn WriteFiles,
     pub scratch: &'a dyn ScratchFiles,
     pub programs: &'a dyn RunPrograms,
+    pub host: &'a dyn ProviderHost,
     pub tracer: &'a dyn CommandTracer,
     pub invoked: &'a Invoked,
     pub root: &'a RootOptions,

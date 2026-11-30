@@ -7,13 +7,13 @@ command that runs each tier is in [the verifiability matrix](../verification/mat
 
 | Tier       | Lives in                         | Starts a process             | Proves                                                             |
 | ---------- | -------------------------------- | ---------------------------- | ------------------------------------------------------------------ |
-| Unit       | `#[cfg(test)]` beside the code   | No, except below             | A pure rule: parsing, derivation, ordering, classification.        |
-| Component  | `crates/core/tests/<subject>.rs` | Git or program-port fixtures | A behaviour of the library or its program adapter, run in process. |
+| Unit       | `#[cfg(test)]` beside the code   | No, except below             | A pure rule, or a bounded mechanical adapter check below. |
+| Component  | `crates/core/tests/<subject>.rs` | Git or owned adapter fixtures | A behaviour of the library, program adapter, or OS host, run in process. |
 | Executable | `crates/cli/tests/<subject>.rs`  | The built binary             | The process-level contract: streams, exit code, environment.       |
 
 Choose the lowest tier that can make the claim:
 
-- A unit test takes no file, git, or process input and uses nothing from the support package. There are two exceptions.
+- A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.
   The unit tests of the file port, `crates/core/src/files.rs`, touch the file system, and only inside a `TempTree` of
   their own. In the binary package, a unit test whose subject ends its own process or changes its own environment starts
   a child test of its own test binary through `invoke`, as [Tests that must fail](#tests-that-must-fail) describes.
@@ -21,6 +21,12 @@ Choose the lowest tier that can make the claim:
   exporter variables in `crates/cli/src/trace.rs`; and the tracer of that file under the handler, whose test holds the
   `Collector` its child exports to and writes the certificate file the child reads. A child that takes an interrupt
   raises the signal on itself, and the test sends none.
+- Mechanical OS-host unit checks in `programs.rs` may read its clocks, check that two monotonic reads do not decrease,
+  check that `sleep(10 ms)` advances monotonic time by at least 10 ms, and compare `os` with `std::env::consts::OS`.
+  This is not permission for provider or domain tests to use real time: they script time through the in-memory host.
+- Direct OS-host component tests call the adapter re-exported by `lib.rs`, with files and locks inside a `TempTree`.
+  Process observations and owned-child fixtures follow the named
+  [OS-host/program-port exception](#os-hostprogram-port-exception), not arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
   of the library reaches yet or that another epic's command calls.
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
@@ -51,8 +57,9 @@ Choose the lowest tier that can make the claim:
   solely to exercise the adapter. Its working directory, files, and children remain in its isolated tree. A test of
   `Program::Winter`, which is looked up in the `PATH` the child receives, may give a call an overlay `PATH` that holds
   only directories of its own tree. A test of `Program::Argv` may run stand-ins it wrote in its own tree, found on such
-  a `PATH` or by a path relative to the call's `cwd`. A test of a process group may run `setsid` from the pinned `PATH`,
-  and may read `/proc` to tell what is alive and in which group. A test of authorized stdin inheritance runs the adapter
+  a `PATH` or by a path relative to the call's `cwd`. A test of a process group may run `setsid` from the pinned `PATH`;
+  process observations follow the [OS-host/program-port exception](#os-hostprogram-port-exception).
+  A test of authorized stdin inheritance runs the adapter
   inside a child test fixture started through `invoke`, under the pinned environment, with stdin bytes the parent
   supplies. The fixture is ignored and guarded by `WINTER_TEST_FIXTURE`, as in
   [Tests that must fail](#tests-that-must-fail). Only that fixture may authorize inheritance; the test process never passes the
@@ -246,27 +253,26 @@ The standing rule in [AGENTS.md](../../AGENTS.md) holds for every test of the li
 package. In practice:
 
 - It creates files only under its own tree, and reaches no workspace or repository that is not a fixture in that tree.
-  The one exception is the repository's committed `scenarios/`, which a test may read and never writes: it copies what
-  it needs into its tree.
+  It may read, never write, the repository's committed `scenarios/`, copying what it needs into its tree.
+  The only additional filesystem observations outside the tree are the `/proc` reads in the named exception below.
 - It starts a child only through `invoke`, `invoke_with_stdout`, or `Git`, by an absolute path and under the pinned
   environment, except for library calls through the program port and the direct adapter tests described in
   [Tiers](#tiers), whose program lookup uses the pinned `PATH`, or, for `Program::Winter` and `Program::Argv`, an
   overlay `PATH` of directories of its own tree or a path of its own tree. No shell stands between a harness call and
   its child. A test of the support package that needs a child with a behaviour of its own runs `/bin/sh` as that child,
-  with a script the test spells out.
+  with a script the test spells out. The named exception below also permits a local owned-child fixture.
 - It resolves no host name. Fixture remotes are the tree's own bare repositories.
 - It opens no socket but those [The trace collector](#the-trace-collector) lists.
-- It sends no signal to another process. There are four exceptions, and no other. The runner sends SIGKILL to the
+- It sends no signal to another process except as follows. The runner sends SIGKILL to the
   process group of the child it started, before it reaps that child, on every way out of the call, an unwind included.
   One test of the support package, in `crates/test-support/tests/process.rs`, starts a process that leaves that group,
   where the runner's kill does not reach it, and ends it with SIGKILL by the id the process reported. The program port,
   `OsPrograms`, sends SIGKILL to a program and its children, to its process group, or to the program alone, as the group
   of the call says, when its deadline passes or an interrupt the call watches is pending, and component tests exercise
-  both against stubs in their own tree. In `crates/core/tests/programs.rs`, and nowhere else, a group test also probes
-  whether a process it was told about is alive, and the tests of a descendant that survives the kill end it with SIGKILL
-  by the id it was reported under. An interrupt test notes the interrupt in an `Interrupts` of its own and raises no
-  signal. No test sends SIGINT, or any signal but SIGKILL, to another process. The
-  runner exposes no process id, so a test that needs a signalled child has the child signal itself. The driver is
+  both against stubs in their own tree. The named exception below permits owned-child host signals and probes, not
+  signalling arbitrary reported PIDs or inspecting descendants. An interrupt test notes the interrupt in an
+  `Interrupts` of its own and raises no signal. No test sends SIGINT to another process.
+  Outside the named exception, a test needing a signalled child has the child signal itself. The driver is
   outside this rule: its step runner, in `crates/dev/src/step.rs`, kills the process group of a step it ends.
 - It lets nothing of the developer's environment or home directory reach a child or decide a result. The test process
   reads its own environment only for `WINTER_TEST_` variables and for the directory of the host's git on `PATH`. The two
@@ -287,6 +293,25 @@ the one whose tree for the version call cannot be made, and the two whose record
 remove, which the test then reaches in that directory. Two call `record::refusals` directly and never run the command.
 The command starts git from that `PATH` value under a cleared environment of its own, and the stand-in through `invoke`.
 Beside its trees it makes one directory in the system temporary directory, the `HOME` of its git calls, and removes it.
+
+### OS-host/program-port exception
+
+An OS-host or program-port component test may list `/proc` read-only, read `/proc/<pid>/cmdline` only for itself or
+a child it started inside its isolated tree, and read `/proc/<pid>/stat` only for that owned child. It reads nothing
+else under `/proc` and writes nothing there. Listing numeric PIDs does not authorize inspecting those processes.
+
+Such a test may signal only its owned child, including the host's `Term` and `Probe` operations. It keeps ownership
+through cleanup, kills and reaps the child on every way out, including unwind, and does not signal a reused PID.
+Because `invoke` returns only after completion and exposes no live-child handle, this test may keep a local
+owned-child fixture: an absolute executable path, a working directory inside its tree, and a cleared environment
+populated only from its pinned environment. It may run `/bin/sh`, base utilities on the pinned `PATH`, or stand-ins
+written inside the tree. This permits no arbitrary host program or inherited stdin.
+
+Descendants are witnessed through a FIFO in the isolated tree, held open for reading by the test: after readiness,
+EOF establishes that every writer is gone, within a bounded deadline. Tests do not inspect descendant `/proc` files
+or probe or signal descendant PIDs. A guarded child fixture through `invoke` can contain descendants in the runner's
+owned process group so its existing cleanup still applies on failure. Provider and domain tests use the scripted host,
+not this exception.
 
 ## Tests that must fail
 
