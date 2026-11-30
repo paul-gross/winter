@@ -55,6 +55,13 @@ impl fmt::Display for HandlerScope {
     }
 }
 
+/// Every scope a handler may declare.
+const SCOPES: [HandlerScope; 3] = [
+    HandlerScope::Workspace,
+    HandlerScope::Environment,
+    HandlerScope::Worktree,
+];
+
 /// What a run does with each handler it selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -116,8 +123,10 @@ const ENTRY_KEYS: [&str; 8] = [
 /// [`CHAIN`] in turn, each stage in declaration order. `projects` are the declared project repositories, and a
 /// `project` of an entry is the `name` one of them declares.
 ///
-/// The table is read once, in document order, and the first fault found is the one answered. For each key: a
-/// key that names no stage, then a value that is not an array. For each entry of it: an element that is not a
+/// The table is read once, and the first fault found is the one answered. The keys are read in the order they
+/// first appear in the document, and all the entries of a key before the next key, so where the lists of two
+/// stages interleave, the fault answered need not be the first in the file. For each key: a key that names no
+/// stage, then a value that is not an array. For each entry of it: an element that is not a
 /// table; unknown keys; `scope` absent, then invalid; `apply`, then each of `destroy`, `reset`, and `clean`
 /// that is present; `required_services` under `dependency`, then not an array of strings; `project` with
 /// another scope than `feature-environment`, then not a non-empty string, then naming no project; `name` not
@@ -198,17 +207,15 @@ fn handler(
     let Some(scope) = entry.get("scope") else {
         return Err(ProvisionEntryError::MissingScope { key, index });
     };
-    let scope = match scope.as_str() {
-        Some("workspace") => HandlerScope::Workspace,
-        Some("feature-environment") => HandlerScope::Environment,
-        Some("feature-worktree") => HandlerScope::Worktree,
-        _ => {
-            return Err(ProvisionEntryError::InvalidScope {
-                key,
-                index,
-                value: config_value(scope),
-            });
-        }
+    let Some(scope) = SCOPES
+        .into_iter()
+        .find(|candidate| scope.as_str() == Some(candidate.to_string().as_str()))
+    else {
+        return Err(ProvisionEntryError::InvalidScope {
+            key,
+            index,
+            value: config_value(scope),
+        });
     };
 
     let optional = |field: CommandField| {
@@ -664,12 +671,124 @@ mod tests {
     }
 
     #[test]
-    fn the_first_fault_in_document_order_is_the_one_answered() {
+    fn an_unknown_sub_target_is_reported_before_its_value() {
         assert_eq!(
-            fault_of("[[provision.data]]\napply = \"a\"\n[[provision.other]]\n"),
+            fault_of("[provision]\nother = 1\n"),
+            ProvisionEntryError::UnknownSubtarget {
+                key: "other".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn of_two_faults_of_an_entry_the_one_checked_first_is_answered() {
+        let key = || "data".to_owned();
+        let unknown_keys = ProvisionEntryError::UnknownKeys {
+            key: key(),
+            index: 0,
+            keys: owned(&["run"]),
+        };
+        let missing_scope = ProvisionEntryError::MissingScope {
+            key: key(),
+            index: 0,
+        };
+        let invalid_scope = ProvisionEntryError::InvalidScope {
+            key: key(),
+            index: 0,
+            value: ConfigValue {
+                text: "1".to_owned(),
+                found: ValueType::Integer,
+            },
+        };
+        let empty = |field| command_fault(field, CommandFault::EmptyString);
+        let services_type = ProvisionEntryError::RequiredServicesType {
+            key: key(),
+            index: 0,
+        };
+        let project_not_allowed = ProvisionEntryError::ProjectNotAllowed {
+            key: key(),
+            index: 0,
+            scope: "workspace".to_owned(),
+        };
+        let project_unknown = ProvisionEntryError::ProjectUnknown {
+            key: key(),
+            index: 0,
+            project: "db".to_owned(),
+            declared: owned(&["api", "web"]),
+        };
+        let workspace = "scope = \"workspace\"\napply = \"a\"\n";
+        let environment = "scope = \"feature-environment\"\napply = \"a\"\n";
+
+        for (lines, fault) in [
+            ("run = 1\n".to_owned(), unknown_keys),
+            ("apply = \"\"\n".to_owned(), missing_scope),
+            ("scope = 1\n".to_owned(), invalid_scope),
+            (
+                "scope = \"workspace\"\ndestroy = \"\"\n".to_owned(),
+                command_fault(CommandField::Apply, CommandFault::Missing),
+            ),
+            (
+                format!("{workspace}destroy = \"\"\nreset = \"\"\n"),
+                empty(CommandField::Destroy),
+            ),
+            (
+                format!("{workspace}reset = \"\"\nclean = \"\"\n"),
+                empty(CommandField::Reset),
+            ),
+            (
+                format!("{workspace}clean = \"\"\nrequired_services = 1\n"),
+                empty(CommandField::Clean),
+            ),
+            (
+                format!("{workspace}required_services = 1\nproject = \"api\"\n"),
+                services_type,
+            ),
+            (format!("{workspace}project = 1\n"), project_not_allowed),
+            (
+                format!("{environment}project = \"db\"\nname = 1\n"),
+                project_unknown,
+            ),
+        ] {
+            assert_eq!(data_fault(&lines), fault, "{lines}");
+        }
+    }
+
+    #[test]
+    fn required_services_under_dependency_are_refused_before_their_type() {
+        assert_eq!(
+            fault_of(
+                "[[provision.dependency]]\nscope = \"workspace\"\napply = \"a\"\n\
+                 required_services = 1\n"
+            ),
+            ProvisionEntryError::RequiredServicesNotAllowed {
+                key: "dependency".to_owned(),
+                index: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn the_stages_are_checked_in_the_order_they_first_appear() {
+        assert_eq!(
+            fault_of("[[provision.data]]\napply = \"a\"\n[[provision.dependency]]\nrun = 1\n"),
             ProvisionEntryError::MissingScope {
                 key: "data".to_owned(),
                 index: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn every_entry_of_a_stage_is_checked_before_the_next_stage() {
+        let valid = "[[provision.data]]\nscope = \"workspace\"\napply = \"a\"\n";
+
+        assert_eq!(
+            fault_of(&format!(
+                "{valid}[[provision.resource]]\nrun = 1\n[[provision.data]]\napply = \"a\"\n"
+            )),
+            ProvisionEntryError::MissingScope {
+                key: "data".to_owned(),
+                index: 1,
             }
         );
     }
