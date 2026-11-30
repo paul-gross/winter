@@ -3,9 +3,9 @@
 use std::fs;
 
 use winter_workspace_core::{
-    CommandTracer, Computed, Diagnostics, HandlerOutcome, Log, NoTrace, OsFiles, OsPrograms,
-    PhaseScope, ProcessEnv, ProvisionAction, ProvisionEvent, ScopeEnv, Workspace, load_workspace,
-    parse_handlers, run_leg,
+    CommandTracer, Computed, Diagnostics, HandlerOutcome, Interrupts, Log, NoTrace, OsFiles,
+    OsPrograms, PhaseScope, ProcessEnv, ProvisionAction, ProvisionEvent, ScopeEnv, Workspace,
+    load_workspace, parse_handlers, run_leg,
 };
 use winter_workspace_test_support::TempTree;
 
@@ -80,6 +80,7 @@ impl Fixture {
             &handler,
             ProvisionAction::Apply,
             &Computed::Complete(ScopeEnv { vars: Vec::new() }),
+            &Interrupts::new(),
             &mut |event, _| {
                 match event {
                     ProvisionEvent::ExecutionOutputLine { line, .. } => {
