@@ -3,7 +3,8 @@
 //! Preview and execution read the one [`Plan`], built from the declared handlers and the request alone.
 
 use crate::provision::{Action, CHAIN, CheckMode, Handler, HandlerScope, Request, Stage};
-use crate::termination::ProvisionCommandError;
+use crate::scope_env::WORKSPACE_SCOPE;
+use crate::termination::{ProvisionCommandError, TokenFault};
 
 /// The scope token each selector begins with.
 const SCOPE_TOKENS: [(&str, HandlerScope); 3] = [
@@ -57,6 +58,16 @@ pub struct ServiceToken {
     pub service: String,
 }
 
+/// Splits a declared token at its first `/`. A token with none keeps an empty scope and is the service whole; only a
+/// plan whose tokens are not validated can hold one.
+fn token(raw: &str) -> ServiceToken {
+    let (scope, service) = raw.split_once('/').unwrap_or(("", raw));
+    ServiceToken {
+        scope: scope.to_owned(),
+        service: service.to_owned(),
+    }
+}
+
 /// What the handlers of one phase run for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhaseScope {
@@ -94,7 +105,7 @@ pub struct Phase {
 pub struct StagePlan {
     pub stage: Stage,
     pub steps: Vec<Step>,
-    /// The services to check before the steps run.
+    /// The services to check before the steps run: the distinct ones of the acting steps' handlers.
     pub required: Vec<ServiceToken>,
 }
 
@@ -161,7 +172,8 @@ struct Selected {
     env: Vec<Step>,
 }
 
-/// Plans `request` over `handlers`, for the environments `envs` that exist and the ones `missing`.
+/// Plans `request` over `handlers`, for the environments `envs` that exist and the ones `missing`. Under
+/// [`CheckMode::Run`] a required-service token that is wrong for a phase refuses the whole plan.
 pub fn build(
     handlers: &[Handler],
     request: &Request,
@@ -205,7 +217,7 @@ pub fn build(
                         .cloned()
                         .collect(),
                 };
-                stage_plan(selected.stage, steps)
+                stage_plan(handlers, request.service_check, selected.stage, steps)
             })
             .collect(),
     };
@@ -215,7 +227,10 @@ pub fn build(
             scope: PhaseScope::Workspace,
             stages: selected
                 .iter()
-                .map(|selected| stage_plan(selected.stage, selected.workspace.clone()))
+                .map(|selected| {
+                    let steps = selected.workspace.clone();
+                    stage_plan(handlers, request.service_check, selected.stage, steps)
+                })
                 .collect(),
         });
     }
@@ -223,6 +238,9 @@ pub fn build(
         phases.extend(envs.iter().map(env_phase));
     }
     let missing = missing.iter().map(env_phase).collect();
+    if request.service_check == CheckMode::Run {
+        validate(handlers, &phases)?;
+    }
 
     Ok(Plan {
         action,
@@ -324,11 +342,69 @@ fn step(index: usize, handler: &Handler, action: Action, named: bool) -> Option<
     })
 }
 
-fn stage_plan(stage: Stage, steps: Vec<Step>) -> StagePlan {
+fn stage_plan(handlers: &[Handler], check: CheckMode, stage: Stage, steps: Vec<Step>) -> StagePlan {
+    let mut required = Vec::new();
+    if check != CheckMode::Off {
+        let declared = steps
+            .iter()
+            .filter(|step| step.acting())
+            .flat_map(|step| &handlers[step.handler].required_services);
+        for raw in declared {
+            let token = token(raw);
+            if !required.contains(&token) {
+                required.push(token);
+            }
+        }
+    }
     StagePlan {
         stage,
         steps,
-        required: Vec::new(),
+        required,
+    }
+}
+
+/// Refuses the first wrong token of an acting step, in phase, stage, step, then token order.
+fn validate(handlers: &[Handler], phases: &[Phase]) -> Result<(), ProvisionCommandError> {
+    for phase in phases {
+        let acting = phase
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.steps)
+            .filter(|step| step.acting());
+        for step in acting {
+            let handler = &handlers[step.handler];
+            for raw in &handler.required_services {
+                if let Some(fault) = fault(raw, &phase.scope) {
+                    return Err(ProvisionCommandError::ServiceToken {
+                        label: handler.label(),
+                        name: handler.name.clone(),
+                        token: raw.clone(),
+                        fault,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What is wrong with the token `raw` in a phase of `phase`.
+fn fault(raw: &str, phase: &PhaseScope) -> Option<TokenFault> {
+    let parts = raw
+        .split_once('/')
+        .filter(|(scope, service)| !scope.is_empty() && !service.is_empty());
+    let Some((scope, _)) = parts else {
+        return Some(TokenFault::Shape);
+    };
+    match phase {
+        _ if scope == WORKSPACE_SCOPE => None,
+        PhaseScope::Env(env) if env == scope => None,
+        PhaseScope::Env(_) => Some(TokenFault::OtherEnv {
+            env: scope.to_owned(),
+        }),
+        PhaseScope::Workspace => Some(TokenFault::EnvInWorkspacePhase {
+            env: scope.to_owned(),
+        }),
     }
 }
 
@@ -745,5 +821,161 @@ mod tests {
             assert_eq!(stages, CHAIN);
             assert!(phase.stages[0].steps.is_empty());
         }
+    }
+
+    fn requiring(index: usize, scope: HandlerScope, name: &str, tokens: &[&str]) -> Handler {
+        let mut handler = handler(index, Stage::Data, scope, name);
+        handler.required_services = names(tokens);
+        handler
+    }
+
+    fn checked(
+        handlers: &[Handler],
+        action: Action,
+        check: CheckMode,
+        envs: &[&str],
+        missing: &[&str],
+    ) -> Result<Plan, ProvisionCommandError> {
+        let mut asked = request(action);
+        asked.stage = Some(Stage::Data);
+        asked.service_check = check;
+        plan_with(handlers, &asked, Shared::Run, "", envs, missing)
+    }
+
+    fn required(phase: &Phase) -> Vec<(&str, &str)> {
+        phase
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.required)
+            .map(|token| (token.scope.as_str(), token.service.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_stage_requires_each_service_of_its_acting_handlers_once() {
+        let handlers = [
+            requiring(0, HandlerScope::Environment, "", &["alpha/db"]),
+            requiring(1, HandlerScope::Worktree, "", &["workspace/mq", "alpha/db"]),
+        ];
+
+        let plan =
+            checked(&handlers, Action::Apply, CheckMode::Run, &["alpha"], &[]).expect("a plan");
+
+        assert_eq!(
+            required(&plan.phases[0]),
+            [("alpha", "db"), ("workspace", "mq")]
+        );
+    }
+
+    #[test]
+    fn a_workspace_phase_accepts_a_workspace_service() {
+        let handlers = [requiring(0, HandlerScope::Workspace, "", &["workspace/mq"])];
+
+        let plan =
+            checked(&handlers, Action::Apply, CheckMode::Run, &["alpha"], &[]).expect("a plan");
+
+        assert_eq!(required(&plan.phases[0]), [("workspace", "mq")]);
+    }
+
+    #[test]
+    fn a_step_that_runs_nothing_requires_nothing() {
+        let handlers = [requiring(0, HandlerScope::Environment, "", &["db"])];
+
+        let plan =
+            checked(&handlers, Action::Destroy, CheckMode::Run, &["alpha"], &[]).expect("a plan");
+
+        assert!(required(&plan.phases[0]).is_empty());
+    }
+
+    #[test]
+    fn no_service_is_required_when_the_check_is_off() {
+        let handlers = [requiring(0, HandlerScope::Environment, "", &["db"])];
+
+        let plan = checked(
+            &handlers,
+            Action::Apply,
+            CheckMode::Off,
+            &["alpha"],
+            &["gamma"],
+        )
+        .expect("a plan");
+
+        assert!(required(&plan.phases[0]).is_empty());
+        assert!(required(&plan.missing[0]).is_empty());
+    }
+
+    #[test]
+    fn a_bypassed_check_lists_tokens_without_validating_them() {
+        let handlers = [requiring(0, HandlerScope::Environment, "", &["db", "/db"])];
+
+        let plan =
+            checked(&handlers, Action::Apply, CheckMode::Bypass, &["alpha"], &[]).expect("a plan");
+
+        assert_eq!(required(&plan.phases[0]), [("", "db")]);
+    }
+
+    #[test]
+    fn the_tokens_of_a_missing_environment_are_listed_and_not_validated() {
+        let handlers = [requiring(0, HandlerScope::Environment, "", &["alpha/db"])];
+
+        let plan = checked(
+            &handlers,
+            Action::Apply,
+            CheckMode::Run,
+            &["alpha"],
+            &["gamma"],
+        )
+        .expect("a plan");
+
+        assert_eq!(required(&plan.missing[0]), [("alpha", "db")]);
+    }
+
+    #[test]
+    fn a_wrong_token_refuses_the_plan_naming_the_handler_and_the_token() {
+        let other = |env: &str| TokenFault::OtherEnv {
+            env: env.to_owned(),
+        };
+        let in_workspace = TokenFault::EnvInWorkspacePhase {
+            env: "alpha".to_owned(),
+        };
+        for (scope, token, fault) in [
+            (HandlerScope::Environment, "db", TokenFault::Shape),
+            (HandlerScope::Environment, "alpha/", TokenFault::Shape),
+            (HandlerScope::Environment, "/db", TokenFault::Shape),
+            (HandlerScope::Environment, "beta/db", other("beta")),
+            (HandlerScope::Workspace, "alpha/db", in_workspace),
+        ] {
+            let handlers = [requiring(0, scope, "seed", &["workspace/mq", token])];
+
+            let refused = checked(&handlers, Action::Apply, CheckMode::Run, &["alpha"], &[]);
+
+            assert_eq!(
+                refused,
+                Err(ProvisionCommandError::ServiceToken {
+                    label: handlers[0].label(),
+                    name: Some("seed".to_owned()),
+                    token: token.to_owned(),
+                    fault,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn of_two_wrong_tokens_the_one_of_the_earlier_phase_is_reported() {
+        let handlers = [
+            requiring(0, HandlerScope::Environment, "", &["db"]),
+            requiring(1, HandlerScope::Workspace, "", &["alpha/db"]),
+        ];
+
+        let refused = checked(&handlers, Action::Apply, CheckMode::Run, &["alpha"], &[]);
+
+        assert!(
+            matches!(
+                &refused,
+                Err(ProvisionCommandError::ServiceToken { token, .. }) if token == "alpha/db"
+            ),
+            "{refused:?}"
+        );
     }
 }
