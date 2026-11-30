@@ -42,7 +42,9 @@ and the format. No other module formats a log record or writes to the stderr han
 takes both the handle and the `Log` as the `Diagnostics` its command file built from its `Context`. A task of
 `crates/core/src/fan_out.rs` is the exception to the last: `fan_out` takes no log, so the `Diagnostics` it hands a task
 carries `Log::DEFAULT`, and a task that writes a record builds its own over the same handle with the `Log` of the
-invocation. This rule is checked in review: the scan for tokens does not see it.
+invocation. A provider call that `crates/core/src/services/observe.rs` makes off the calling thread is another: its
+`Diagnostics` is built over a buffer, with the `Log` of the invocation, and the calling thread hands the buffer to
+`diagnostics::replay`. This rule is checked in review: the scan for tokens does not see it.
 
 The library opens no socket, and names no tracing crate. What it knows of tracing is in `crates/core/src/trace.rs`: the
 settings, read from the environment snapshot at an instant the binary gives it, and the port `CommandTracer`, which
