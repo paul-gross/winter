@@ -6,6 +6,7 @@ pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod testing;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{self, Diagnostics};
@@ -24,6 +25,34 @@ pub struct IndexEntry<'p> {
     pub provider: &'p dyn ServiceProvider,
     /// `None` when the declarations were not read.
     pub declared: Option<Result<Vec<Declared>, ProviderFailure>>,
+}
+
+impl ProviderIndex<'_> {
+    /// The refusal of a name two providers declare, whatever the scope each declares it in; `None` where no name
+    /// is shared.
+    ///
+    /// The name is the first found declared by an earlier provider too, reading the entries in provider order and
+    /// each one's declarations in their order. An entry whose declarations are unread or failed declares nothing.
+    pub fn collision(&self) -> Option<DispatchError> {
+        let mut owners = BTreeMap::new();
+        for entry in &self.entries {
+            let Some(Ok(declared)) = &entry.declared else {
+                continue;
+            };
+            let second = entry.provider.backend();
+            for service in declared {
+                let first = *owners.entry(service.name.as_str()).or_insert(second);
+                if first != second {
+                    return Some(DispatchError::Collision {
+                        service: service.name.clone(),
+                        first,
+                        second,
+                    });
+                }
+            }
+        }
+        None
+    }
 }
 
 /// When [`declared_index`] reads what the providers declare.

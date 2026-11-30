@@ -6,9 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::ProviderIndex;
 use super::host::ProviderHost;
-use super::provider::{Backend, Invocation, ProviderFailure, ServiceProvider, Target};
+use super::provider::{
+    Backend, DeclaredScope, Invocation, ProviderFailure, ServiceProvider, Target,
+};
+use super::{IndexEntry, ProviderIndex};
 use crate::config_model::Workspace;
 use crate::diagnostics::{self, Diagnostics};
 use crate::env_selection::known_env;
@@ -59,8 +61,9 @@ impl DispatchPorts<'_> {
     }
 }
 
-/// A refusal made before any provider acts: a removed configuration layout, or a failed read of what the
-/// patterns are matched against, which is the env index registry or the environments present.
+/// A refusal made before any provider acts: a removed configuration layout, a service name two providers
+/// declare, or a failed read of what the patterns are matched against, which is the env index registry or the
+/// environments present.
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
     /// A provider's configuration is under the old directory name alone.
@@ -74,6 +77,18 @@ pub enum DispatchError {
         backend: Backend,
         old: PathBuf,
         new: PathBuf,
+    },
+    /// Two providers declare one name, so no call can be routed by it.
+    #[error(
+        "the service {} is declared by both the {} and the {} service provider; declare it in one provider's configuration alone",
+        repr(.service),
+        .first.name(),
+        .second.name()
+    )]
+    Collision {
+        service: String,
+        first: Backend,
+        second: Backend,
     },
     /// The env index registry cannot be read.
     #[error(transparent)]
@@ -254,7 +269,13 @@ pub fn dispatch(
 /// A pattern is `<scope>/<service>`, or a bare `<scope>` for every service of the scope. The environment
 /// scopes are called in name order and the workspace scope last, each scope's providers in the order of
 /// `index`, and each provider once for each service pattern of the scope, or once for the whole scope. Calls
-/// are made one at a time. An `up` makes no call after the first that fails; a `down` makes every call. No
+/// are made one at a time.
+///
+/// A sole provider gets every selected scope. Of two or more, a provider gets an environment only when it
+/// declares env services and the workspace only when it declares workspace services, and, when every pattern
+/// names a service, only when one of those services matches; one whose declarations failed gets no scope of an
+/// `up` and every scope of a `down`. A name two of them declare is [`DispatchError::Collision`], answered before
+/// any call. An `up` makes no call after the first that fails; a `down` makes every call. No
 /// call is made after one that returns with an interrupt pending.
 ///
 /// With no provider in `index`, nothing is read. Nothing is written to stdout, and dispatch itself writes to
@@ -365,6 +386,36 @@ fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target> {
         .collect()
 }
 
+/// Whether the provider of `entry`, one of several, gets calls for the scope named `scope`.
+fn takes_part(
+    entry: &IndexEntry<'_>,
+    scope: &str,
+    patterns: &[PatternParts<'_>],
+    verb: Verb,
+) -> bool {
+    let Some(Ok(declared)) = &entry.declared else {
+        // What it owns is unknown. A `down` still reaches it, so that its own failure to load is that call's
+        // failure and its services never pass for stopped.
+        return verb == Verb::Down;
+    };
+    let kind = if scope == WORKSPACE_SCOPE {
+        DeclaredScope::Workspace
+    } else {
+        DeclaredScope::Env
+    };
+    let mut owned = declared.iter().filter(|service| service.scope == kind);
+    if patterns.iter().any(|pattern| pattern.service.is_none()) {
+        return owned.next().is_some();
+    }
+    owned.any(|service| {
+        patterns
+            .iter()
+            .filter(|pattern| pattern.matches(scope))
+            .filter_map(|pattern| pattern.service)
+            .any(|glob| fnmatchcase(&service.name, glob))
+    })
+}
+
 /// The variables the calls of the scope named `scope` are handed, or why they cannot be made.
 ///
 /// An environment the registry does not record still gets its calls under [`Consumer::Observe`], with the
@@ -410,6 +461,10 @@ fn fan_out(
     registry: &[(String, i64)],
     scopes: &mut dyn ScopeEnvs,
 ) -> Result<Dispatched, DispatchError> {
+    if let Some(refusal) = index.collision() {
+        return Err(refusal);
+    }
+    let sole = index.entries.len() == 1;
     let patterns: Vec<PatternParts<'_>> = patterns.iter().map(|p| PatternParts::of(p)).collect();
     let mut cells = Vec::new();
     let mut interrupted = false;
@@ -420,6 +475,9 @@ fn fan_out(
         let mut launch = None;
         let mut refused = false;
         for entry in &index.entries {
+            if !sole && !takes_part(entry, &scope, &patterns, verb) {
+                continue;
+            }
             let backend = entry.provider.backend();
             for target in targets(&scope, &patterns) {
                 let result = if ended || refused {
@@ -472,9 +530,10 @@ mod tests {
     use std::io::ErrorKind;
     use std::sync::{Arc, Mutex};
 
-    use super::super::IndexEntry;
     use super::super::host::MemoryHost;
+    use super::super::provider::Declared;
     use super::super::testing::{Recorded, RecordingProvider, Script};
+    use super::super::{ReadDeclared, declared_index};
     use super::*;
     use crate::config_load;
     use crate::files::MemoryFiles;
@@ -1242,5 +1301,474 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(fixture.called(), [""; 0]);
+    }
+
+    fn service(name: &str, scope: DeclaredScope) -> Declared {
+        Declared {
+            name: name.to_owned(),
+            scope,
+        }
+    }
+
+    fn env_service(name: &str) -> Declared {
+        service(name, DeclaredScope::Env)
+    }
+
+    fn workspace_service(name: &str) -> Declared {
+        service(name, DeclaredScope::Workspace)
+    }
+
+    /// A script whose one `declared` answers `declared` and whose `up` and `down` calls all succeed.
+    fn declaring(declared: Result<Vec<Declared>, ProviderFailure>) -> Script {
+        Script {
+            declared: [declared].into(),
+            ..succeeding()
+        }
+    }
+
+    /// The ports of one dispatch over two active providers, docker and tmux.
+    struct Pair {
+        tmux: Fixture,
+        docker: RecordingProvider,
+    }
+
+    impl Pair {
+        fn new(docker: Script, tmux: Script) -> Self {
+            Self {
+                tmux: Fixture::new(LOOKUP, STATE, tmux),
+                docker: RecordingProvider::new(Backend::Docker, docker),
+            }
+        }
+
+        /// Docker declaring the workspace service `db`, and tmux the env service `api`.
+        fn split() -> Self {
+            Self::new(
+                declaring(Ok(vec![workspace_service("db")])),
+                declaring(Ok(vec![env_service("api")])),
+            )
+        }
+
+        /// Docker declaring the env service `db`, and tmux the env service `api`.
+        fn both_env() -> Self {
+            Self::new(
+                declaring(Ok(vec![env_service("db")])),
+                declaring(Ok(vec![env_service("api")])),
+            )
+        }
+
+        /// The index of the two providers, and what reading it wrote to stderr.
+        fn index(&self) -> (ProviderIndex<'_>, String) {
+            let mut err = Vec::new();
+            let index = declared_index(
+                &self.tmux.ports(&NoLookup),
+                &mut Diagnostics {
+                    err: &mut err,
+                    log: Log::DEFAULT,
+                },
+                &[&self.docker, &self.tmux.provider],
+                ReadDeclared::WhenSeveral,
+            );
+            (index, String::from_utf8(err).expect("UTF-8"))
+        }
+
+        /// The answer of a dispatch over a new index, and what the dispatch wrote to stderr.
+        fn run(
+            &self,
+            verb: Verb,
+            patterns: &[&str],
+        ) -> (Result<Dispatched, DispatchError>, String) {
+            dispatched(&self.tmux, &self.index().0, verb, patterns)
+        }
+
+        /// The target of each `up` and `down` call of docker, then of tmux.
+        fn called(&self) -> [Vec<String>; 2] {
+            [
+                targets_called(&self.docker.script),
+                targets_called(&self.tmux.script),
+            ]
+        }
+    }
+
+    /// A program port for the reading of an index, which starts no program.
+    struct NoLookup;
+
+    impl RunPrograms for NoLookup {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            panic!("an index starts no program")
+        }
+    }
+
+    fn dispatched(
+        fixture: &Fixture,
+        index: &ProviderIndex<'_>,
+        verb: Verb,
+        patterns: &[&str],
+    ) -> (Result<Dispatched, DispatchError>, String) {
+        let mut err = Vec::new();
+        let answer = dispatch(
+            &fixture.ports(&Lookup::default()),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            index,
+            verb,
+            &owned(patterns),
+        );
+        (answer, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    fn targets_called(script: &Mutex<Script>) -> Vec<String> {
+        let script = script.lock().unwrap();
+        script
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                Recorded::Up(_, target, _, _) | Recorded::Down(_, target, _) => Some(shown(target)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The provider and target of each cell call of `answer`.
+    fn routed(answer: &Dispatched) -> Vec<(Backend, String)> {
+        let Dispatched::Ran { cells, .. } = answer else {
+            panic!("no cell ran: {answer:?}");
+        };
+        cells
+            .iter()
+            .map(|cell| (cell.backend, shown(&cell.target)))
+            .collect()
+    }
+
+    #[test]
+    fn several_providers_each_get_the_scopes_of_the_kinds_and_names_they_declare() {
+        let cases: [(&[&str], [&[&str]; 2]); 7] = [
+            (&["alpha"], [&[], &["alpha"]]),
+            (&["workspace"], [&["workspace"], &[]]),
+            (&["alpha/api"], [&[], &["alpha/api"]]),
+            (
+                &["alpha/a*", "workspace/d?"],
+                [&["workspace/d?"], &["alpha/a*"]],
+            ),
+            // A name is matched only in a scope its own pattern selects.
+            (&["alpha/db", "workspace/api"], [&[], &[]]),
+            // One pattern that names no service leaves the kinds alone to decide.
+            (&["alpha/db", "workspace"], [&["workspace"], &["alpha/db"]]),
+            (&["*", "workspace"], [&["workspace"], &["alpha", "beta"]]),
+        ];
+
+        for verb in [UP, Verb::Down] {
+            for (patterns, expected) in cases {
+                let pair = Pair::split();
+
+                pair.run(verb, patterns).0.expect("a dispatch");
+
+                assert_eq!(pair.called(), expected.map(owned), "{verb:?} {patterns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_service_no_provider_declares_for_the_scopes_kind_selects_no_cell() {
+        for verb in [UP, Verb::Down] {
+            let pair = Pair::split();
+
+            let (answer, err) = pair.run(verb, &["alpha/db"]);
+
+            assert!(matches!(answer, Ok(Dispatched::NoCell)), "{answer:?}");
+            assert_eq!(err, "");
+            assert_eq!(pair.called(), [[""; 0], [""; 0]]);
+        }
+    }
+
+    #[test]
+    fn the_filters_of_a_scope_reach_every_provider_that_takes_part_in_it() {
+        let pair = Pair::both_env();
+
+        pair.run(Verb::Down, &["alpha/api", "alpha/db"])
+            .0
+            .expect("a dispatch");
+
+        let both = owned(&["alpha/api", "alpha/db"]);
+        assert_eq!(pair.called(), [both.clone(), both]);
+    }
+
+    #[test]
+    fn a_name_two_providers_declare_is_refused_before_any_action() {
+        for verb in [UP, Verb::Down] {
+            let pair = Pair::new(
+                declaring(Ok(vec![env_service("api")])),
+                declaring(Ok(vec![env_service("api")])),
+            );
+
+            let (answer, err) = pair.run(verb, &["alpha"]);
+
+            let error = answer.expect_err("a collision");
+            assert!(
+                matches!(
+                    &error,
+                    DispatchError::Collision {
+                        service,
+                        first: Backend::Docker,
+                        second: Backend::Tmux,
+                    } if service == "api"
+                ),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "the service 'api' is declared by both the docker and the tmux service provider; \
+                 declare it in one provider's configuration alone"
+            );
+            assert_eq!(err, "");
+            assert_eq!(pair.called(), [[""; 0], [""; 0]]);
+        }
+    }
+
+    fn collided(docker: &[Declared], tmux: &[Declared]) -> Option<(String, Backend, Backend)> {
+        let pair = Pair::new(declaring(Ok(docker.to_vec())), declaring(Ok(tmux.to_vec())));
+        pair.index().0.collision().map(|error| match error {
+            DispatchError::Collision {
+                service,
+                first,
+                second,
+            } => (service, first, second),
+            other => panic!("not a collision: {other:?}"),
+        })
+    }
+
+    #[test]
+    fn a_collision_names_the_first_shared_name_in_provider_then_declaration_order() {
+        let names = |names: &[&str]| names.iter().map(|&n| env_service(n)).collect::<Vec<_>>();
+        let shared = |name: &str| Some((name.to_owned(), Backend::Docker, Backend::Tmux));
+
+        assert_eq!(
+            collided(&names(&["a", "b", "c"]), &names(&["d", "c", "b"])),
+            shared("c")
+        );
+        assert_eq!(
+            collided(&[workspace_service("a")], &names(&["a"])),
+            shared("a")
+        );
+    }
+
+    #[test]
+    fn distinct_names_and_a_name_one_provider_repeats_are_no_collision() {
+        assert_eq!(
+            collided(
+                &[env_service("a"), workspace_service("a")],
+                &[env_service("b")]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unread_entry_is_no_collision() {
+        let pair = Pair::new(
+            declaring(Ok(vec![env_service("api")])),
+            declaring(Ok(vec![env_service("api")])),
+        );
+        let (mut index, _) = pair.index();
+        index.entries[1].declared = None;
+
+        assert!(index.collision().is_none());
+    }
+
+    /// A pair whose tmux cannot answer what it declares, and whose tmux `down` fails.
+    fn unloadable_tmux() -> Pair {
+        Pair::new(
+            declaring(Ok(vec![env_service("db")])),
+            Script {
+                down: [Err(failure()), Ok(())].into(),
+                ..declaring(Err(failure()))
+            },
+        )
+    }
+
+    #[test]
+    fn a_provider_whose_declared_failed_gets_no_call_of_an_up() {
+        let pair = unloadable_tmux();
+        let (index, warned) = pair.index();
+
+        let (answer, err) = dispatched(&pair.tmux, &index, UP, &["alpha"]);
+
+        assert_eq!(
+            warned,
+            "warning: tmux service provider \u{2014} it failed\n"
+        );
+        assert_eq!(err, "");
+        assert_eq!(
+            routed(&answer.expect("a dispatch")),
+            [(Backend::Docker, "alpha".to_owned())]
+        );
+        assert_eq!(pair.called(), [owned(&["alpha"]), owned(&[])]);
+    }
+
+    #[test]
+    fn a_provider_whose_declared_failed_gets_every_cell_of_a_down() {
+        let pair = unloadable_tmux();
+
+        let (answer, _) = pair.run(Verb::Down, &["alpha/nope", "workspace/nope"]);
+
+        let Ok(Dispatched::Ran { cells, .. }) = answer else {
+            panic!("no cell ran: {answer:?}");
+        };
+        // Docker declares nothing either pattern names, so both cells are tmux's alone.
+        assert!(
+            matches!(
+                &cells[..],
+                [
+                    CellOutcome { backend: Backend::Tmux, result: CellResult::Failed(first), .. },
+                    CellOutcome { backend: Backend::Tmux, target: second, .. },
+                ] if *first == failure() && second.scope == WORKSPACE_SCOPE
+            ),
+            "{cells:?}"
+        );
+    }
+
+    #[test]
+    fn a_down_of_an_env_makes_the_call_of_a_failed_provider_and_answers_its_failure() {
+        let pair = unloadable_tmux();
+
+        let (answer, _) = pair.run(Verb::Down, &["alpha"]);
+
+        let Ok(Dispatched::Ran { cells, .. }) = answer else {
+            panic!("no cell ran: {answer:?}");
+        };
+        assert!(
+            matches!(
+                &cells[..],
+                [
+                    CellOutcome { backend: Backend::Docker, result: CellResult::Ok, .. },
+                    CellOutcome { backend: Backend::Tmux, result: CellResult::Failed(failed), .. },
+                ] if *failed == failure()
+            ),
+            "{cells:?}"
+        );
+        assert_eq!(pair.called(), [["alpha"], ["alpha"]]);
+    }
+
+    #[test]
+    fn one_index_dispatched_twice_is_not_read_or_warned_about_again() {
+        let pair = unloadable_tmux();
+        let (index, warned) = pair.index();
+
+        let first = dispatched(&pair.tmux, &index, UP, &["alpha"]).1;
+        let second = dispatched(&pair.tmux, &index, UP, &["alpha"]).1;
+
+        assert_eq!(warned.matches("warning:").count(), 1, "{warned}");
+        assert_eq!([first, second], ["", ""]);
+        for script in [&pair.docker.script, &pair.tmux.script] {
+            let script = script.lock().unwrap();
+            let reads = script
+                .calls
+                .iter()
+                .filter(|call| matches!(call, Recorded::Declared(_)))
+                .count();
+            assert_eq!(reads, 1);
+        }
+    }
+
+    /// Notes each scope asked for, and answers it from `held`.
+    struct Noting {
+        asked: Vec<String>,
+        held: PerDispatch,
+    }
+
+    impl ScopeEnvs for Noting {
+        fn get(
+            &mut self,
+            ports: &DispatchPorts<'_>,
+            diagnostics: &mut Diagnostics<'_>,
+            scope: &str,
+            consumer: Consumer,
+        ) -> &Result<Computed, EnvError> {
+            self.asked.push(scope.to_owned());
+            self.held.get(ports, diagnostics, scope, consumer)
+        }
+    }
+
+    #[test]
+    fn the_providers_of_a_scope_are_called_in_order_over_one_computation() {
+        let pair = Pair::both_env();
+        let (index, _) = pair.index();
+        let mut err = Vec::new();
+        let mut scopes = Noting {
+            asked: Vec::new(),
+            held: PerDispatch::new([("alpha".to_owned(), 1)].into()),
+        };
+
+        let answer = dispatch_with(
+            &pair.tmux.ports(&Lookup::default()),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &index,
+            Verb::Down,
+            &owned(&["alpha"]),
+            &mut scopes,
+        )
+        .expect("a dispatch");
+
+        assert_eq!(
+            routed(&answer),
+            [Backend::Docker, Backend::Tmux].map(|backend| (backend, "alpha".to_owned()))
+        );
+        assert_eq!(scopes.asked, ["alpha"]);
+    }
+
+    #[test]
+    fn a_sole_provider_is_not_read_and_owns_every_service() {
+        let fixture = Fixture::succeeding();
+        let mut err = Vec::new();
+        let index = declared_index(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &[&fixture.provider],
+            ReadDeclared::WhenSeveral,
+        );
+
+        for verb in [UP, Verb::Down] {
+            dispatched(&fixture, &index, verb, &["alpha/db", "workspace"])
+                .0
+                .expect("a dispatch");
+        }
+
+        assert_eq!(
+            fixture.called(),
+            ["alpha/db", "workspace", "alpha/db", "workspace"]
+        );
+        let script = fixture.script.lock().unwrap();
+        assert!(
+            !script
+                .calls
+                .iter()
+                .any(|call| matches!(call, Recorded::Declared(_)))
+        );
+    }
+
+    #[test]
+    fn a_sole_provider_is_routed_to_whatever_its_entry_holds() {
+        for declared in [Ok(Vec::new()), Err(failure())] {
+            let fixture = Fixture::succeeding();
+            let index = ProviderIndex {
+                entries: vec![IndexEntry {
+                    provider: &fixture.provider,
+                    declared: Some(declared),
+                }],
+            };
+
+            dispatched(&fixture, &index, UP, &["alpha/db"])
+                .0
+                .expect("a dispatch");
+
+            assert_eq!(fixture.called(), ["alpha/db"]);
+        }
     }
 }
