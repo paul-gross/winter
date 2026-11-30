@@ -21,7 +21,7 @@ pub trait ProviderHost: Sync {
     fn is_executable(&self, path: &Path) -> bool;
     fn exists(&self, path: &Path) -> bool;
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
-    /// Creates one level; an existing directory succeeds.
+    /// Creates one level; `AlreadyExists` succeeds, including an existing file.
     fn create_dir(&self, path: &Path) -> io::Result<()>;
     fn create_dir_all(&self, path: &Path, mode: u32) -> io::Result<()>;
     /// Writes a temporary sibling named `<name>.tmp`, then renames it over the target.
@@ -96,17 +96,24 @@ pub(crate) struct MemoryHost {
 }
 
 #[cfg(test)]
+type Script<T> = Box<dyn Fn() -> T + Send>;
+
+#[cfg(test)]
 pub(crate) struct MemoryState {
     files: std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, FileId)>,
     directories: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) executable: std::collections::BTreeSet<std::path::PathBuf>,
-    /// Persistent failures keyed by method name and path, independent of other methods.
-    pub(crate) errors: std::collections::BTreeMap<(&'static str, std::path::PathBuf), io::Error>,
+    /// Persistent failure factories keyed by method and path. Each call returns a fresh owned
+    /// error, preserving its OS code and custom payload/source without cloning or wrapping it.
+    pub(crate) errors:
+        std::collections::BTreeMap<(&'static str, std::path::PathBuf), Script<io::Error>>,
     pub(crate) pids: Vec<u32>,
     pub(crate) cmdlines: std::collections::BTreeMap<u32, Vec<Vec<u8>>>,
     pub(crate) stats: std::collections::BTreeMap<u32, ProcStat>,
     pub(crate) signals: Vec<(u32, Signal)>,
-    pub(crate) signal_results: std::collections::BTreeMap<(u32, Signal), Result<(), SignalError>>,
+    /// Repeatable result factories; returned errors are moved intact to the caller.
+    pub(crate) signal_results:
+        std::collections::BTreeMap<(u32, Signal), Script<Result<(), SignalError>>>,
     pub(crate) uid: u32,
     pub(crate) os: &'static str,
     now: OffsetDateTime,
@@ -140,7 +147,7 @@ impl Default for MemoryState {
 impl MemoryState {
     fn check(&self, method: &'static str, path: &Path) -> io::Result<()> {
         match self.errors.get(&(method, path.to_path_buf())) {
-            Some(error) => Err(io::Error::new(error.kind(), error.to_string())),
+            Some(error) => Err(error()),
             None => Ok(()),
         }
     }
@@ -190,9 +197,15 @@ impl ProviderHost for MemoryHost {
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
-        state.check("create_dir", path)?;
-        if state.files.contains_key(path) {
-            return Err(io::ErrorKind::AlreadyExists.into());
+        if let Err(error) = state.check("create_dir", path) {
+            return if error.kind() == io::ErrorKind::AlreadyExists {
+                Ok(())
+            } else {
+                Err(error)
+            };
+        }
+        if state.files.contains_key(path) || state.directories.contains(path) {
+            return Ok(());
         }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -342,13 +355,8 @@ impl ProviderHost for MemoryHost {
         let mut state = self.state.lock().expect("host state");
         state.signals.push((pid, signal));
         match state.signal_results.get(&(pid, signal)) {
-            None | Some(Ok(())) => Ok(()),
-            Some(Err(SignalError::NoSuchProcess)) => Err(SignalError::NoSuchProcess),
-            Some(Err(SignalError::NotPermitted)) => Err(SignalError::NotPermitted),
-            Some(Err(SignalError::Other(error))) => Err(SignalError::Other(io::Error::new(
-                error.kind(),
-                error.to_string(),
-            ))),
+            None => Ok(()),
+            Some(result) => result(),
         }
     }
 
@@ -374,6 +382,123 @@ impl ProviderHost for MemoryHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_dir_normalizes_existing_files_and_scripted_already_exists() {
+        let host = MemoryHost::default();
+        let path = Path::new("/file");
+        host.replace(path, b"kept").expect("file");
+        let id = host.file_id(path);
+        host.create_dir(path).expect("existing file succeeds");
+        assert!(!host.is_dir(path));
+        assert_eq!(host.read(path).expect("unchanged file"), b"kept");
+        assert_eq!(host.file_id(path), id);
+
+        let scripted = Path::new("/scripted");
+        host.state.lock().expect("state").errors.insert(
+            ("create_dir", scripted.into()),
+            Box::new(|| io::ErrorKind::AlreadyExists.into()),
+        );
+        for _ in 0..2 {
+            host.create_dir(scripted).expect("AlreadyExists succeeds");
+            assert!(!host.exists(scripted));
+        }
+        host.state.lock().expect("state").errors.insert(
+            ("create_dir", scripted.into()),
+            Box::new(|| io::ErrorKind::PermissionDenied.into()),
+        );
+        assert_eq!(
+            host.create_dir(scripted).expect_err("other failure").kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("custom payload")]
+    struct CustomFailure {
+        #[source]
+        source: io::Error,
+    }
+
+    fn custom_failure() -> io::Error {
+        io::Error::other(CustomFailure {
+            source: io::Error::from_raw_os_error(13),
+        })
+    }
+
+    fn assert_custom_failure(error: &io::Error) {
+        use std::error::Error;
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        let payload = error
+            .get_ref()
+            .expect("payload")
+            .downcast_ref::<CustomFailure>()
+            .expect("original custom error type");
+        assert_eq!(payload.source.raw_os_error(), Some(13));
+        let source = error.source().expect("source");
+        assert_eq!(
+            source
+                .downcast_ref::<io::Error>()
+                .expect("OS source")
+                .raw_os_error(),
+            Some(13)
+        );
+    }
+
+    #[test]
+    fn scripted_path_and_signal_errors_preserve_os_codes_and_custom_sources_repeatedly() {
+        use std::error::Error;
+
+        let host = MemoryHost::default();
+        let raw = Path::new("/raw");
+        let custom = Path::new("/custom");
+        {
+            let mut state = host.state.lock().expect("state");
+            state.errors.insert(
+                ("read", raw.into()),
+                Box::new(|| io::Error::from_raw_os_error(13)),
+            );
+            state
+                .errors
+                .insert(("read", custom.into()), Box::new(custom_failure));
+            state.signal_results.insert(
+                (7, Signal::Term),
+                Box::new(|| Err(SignalError::Other(io::Error::from_raw_os_error(13)))),
+            );
+            state.signal_results.insert(
+                (9, Signal::Term),
+                Box::new(|| Err(SignalError::Other(custom_failure()))),
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                host.read(raw).expect_err("OS failure").raw_os_error(),
+                Some(13)
+            );
+            assert_custom_failure(&host.read(custom).expect_err("custom failure"));
+            let raw_signal = host.signal(7, Signal::Term).expect_err("OS signal failure");
+            assert_eq!(
+                raw_signal
+                    .source()
+                    .expect("signal source")
+                    .downcast_ref::<io::Error>()
+                    .expect("original I/O error")
+                    .raw_os_error(),
+                Some(13)
+            );
+            let custom_signal = host
+                .signal(9, Signal::Term)
+                .expect_err("custom signal failure");
+            assert_custom_failure(
+                custom_signal
+                    .source()
+                    .expect("signal source")
+                    .downcast_ref::<io::Error>()
+                    .expect("original I/O error"),
+            );
+        }
+    }
 
     #[test]
     fn replace_requires_a_directory_parent_and_root_exists_initially() {
@@ -477,7 +602,7 @@ mod tests {
         host.replace(path, b"readable").expect("file");
         host.state.lock().expect("state").errors.insert(
             ("create_dir_all", path.into()),
-            io::Error::new(io::ErrorKind::PermissionDenied, "scripted"),
+            Box::new(|| io::Error::new(io::ErrorKind::PermissionDenied, "scripted")),
         );
         let error = host
             .create_dir_all(path, 0o700)
@@ -520,11 +645,10 @@ mod tests {
     #[test]
     fn signals_record_calls_in_order_and_return_scripted_failures() {
         let host = MemoryHost::default();
-        host.state
-            .lock()
-            .expect("state")
-            .signal_results
-            .insert((7, Signal::Term), Err(SignalError::NoSuchProcess));
+        host.state.lock().expect("state").signal_results.insert(
+            (7, Signal::Term),
+            Box::new(|| Err(SignalError::NoSuchProcess)),
+        );
         assert!(matches!(
             host.signal(7, Signal::Term),
             Err(SignalError::NoSuchProcess)
