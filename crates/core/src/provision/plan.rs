@@ -51,15 +51,17 @@ fn text(selector: &Selector) -> String {
     format!("{token}.{}", selector.name)
 }
 
-/// One service a stage requires: `<scope>/<service>`, the scope `workspace` or an environment.
+/// One service a stage requires, declared as `<scope>/<service>`. In [`Plan::phases`] of a plan built under
+/// [`CheckMode::Run`] the scope is `workspace` or the phase's environment and neither part is empty. A token under
+/// [`CheckMode::Bypass`], or in [`Plan::missing`], is not validated: either part may be empty, and the scope any text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceToken {
     pub scope: String,
     pub service: String,
 }
 
-/// Splits a declared token at its first `/`. A token with none keeps an empty scope and is the service whole; only a
-/// plan whose tokens are not validated can hold one.
+/// Splits a declared token at its first `/`. A token with none is the service whole, under an empty scope, so it reads
+/// the same as one that begins with `/`.
 fn token(raw: &str) -> ServiceToken {
     let (scope, service) = raw.split_once('/').unwrap_or(("", raw));
     ServiceToken {
@@ -603,7 +605,7 @@ mod tests {
         );
         assert_eq!(plan(&handlers, Action::Apply, "").stages, CHAIN);
 
-        let mut seeded = request(Action::Apply);
+        let mut seeded = request(Action::Destroy);
         seeded.seed = true;
         seeded.stage = Some(Stage::Resource);
         let seeded =
@@ -630,6 +632,39 @@ mod tests {
         assert_eq!(handlers_of(&plan.phases[1]), [2, 3]);
         assert_eq!(handlers_of(&plan.phases[2]), [2, 3]);
         assert_eq!(plan.envs, ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn each_notice_has_its_wording() {
+        for (notice, name, message) in [
+            (
+                Notice::NoDestroy,
+                Some("db"),
+                "no destroy command declared — skipping",
+            ),
+            (
+                Notice::NoClean,
+                Some("db"),
+                "no clean command declared — skipping",
+            ),
+            (
+                Notice::ResetDegraded,
+                Some("db"),
+                "no reset or destroy command declared — degrading to apply",
+            ),
+            (
+                Notice::SharedSkipped,
+                Some("db"),
+                "workspace-scope handler shared by every environment — skipped; select it with --name workspace.db",
+            ),
+            (
+                Notice::SharedSkipped,
+                None,
+                "workspace-scope handler shared by every environment — skipped; it has no name, so no selector reaches it",
+            ),
+        ] {
+            assert_eq!(notice.message(name), message);
+        }
     }
 
     #[test]
@@ -684,8 +719,12 @@ mod tests {
 
     #[test]
     fn an_omitted_workspace_phase_puts_its_skipped_steps_at_the_head_of_each_environment_stage() {
+        let mut handlers = mixed();
+        handlers.push(handler(0, Stage::Data, HandlerScope::Environment, ""));
+        handlers.push(handler(1, Stage::Data, HandlerScope::Workspace, ""));
+
         let plan = plan_with(
-            &mixed(),
+            &handlers,
             &request(Action::Destroy),
             Shared::Omit,
             "",
@@ -696,12 +735,25 @@ mod tests {
 
         assert_eq!(scopes(&plan.phases), [env("alpha"), env("beta")]);
         for phase in &plan.phases {
-            assert_eq!(handlers_of(phase), [0, 1, 2, 3]);
-            let skipped: Vec<bool> = steps(phase)
+            let stages: Vec<Vec<(usize, bool)>> = phase
+                .stages
                 .iter()
-                .map(|step| step.notice == Some(Notice::SharedSkipped))
+                .map(|stage| {
+                    stage
+                        .steps
+                        .iter()
+                        .map(|step| (step.handler, step.notice == Some(Notice::SharedSkipped)))
+                        .collect()
+                })
                 .collect();
-            assert_eq!(skipped, [true, true, false, false]);
+            assert_eq!(
+                stages,
+                [
+                    vec![],
+                    vec![(0, true), (1, true), (2, false), (3, false)],
+                    vec![(5, true), (4, false)],
+                ]
+            );
         }
     }
 
