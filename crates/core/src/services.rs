@@ -6,7 +6,7 @@ pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod testing;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{self, Diagnostics};
 use crate::workspace_files::provider_configs;
@@ -36,6 +36,40 @@ pub enum ReadDeclared {
     WhenSeveral,
 }
 
+/// What the configuration files of one backend say.
+enum Configuration {
+    Current(PathBuf),
+    /// A file under the old directory name, and none under the current one.
+    Removed {
+        old: PathBuf,
+        new: PathBuf,
+    },
+    Absent,
+}
+
+fn configuration(ports: &DispatchPorts<'_>, backend: Backend) -> Configuration {
+    let [current, old] = provider_configs(&ports.workspace.root, backend.name());
+    if ports.files.exists(&current) {
+        Configuration::Current(current)
+    } else if ports.files.exists(&old) {
+        Configuration::Removed { old, new: current }
+    } else {
+        Configuration::Absent
+    }
+}
+
+/// The provider of `ports` for `backend`; a configured backend is active only where there is one.
+fn implementation<'p>(
+    ports: &DispatchPorts<'p>,
+    backend: Backend,
+) -> Option<&'p dyn ServiceProvider> {
+    ports
+        .providers
+        .iter()
+        .find(|provider| provider.backend() == backend)
+        .map(|provider| provider.as_ref() as &dyn ServiceProvider)
+}
+
 /// The providers of `ports` whose configuration file exists, in provider order; none is no active provider.
 ///
 /// A configuration left under the old directory name alone, for any backend, refuses before any method of any
@@ -45,26 +79,17 @@ pub fn active<'p>(
 ) -> Result<Vec<&'p dyn ServiceProvider>, DispatchError> {
     let mut configured = Vec::new();
     for backend in Backend::ALL {
-        let [current, old] = provider_configs(&ports.workspace.root, backend.name());
-        if ports.files.exists(&current) {
-            configured.push(backend);
-        } else if ports.files.exists(&old) {
-            return Err(DispatchError::RemovedLayout {
-                backend,
-                old,
-                new: current,
-            });
+        match configuration(ports, backend) {
+            Configuration::Current(_) => configured.push(backend),
+            Configuration::Removed { old, new } => {
+                return Err(DispatchError::RemovedLayout { backend, old, new });
+            }
+            Configuration::Absent => {}
         }
     }
-    let providers = ports.providers;
     Ok(configured
         .into_iter()
-        .filter_map(|backend| {
-            providers
-                .iter()
-                .find(|provider| provider.backend() == backend)
-        })
-        .map(|provider| provider.as_ref() as &dyn ServiceProvider)
+        .filter_map(|backend| implementation(ports, backend))
         .collect())
 }
 
@@ -148,19 +173,16 @@ pub fn doctor_checks(
     let mut any_active = false;
     for backend in Backend::ALL {
         let source = check_source(backend);
-        let [current, old] = provider_configs(&ports.workspace.root, backend.name());
-        if !ports.files.exists(&current) {
-            if ports.files.exists(&old) {
-                let check = removed_layout_check(&old, &current);
+        let current = match configuration(ports, backend) {
+            Configuration::Current(current) => current,
+            Configuration::Removed { old, new } => {
+                let check = removed_layout_check(&old, &new);
                 checks.push(SourcedCheck { source, check });
+                continue;
             }
-            continue;
-        }
-        let Some(provider) = ports
-            .providers
-            .iter()
-            .find(|provider| provider.backend() == backend)
-        else {
+            Configuration::Absent => continue,
+        };
+        let Some(provider) = implementation(ports, backend) else {
             continue;
         };
         any_active = true;
@@ -229,7 +251,6 @@ fn no_provider_check(root: &Path) -> DoctorCheck {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use super::host::MemoryHost;
@@ -710,6 +731,16 @@ mod tests {
             (vec![docker_layout(), version, session], String::new())
         );
         assert_eq!(fixture.actions(Docker), []);
+    }
+
+    #[test]
+    fn doctor_ignores_an_old_layout_beside_the_current_one() {
+        let fixture = Fixture::new(
+            &[OLD_TMUX, TMUX],
+            vec![(Tmux, examined(Ok(services("api")), two_checks()))],
+        );
+
+        assert_eq!(fixture.doctor(), (tmux_checks().into(), String::new()));
     }
 
     #[test]
