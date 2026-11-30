@@ -49,6 +49,7 @@ mod pins;
 mod ports;
 mod process;
 mod programs;
+mod provision;
 mod prune;
 mod push;
 mod ref_tokens;
@@ -135,6 +136,10 @@ pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms, Stdin,
 };
+pub use provision::{
+    Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
+    Stage,
+};
 pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
 pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
@@ -169,12 +174,13 @@ pub use targets::{
     parse, select, standalones, target_missing_events,
 };
 pub use termination::{
-    AgentOverrideFault, BranchFault, ChoiceKey, CommandError, ConfigError, ConfigFileName,
-    ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault, FileCause, GitOperation,
-    InternalError, MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault,
-    PathField, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
-    ReservedLocation, SelectionError, StatusCollectionError, Termination, TomlParseError, TypedKey,
-    UnsafeReason, Usage, UsageError, UsageRule, ValueType,
+    AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
+    ConfigError, ConfigFileName, ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault,
+    FileCause, GitOperation, InternalError, MergedTable, ModelTierFault, NestedExcludedKey,
+    NestedOnlyKey, ParseFault, PathField, ProvisionCommandError, ProvisionEntryError, RemovedKey,
+    RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault, ReservedLocation, SelectionError,
+    StatusCollectionError, Termination, TokenFault, TomlParseError, TypedKey, UnsafeReason, Usage,
+    UsageError, UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
