@@ -122,9 +122,10 @@ pub(crate) fn losses(children: &[Child<'_>]) -> (Vec<String>, Vec<String>) {
 }
 
 /// Hands `sink` what the teardown would do in `children`: first each environment of each child that would be
-/// destroyed, in the order of its state, then each child whose workspace services would be stopped because its
-/// configuration binds a service provider. A child whose configuration cannot be read is handed to `sink` as
-/// an error of its project, and the others are still previewed. Answers whether every one could be read.
+/// destroyed, in the order of its state, then each child whose workspace services would be stopped because it
+/// holds the configuration file of a service provider. A child for which that cannot be told is handed to `sink`
+/// as an error of its project, and the others are still previewed. Answers whether it could be told for every
+/// one.
 pub(crate) fn preview(
     nesting: &Nesting<'_>,
     children: &[Child<'_>],
@@ -393,10 +394,8 @@ mod tests {
     #[test]
     fn a_child_call_that_cannot_be_made_has_no_completion_and_names_what_it_was_for() {
         let files = MemoryFiles::default()
-            .with(
-                "/ws/alpha/web/.winter/config.toml",
-                b"[capabilities]\nservice = \"tmux\"\n",
-            )
+            .with("/ws/alpha/web/.winter/config.toml", b"")
+            .with("/ws/alpha/web/.winter/config/service-tmux/config.toml", b"")
             .with("/ws/alpha/api/.winter/config.toml", b"not toml");
         let ports = Ports {
             files: &files,
@@ -443,17 +442,20 @@ mod tests {
                 "web error: nested env a",
                 "web $ winter service down workspace",
                 "web error: nested workspace services",
-                "api error: nested workspace services",
             ]
         );
     }
 
     #[test]
     fn each_child_call_ends_before_the_next_starts() {
-        let bound = b"[capabilities]\nservice = \"tmux\"\n";
-        let files = MemoryFiles::default()
-            .with("/ws/alpha/web/.winter/config.toml", bound)
-            .with("/ws/alpha/api/.winter/config.toml", bound);
+        let files = ["web", "api"]
+            .iter()
+            .fold(MemoryFiles::default(), |files, name| {
+                let root = format!("/ws/alpha/{name}/.winter");
+                files
+                    .with(&format!("{root}/config.toml"), b"")
+                    .with(&format!("{root}/config/service-tmux/config.toml"), b"")
+            });
         let programs = Recording::default();
         // Neither phase writes anything, so the writer is never called.
         let ports = Ports {

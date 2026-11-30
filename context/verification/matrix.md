@@ -1360,16 +1360,21 @@ rewrite them.
     work, and preview:
 
     ```bash
-    printf '[capabilities]\nservice = "tmux"\n' >"$ws/eta/api/.winter/config.toml"
+    mkdir -p "$ws/eta/api/.winter/config/service-tmux" && : >"$ws/eta/api/.winter/config/service-tmux/config.toml"
     printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[]},{"name":"gamma","worktrees":[]}],"projects":[],"standalones":[]}' \
       "$ws/eta/api" >"$tree/status.json"
     snapshot >"$evidence/before-preview"
     run nested-preview ws destroy eta --dry-run </dev/null
+    mv "$ws/eta/api/.winter/config/service-tmux" "$ws/eta/api/.winter/config/winter-service-tmux"
+    run nested-preview-old ws destroy eta --dry-run </dev/null
+    mv "$ws/eta/api/.winter/config/winter-service-tmux" "$ws/eta/api/.winter/config/service-tmux"
     ```
 
     Expect exit 0, empty stderr, and on stdout, in this order, `would destroy nested env beta` at `eta/api/beta`, the
     same for `gamma`, `would stop nested workspace services` at `eta/api`, and `would remove worktree`. A `snapshot`
-    equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`.
+    equals `before-preview`, and every line of `$evidence/winter.calls` is still `ws status --json`. `nested-preview-old`,
+    where the child holds only `winter-service-tmux/config.toml`, exits 0 and still prints `would stop nested workspace
+    services` at `eta/api`.
 
 11. **Nested retirement.** Replace the stand-in with one that answers by command, report one clean child environment
     `beta`, and give the nested workspace a service provider:
@@ -1386,7 +1391,7 @@ rewrite them.
     EOF
     printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[{"repo":"lib","dirty":0,"ahead":0,"tracking_ahead":0,"upstream":"origin/beta","tracking_ref_present":true}]}],"projects":[],"standalones":[]}' \
       "$ws/eta/api" >"$tree/status.json"
-    printf '[capabilities]\nservice = "tmux"\n' >"$ws/eta/api/.winter/config.toml"
+    mkdir -p "$ws/eta/api/.winter/config/service-tmux" && : >"$ws/eta/api/.winter/config/service-tmux/config.toml"
     echo 0 >"$tree/service.exit"
     echo 1 >"$tree/destroy.exit"
     kept() {

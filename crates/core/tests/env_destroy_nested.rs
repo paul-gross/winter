@@ -14,7 +14,7 @@ use winter_workspace_core::{
     PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, Termination, destroy, load_workspace,
 };
 use winter_workspace_test_support::{
-    CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot_outside_git,
+    CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot_outside_git,
 };
 
 #[path = "support/spans.rs"]
@@ -232,7 +232,7 @@ impl Fixture {
         (end, calls)
     }
 
-    /// Gives the nested project `name` a service provider, in a local configuration git ignores.
+    /// Gives the nested project `name` a service provider, in a provider configuration git ignores.
     fn binds_service(&self, name: &str) {
         let exclude = self
             .root
@@ -240,13 +240,10 @@ impl Fixture {
             .join(name)
             .join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().expect("info/")).expect("info/");
-        fs::write(exclude, "/.winter/config.local.toml\n").expect("the exclude file");
-        let local = self
-            .root
-            .join("alpha")
-            .join(name)
-            .join(".winter/config.local.toml");
-        fs::write(local, "[capabilities]\nservice = 'tmux'\n").expect("the local configuration");
+        fs::write(exclude, "/.winter/config/\n").expect("the exclude file");
+        let provider = self.child_root(name).join(".winter/config/service-tmux");
+        fs::create_dir_all(&provider).expect("the provider directory");
+        fs::write(provider.join("config.toml"), "").expect("the provider configuration");
     }
 
     /// Makes the stand-in exit 1 from the command `command` in the nested project `name`.
@@ -730,22 +727,9 @@ fn a_sink_that_fails_during_a_phase_stops_the_run_before_the_next_one() {
     );
 }
 
-const BOUND: &str = "[capabilities]\nservice = \"tmux\"\n";
-
 impl Fixture {
     fn child_root(&self, name: &str) -> PathBuf {
         self.root.join("alpha").join(name)
-    }
-
-    /// Writes `text` as the shared configuration of the nested project `name`, committed so that the worktree
-    /// stays clean.
-    fn configures(&self, name: &str, text: &str) {
-        let root = self.child_root(name);
-        fs::write(root.join(".winter/config.toml"), text).expect("the child configuration");
-        Git::new(&self.tree)
-            .expect("git")
-            .run(&root, &["commit", "-qam", "configure"])
-            .expect("a commit");
     }
 
     /// The event of `action` on the nested project `name` at `location` below its root.
@@ -805,7 +789,7 @@ fn two_envs() -> Value {
 #[test]
 fn a_dry_run_previews_each_child_env_then_the_service_stop_before_the_worktrees() {
     let f = fixture();
-    f.configures("child", BOUND);
+    f.binds_service("child");
     f.holds("child", two_envs(), json!([]));
     let before = f.files();
 
@@ -834,7 +818,7 @@ fn a_dry_run_previews_each_child_env_then_the_service_stop_before_the_worktrees(
 fn a_dry_run_previews_every_child_env_before_any_service_stop() {
     let f = fixture();
     for name in ["child", "other"] {
-        f.configures(name, BOUND);
+        f.binds_service(name);
         f.holds(name, env(json!({})), json!([]));
     }
 
@@ -868,9 +852,11 @@ fn a_child_that_binds_no_service_previews_no_service_stop() {
 }
 
 #[test]
-fn a_child_configuration_that_is_not_toml_fails_the_preview_of_its_services() {
+fn a_child_configuration_that_is_not_toml_does_not_fail_the_preview_of_its_services() {
     let f = fixture();
-    f.configures("other", BOUND);
+    for name in ["child", "other"] {
+        f.binds_service(name);
+    }
     f.holds("child", env(json!({})), json!([]));
     // The audit reads the configuration of each child as it reads its status, so the file of `child` goes bad
     // at the status read of `other`, which comes after.
@@ -886,22 +872,17 @@ fn a_child_configuration_that_is_not_toml_fails_the_preview_of_its_services() {
 
     let ran = f.destroy(true, true);
 
-    assert!(!ran.success, "{:?}", ran.events);
-    let errors = ran.errors();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].0, "child");
-    let cause = errors[0]
-        .1
-        .strip_prefix("nested workspace services — ")
-        .expect("the service preview's error");
-    assert!(cause.contains(&local.display().to_string()), "{cause}");
-    assert!(cause.contains("TOML"), "{cause}");
-    // The child that can be read is still previewed, and so are the worktrees.
-    let (events, ..) = previewed(&ran);
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(ran.errors(), []);
     assert_eq!(
-        events,
+        fs::read_to_string(&local).expect("the spoiled file"),
+        "not toml"
+    );
+    assert_eq!(
+        previewed(&ran).0,
         [
             f.nested_action("child", "beta", Action::WouldDestroyNestedEnv, "beta"),
+            f.nested_action("child", "", Action::WouldStopNestedServices, ""),
             f.nested_action("other", "", Action::WouldStopNestedServices, ""),
         ]
     );
