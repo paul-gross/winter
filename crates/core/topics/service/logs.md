@@ -24,8 +24,9 @@ one returns.
 
 ## Bounds and tail
 
-`-n N` or `--tail N` keeps the last `N` lines, `200` unless given, and `--tail all` keeps every line. The tail is taken
-over the combined lines of every provider, not per service or per provider.
+`-n N` or `--tail N` keeps the last `N` lines, `200` unless given, and `--tail all` keeps every line. A backlog takes the
+tail over the combined lines of every provider, not per service or per provider. A follow hands it to each provider, as
+[Follow](#follow) says.
 
 `--since` and `--until` take a duration ago, `<N>` followed by `s`, `m`, `h`, or `d`, or an RFC 3339 timestamp; both
 ends are included. They filter timestamped records alone: a record with no timestamp is kept, and one warning says the
@@ -37,8 +38,9 @@ timestamp is printed without one, with one warning.
 ## Follow
 
 `winter-workspace service logs alpha/api --follow` prints each line as it arrives and returns once every provider has
-ended. The providers are followed at once, and their lines come out in the order they arrive. The tail is handed to each
-provider and is not applied again to the combined lines. The time bounds and `--timestamps` apply to each record.
+ended. The providers are followed at once, and their lines come out in the order they arrive. Each provider is handed
+the tail and applies it itself; it is not applied again to the combined lines. The time bounds and `--timestamps` apply
+to each record.
 
 One provider's end, a failed one included, does not end the others: its failure is one line on stderr. An interrupt
 stops every provider. A stdout that is closed or cannot be written stops each provider at its next record, so a quiet
@@ -53,7 +55,8 @@ own code. In a follow the first failure is the first in the order the providers 
 It exits 1 and reads no log, saying why on stderr, when no provider is active, naming the configuration files that would
 activate one; when a provider's configuration is under its old directory name; when two providers declare one name;
 when what the patterns are matched against cannot be read; and when a provider's declarations fail and no provider is
-left to ask. It exits 1 when stdout is closed or cannot be written.
+left to ask. It exits 1 when stdout is closed or cannot be written. A follow reaches that exit only once every provider
+has ended: while a quiet one writes no further record it keeps running, and an interrupt then ends it with 130.
 
 An invalid `--tail`, `--since`, or `--until` is a usage error, exit 2. An interrupt of a backlog lets the running call
 return, calls no further provider, prints nothing more, and exits 130. An interrupt of a follow stops every provider,

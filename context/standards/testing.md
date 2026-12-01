@@ -31,7 +31,8 @@ Choose the lowest tier that can make the claim:
   Process observations and owned-child fixtures follow the named
   [OS-host/program-port exception](#os-hostprogram-port-exception), not arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
-  of the library reaches yet or that another epic's command calls.
+  of the library reaches yet or that another epic's command calls. The one component test that calls an entry a command
+  does reach is the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception).
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's
@@ -330,8 +331,9 @@ Provider and domain tests use the scripted host, not this exception.
 
 One component test of a domain entry also uses the FIFO witness: the follow cleanup test of
 `crates/core/tests/service_logs.rs`. It calls the re-exported `service_logs`, which a command reaches too, with a
-stand-in provider of its own and a scripted host of its own. The provider runs `/bin/sh` and `sleep` through
-`OsPrograms::stream_until` in the test's tree, and the test notes the interrupt in an `Interrupts` of its own.
+stand-in provider of its own and a scripted host of its own. The test makes its FIFO with `mkfifo` in `/bin/sh` through
+`OsPrograms::run`, and the provider runs `/bin/sh` and `sleep` through `OsPrograms::stream_until`, both in the test's
+tree. The interrupt is noted in an `Interrupts` of the test's own.
 
 ## Tests that must fail
 
