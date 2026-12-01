@@ -4,5 +4,5 @@ How the repository is divided into packages and modules, and where each kind of 
 
 | Document                       | Read when                                                                           |
 | ------------------------------ | ----------------------------------------------------------------------------------- |
-| [structure.md](./structure.md) | You add a module or a dependency, or need to know what may depend on what.          |
+| [structure.md](./structure.md) | You locate code or plan test scaffolding, add a module or dependency, or need to know what may depend on what. |
 | [changes.md](./changes.md)     | You add a command, an error kind, or a domain module and need the files it touches. |
