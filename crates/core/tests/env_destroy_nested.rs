@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use winter_workspace_core::{
     Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
-    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, Termination, destroy, load_workspace,
+    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, Termination, load_workspace,
 };
 use winter_workspace_test_support::{
     CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot_outside_git,
@@ -23,6 +23,10 @@ use spans::Spans;
 
 #[path = "support/programs.rs"]
 mod programs;
+
+#[path = "support/no_services.rs"]
+mod no_services;
+use no_services::destroy_without_services;
 
 const STATE: &str = "[env_index]\nalpha = 1\n";
 /// The exclude file of the workspace, holding the block of `alpha`.
@@ -219,7 +223,7 @@ impl Fixture {
             err: &mut stderr,
             log: Log::DEFAULT,
         };
-        let end = destroy(
+        let end = destroy_without_services(
             &ports,
             &env,
             &mut diagnostics,

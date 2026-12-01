@@ -1878,8 +1878,8 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-destroy`
 
 Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
-JSON, nested audit, nested preview, and nested retirement. Use it when changing the selection, the confirmation, the
-teardown, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
+JSON, nested audit, nested preview, nested retirement, and service stop. Use it when changing the selection, the
+confirmation, the teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
 binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -2058,8 +2058,31 @@ rewrite them.
       `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
       `worktree_removed`; `eta/` is gone.
 
+12. **Service stop.** No provider is built in, so the binary reaches an active backend with no implementation, which is
+    silent, and the removed configuration layout, which is one warning for each environment. Step 9 left the project
+    nested, under which a new `ws init` fails, so remove that line first:
+
+    ```bash
+    sed -i '/^nested = true$/d' "$ws/.winter/config.toml"
+    for env in theta iota kappa; do run "init-$env" ws init "$env" </dev/null; done
+    mkdir -p "$ws/.winter/config/service-tmux" && : >"$ws/.winter/config/service-tmux/config.toml"
+    run svc-current ws destroy theta --force --json </dev/null
+    mv "$ws/.winter/config/service-tmux" "$ws/.winter/config/winter-service-tmux"
+    run svc-dry ws destroy iota kappa --dry-run </dev/null
+    test -d "$ws/iota" && test -d "$ws/kappa" && echo kept >"$evidence/svc-dry.kept"
+    run svc-removed ws destroy iota kappa --force --json </dev/null
+    ```
+
+    Expect every `init-*` to exit 0, and:
+
+    - `svc-current`: exit 0, empty stderr, no `services_stopped` or `service_state_removed` on stdout; `theta/` is gone.
+    - `svc-dry`: exit 0, empty stderr; `svc-dry.kept` holds `kept`.
+    - `svc-removed`: exit 0; its stderr is exactly two lines that start `stopping services — service-tmux:`, one for
+      each environment, each naming the old and the new configuration file; neither action is on stdout; `iota/` and
+      `kappa/` are gone, and `.winter/config/winter-service-tmux/config.toml` is still there.
+
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
-environment or in `projects/`; and after step 11, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
+environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
 exits 0.
 Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 

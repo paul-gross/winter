@@ -113,6 +113,10 @@ pub enum Action {
     NestedEnvDestroyed,
     /// The location is the nested workspace.
     NestedServicesStopped,
+    /// The location is the provider, `service-<backend>`.
+    ServicesStopped,
+    /// The location is the removed state path.
+    ServiceStateRemoved,
 }
 
 impl Action {
@@ -145,6 +149,8 @@ impl Action {
             Self::NestedOverlayWritten => "nested_overlay_written",
             Self::NestedEnvDestroyed => "nested_env_destroyed",
             Self::NestedServicesStopped => "nested_workspace_services_stopped",
+            Self::ServicesStopped => "services_stopped",
+            Self::ServiceStateRemoved => "service_state_removed",
         }
     }
 }
@@ -242,6 +248,10 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                     Stdout,
                     format!("nested workspace services stopped at {location}"),
                 ),
+                Action::ServicesStopped => (Stdout, format!("services stopped by {location}")),
+                Action::ServiceStateRemoved => {
+                    (Stdout, format!("service state removed at {location}"))
+                }
                 Action::WorktreeDetached => (
                     Stderr,
                     format!("warning: HEAD is detached at {location}; not reattached"),
@@ -784,6 +794,8 @@ mod tests {
                 Action::NestedServicesStopped,
                 "nested_workspace_services_stopped",
             ),
+            (Action::ServicesStopped, "services_stopped"),
+            (Action::ServiceStateRemoved, "service_state_removed"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -818,6 +830,8 @@ mod tests {
             Action::NestedOverlayWritten,
             Action::NestedEnvDestroyed,
             Action::NestedServicesStopped,
+            Action::ServicesStopped,
+            Action::ServiceStateRemoved,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -936,6 +950,16 @@ mod tests {
                 Action::NestedServicesStopped,
                 Stdout,
                 "nested workspace services stopped at /w/alpha/api",
+            ),
+            (
+                Action::ServicesStopped,
+                Stdout,
+                "services stopped by /w/alpha/api",
+            ),
+            (
+                Action::ServiceStateRemoved,
+                Stdout,
+                "service state removed at /w/alpha/api",
             ),
         ] {
             let event = InitEvent::RepoAction {

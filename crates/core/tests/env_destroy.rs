@@ -13,8 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use winter_workspace_core::{
     Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
-    PinPorts, ProcessEnv, ReadFiles, RunEnd, RunPrograms, Termination, WriteFiles, destroy,
-    load_workspace,
+    PinPorts, ProcessEnv, ReadFiles, RunEnd, RunPrograms, Termination, WriteFiles, load_workspace,
 };
 use winter_workspace_test_support::{
     CommitSpec, Found, Git, TempTree, WorkspaceBuilder, snapshot, snapshot_outside_git,
@@ -26,6 +25,10 @@ use spans::Spans;
 
 #[path = "support/programs.rs"]
 mod programs;
+
+#[path = "support/no_services.rs"]
+mod no_services;
+use no_services::destroy_without_services;
 
 const PROJECTS: [&str; 2] = ["api", "web"];
 
@@ -168,7 +171,7 @@ impl Fixture {
                 err: &mut stderr,
                 log: Log::DEFAULT,
             };
-            destroy(
+            destroy_without_services(
                 &ports,
                 &self.env,
                 &mut diagnostics,

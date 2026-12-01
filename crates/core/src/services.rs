@@ -227,7 +227,8 @@ pub fn doctor_checks(
     checks
 }
 
-fn check_source(backend: Backend) -> &'static str {
+/// The provider of `backend` as a source of what the user reads: `service-<backend>`.
+pub(crate) fn check_source(backend: Backend) -> &'static str {
     match backend {
         Backend::Docker => "service-docker",
         Backend::ProcessCompose => "service-process-compose",

@@ -123,6 +123,8 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     };
     let destroyed = env_destroy::run(
         &ports,
+        cx.host,
+        cx.interrupts,
         cx.env,
         &mut diagnostics,
         cx.cwd,
