@@ -418,6 +418,12 @@ impl PsContainer {
         }
     }
 
+    /// The native startup gate's answer: `running` with health `healthy` or none is ready; `starting`,
+    /// `unhealthy`, and any state but `running` are not.
+    fn native_ready(&self) -> bool {
+        self.state == "running" && matches!(self.health.as_deref(), None | Some("healthy"))
+    }
+
     /// The state and health of the container in a status document.
     fn observed(&self) -> (State, Health) {
         match (self.state.as_str(), self.health.as_deref()) {
@@ -475,6 +481,219 @@ fn parse_ps(stdout: &str, diagnostics: &mut Diagnostics<'_>) -> PsOutput {
         diagnostics::notice(diagnostics.err, warning);
     }
     PsOutput::Containers(containers)
+}
+
+/// The native startup gate's settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Gate {
+    /// `up`'s budget.
+    timeout: Duration,
+    /// Seconds between polls: any `f64`, NaN and infinity included.
+    interval: f64,
+}
+
+const POLL_INTERVAL_VARIABLE: &str = "WSD_UP_POLL_INTERVAL";
+const DEFAULT_POLL_INTERVAL: f64 = 2.0;
+/// The longest the gate sleeps before it looks at the interrupts again.
+const INTERRUPT_SLICE: Duration = Duration::from_millis(100);
+
+/// Reads `text` as Python's `float()` does: surrounding whitespace ignored, underscores allowed between
+/// digits, NaN and infinity accepted.
+fn python_float(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.contains('_') {
+        let bytes = text.as_bytes();
+        let between_digits = |at: usize| {
+            at > 0
+                && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+                && bytes[at - 1].is_ascii_digit()
+        };
+        if !(0..bytes.len()).all(|at| bytes[at] != b'_' || between_digits(at)) {
+            return None;
+        }
+        return text.replace('_', "").parse().ok();
+    }
+    text.parse().ok()
+}
+
+impl Gate {
+    /// The gate of `budget`, with the interval from the call's launch environment, else the process
+    /// environment.
+    fn of(
+        budget: Duration,
+        env: &LaunchEnvironment,
+        snapshot: &crate::process::ProcessEnv,
+    ) -> Result<Self, ProviderFailure> {
+        let from_call = env
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == POLL_INTERVAL_VARIABLE)
+            .map(|(_, value)| value.clone());
+        let raw = match from_call {
+            Some(value) => Some(value),
+            None => match snapshot.get(POLL_INTERVAL_VARIABLE) {
+                None => None,
+                Some(value) => Some(value.to_str().map(str::to_owned).ok_or_else(|| {
+                    failure(
+                        1,
+                        format!("{POLL_INTERVAL_VARIABLE} is not a number of seconds"),
+                    )
+                })?),
+            },
+        };
+        let interval = match raw {
+            None => DEFAULT_POLL_INTERVAL,
+            Some(raw) => python_float(&raw).ok_or_else(|| {
+                failure(
+                    1,
+                    format!("{POLL_INTERVAL_VARIABLE} is not a number of seconds: {raw:?}"),
+                )
+            })?,
+        };
+        Ok(Self {
+            timeout: budget,
+            interval,
+        })
+    }
+
+    /// How long to wait with `left` of the budget: `min(interval, left)` as Python's `min` answers it.
+    fn wait(&self, left: Duration) -> Result<Duration, ProviderFailure> {
+        let seconds = if left.as_secs_f64() < self.interval {
+            left.as_secs_f64()
+        } else {
+            self.interval
+        };
+        Duration::try_from_secs_f64(seconds).map_err(|_| {
+            failure(
+                1,
+                format!("cannot wait {seconds} seconds between readiness polls"),
+            )
+        })
+    }
+}
+
+/// One readiness poll: whether it is ready and, when it is not, why.
+struct Poll {
+    ready: bool,
+    cause: String,
+}
+
+/// Reads the stdout of a poll against the covered services `covered`.
+fn judge(finished: &Finished, covered: &[String], diagnostics: &mut Diagnostics<'_>) -> Poll {
+    let stdout = String::from_utf8_lossy(&finished.stdout);
+    let (ready, cause) = match parse_ps(&stdout, diagnostics) {
+        PsOutput::Malformed => (false, "compose ps output could not be read".to_owned()),
+        PsOutput::Containers(containers) => {
+            let mut cause = None;
+            for service in covered {
+                let mut held = containers
+                    .iter()
+                    .filter(|container| container.service.as_deref() == Some(service));
+                let reason = match held.clone().next() {
+                    None => Some(format!("{service}: no container")),
+                    Some(_) => held
+                        .find(|container| !container.native_ready())
+                        .map(|container| {
+                            let name = container.name.as_deref().or(container.id.as_deref());
+                            format!("{service}: {} is not ready", name.unwrap_or("a container"))
+                        }),
+                };
+                if reason.is_some() {
+                    cause = reason;
+                    break;
+                }
+            }
+            (cause.is_none(), cause.unwrap_or_default())
+        }
+    };
+    if ready || finished.exit == Exit::Code(0) {
+        return Poll { ready, cause };
+    }
+    // A poll that failed says why before what its stdout held.
+    let mut message = match finished.exit {
+        Exit::Code(code) => format!("docker exited with code {code}"),
+        Exit::Signal(signal) => format!("docker was ended by signal {signal}"),
+    };
+    let stderr = String::from_utf8_lossy(&finished.stderr);
+    let stderr = stderr.trim();
+    if !stderr.is_empty() {
+        message = format!("{message}: {stderr}");
+    }
+    Poll {
+        ready,
+        cause: message,
+    }
+}
+
+/// Sleeps `wait` through the host, looking at the interrupts at most [`INTERRUPT_SLICE`] apart.
+fn sleep_until_interrupted(
+    host: &dyn ProviderHost,
+    interrupts: &Interrupts,
+    wait: Duration,
+) -> Result<(), ProviderFailure> {
+    let mut left = wait;
+    while !left.is_zero() {
+        if interrupts.pending() {
+            break;
+        }
+        let slice = left.min(INTERRUPT_SLICE);
+        host.sleep(slice);
+        left -= slice;
+    }
+    if interrupts.pending() {
+        return Err(interrupted());
+    }
+    Ok(())
+}
+
+/// Waits for every covered service of a started project to be ready, polling `compose ps` until the gate's
+/// budget is spent; at least one poll always runs.
+fn wait_until_ready(
+    call: &mut Invocation<'_, '_>,
+    compose: &ComposeScope,
+    environment: &LaunchEnvironment,
+    gate: &Gate,
+    covered: &[String],
+) -> Result<(), ProviderFailure> {
+    let ps = ["ps", "--all", "--format", "json"];
+    let deadline = call.host.monotonic().saturating_add(gate.timeout);
+    loop {
+        let finished = with_compose_call(call, compose, environment, &ps, &[], |call, docker| {
+            call.programs.run(docker)
+        });
+        let finished = match finished {
+            Ok(finished) => finished,
+            Err(error) => return call_ending(Err(error), call.interrupts),
+        };
+        if call.interrupts.pending() {
+            return Err(interrupted());
+        }
+        let poll = judge(&finished, covered, call.diagnostics);
+        let covering = covered.join(", ");
+        if poll.ready {
+            let note = format!(
+                "{}: {covering} ready; the services compose started as their dependencies were not covered",
+                compose.project
+            );
+            diagnostics::notice(call.diagnostics.err, &note);
+            return Ok(());
+        }
+        let left = deadline.saturating_sub(call.host.monotonic());
+        if left.is_zero() {
+            return Err(failure(
+                1,
+                format!(
+                    "{}: not ready after {}s: {covering}: {}",
+                    compose.project,
+                    gate.timeout.as_secs_f64(),
+                    poll.cause
+                ),
+            ));
+        }
+        let wait = gate.wait(left)?;
+        sleep_until_interrupted(call.host, call.interrupts, wait)?;
+    }
 }
 
 /// The entries of the declared services in declaration order, then of each undeclared service of `containers`
@@ -884,8 +1103,9 @@ impl ServiceProvider for Docker {
         call: &mut Invocation<'_, '_>,
         target: &Target,
         env: &LaunchEnvironment,
-        _budget: Duration,
+        budget: Duration,
     ) -> Result<(), ProviderFailure> {
+        let gate = Gate::of(budget, env, call.snapshot)?;
         let config = self.config(call)?;
         let scope = target.scope.as_str();
         let declared = config.services(ScopeKind::of(scope));
@@ -917,7 +1137,13 @@ impl ServiceProvider for Docker {
             }
         };
         let environment = compose_environment(env, &compose, config);
-        compose_call(call, &compose, &environment, &["up", "-d"], &services)
+        compose_call(call, &compose, &environment, &["up", "-d"], &services)?;
+        let covered = if services.is_empty() {
+            declared
+        } else {
+            &services[..]
+        };
+        wait_until_ready(call, &compose, &environment, &gate, covered)
     }
 
     fn down(
@@ -1086,6 +1312,10 @@ mod tests {
         script: Script,
         lines: &'static [&'static [u8]],
         calls: Mutex<Vec<Recorded>>,
+        /// The answers of the first readiness polls, `None` for a docker that cannot be started; the last
+        /// one repeats, and none answers every service of `up`'s tests ready.
+        polls: Mutex<VecDeque<Option<Finished>>>,
+        polled: Mutex<Vec<Recorded>>,
     }
 
     impl Recording {
@@ -1095,7 +1325,14 @@ mod tests {
                 script,
                 lines: &[],
                 calls: Mutex::default(),
+                polls: Mutex::default(),
+                polled: Mutex::default(),
             }
+        }
+
+        fn polling(self, answers: impl IntoIterator<Item = Option<Finished>>) -> Self {
+            *self.polls.lock().expect("polls") = answers.into_iter().collect();
+            self
         }
 
         fn exiting(code: i32) -> Self {
@@ -1134,8 +1371,21 @@ mod tests {
     }
 
     impl RunPrograms for Recording {
-        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
-            panic!("every docker call of `up` and `down` is streamed")
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            self.polled.lock().expect("polled").push(recorded(call));
+            let mut polls = self.polls.lock().expect("polls");
+            let answer = if polls.len() > 1 {
+                polls.pop_front().expect("an answer")
+            } else {
+                polls.front().cloned().unwrap_or_else(|| {
+                    Some(Finished {
+                        exit: Exit::Code(0),
+                        stdout: ps(&[("api", "running", ""), ("db", "running", "healthy")]).into(),
+                        stderr: Vec::new(),
+                    })
+                })
+            };
+            answer.ok_or_else(|| io::Error::other("no such program"))
         }
 
         fn stream_until(
@@ -1783,7 +2033,10 @@ mod tests {
         for service in [None, Some("*")] {
             let upped = up(&two_services(), "alpha", service, Recording::exiting(0));
             assert_eq!(upped.answer, Ok(()));
-            assert_eq!(upped.err, "");
+            assert_eq!(
+                upped.err,
+                "winter-alpha: api, db ready; the services compose started as their dependencies were not covered\n"
+            );
             let expected = Recorded {
                 program: Program::Argv,
                 args: argv(&["up", "-d"]),
@@ -1808,7 +2061,10 @@ mod tests {
     fn a_partial_up_starts_the_matched_services_and_notes_them() {
         let upped = up(&two_services(), "alpha", Some("a*"), Recording::exiting(0));
         assert_eq!(upped.answer, Ok(()));
-        assert_eq!(upped.err, "starting api in project winter-alpha\n");
+        assert_eq!(
+            upped.err,
+            "starting api in project winter-alpha\nwinter-alpha: api ready; the services compose started as their dependencies were not covered\n"
+        );
         let [call] = &upped.calls[..] else {
             panic!("one call: {:?}", upped.calls);
         };
@@ -1867,7 +2123,10 @@ mod tests {
         let mut programs = Recording::exiting(0);
         programs.lines = &[b"Container api  Started", b"\xff"];
         let upped = up(&two_services(), "alpha", None, programs);
-        assert_eq!(upped.err, "Container api  Started\n\u{fffd}\n");
+        assert_eq!(
+            upped.err,
+            "Container api  Started\n\u{fffd}\nwinter-alpha: api, db ready; the services compose started as their dependencies were not covered\n"
+        );
     }
 
     #[test]
@@ -1894,6 +2153,459 @@ mod tests {
         let upped = up(&two_services(), "alpha", None, programs);
         assert_eq!(upped.answer, Err(interrupted()));
         assert_eq!(upped.calls.len(), 1);
+    }
+
+    /// The stdout of `compose ps` for `(service, state, health)` containers.
+    fn ps(containers: &[(&str, &str, &str)]) -> String {
+        let line = |(index, (service, state, health)): (usize, &(&str, &str, &str))| {
+            let health = if health.is_empty() {
+                String::new()
+            } else {
+                format!(r#","Health":"{health}""#)
+            };
+            format!(
+                r#"{{"Service":"{service}","Name":"winter-alpha-{service}-{index}","State":"{state}"{health}}}"#
+            )
+        };
+        let lines: Vec<String> = containers.iter().enumerate().map(line).collect();
+        lines.join("\n")
+    }
+
+    fn answered(stdout: &str) -> Option<Finished> {
+        answered_with(Exit::Code(0), stdout, "")
+    }
+
+    fn answered_with(exit: Exit, stdout: &str, stderr: &str) -> Option<Finished> {
+        finished(exit, stdout, stderr).ok()
+    }
+
+    /// What `up` did for the gate: its answer, stderr, the calls it made, and the time it took.
+    struct Gated {
+        answer: Result<(), ProviderFailure>,
+        err: String,
+        started: usize,
+        polls: usize,
+        elapsed: Duration,
+    }
+
+    fn gated_with(
+        config: &str,
+        service: Option<&str>,
+        budget: Duration,
+        launched: &[(&str, &str)],
+        snapshot: &[(&str, &str)],
+        programs: Recording,
+    ) -> Gated {
+        gated_on(
+            config,
+            service,
+            budget,
+            launched,
+            snapshot,
+            programs,
+            &Interrupts::new(),
+            &host(&[ENV_FILE, WORKSPACE_FILE]),
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one scenario of the gate")]
+    fn gated_on(
+        config: &str,
+        service: Option<&str>,
+        budget: Duration,
+        launched: &[(&str, &str)],
+        snapshot: &[(&str, &str)],
+        programs: Recording,
+        interrupts: &Interrupts,
+        host: &MemoryHost,
+    ) -> Gated {
+        let target = Target {
+            scope: "alpha".to_owned(),
+            service: service.map(str::to_owned),
+        };
+        let snapshot = ProcessEnv::from_vars(
+            snapshot
+                .iter()
+                .map(|&(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        let files = files(config);
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let before = host.monotonic();
+        let answer = Docker::default().up(
+            &mut Invocation {
+                root: Path::new("/ws"),
+                service_prefix: "winter",
+                ports_per_env: 20,
+                snapshot: &snapshot,
+                files: &files,
+                host,
+                programs: &programs,
+                interrupts,
+                diagnostics: &mut diagnostics,
+            },
+            &target,
+            &launch(launched),
+            budget,
+        );
+        Gated {
+            answer,
+            err: String::from_utf8(err).expect("UTF-8"),
+            started: programs.calls.lock().expect("calls").len(),
+            polls: programs.polled.lock().expect("polled").len(),
+            elapsed: host.monotonic() - before,
+        }
+    }
+
+    fn gated(budget: Duration, programs: Recording) -> Gated {
+        gated_with(&two_services(), None, budget, &[], &[], programs)
+    }
+
+    const SECONDS: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn a_poll_is_the_ps_listing_of_the_compose_environment_and_covers_every_replica() {
+        let programs = Recording::exiting(0);
+        let gated = gated(SECONDS(10), programs);
+        assert_eq!(gated.answer, Ok(()));
+        assert_eq!(gated.polls, 1);
+        assert_eq!(gated.elapsed, Duration::ZERO);
+        assert_eq!(
+            gated.err,
+            "winter-alpha: api, db ready; the services compose started as their dependencies were not covered\n"
+        );
+    }
+
+    #[test]
+    fn the_poll_call_has_the_shape_of_the_readiness_poll_row() {
+        let programs = Recording::exiting(0);
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let interrupts = Interrupts::new();
+        let target = Target {
+            scope: "alpha".to_owned(),
+            service: None,
+        };
+        let files = files(&two_services());
+        let snapshot = ProcessEnv::from_vars([]);
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        Docker::default()
+            .up(
+                &mut Invocation {
+                    root: Path::new("/ws"),
+                    service_prefix: "winter",
+                    ports_per_env: 20,
+                    snapshot: &snapshot,
+                    files: &files,
+                    host: &host,
+                    programs: &programs,
+                    interrupts: &interrupts,
+                    diagnostics: &mut diagnostics,
+                },
+                &target,
+                &launch(&[("WINTER_PORT_BASE", "4020")]),
+                SECONDS(1),
+            )
+            .expect("ready");
+        let calls = programs.calls.lock().expect("calls");
+        let polled = programs.polled.lock().expect("polled");
+        let [poll] = &polled[..] else {
+            panic!("one poll");
+        };
+        assert_eq!(poll.args, argv(&["ps", "--all", "--format", "json"]));
+        assert_eq!(poll.program, Program::Argv);
+        assert_eq!(poll.stdin, Stdin::Inherit);
+        assert_eq!(poll.group, Group::Shared);
+        assert_eq!(poll.interrupts, Some(address(&interrupts)));
+        assert_eq!(poll.env, calls[0].env);
+        assert_eq!(poll.remove, calls[0].remove);
+    }
+
+    #[test]
+    fn starting_then_healthy_is_ready_after_two_polls() {
+        let programs = Recording::exiting(0).polling([
+            answered(&ps(&[
+                ("api", "running", "starting"),
+                ("db", "running", ""),
+            ])),
+            answered(&ps(&[("api", "running", "healthy"), ("db", "running", "")])),
+        ]);
+        let gated = gated(SECONDS(10), programs);
+        assert_eq!(gated.answer, Ok(()));
+        assert_eq!(gated.polls, 2);
+        assert_eq!(gated.elapsed, SECONDS(2));
+    }
+
+    #[test]
+    fn a_container_that_stays_exited_fails_up_naming_it_at_the_deadline() {
+        let programs = Recording::exiting(0).polling([answered(&ps(&[
+            ("api", "running", ""),
+            ("db", "exited", ""),
+        ]))]);
+        let gated = gated(SECONDS(5), programs);
+        let message = gated.answer.expect_err("a failure").message;
+        assert!(message.contains("winter-alpha"), "{message}");
+        assert!(message.contains("5s"), "{message}");
+        assert!(message.contains("api, db"), "{message}");
+        assert!(message.contains("winter-alpha-db-1"), "{message}");
+        assert_eq!(gated.elapsed, SECONDS(5));
+        assert_eq!(gated.polls, 4);
+    }
+
+    #[test]
+    fn a_budget_of_zero_polls_once() {
+        let programs =
+            Recording::exiting(0).polling([answered(&ps(&[("api", "running", "starting")]))]);
+        let gated = gated(Duration::ZERO, programs);
+        assert_eq!(gated.answer.expect_err("a failure").exit, 1);
+        assert_eq!(gated.polls, 1);
+        assert_eq!(gated.elapsed, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_native_gate_answers_each_row_of_the_state_table() {
+        let row = |state: &str, health: &str| {
+            let output = ps(&[("api", state, health)]);
+            let PsOutput::Containers(containers) = parse_ps(
+                &output,
+                &mut Diagnostics {
+                    err: &mut Vec::new(),
+                    log: Log::DEFAULT,
+                },
+            ) else {
+                panic!("ps output");
+            };
+            containers[0].native_ready()
+        };
+        assert!(row("running", ""));
+        assert!(row("running", "healthy"));
+        assert!(!row("running", "starting"));
+        assert!(!row("running", "unhealthy"));
+        for state in [
+            "exited",
+            "created",
+            "dead",
+            "removing",
+            "paused",
+            "restarting",
+            "",
+        ] {
+            assert!(!row(state, ""), "{state}");
+            assert!(!row(state, "healthy"), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_service_with_no_container_is_not_ready() {
+        let programs = Recording::exiting(0).polling([answered(&ps(&[("api", "running", "")]))]);
+        let gated = gated(SECONDS(1), programs);
+        let message = gated.answer.expect_err("a failure").message;
+        assert!(message.ends_with("db: no container"), "{message}");
+    }
+
+    #[test]
+    fn an_undeclared_service_does_not_hold_a_whole_gate() {
+        let output = ps(&[
+            ("api", "running", ""),
+            ("db", "running", ""),
+            ("cache", "exited", ""),
+        ]);
+        let programs = Recording::exiting(0).polling([answered(&output)]);
+        let gated = gated(SECONDS(1), programs);
+        assert_eq!(gated.answer, Ok(()));
+        assert_eq!(gated.polls, 1);
+    }
+
+    #[test]
+    fn a_partial_gate_covers_the_selected_services_and_not_their_dependencies() {
+        let output = ps(&[("api", "running", ""), ("db", "running", "unhealthy")]);
+        let programs = Recording::exiting(0).polling([answered(&output)]);
+        let gated = gated_with(&two_services(), Some("api"), SECONDS(1), &[], &[], programs);
+        assert_eq!(gated.answer, Ok(()));
+        assert!(
+            gated.err.contains("winter-alpha: api ready"),
+            "{}",
+            gated.err
+        );
+    }
+
+    #[test]
+    fn every_replica_of_a_covered_service_must_be_ready() {
+        let output = ps(&[
+            ("api", "running", ""),
+            ("api", "running", "starting"),
+            ("db", "running", ""),
+        ]);
+        let programs = Recording::exiting(0).polling([answered(&output)]);
+        let gated = gated(SECONDS(1), programs);
+        let message = gated.answer.expect_err("a failure").message;
+        assert!(message.contains("winter-alpha-api-1"), "{message}");
+    }
+
+    #[test]
+    fn a_poll_that_exits_non_zero_names_its_code_and_stderr_when_it_never_succeeds() {
+        let programs =
+            Recording::exiting(0).polling([answered_with(Exit::Code(1), "", "daemon is down\n")]);
+        let gated = gated(SECONDS(3), programs);
+        let message = gated.answer.expect_err("a failure").message;
+        assert!(
+            message.contains("docker exited with code 1: daemon is down"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn output_that_is_no_ps_output_is_named_as_unreadable() {
+        let programs = Recording::exiting(0).polling([answered("not json")]);
+        let gated = gated(SECONDS(1), programs);
+        let message = gated.answer.expect_err("a failure").message;
+        assert!(
+            message.ends_with("compose ps output could not be read"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_poll_interval_is_read_from_the_call_then_the_process_environment() {
+        let not_ready = || answered(&ps(&[("api", "running", "starting")]));
+        let from_call = gated_with(
+            &two_services(),
+            None,
+            SECONDS(2),
+            &[("WSD_UP_POLL_INTERVAL", " 0.5 ")],
+            &[("WSD_UP_POLL_INTERVAL", "1")],
+            Recording::exiting(0).polling([not_ready()]),
+        );
+        assert_eq!(from_call.polls, 5);
+        let from_process = gated_with(
+            &two_services(),
+            None,
+            SECONDS(2),
+            &[],
+            &[("WSD_UP_POLL_INTERVAL", "1")],
+            Recording::exiting(0).polling([not_ready()]),
+        );
+        assert_eq!(from_process.polls, 3);
+    }
+
+    #[test]
+    fn a_poll_interval_that_is_no_number_fails_before_any_call() {
+        for value in ["abc", "", "1_", "_1", "1__0", "0x10"] {
+            let gated = gated_with(
+                &two_services(),
+                None,
+                SECONDS(1),
+                &[("WSD_UP_POLL_INTERVAL", value)],
+                &[],
+                Recording::exiting(0),
+            );
+            assert_eq!(gated.answer.expect_err("a failure").exit, 1, "{value:?}");
+            assert_eq!((gated.started, gated.polls), (0, 0), "{value:?}");
+        }
+        assert_eq!(python_float("1_0.5"), Some(10.5));
+        assert!(python_float("nan").is_some_and(f64::is_nan));
+        assert_eq!(python_float("inf"), Some(f64::INFINITY));
+    }
+
+    #[test]
+    fn a_negative_or_nan_wait_fails_after_the_first_poll() {
+        for value in ["-1", "nan"] {
+            let programs =
+                Recording::exiting(0).polling([answered(&ps(&[("api", "running", "starting")]))]);
+            let gated = gated_with(
+                &two_services(),
+                None,
+                SECONDS(5),
+                &[("WSD_UP_POLL_INTERVAL", value)],
+                &[],
+                programs,
+            );
+            assert_eq!(gated.answer.expect_err("a failure").exit, 1, "{value}");
+            assert_eq!((gated.started, gated.polls), (1, 1), "{value}");
+            assert_eq!(gated.elapsed, Duration::ZERO, "{value}");
+        }
+    }
+
+    #[test]
+    fn an_infinite_interval_waits_the_time_left() {
+        let programs =
+            Recording::exiting(0).polling([answered(&ps(&[("api", "running", "starting")]))]);
+        let gated = gated_with(
+            &two_services(),
+            None,
+            SECONDS(3),
+            &[("WSD_UP_POLL_INTERVAL", "inf")],
+            &[],
+            programs,
+        );
+        assert_eq!(gated.polls, 2);
+        assert_eq!(gated.elapsed, SECONDS(3));
+    }
+
+    #[test]
+    fn the_up_timeout_variable_is_not_read() {
+        let programs =
+            Recording::exiting(0).polling([answered(&ps(&[("api", "running", "starting")]))]);
+        let gated = gated_with(
+            &two_services(),
+            None,
+            SECONDS(4),
+            &[("WSD_UP_TIMEOUT", "1")],
+            &[("WSD_UP_TIMEOUT", "1")],
+            programs,
+        );
+        assert_eq!(gated.elapsed, SECONDS(4));
+    }
+
+    #[test]
+    fn a_docker_that_cannot_be_started_for_a_poll_fails_at_once() {
+        let programs = Recording::exiting(0).polling([None]);
+        let gated = gated(SECONDS(10), programs);
+        let expected = failure(1, "docker cannot be started: no such program".to_owned());
+        assert_eq!(gated.answer, Err(expected));
+        assert_eq!((gated.polls, gated.elapsed), (1, Duration::ZERO));
+    }
+
+    #[test]
+    fn a_failed_start_runs_no_poll() {
+        let gated = gated(SECONDS(10), Recording::exiting(3));
+        assert_eq!(gated.answer.expect_err("a failure").exit, 3);
+        assert_eq!(gated.polls, 0);
+    }
+
+    #[test]
+    fn an_interrupt_noted_during_a_sleep_ends_up_within_a_slice() {
+        let interrupts = std::sync::Arc::new(Interrupts::new());
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let noted = std::sync::Arc::clone(&interrupts);
+        let sleeps = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&sleeps);
+        host.set_on_sleep(move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 2 {
+                noted.note();
+            }
+        });
+        let programs =
+            Recording::exiting(0).polling([answered(&ps(&[("api", "running", "starting")]))]);
+        let gated = gated_on(
+            &two_services(),
+            None,
+            SECONDS(30),
+            &[],
+            &[],
+            programs,
+            &interrupts,
+            &host,
+        );
+        assert_eq!(gated.answer, Err(interrupted()));
+        assert_eq!(gated.elapsed, Duration::from_millis(300));
+        assert_eq!(gated.polls, 1);
     }
 
     #[test]

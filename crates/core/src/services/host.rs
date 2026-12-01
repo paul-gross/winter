@@ -96,6 +96,14 @@ pub(crate) struct MemoryHost {
 }
 
 #[cfg(test)]
+impl MemoryHost {
+    /// Runs `hook` after each `sleep` has advanced the clocks.
+    pub(crate) fn set_on_sleep(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.state.lock().expect("state").on_sleep = Some(std::sync::Arc::new(hook));
+    }
+}
+
+#[cfg(test)]
 type Script<T> = Box<dyn Fn() -> T + Send>;
 
 #[cfg(test)]
