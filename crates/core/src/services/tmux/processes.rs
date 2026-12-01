@@ -71,7 +71,9 @@ pub struct OsProcessTable<'a> {
 }
 
 impl<'a> OsProcessTable<'a> {
-    /// The table read through `programs`, each program started in `cwd`.
+    /// The table read through `programs`, each program started in `cwd`, which must be an existing directory:
+    /// a start in a missing one fails as a program that is not found does, and reads as
+    /// [`ProcessError::Missing`].
     pub fn new(programs: &'a dyn RunPrograms, cwd: &'a Path) -> Self {
         Self { programs, cwd }
     }
@@ -311,7 +313,7 @@ mod tests {
         );
         // One sleep, taken after the three TERMs.
         assert_eq!(*slept.lock().expect("slept"), [3]);
-        assert_eq!(host.monotonic(), GRACE);
+        assert_eq!(host.monotonic(), Duration::from_secs(1));
     }
 
     #[test]
