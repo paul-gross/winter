@@ -9,7 +9,7 @@ use std::time::Duration;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, PrimitiveDateTime, UtcOffset};
 
-use super::commands::{failure_line, no_provider, refused};
+use super::commands::{ServiceEnd, ended, failure_line, no_provider, reported};
 use super::dispatch::{DispatchError, DispatchPorts, PatternParts};
 use super::provider::{Backend, Closed, LogOptions, LogRecord, LogSink, ProviderFailure, Tail};
 use super::route::{Routed, Routing, route};
@@ -17,7 +17,7 @@ use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
 use crate::pattern_match::{fnmatchcase, is_glob};
-use crate::termination::{Termination, repr};
+use crate::termination::repr;
 
 const PARTLY_BOUNDED: &str =
     "warning: the time bounds were partly applied: a record with no timestamp is kept";
@@ -98,7 +98,7 @@ pub fn logs(
 ) -> Result<LogsEnd, DispatchError> {
     let providers = match active(ports) {
         Ok(providers) => providers,
-        Err(error) => return Err(failed(diagnostics, error)),
+        Err(error) => return Err(reported(diagnostics, error)),
     };
     if providers.is_empty() {
         no_provider(diagnostics, &ports.workspace.root);
@@ -106,11 +106,11 @@ pub fn logs(
     }
     let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
     if let Some(collision) = index.collision() {
-        return Err(failed(diagnostics, collision));
+        return Err(reported(diagnostics, collision));
     }
     let routing = match route(ports, &index, patterns) {
         Ok(routing) => routing,
-        Err(error) => return Err(failed(diagnostics, error)),
+        Err(error) => return Err(reported(diagnostics, error)),
     };
 
     let unmatched = unserved(&index, &routing, patterns);
@@ -147,25 +147,23 @@ pub fn logs(
         });
     }
 
-    if backlog.partly_bounded {
-        diagnostics::notice(diagnostics.err, PARTLY_BOUNDED);
+    // Read off the lines the tail kept, so that neither warning speaks of a record that is not printed.
+    if backlog.lines.iter().any(|line| line.untimed) {
+        if options.since.is_some() || options.until.is_some() {
+            diagnostics::notice(diagnostics.err, PARTLY_BOUNDED);
+        }
+        if options.timestamps {
+            diagnostics::notice(diagnostics.err, UNTIMED);
+        }
     }
-    if backlog.untimed {
-        diagnostics::notice(diagnostics.err, UNTIMED);
-    }
-    let closed = !written(diagnostics, output::text(out, &backlog.text()));
+    let written = output::text(out, &backlog.text());
+    let closed = ended(diagnostics, written) != ServiceEnd::Success;
     Ok(LogsEnd::Ran {
         failures,
         unmatched,
         interrupted: false,
         closed,
     })
-}
-
-/// Writes the diagnostic of `error` and hands it back.
-fn failed(diagnostics: &mut Diagnostics<'_>, error: DispatchError) -> DispatchError {
-    refused(diagnostics, &error);
-    error
 }
 
 /// The patterns that name nothing served, each once, in the order given: none with a sole provider, which owns
@@ -226,20 +224,6 @@ fn call(
     failures
 }
 
-/// Whether the lines reached stdout whole. A closed stdout says nothing; any other failed write is its one
-/// diagnostic.
-fn written(diagnostics: &mut Diagnostics<'_>, written: Termination) -> bool {
-    match written {
-        Termination::Success => true,
-        failed => {
-            if let Some(line) = failed.diagnostic() {
-                diagnostics::notice(diagnostics.err, &line);
-            }
-            false
-        }
-    }
-}
-
 /// The sink of one backlog: it drops what was not asked for, renders what was, and keeps the last lines of the
 /// tail, whichever provider each came from.
 struct Backlog<'a> {
@@ -247,10 +231,13 @@ struct Backlog<'a> {
     options: &'a LogOptions,
     /// Whether each line opens with the service it is from.
     prefixed: bool,
-    lines: VecDeque<String>,
-    /// Whether a kept record had no timestamp to hold against a time bound.
-    partly_bounded: bool,
-    /// Whether a kept record had no timestamp to print.
+    lines: VecDeque<Line>,
+}
+
+/// One rendered record of a backlog.
+struct Line {
+    text: String,
+    /// Whether its record had no timestamp, to print or to hold against a time bound.
     untimed: bool,
 }
 
@@ -263,8 +250,6 @@ impl<'a> Backlog<'a> {
             options,
             prefixed: !single,
             lines: VecDeque::new(),
-            partly_bounded: false,
-            untimed: false,
         }
     }
 
@@ -302,7 +287,7 @@ impl<'a> Backlog<'a> {
     fn text(&self) -> String {
         self.lines
             .iter()
-            .flat_map(|line| [line.as_str(), "\n"])
+            .flat_map(|line| [line.text.as_str(), "\n"])
             .collect()
     }
 }
@@ -312,11 +297,10 @@ impl LogSink for Backlog<'_> {
         if !self.asked_for(&record) || record.ts.is_some_and(|ts| !self.within(ts)) {
             return Ok(());
         }
-        if record.ts.is_none() {
-            self.partly_bounded |= self.options.since.is_some() || self.options.until.is_some();
-            self.untimed |= self.options.timestamps;
-        }
-        let line = self.render(&record);
+        let line = Line {
+            text: self.render(&record),
+            untimed: record.ts.is_none(),
+        };
         self.lines.push_back(line);
         if let Tail::Last(kept) = self.options.tail {
             while self.lines.len() > kept as usize {
@@ -364,7 +348,11 @@ mod tests {
 
     impl Active {
         fn new(providers: Vec<(Backend, Script)>) -> Self {
-            let mut fixture = Fixture::new(LOOKUP, STATE, Script::default());
+            Self::over(STATE, providers)
+        }
+
+        fn over(state: &str, providers: Vec<(Backend, Script)>) -> Self {
+            let mut fixture = Fixture::new(LOOKUP, state, Script::default());
             let mut scripts = Vec::new();
             for (backend, script) in providers {
                 let provider = RecordingProvider::new(backend, script);
@@ -658,6 +646,41 @@ mod tests {
     }
 
     #[test]
+    fn either_bound_alone_warns_that_an_untimed_record_was_kept() {
+        let since = LogRequest {
+            since: Some(LogBound::At(at(0))),
+            ..request()
+        };
+        let until = LogRequest {
+            until: Some(LogBound::At(at(0))),
+            ..request()
+        };
+
+        for bounded in [since, until] {
+            let run = sole(vec![api("untimed")]).run(&["alpha/api"], bounded);
+
+            assert_eq!(run.out, "untimed\n", "{bounded:?}");
+            assert_eq!(run.err, format!("{PARTLY_BOUNDED}\n"), "{bounded:?}");
+        }
+    }
+
+    #[test]
+    fn an_untimed_record_the_tail_leaves_out_warns_of_nothing() {
+        let records = vec![api("untimed"), record("alpha", "api", "timed", Some(at(0)))];
+        let request = LogRequest {
+            tail: Tail::Last(1),
+            since: Some(LogBound::At(at(0))),
+            timestamps: true,
+            ..request()
+        };
+
+        let run = sole(records).run(&["alpha/api"], request);
+
+        assert_eq!(run.out, "2026-01-01T00:00:00Z timed\n");
+        assert_eq!(run.err, "");
+    }
+
+    #[test]
     fn a_record_that_is_dropped_warns_of_nothing() {
         let records = vec![record("alpha", "web", "dropped", None)];
         let request = LogRequest {
@@ -855,6 +878,24 @@ mod tests {
             run.err
         );
         assert_eq!(active.calls(Backend::Docker), []);
+        assert_eq!(active.calls(Backend::Tmux), []);
+    }
+
+    #[test]
+    fn a_state_file_that_cannot_be_parsed_is_refused_before_any_call() {
+        let active = Active::over("[env_index\n", vec![(Backend::Tmux, Script::default())]);
+
+        let run = active.run(&["alpha/api"], request());
+
+        assert!(
+            matches!(run.answer, Err(DispatchError::Config(_))),
+            "{:?}",
+            run.answer
+        );
+        // One diagnostic, though the parse error it carries is several lines.
+        assert!(run.err.starts_with("error: cannot load "), "{}", run.err);
+        assert_eq!(run.err.matches("error: cannot").count(), 1, "{}", run.err);
+        assert_eq!(run.out, "");
         assert_eq!(active.calls(Backend::Tmux), []);
     }
 

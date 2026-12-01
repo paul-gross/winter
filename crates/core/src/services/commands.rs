@@ -1,6 +1,6 @@
 //! The domain entries of `service status`, `service catalog`, and `service down`, and what they write: each
 //! refusal and failed cell as a diagnostic on stderr, and the status and catalog documents on stdout. The
-//! diagnostics `service restart` writes too are rendered here.
+//! diagnostics `service restart` and `service logs` write too are rendered here.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -191,7 +191,7 @@ fn catalog(index: &ProviderIndex<'_>) -> Vec<String> {
 }
 
 /// How an entry ends on the write of its result: success, a closed stdout, or the diagnostic of a failed write.
-fn ended(diagnostics: &mut Diagnostics<'_>, written: Termination) -> ServiceEnd {
+pub(super) fn ended(diagnostics: &mut Diagnostics<'_>, written: Termination) -> ServiceEnd {
     match written {
         Termination::Success => ServiceEnd::Success,
         Termination::BrokenPipe => ServiceEnd::BrokenPipe,
@@ -204,10 +204,16 @@ fn ended(diagnostics: &mut Diagnostics<'_>, written: Termination) -> ServiceEnd 
     }
 }
 
-/// Writes the diagnostic of a refused dispatch, collection, or restart.
+/// Writes the diagnostic of a refused dispatch, collection, restart, or backlog.
 pub(super) fn refused(diagnostics: &mut Diagnostics<'_>, error: &DispatchError) -> ServiceEnd {
     diagnostics::notice(diagnostics.err, &format!("error: {error}"));
     ServiceEnd::Refused
+}
+
+/// Writes the diagnostic of `error` as [`refused`] does and hands it back, for an entry that fails with it.
+pub(super) fn reported(diagnostics: &mut Diagnostics<'_>, error: DispatchError) -> DispatchError {
+    refused(diagnostics, &error);
+    error
 }
 
 /// Writes the diagnostic of a workspace with no active provider.
