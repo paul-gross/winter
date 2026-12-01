@@ -50,9 +50,11 @@ pub enum Termination {
     },
     /// The reader closed stdout before the result was written; nothing more is written.
     BrokenPipe,
-    /// A service provider failed: the exit is its code, 1 to 255. Its diagnostic is already written.
+    /// A service command failed with a code of its own, 1 to 255: that of a failing provider, or 1 for a scope
+    /// whose variables could not be computed and for a timed-out wait. Its diagnostic is already written.
     Provider(u8),
-    /// An interrupt ended a service command that deferred it; nothing is written.
+    /// An interrupt ended a service command that deferred it; nothing more is written, though what the command
+    /// wrote before, such as the diagnostics of earlier polls, stays.
     Interrupted,
     Internal(Box<InternalError>),
 }

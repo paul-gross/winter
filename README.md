@@ -232,6 +232,15 @@ that of the first failing provider. No runtime values are loaded again unless th
 `winter env SCOPE --resolve`, and no readiness is checked. This version has no provider built in, so in a workspace
 that loads it always exits 1. Read `winter-workspace context service/restart`.
 
+`service up PATTERNS... [--wait] [--timeout SECONDS]`, also `service start`, starts the matched services, the
+workspace's first when no pattern names `workspace`. A failing call ends the start it belongs to: it is one line on
+stderr, one more names the calls not attempted, and what had started stays started. `--wait` then polls until every
+selected service is observed and none is unhealthy; it does not say the workload is prepared. `--timeout`, `120.0` by
+default, is the time of each start call and of the wait. The exit code is that of the first failure, as for
+`service status`, and 1 for a wait that times out. A configuration under the old directory name is refused as for
+`service status`. This version has no provider built in, so otherwise it reports that none is active and exits 1. Read
+`winter-workspace context service/up`.
+
 `service logs PATTERNS...` prints the log backlog of the matched services, the last 200 lines unless `--tail N` or
 `--tail all` says otherwise, taken over every provider of a backlog together. `--since` and `--until` bound the timestamped records,
 and `--timestamps` opens each line with its time. With more than one active provider, a pattern that matches nothing is
@@ -293,17 +302,18 @@ and it is off unless the environment switches it on.
 | `0`     | Success              | A command completed; `--help`; `--version`.                                                                                                              |
 | `1`     | Failure              | A command failed; a configuration error; a failed git call; a stdout that cannot be written; an internal failure; a declined confirmation; an interrupt. |
 | `2`     | Usage error          | An unknown command or option, a missing or unexpected argument, or no command: the bare root or a bare group.                                            |
-| `130`   | Interrupted          | An interrupt while the calls of `service status` or `service logs` run.                                                                                  |
-| `1–255` | Provider passthrough | `service status`, `down`, `restart`, or `logs` with a failing provider: that provider's exit code, the first of several.                                 |
+| `130`   | Interrupted          | An interrupt while the calls of `service status` or `service logs` run, or during the wait of `service up --wait`.                                       |
+| `1–255` | Provider passthrough | `service status`, `down`, `restart`, `up`, or `logs` with a failing provider: that provider's exit code, the first of several.                           |
 
 An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
 the status calls of `service status` run, it instead waits for them, prints no result, and exits 130. While the stop
-calls of `service down` run, it waits for the running one, makes no later one, and exits 1. While a call of `service
-restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1. While a call
-of a `service logs` backlog runs, it waits for that call, calls no further provider, prints nothing more, and exits 130.
-While `service logs --follow` runs, it stops every provider, prints no further record, and exits 130. This version has
-no provider built in, so none of these calls runs and no interrupt gives 130. A process that was started with the
-interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
+calls of `service down` or the start calls of `service up` run, it waits for the running one, makes no later one, and
+exits 1. While a call of `service restart` runs, it waits for that call, calls no further provider, and ends with
+`aborted` and exit code 1. While a call of a `service logs` backlog runs, it waits for that call, calls no further
+provider, prints nothing more, and exits 130. While `service logs --follow` runs, it stops every provider, prints no
+further record, and exits 130. During the wait of `service up --wait` it exits 130, after what the command had already
+written. This version has no provider built in, so none of these calls runs and no interrupt gives 130. A process that
+was started with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 

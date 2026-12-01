@@ -146,9 +146,9 @@ the command's behalf, which is how a command defers around a lookup's child; the
 the call, and ends the invocation when it is true. `service_status` of `services/commands.rs`, which a command file
 calls as `crate::service_status`, likewise defers on its command's behalf, around the collection of status, and reads
 `pending()` itself: its command file converts the answer and touches no `Interrupts`. `service_down` does the same
-around its dispatch, and so do `restart` of `services/restart.rs`, called as `crate::service_restart`, and `logs` of
-`services/logs.rs`, called as `crate::service_logs`, around their provider calls; their command files map the answer and
-touch no `Interrupts`.
+around its dispatch, `service_up` defers around each dispatch and around the wait, and `restart` of
+`services/restart.rs`, called as `crate::service_restart`, and `logs` of `services/logs.rs`, called as
+`crate::service_logs`, defer around their provider calls; their command files map the answer and touch no `Interrupts`.
 
 A command file names none of these:
 

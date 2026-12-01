@@ -5,19 +5,21 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, Verb, dispatch,
 };
-use super::observe::{Collected, collect_status};
+use super::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 use super::provider::{
     Backend, DeclaredScope, Health, ProviderFailure, ServiceStatus, State, StatusDocument, Target,
 };
 use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
+use crate::scope_env::WORKSPACE_SCOPE;
 use crate::termination::{Termination, repr};
 use crate::workspace_files::provider_configs;
 
@@ -27,11 +29,13 @@ pub enum ServiceEnd {
     Success,
     /// Refused before a result, or a result that could not be written; one diagnostic is written.
     Refused,
-    /// The first failure's code in cell order, 1 for a scope whose variables could not be computed.
+    /// The first failure's code in cell order, 1 for a scope whose variables could not be computed; 1 for a
+    /// timed-out wait.
     Failed(u8),
     /// An interrupt was noted during an `up` or `down` dispatch; the failures of the calls made are written.
     Aborted,
-    /// An interrupt was noted during the collection; nothing is written to stdout.
+    /// An interrupt was noted during the collection of `status`, or during the wait of `up`; nothing is
+    /// written to stdout.
     Interrupted,
     /// The reader closed stdout while the result was written.
     BrokenPipe,
@@ -48,6 +52,159 @@ impl From<ServiceEnd> for Termination {
             ServiceEnd::Interrupted => Self::Interrupted,
             ServiceEnd::BrokenPipe => Self::BrokenPipe,
         }
+    }
+}
+
+/// Starts the services `patterns` select, and with `wait` then polls until they are ready. `timeout` is the
+/// budget of each `up` call and the time the wait is given. Nothing is written to stdout.
+///
+/// No active provider, a removed layout, and a name two providers declare are refused before any call. When no
+/// pattern names the workspace, it is started first, by a dispatch of its own; both dispatches are made
+/// whatever the first came to, and the answer is that of the first that did not succeed. Each dispatch writes
+/// one diagnostic for each failed cell and, when a failure left calls unmade, one naming them. Nothing started
+/// is stopped again.
+///
+/// The wait runs only when every dispatch succeeded, over `patterns` alone, and asks of each selected service
+/// that the document lists it as not unhealthy.
+///
+/// The interrupt is deferred around each dispatch and around the wait. One noted by the end of a dispatch is
+/// [`ServiceEnd::Aborted`], with no later dispatch and no wait; one noted by the end of the wait is
+/// [`ServiceEnd::Interrupted`].
+pub fn service_up(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    patterns: &[String],
+    wait: bool,
+    timeout: Duration,
+) -> ServiceEnd {
+    let providers = match active(ports) {
+        Ok(providers) => providers,
+        Err(error) => return refused(diagnostics, &error),
+    };
+    if providers.is_empty() {
+        return no_provider(diagnostics, &ports.workspace.root);
+    }
+    let read = if wait {
+        ReadDeclared::Always
+    } else {
+        ReadDeclared::WhenSeveral
+    };
+    let index = declared_index(ports, diagnostics, &providers, read);
+    if let Some(refusal) = index.collision() {
+        return refused(diagnostics, &refusal);
+    }
+
+    let mut workspace = ServiceEnd::Success;
+    if !patterns.iter().any(|pattern| names_workspace(pattern)) {
+        let implicit = [WORKSPACE_SCOPE.to_owned()];
+        workspace = started(ports, diagnostics, &index, &implicit, timeout);
+        if workspace == ServiceEnd::Aborted {
+            return workspace;
+        }
+    }
+    let given = started(ports, diagnostics, &index, patterns, timeout);
+    if given == ServiceEnd::Aborted {
+        return given;
+    }
+    if workspace != ServiceEnd::Success {
+        return workspace;
+    }
+    if given != ServiceEnd::Success || !wait {
+        return given;
+    }
+    waited(ports, diagnostics, &index, patterns, timeout)
+}
+
+/// Whether `pattern` names the workspace scope by its literal name, which no glob does.
+fn names_workspace(pattern: &str) -> bool {
+    pattern
+        .strip_prefix(WORKSPACE_SCOPE)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// One dispatch of `up` over `patterns`, with its diagnostics written; [`ServiceEnd::Aborted`] when an
+/// interrupt was noted by its end.
+fn started(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    index: &ProviderIndex<'_>,
+    patterns: &[String],
+    budget: Duration,
+) -> ServiceEnd {
+    ports.interrupts.defer();
+    let dispatched = dispatch(ports, diagnostics, index, Verb::Up { budget }, patterns);
+    ports.interrupts.release();
+    let mut aborted = ports.interrupts.pending();
+
+    let end = match dispatched {
+        Ok(Dispatched::Ran { cells, interrupted }) => {
+            aborted |= interrupted;
+            let end = failed_cells(diagnostics, &cells);
+            if !aborted {
+                not_made(diagnostics, &cells);
+            }
+            end
+        }
+        Ok(Dispatched::NoCell) => no_cell(diagnostics, patterns),
+        Ok(Dispatched::NoProvider) => no_provider(diagnostics, &ports.workspace.root),
+        Err(error) => refused(diagnostics, &error),
+    };
+    if aborted { ServiceEnd::Aborted } else { end }
+}
+
+/// Waits for the services `patterns` select to be ready, and writes the diagnostic of a wait that did not pass
+/// and was not interrupted.
+fn waited(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    index: &ProviderIndex<'_>,
+    patterns: &[String],
+    timeout: Duration,
+) -> ServiceEnd {
+    ports.interrupts.defer();
+    let readiness = await_ready(
+        ports,
+        diagnostics,
+        index,
+        patterns,
+        ReadyRule::Health,
+        timeout,
+    );
+    ports.interrupts.release();
+    if ports.interrupts.pending() {
+        return ServiceEnd::Interrupted;
+    }
+
+    match readiness {
+        Ok(Readiness::Ready) => ServiceEnd::Success,
+        Ok(Readiness::Interrupted) => ServiceEnd::Interrupted,
+        // `not_running` is empty under the health rule.
+        Ok(Readiness::TimedOut {
+            timeout,
+            unhealthy,
+            not_running: _,
+            absent,
+            failed_status,
+        }) => {
+            let failed: Vec<&str> = failed_status.iter().map(|backend| backend.name()).collect();
+            let mut line = format!(
+                "error: timed out after {}s waiting for {} to be ready",
+                timeout.as_secs_f64(),
+                quoted(patterns)
+            );
+            let short = [
+                ("unhealthy", unhealthy.join(", ")),
+                ("absent", absent.join(", ")),
+                ("status failed", failed.join(", ")),
+            ];
+            for (what, which) in short.iter().filter(|(_, which)| !which.is_empty()) {
+                line.push_str(&format!("; {what}: {which}"));
+            }
+            diagnostics::notice(diagnostics.err, &line);
+            ServiceEnd::Failed(1)
+        }
+        Ok(Readiness::NoProvider) => no_provider(diagnostics, &ports.workspace.root),
+        Err(error) => refused(diagnostics, &error),
     }
 }
 
@@ -237,13 +394,32 @@ fn no_provider_message(root: &Path) -> String {
 
 /// Writes the diagnostic of patterns that select no cell, naming each.
 fn no_cell(diagnostics: &mut Diagnostics<'_>, patterns: &[String]) -> ServiceEnd {
-    let named: Vec<String> = patterns.iter().map(|pattern| repr(pattern)).collect();
     let line = format!(
         "error: the patterns select no service: {}",
-        named.join(", ")
+        quoted(patterns)
     );
     diagnostics::notice(diagnostics.err, &line);
     ServiceEnd::Refused
+}
+
+/// `patterns`, each quoted, as a diagnostic names them.
+fn quoted(patterns: &[String]) -> String {
+    let quoted: Vec<String> = patterns.iter().map(|pattern| repr(pattern)).collect();
+    quoted.join(", ")
+}
+
+/// Writes one diagnostic naming every cell whose call was not made, each as `<provider> <target>`; nothing when
+/// every call was made.
+fn not_made(diagnostics: &mut Diagnostics<'_>, cells: &[CellOutcome]) {
+    let unmade: Vec<String> = cells
+        .iter()
+        .filter(|cell| matches!(cell.result, CellResult::NotMade))
+        .map(|cell| format!("{} {}", cell.backend.name(), shown(&cell.target)))
+        .collect();
+    if !unmade.is_empty() {
+        let line = format!("error: not attempted: {}", unmade.join(", "));
+        diagnostics::notice(diagnostics.err, &line);
+    }
 }
 
 /// Writes one diagnostic for each cell that failed, in cell order, and answers the ending of the first;
@@ -390,7 +566,7 @@ mod tests {
 
     use super::super::provider::{Declared, EnvStatus};
     use super::super::testing::{
-        Fixture, LOOKUP, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
+        Fixture, LOOKUP, Lookup, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
         env_service, failure, owned, shown, succeeding, workspace_service,
     };
     use super::*;
@@ -436,6 +612,414 @@ mod tests {
             log_path: None,
             since: None,
         }
+    }
+
+    const LONG: Duration = Duration::from_secs(120);
+
+    /// The ending and stderr of one `service up` over `fixture`.
+    fn up(
+        fixture: &Fixture,
+        patterns: &[&str],
+        wait: bool,
+        timeout: Duration,
+    ) -> (ServiceEnd, String) {
+        let mut err = Vec::new();
+        let end = service_up(
+            &fixture.ports(&Lookup::default()),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &owned(patterns),
+            wait,
+            timeout,
+        );
+        (end, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    /// Each `up` and `status` call as its verb and target, in call order.
+    fn made(script: &Mutex<Script>) -> Vec<String> {
+        let script = script.lock().expect("script");
+        script
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                Recorded::Up(_, target, ..) => Some(format!("up {}", shown(target))),
+                Recorded::Status(_, target, _) => Some(format!("status {}", shown(target))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn up_failing(exit: u8) -> Result<(), ProviderFailure> {
+        Err(ProviderFailure {
+            exit,
+            message: format!("code {exit}"),
+        })
+    }
+
+    /// A script whose `up` calls answer `up`, declaring `declared`, with `status` answering for `alpha`.
+    fn starting(
+        up: Vec<Result<(), ProviderFailure>>,
+        declared: Vec<Declared>,
+        status: Vec<Result<StatusDocument, ProviderFailure>>,
+    ) -> Script {
+        Script {
+            up: up.into(),
+            declared: [Ok(declared)].into(),
+            status: status
+                .into_iter()
+                .map(|answer| (target("alpha"), answer))
+                .collect(),
+            ..Script::default()
+        }
+    }
+
+    /// The document of `alpha` whose one service `api` has `health`.
+    fn alpha_api(health: Health) -> StatusDocument {
+        let mut document = one_service("alpha");
+        document.envs[0].services[0].health = health;
+        document
+    }
+
+    #[test]
+    fn the_workspace_is_started_before_the_given_patterns() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, err) = up(&fixture, &["alpha"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(err, "");
+        assert_eq!(made(&script), ["up workspace", "up alpha"]);
+    }
+
+    #[test]
+    fn a_pattern_that_names_the_workspace_starts_it_by_no_dispatch_of_its_own() {
+        for pattern in ["workspace", "workspace/db"] {
+            let (fixture, script) = running(succeeding());
+
+            let (end, _) = up(&fixture, &[pattern, "alpha"], false, LONG);
+
+            assert_eq!(end, ServiceEnd::Success);
+            assert_eq!(
+                made(&script),
+                ["up alpha".to_owned(), format!("up {pattern}")],
+            );
+        }
+        let (fixture, script) = running(succeeding());
+
+        up(&fixture, &["workspace/db"], false, LONG);
+
+        assert_eq!(made(&script), ["up workspace/db"]);
+    }
+
+    #[test]
+    fn every_start_call_is_given_the_timeout_as_its_budget() {
+        for wait in [false, true] {
+            let timeout = Duration::from_secs(7);
+            let (fixture, script) = running(starting(
+                vec![Ok(()), Ok(())],
+                vec![env_service("api")],
+                vec![Ok(alpha_api(Health::Healthy))],
+            ));
+
+            up(&fixture, &["alpha"], wait, timeout);
+
+            let script = script.lock().expect("script");
+            let budgets: Vec<Duration> = script
+                .calls
+                .iter()
+                .filter_map(|call| match call {
+                    Recorded::Up(.., budget) => Some(*budget),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(budgets, [timeout, timeout]);
+        }
+    }
+
+    #[test]
+    fn a_failing_workspace_start_still_starts_the_patterns_and_gives_the_code() {
+        for given in [Ok(()), up_failing(2)] {
+            let both_failed = given.is_err();
+            let (fixture, script) = running(Script {
+                up: [up_failing(7), given].into(),
+                ..Script::default()
+            });
+
+            let (end, err) = up(&fixture, &["alpha"], false, LONG);
+
+            assert_eq!(end, ServiceEnd::Failed(7));
+            assert_eq!(made(&script), ["up workspace", "up alpha"]);
+            assert_eq!(err.lines().count(), 1 + usize::from(both_failed), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_failure_with_calls_left_is_followed_by_one_line_naming_them() {
+        let (fixture, script) = running(Script {
+            up: [up_failing(3)].into(),
+            ..Script::default()
+        });
+
+        let (end, err) = up(&fixture, &["alpha", "beta", "workspace"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Failed(3));
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha: exit 3: code 3\n\
+             error: not attempted: tmux beta, tmux workspace\n"
+        );
+        assert_eq!(made(&script), ["up alpha"]);
+    }
+
+    #[test]
+    fn a_failure_of_the_last_call_names_no_call_as_unmade() {
+        let (fixture, _) = running(Script {
+            up: [Ok(()), Ok(()), up_failing(3)].into(),
+            ..Script::default()
+        });
+
+        let (end, err) = up(&fixture, &["alpha", "beta", "workspace"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Failed(3));
+        assert_eq!(
+            err,
+            "error: tmux service provider — workspace: exit 3: code 3\n"
+        );
+    }
+
+    #[test]
+    fn patterns_that_select_nothing_are_refused_after_the_workspace_start() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, err) = up(&fixture, &["ghost"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err, "error: the patterns select no service: 'ghost'\n");
+        assert_eq!(made(&script), ["up workspace"]);
+    }
+
+    #[test]
+    fn an_implicit_start_that_selects_nothing_names_the_workspace() {
+        let docker = RecordingProvider::new(Backend::Docker, declaring(Ok(vec![])));
+        let tmux = RecordingProvider::new(Backend::Tmux, declaring(Ok(vec![env_service("api")])));
+        let script = Arc::clone(&tmux.script);
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(docker)
+            .activating(tmux);
+
+        let (end, err) = up(&fixture, &["alpha"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err, "error: the patterns select no service: 'workspace'\n");
+        assert_eq!(made(&script), ["up alpha"]);
+    }
+
+    #[test]
+    fn an_up_with_no_active_provider_is_refused_with_one_diagnostic() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+
+        let (end, err) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("no service provider is active"), "{err}");
+    }
+
+    #[test]
+    fn an_up_over_a_name_two_providers_declare_is_refused_once_with_no_call() {
+        let declares_api = || declaring(Ok(vec![env_service("api")]));
+        let docker = RecordingProvider::new(Backend::Docker, declares_api());
+        let tmux = RecordingProvider::new(Backend::Tmux, declares_api());
+        let scripts = [Arc::clone(&docker.script), Arc::clone(&tmux.script)];
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(docker)
+            .activating(tmux);
+
+        let (end, err) = up(&fixture, &["alpha"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("error: the service 'api' is declared"),
+            "{err}"
+        );
+        for script in &scripts {
+            assert_eq!(made(script), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_failed_start_runs_no_poll() {
+        let (fixture, script) = running(starting(
+            vec![Ok(()), up_failing(4)],
+            vec![env_service("api")],
+            vec![],
+        ));
+
+        let (end, _) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Failed(4));
+        assert_eq!(made(&script), ["up workspace", "up alpha"]);
+    }
+
+    #[test]
+    fn without_wait_nothing_is_polled() {
+        let (fixture, script) = running(succeeding());
+
+        up(&fixture, &["alpha"], false, LONG);
+
+        assert_eq!(made(&script), ["up workspace", "up alpha"]);
+    }
+
+    #[test]
+    fn a_wait_polls_the_given_patterns_until_they_are_ready() {
+        let (fixture, script) = running(starting(
+            vec![Ok(()), Ok(())],
+            vec![env_service("api"), workspace_service("vault")],
+            vec![
+                Ok(alpha_api(Health::Unhealthy)),
+                Ok(alpha_api(Health::Healthy)),
+            ],
+        ));
+
+        let (end, err) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(err, "");
+        assert_eq!(
+            made(&script),
+            [
+                "up workspace",
+                "up alpha",
+                "status alpha/*",
+                "status alpha/*"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_timed_out_wait_names_the_timeout_the_patterns_and_each_service_short() {
+        let (fixture, _) = running(starting(
+            vec![Ok(()), Ok(())],
+            vec![
+                env_service("api"),
+                env_service("db"),
+                workspace_service("vault"),
+            ],
+            vec![
+                Ok(alpha_api(Health::Unhealthy)),
+                Ok(alpha_api(Health::Unhealthy)),
+            ],
+        ));
+
+        let (end, err) = up(&fixture, &["alpha"], true, Duration::from_secs(1));
+
+        assert_eq!(end, ServiceEnd::Failed(1));
+        assert_eq!(
+            err,
+            "error: timed out after 1s waiting for 'alpha' to be ready; unhealthy: alpha/api; \
+             absent: alpha/db\n"
+        );
+    }
+
+    #[test]
+    fn a_timed_out_wait_names_a_provider_whose_status_failed() {
+        let (fixture, _) = running(starting(
+            vec![Ok(()), Ok(())],
+            vec![env_service("api")],
+            vec![Err(failure())],
+        ));
+
+        let (end, err) = up(&fixture, &["alpha"], true, Duration::ZERO);
+
+        assert_eq!(end, ServiceEnd::Failed(1));
+        assert_eq!(
+            err,
+            "error: timed out after 0s waiting for 'alpha' to be ready; absent: alpha/api; \
+             status failed: tmux\n"
+        );
+    }
+
+    #[test]
+    fn an_interrupted_wait_ends_as_130_with_no_diagnostic_of_the_wait() {
+        let deferred = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&deferred);
+        let mut provider = RecordingProvider::new(
+            Backend::Tmux,
+            starting(
+                vec![Ok(()), Ok(())],
+                vec![env_service("api")],
+                vec![Ok(alpha_api(Health::Unhealthy))],
+            ),
+        );
+        provider.status_hook = Some(Box::new(move |call, _| {
+            *seen.lock().expect("seen") = Some(call.interrupts.is_deferred());
+            call.interrupts.note();
+        }));
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
+
+        let (end, err) = up(&fixture, &["alpha"], true, Duration::ZERO);
+
+        assert_eq!(end, ServiceEnd::Interrupted);
+        assert_eq!(Termination::from(end).exit_code(), 130);
+        assert_eq!(err, "");
+        assert_eq!(*deferred.lock().expect("seen"), Some(true));
+        assert!(!fixture.interrupts.is_deferred());
+    }
+
+    #[test]
+    fn an_interrupted_implicit_start_is_aborted_with_no_later_call() {
+        let (fixture, script) = running(Script {
+            interrupting: true,
+            ..starting(vec![Ok(())], vec![env_service("api")], vec![])
+        });
+
+        let (end, err) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Aborted);
+        assert_eq!(err, "");
+        assert_eq!(made(&script), ["up workspace"]);
+        assert!(!fixture.interrupts.is_deferred());
+    }
+
+    #[test]
+    fn an_interrupted_start_writes_its_failures_and_names_no_call_as_unmade() {
+        let (fixture, script) = running(Script {
+            interrupting: true,
+            up: [up_failing(3)].into(),
+            ..Script::default()
+        });
+
+        let (end, err) = up(&fixture, &["workspace", "alpha"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Aborted);
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha: exit 3: code 3\n"
+        );
+        assert_eq!(made(&script), ["up alpha"]);
+    }
+
+    #[test]
+    fn a_failed_declared_is_warned_about_once_across_the_starts_and_the_polls() {
+        let (fixture, script) = running(Script {
+            declared: [Err(failure())].into(),
+            ..starting(
+                vec![Ok(()), Ok(())],
+                vec![],
+                vec![Err(failure()), Ok(alpha_api(Health::Healthy))],
+            )
+        });
+
+        let (end, err) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.starts_with("warning: "), "{err}");
+        assert!(err.contains("tmux"), "{err}");
+        assert_eq!(made(&script).len(), 4);
     }
 
     /// The ending, stdout, and stderr of one `service status` over `fixture`.
