@@ -205,12 +205,22 @@ fn backend_lines(backend: &str) -> Vec<String> {
 }
 
 #[test]
-fn service_orchestration_says_docker_is_held() {
-    assert_eq!(
-        backend_lines("docker"),
-        [
-            "- `docker`: this build holds this backend, so `.winter/config/service-docker/config.toml` activates its provider."
-        ]
+fn service_orchestration_describes_the_docker_provider() {
+    let stdout = printed(&["setup/service-orchestration"]);
+
+    assert!(stdout.contains("## Docker"), "{stdout}");
+    assert!(
+        stdout.contains(".winter/config/service-docker/config.toml"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("WSD_PORT_<NAME>"), "{stdout}");
+    assert!(stdout.contains("WSD_UP_POLL_INTERVAL"), "{stdout}");
+    assert!(!stdout.contains("does not yet hold docker"), "{stdout}");
+    assert!(
+        !stdout
+            .lines()
+            .any(|line| { line.starts_with("- `docker`:") && line.contains("does not yet hold") }),
+        "{stdout}"
     );
 }
 
