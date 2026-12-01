@@ -60,9 +60,9 @@ pub(crate) enum Recorded {
 #[derive(Default)]
 pub(crate) struct Script {
     pub calls: Vec<Recorded>,
-    /// Whether each `up`, `down`, and `restart` call notes an interrupt while it runs.
+    /// Whether each `up`, `down`, `restart`, and `logs` call notes an interrupt while it runs.
     pub interrupting: bool,
-    /// Whether the interrupt was deferred during each `restart` call, in call order.
+    /// Whether the interrupt was deferred during each `restart` and `logs` call, in call order.
     pub deferred: Vec<bool>,
     pub declared: VecDeque<Result<Vec<Declared>, ProviderFailure>>,
     pub up: VecDeque<Result<(), ProviderFailure>>,
@@ -117,6 +117,9 @@ impl<S> Gate<S> {
 /// Run inside a `down` or `status` call, with the call's invocation and target.
 pub(crate) type CallHook = Box<dyn Fn(&mut Invocation<'_, '_>, &Target) + Send + Sync>;
 
+/// Run inside a `logs` call, with the call's invocation.
+pub(crate) type LogsHook = Box<dyn Fn(&mut Invocation<'_, '_>) + Send + Sync>;
+
 pub(crate) struct RecordingProvider {
     pub backend: Backend,
     /// Shared, so a test that boxes the provider keeps a handle on what it recorded.
@@ -125,6 +128,8 @@ pub(crate) struct RecordingProvider {
     pub status_hook: Option<CallHook>,
     /// As `status_hook`, for a `down` call.
     pub down_hook: Option<CallHook>,
+    /// As `status_hook`, for a `logs` call, before its records are written.
+    pub logs_hook: Option<LogsHook>,
 }
 
 impl RecordingProvider {
@@ -134,6 +139,7 @@ impl RecordingProvider {
             script: Arc::new(Mutex::new(script)),
             status_hook: None,
             down_hook: None,
+            logs_hook: None,
         }
     }
 }
@@ -249,8 +255,15 @@ impl ServiceProvider for RecordingProvider {
                 patterns.to_vec(),
                 options.clone(),
             ));
+            script.deferred.push(call.interrupts.is_deferred());
+            if script.interrupting {
+                call.interrupts.note();
+            }
             script.logs.pop_front().expect("scripted logs")
         };
+        if let Some(hook) = &self.logs_hook {
+            hook(call);
+        }
         for record in records {
             if sink.record(record).is_err() {
                 break;

@@ -3,6 +3,7 @@
 pub(crate) mod commands;
 pub(crate) mod dispatch;
 pub(crate) mod host;
+pub(crate) mod logs;
 pub(crate) mod observe;
 pub(crate) mod provider;
 pub(crate) mod restart;
