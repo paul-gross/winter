@@ -38,6 +38,9 @@ use crate::pattern_match::{bare_name, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::{Interrupts, ProcessEnv};
+use crate::provision::Stage;
+use crate::provision::events::{ProvisionEvent, SOURCE, status_name, warning};
+use crate::provision::teardown::{self as provision_teardown, StageEnd};
 use crate::services::dispatch::{
     self, CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, Verb,
 };
@@ -45,8 +48,8 @@ use crate::services::host::ProviderHost;
 use crate::services::{self, ProviderIndex, ReadDeclared};
 use crate::state_registry;
 use crate::termination::{
-    ConfigError, EnvNameError, InternalError, RepoMessage, SelectionError, Termination,
-    UnsafeReason,
+    ConfigError, EnvNameError, InternalError, ProvisionCause, RepoMessage, SelectionError,
+    StrictPhase, Termination, UnsafeReason,
 };
 use crate::workspace_exclude::{self, BlockError};
 use crate::workspace_files::PROJECTS_DIR;
@@ -60,6 +63,12 @@ pub struct Options {
     pub force: bool,
     /// What the teardown would do is reported instead of done: nothing is removed, stripped, or released.
     pub dry_run: bool,
+    /// A failure of the provision teardown ends the destroy with the environment kept, instead of being
+    /// remembered while the teardown goes on. Nested environments are destroyed with the same flag.
+    pub strict: bool,
+    /// The data and then the resource handlers' `destroy` run before the services stop. Nested environments are
+    /// destroyed with the same choice.
+    pub provision_teardown: bool,
 }
 
 /// What the environment directory holds that teardown may remove, read once before any effect.
@@ -247,6 +256,7 @@ pub fn destroy(
         let nesting = Nesting::new(ports, env, &workspace.root);
         let mut target = Target {
             ports,
+            env,
             nesting: &nesting,
             workspace,
             name,
@@ -270,6 +280,7 @@ pub fn destroy(
 /// write, or of an interrupt.
 struct Target<'t, 'd, 's> {
     ports: &'t Ports<'t>,
+    env: &'t ProcessEnv,
     nesting: &'t Nesting<'t>,
     workspace: &'t Workspace,
     name: &'t str,
@@ -318,9 +329,15 @@ impl Target<'_, '_, '_> {
         }
         if options.dry_run {
             self.preview_nested(&children)?;
+            if options.provision_teardown {
+                self.preview_provision()?;
+            }
             return self.preview(&inventory);
         }
         if !self.retire(&children, options)? {
+            return Ok(());
+        }
+        if options.provision_teardown && !self.provision_teardown(options.strict)? {
             return Ok(());
         }
         self.stop_services()?;
@@ -573,12 +590,10 @@ impl Target<'_, '_, '_> {
     /// whether all of that succeeded. Nothing of `options` bypasses a failure.
     fn retire(&mut self, children: &[Child<'_>], options: Options) -> Result<bool, Termination> {
         let nesting = self.nesting;
-        // The options hold no `strict` and no `provision_teardown`: a child is destroyed as `ws destroy`
-        // without either flag does it.
         let forwarded = Forwarded {
             force: options.force,
-            strict: false,
-            provision_teardown: true,
+            strict: options.strict,
+            provision_teardown: options.provision_teardown,
         };
         if !self.streamed(|sink| teardown::retire_envs(nesting, children, forwarded, sink))? {
             let env = self.name.to_owned();
@@ -608,6 +623,118 @@ impl Target<'_, '_, '_> {
             }
         });
         ending.map_or(Ok(done), Err)
+    }
+
+    /// Destroys what the provision handlers made for the environment, data then resource, and answers whether
+    /// the destroy goes on: not when a stage failed and `strict` was asked for. A failure that is not strict is
+    /// reported, fails the target, and the teardown goes on.
+    fn provision_teardown(&mut self, strict: bool) -> Result<bool, Termination> {
+        let registry = match state_registry::read(self.ports.files, &self.workspace.root) {
+            Ok(registry) => registry,
+            Err(cause) => {
+                for stage in provision_teardown::STAGES {
+                    let cause = ProvisionCause::Config(cause.to_string());
+                    self.provision_failure(stage, cause)?;
+                }
+                return self.strict_gate(strict, true);
+            }
+        };
+        let teardown = self.run_provision(&registry, false);
+        if let Some(ending) = teardown.stopped {
+            return Err(ending);
+        }
+        // A handler's child may defer the interrupt, and leaves it to be read here, before any stage is reported.
+        if self.dispatch.interrupts.pending() {
+            return Err(Termination::Aborted { interrupted: true });
+        }
+        let mut failed = false;
+        for (stage, end) in teardown.stages {
+            let cause = match end {
+                StageEnd::Ok => continue,
+                StageEnd::Config(text) => ProvisionCause::Config(text),
+                StageEnd::Status { status, stop } => ProvisionCause::Status {
+                    status: status_name(status).to_owned(),
+                    stop,
+                },
+            };
+            failed = true;
+            self.provision_failure(stage, cause)?;
+        }
+        let detail = if failed { "error" } else { "ok" };
+        self.env_action(Action::ProvisionTeardownFinished, detail.to_owned())?;
+        self.strict_gate(strict, failed)
+    }
+
+    /// Reports the provision teardown that would run, and fails nothing for what a stage would end as.
+    fn preview_provision(&mut self) -> Result<(), Termination> {
+        let registry = match state_registry::read(self.ports.files, &self.workspace.root) {
+            Ok(registry) => registry,
+            Err(cause) => {
+                self.warn(&format!("provision teardown — {cause}"));
+                return Ok(());
+            }
+        };
+        let teardown = self.run_provision(&registry, true);
+        if let Some(ending) = teardown.stopped {
+            return Err(ending);
+        }
+        if self.dispatch.interrupts.pending() {
+            return Err(Termination::Aborted { interrupted: true });
+        }
+        self.env_action(Action::ProvisionTeardownFinished, "ok".to_owned())
+    }
+
+    /// Runs [`provision_teardown::teardown`] with its events mapped onto the target's.
+    fn run_provision(
+        &mut self,
+        registry: &std::collections::BTreeMap<String, i64>,
+        dry_run: bool,
+    ) -> provision_teardown::Teardown {
+        let (name, directory) = (self.name, self.directory.clone());
+        let sink = &mut *self.sink;
+        let mut started = false;
+        provision_teardown::teardown(
+            self.ports,
+            self.env,
+            self.diagnostics,
+            self.workspace,
+            registry,
+            name,
+            dry_run,
+            self.dispatch,
+            &mut |event, diagnostics| {
+                for mapped in mapped(name, &directory, event, &mut started) {
+                    sink(&mapped, diagnostics)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn provision_failure(
+        &mut self,
+        stage: Stage,
+        cause: ProvisionCause,
+    ) -> Result<(), Termination> {
+        let message = RepoMessage::ProvisionTeardown {
+            env: self.name.to_owned(),
+            stage: stage.to_string(),
+            cause,
+        };
+        self.env_error(message.to_string())
+    }
+
+    /// Whether the destroy goes on after a provision teardown that `failed`.
+    fn strict_gate(&mut self, strict: bool, failed: bool) -> Result<bool, Termination> {
+        if !(failed && strict) {
+            return Ok(true);
+        }
+        let message = RepoMessage::StrictAbort {
+            env: self.name.to_owned(),
+            phase: StrictPhase::ProvisionTeardown,
+        };
+        self.env_error(message.to_string())?;
+        Ok(false)
     }
 
     /// Stops the services of the environment in every active provider, and removes the state of each provider
@@ -904,6 +1031,87 @@ impl Target<'_, '_, '_> {
     }
 }
 
+/// The events of the target that one event of a provision teardown reports; `started` is whether the teardown
+/// has been reported as begun.
+fn mapped(
+    env: &str,
+    directory: &Path,
+    event: &ProvisionEvent,
+    started: &mut bool,
+) -> Vec<InitEvent> {
+    let action = |location: String, action, detail: String| InitEvent::RepoAction {
+        repo: env.to_owned(),
+        location,
+        action,
+        detail,
+    };
+    let leg = |stage: Stage, scope: &dyn Display| format!("{SOURCE}/{stage}[{scope}]");
+    match event {
+        ProvisionEvent::Started { .. } if !*started => {
+            *started = true;
+            // Each stage is a phase of its own, but the teardown is one run of both.
+            let chain: Vec<String> = provision_teardown::STAGES.map(|s| s.to_string()).to_vec();
+            let location = directory.display().to_string();
+            vec![action(
+                location,
+                Action::ProvisionTeardownStarted,
+                chain.join(" → "),
+            )]
+        }
+        ProvisionEvent::SubtargetStarted { stage } => vec![action(
+            stage.to_string(),
+            Action::ProvisionSubtargetStarted,
+            String::new(),
+        )],
+        ProvisionEvent::NoHandlers { stage } => vec![action(
+            stage.to_string(),
+            Action::ProvisionNoHandlers,
+            String::new(),
+        )],
+        ProvisionEvent::ExecutionStarted { label, .. } => vec![InitEvent::CmdStarted {
+            repo: env.to_owned(),
+            command: label.clone(),
+        }],
+        ProvisionEvent::ExecutionOutputLine { line, .. } => vec![InitEvent::CmdOutputLine {
+            repo: env.to_owned(),
+            line: line.clone(),
+        }],
+        ProvisionEvent::ExecutionCompleted { label, exit, .. } => vec![InitEvent::CmdCompleted {
+            repo: env.to_owned(),
+            command: label.clone(),
+            returncode: *exit,
+        }],
+        ProvisionEvent::ExecutionError { label, error } => vec![InitEvent::RepoError {
+            repo: label.clone(),
+            error: error.clone(),
+        }],
+        ProvisionEvent::HandlerResult(outcome) => vec![action(
+            leg(outcome.stage, &outcome.scope),
+            Action::ProvisionHandlerDone,
+            outcome.action.to_string(),
+        )],
+        ProvisionEvent::HandlerWarn {
+            stage,
+            scope,
+            name,
+            notice,
+            ..
+        } => vec![action(
+            leg(*stage, scope),
+            Action::ProvisionHandlerWarn,
+            warning(notice, name.as_deref()),
+        )],
+        ProvisionEvent::PlanHandler(planned) => vec![action(
+            leg(planned.stage, &planned.scope),
+            Action::WouldProvisionTeardown,
+            format!("{}: {}", planned.action, planned.commands.join(" && ")),
+        )],
+        ProvisionEvent::Started { .. }
+        | ProvisionEvent::ServiceCheck { .. }
+        | ProvisionEvent::Finished(_) => Vec::new(),
+    }
+}
+
 /// The entry names of an environment directory as an event gives them: sorted and joined by `, `.
 fn listed(mut names: Vec<OsString>) -> String {
     names.sort();
@@ -969,6 +1177,8 @@ mod tests {
         let options = Options {
             force: false,
             dry_run: false,
+            strict: false,
+            provision_teardown: true,
         };
 
         let destroyed = run(

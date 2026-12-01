@@ -202,6 +202,21 @@ impl Fixture {
         dry_run: bool,
         sink: &mut dyn FnMut(&InitEvent) -> Result<(), Termination>,
     ) -> (RunEnd, Vec<String>) {
+        let options = Options {
+            force,
+            dry_run,
+            strict: false,
+            provision_teardown: true,
+        };
+        self.destroy_with(options, sink)
+    }
+
+    /// [`destroy_into`](Self::destroy_into) under `options`.
+    fn destroy_with(
+        &self,
+        options: Options,
+        sink: &mut dyn FnMut(&InitEvent) -> Result<(), Termination>,
+    ) -> (RunEnd, Vec<String>) {
         let env = ProcessEnv::from_vars(
             self.tree
                 .env()
@@ -229,7 +244,7 @@ impl Fixture {
             &mut diagnostics,
             &workspace,
             "alpha",
-            Options { force, dry_run },
+            options,
             &mut |event, _| sink(event),
         );
         let calls = calls.lock().expect("the calls").clone();
@@ -642,6 +657,42 @@ fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force()
         f.retiring_starts(),
         ["child|ws destroy a --force", "child|ws destroy b --force"]
     );
+}
+
+#[test]
+fn the_strict_and_the_provision_teardown_choices_are_forwarded_to_each_child_destroy() {
+    for (strict, provision_teardown, flags) in [
+        (false, true, ""),
+        (true, true, " --strict"),
+        (false, false, " --no-provision-teardown"),
+        (true, false, " --strict --no-provision-teardown"),
+    ] {
+        let f = fixture();
+        f.holds("child", clean_envs_a_and_b(), json!([]));
+        f.binds_service("child");
+        let options = Options {
+            force: false,
+            dry_run: false,
+            strict,
+            provision_teardown,
+        };
+
+        let (end, _) = f.destroy_with(options, &mut |_| Ok(()));
+
+        assert!(
+            matches!(end, RunEnd::Completed { success: true }),
+            "{end:?}"
+        );
+        assert_eq!(
+            f.retiring_starts(),
+            [
+                format!("child|ws destroy a{flags}"),
+                format!("child|ws destroy b{flags}"),
+                "child|service down workspace".to_owned(),
+            ],
+            "{flags:?}"
+        );
+    }
 }
 
 #[test]

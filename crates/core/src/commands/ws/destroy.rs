@@ -94,6 +94,8 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let options = Options {
         force: params.force,
         dry_run: params.dry_run,
+        strict: false,
+        provision_teardown: true,
     };
     // The question and the events share stdout, and each borrows it only while it writes.
     let out = RefCell::new(&mut *cx.out);
