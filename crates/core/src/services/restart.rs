@@ -2,7 +2,7 @@
 //! one is called once, and each refusal and failed call is written to stderr. No variables of a scope are
 //! computed.
 
-use super::commands::{failure_line, no_provider, refused};
+use super::commands::{failure_line, no_provider, reported};
 use super::dispatch::{DispatchError, DispatchPorts};
 use super::provider::{Backend, ProviderFailure};
 use super::route::{Routed, route};
@@ -58,7 +58,7 @@ pub fn restart(
 ) -> Result<Restarted, DispatchError> {
     let providers = match active(ports) {
         Ok(providers) => providers,
-        Err(error) => return Err(failed(diagnostics, error)),
+        Err(error) => return Err(reported(diagnostics, error)),
     };
     if providers.is_empty() {
         no_provider(diagnostics, &ports.workspace.root);
@@ -66,11 +66,11 @@ pub fn restart(
     }
     let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
     if let Some(collision) = index.collision() {
-        return Err(failed(diagnostics, collision));
+        return Err(reported(diagnostics, collision));
     }
     let routing = match route(ports, &index, patterns) {
         Ok(routing) => routing,
-        Err(error) => return Err(failed(diagnostics, error)),
+        Err(error) => return Err(reported(diagnostics, error)),
     };
 
     let scope_failed = routing.scope_failed;
@@ -95,12 +95,6 @@ pub fn restart(
         calls,
         interrupted: ports.interrupts.pending(),
     })
-}
-
-/// Writes the diagnostic of `error` and hands it back.
-fn failed(diagnostics: &mut Diagnostics<'_>, error: DispatchError) -> DispatchError {
-    refused(diagnostics, &error);
-    error
 }
 
 /// The one diagnostic of a refused restart, naming each refused pattern once.
