@@ -328,6 +328,77 @@ impl RunPrograms for Lookup<'_> {
     }
 }
 
+/// A log sink for a call that is to write no record.
+pub(crate) struct Unread;
+
+impl LogSink for Unread {
+    fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
+        panic!("no record is expected: {record:?}")
+    }
+}
+
+/// Runs `act` on `provider` with an invocation over in-memory ports, and checks that it started no program and
+/// wrote no diagnostic.
+pub(crate) fn calling<T>(
+    provider: &dyn ServiceProvider,
+    act: impl FnOnce(&dyn ServiceProvider, &mut Invocation<'_, '_>) -> T,
+) -> T {
+    let files = MemoryFiles::default();
+    let host = MemoryHost::default();
+    let programs = Lookup::default();
+    let snapshot = ProcessEnv::from_vars([]);
+    let interrupts = Interrupts::new();
+    let mut err = Vec::new();
+    let answer = {
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut call = Invocation {
+            root: Path::new("/ws"),
+            service_prefix: "acme",
+            ports_per_env: 10,
+            snapshot: &snapshot,
+            files: &files,
+            host: &host,
+            programs: &programs,
+            interrupts: &interrupts,
+            diagnostics: &mut diagnostics,
+        };
+        act(provider, &mut call)
+    };
+    assert_eq!(programs.count(), 0);
+    assert_eq!(err, b"");
+    answer
+}
+
+/// Checks that `answer` is the failure of an action not built: exit 1 and a message naming `action`.
+pub(crate) fn assert_unbuilt<T: std::fmt::Debug>(answer: Result<T, ProviderFailure>, action: &str) {
+    let failure = answer.expect_err(action);
+    assert_eq!(failure.exit, 1, "{action}");
+    assert!(
+        failure.message.contains(&format!("`{action}`")),
+        "{}",
+        failure.message
+    );
+}
+
+/// The whole of scope `alpha`.
+pub(crate) fn target() -> Target {
+    Target {
+        scope: "alpha".to_owned(),
+        service: None,
+    }
+}
+
+/// A launch environment that changes nothing.
+pub(crate) fn environment() -> LaunchEnvironment {
+    LaunchEnvironment {
+        remove: Vec::new(),
+        env: Vec::new(),
+    }
+}
+
 /// The environments `alpha` and `beta`, recorded and present, and a directory `gamma` that is neither.
 pub(crate) fn files(bands: &str, state: &str) -> MemoryFiles {
     MemoryFiles::default()
