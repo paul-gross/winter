@@ -1,5 +1,5 @@
-//! `service catalog` with no provider built in: what each provider configuration of a fixture workspace is
-//! answered with.
+//! `service catalog` with no docker configuration, so with no active provider: what each other provider
+//! configuration of a fixture workspace is answered with.
 
 use serde_json::json;
 use winter_workspace_core::Termination;

@@ -22,5 +22,6 @@ An environment with no recorded index is still stopped, after one warning.
 An interrupt while the stop calls run lets the running call return, makes no later one, and exits 1; one at any other
 time also exits 1, at once. With no active provider it exits 1 and names the configuration files that would activate
 one. A configuration under the old `winter-service-<backend>/` directory alone also exits 1, naming where to move it.
-This version has no provider built in, so in a workspace that loads and has no such directory it always reports that
-none is active.
+
+Docker is the one provider built in: `.winter/config/service-docker/config.toml` under the workspace root activates it,
+and a process-compose or tmux configuration still activates nothing.

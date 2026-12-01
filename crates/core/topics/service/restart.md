@@ -32,5 +32,7 @@ It exits 1 and restarts nothing, saying why on stderr, when a pattern is refused
 is active, naming the configuration files that would activate one; when a provider's configuration is under its old
 directory name; when two providers declare one name; and when what the patterns are matched against cannot be read.
 
-An interrupt while a call runs lets that call return, calls no further provider, and exits 1 with `aborted`. This
-version has no provider built in, so in a workspace that loads it always exits 1.
+An interrupt while a call runs lets that call return, calls no further provider, and exits 1 with `aborted`.
+
+Docker is the one provider built in: `.winter/config/service-docker/config.toml` under the workspace root activates it,
+and a process-compose or tmux configuration still activates nothing.

@@ -22,6 +22,7 @@ own code, or 1 for a scope's variables.
 
 An interrupt while the status calls run ends it with exit 130 and prints no result; one at any other time ends it at
 once with exit 1. With no active provider it exits 1 and names the configuration files that would activate one. A
-configuration under the old `winter-service-<backend>/` directory alone also exits 1, naming where to move it. This
-version has no provider built in, so in a workspace that loads and has no such directory it always reports that none is
-active.
+configuration under the old `winter-service-<backend>/` directory alone also exits 1, naming where to move it.
+
+Docker is the one provider built in: `.winter/config/service-docker/config.toml` under the workspace root activates it,
+and a process-compose or tmux configuration still activates nothing.

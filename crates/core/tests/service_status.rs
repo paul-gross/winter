@@ -1,5 +1,5 @@
-//! `service status` with no provider built in: what each provider configuration of a fixture workspace is
-//! answered with.
+//! `service status` with no docker configuration, so with no active provider: what each other provider
+//! configuration of a fixture workspace is answered with.
 
 use winter_workspace_core::{ConfigError, RemovedKey, Termination};
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};

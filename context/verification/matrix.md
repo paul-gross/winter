@@ -508,12 +508,13 @@ tests of the library, under `workspace:unit-test`.
 
 Exercises `service status`, `service up` and its `start` alias, `service down`, and the hidden `service catalog`
 through the built binary. Use it when changing the `service` group, any of these commands, their domain entries, the
-provider set built into the binary, or their served guidance. No service or remote is needed. No provider is built in,
-so the status document, the catalog of declared names, the starts, the failure, not-made, and warning lines, the
-provider's exit code, `--wait`, exit 130 of `status` and of the wait, an interrupt of the start or stop calls, and
-patterns that select nothing cannot be reached through the binary: the unit tests of `services/commands.rs` hold them,
-and the change that builds a provider in extends this method with them. Complete the feature environment's provision
-step before building there.
+provider set built into the binary, or their served guidance. No service, remote, or docker daemon is needed: docker is
+the one provider built in, and the steps that activate it run against a recording stand-in for `docker` under
+`$tree/bin`, never the host's. A process-compose or tmux configuration still activates nothing. The stand-in reaches
+the catalog of declared names, the starts, `--wait`, the status document, the provider's exit code and failure line,
+and the stop. Exit 130 of `status` and of the wait, an interrupt of the start or stop calls, the not-made line, and
+several providers at once are not reached through the binary: the unit tests of `services/commands.rs` hold them.
+Complete the feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
@@ -539,13 +540,57 @@ mkdir -p "$ws/.winter" "$evidence" "$tree/home" || exit 1
 : >"$ws/.winter/config.toml"
 run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocation, kept under evidence
   name=$1; shift
-  (cd "$ws" && env -i PATH=/usr/bin:/bin "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
+  (cd "$ws" && env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
     >"$evidence/$name.out" 2>"$evidence/$name.err"
   code=$?
   printf '%s: %s -> exit %s, %s stdout bytes\n' "$name" "$*" "$code" "$(wc -c <"$evidence/$name.out")"
   cat "$evidence/$name.err"
 }
+mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
+cat >"$tree/bin/docker" <<'STUB'
+#!/bin/sh
+# A recording stand-in for docker. Each call leaves one file under calls/, named so that they sort in call order,
+# holding its arguments and the variables a provider sets. Its answer is read from stub/<key>.out, .err, and .exit,
+# where <key> is compose-ps-<project>, compose-<subcommand> for any other compose call, containers-<service> for a
+# `ps` that filters on a service, ps for any other, logs-<container>, or restart.
+tree=$(dirname "$(dirname "$0")")
+key=$1
+test "$key" = compose && key=compose-$6
+test "$key" = compose-ps && key=compose-ps-$3
+last=; service=
+for word in "$@"; do
+  last=$word
+  case $word in label=com.docker.compose.service=*) service=${word#*=*=};; esac
+done
+case $key in
+  ps) test -n "$service" && key=containers-$service;;
+  logs) key=logs-$last;;
+esac
+call=$(mktemp "$tree/calls/$(date +%s%N).XXXXXX") || exit 97
+{
+  printf 'argv:'; printf ' %s' "$@"; echo
+  env | grep -E '^(COMPOSE_PROJECT_NAME|WSD_[A-Z0-9_]*|WINTER_[A-Z_]*)=' | sort
+} >"$call"
+test -f "$tree/stub/$key.out" && cat "$tree/stub/$key.out"
+test -f "$tree/stub/$key.err" && cat "$tree/stub/$key.err" >&2
+test -f "$tree/stub/$key.exit" && exit "$(cat "$tree/stub/$key.exit")"
+exit 0
+STUB
+chmod +x "$tree/bin/docker"
+found=$(env -i "PATH=$tree/bin:/usr/bin:/bin" sh -c 'command -v docker')
+test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
+calls() { # calls <name>: the calls recorded since the last one, printed in call order and kept under evidence
+  mkdir "$evidence/$1.calls" || return
+  for call in "$tree"/calls/*; do
+    test -e "$call" || continue
+    cat "$call"; mv "$call" "$evidence/$1.calls/"
+  done
+}
 ```
+
+`run` puts `$tree/bin` first on the `PATH` of every invocation, and the block stops unless `docker` resolves there to
+the stand-in: no step may reach the host's docker. `calls <name>` prints what the stand-in recorded since the last
+`calls`, one `argv:` line and the recorded variables for each call.
 
 Run the steps in order.
 
@@ -566,23 +611,87 @@ Run the steps in order.
    `run old service status`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move the
    directory. `run old-catalog service catalog` and `run old-up service up alpha` end the same way. Then
    `mv "$ws/.winter/config/winter-service-tmux" "$ws/.winter/config/service-tmux"`; `run current service status` exits 1
-   with the diagnostic of step 2, and `run current-catalog service catalog` prints the document of step 2, since no
-   backend is built in.
+   with the diagnostic of step 2, and `run current-catalog service catalog` prints the document of step 2, since the
+   binary holds no tmux backend.
 4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service status`: exit 1, no stdout
    byte, and the configuration error that names the replacement file.
+5. Activate docker: a configuration that declares `db` in the workspace scope and `api` and `web` in the default one, an
+   index for `alpha`, and what the stand-in answers `compose ps` with for each project.
 
-**Success.** Each step's exit and streams are as stated, and nothing outside `$tree` changed. Retain the output of each
-`run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
+   ```bash
+   : >"$ws/.winter/config.toml"
+   rm -rf "$ws/.winter/config/service-tmux"
+   docker_config=$ws/.winter/config/service-docker
+   mkdir -p "$docker_config" && : >"$docker_config/workspace.yml" && : >"$docker_config/env.yml"
+   cat >"$docker_config/config.toml" <<'EOF'
+   project_prefix = "scratch"
+   environment_compose_file = "env.yml"
+   workspace_compose_file = "workspace.yml"
+
+   [[service]]
+   name = "db"
+   scope = "workspace"
+
+   [[service]]
+   name = "api"
+
+   [[service]]
+   name = "web"
+   EOF
+   printf '[env_index]\nalpha = 1\n' >"$ws/.winter/state.toml"
+   cat >"$tree/stub/compose-ps-scratch-workspace.out" <<'EOF'
+   {"Service":"db","Name":"scratch-workspace-db-1","ID":"c-db","State":"running","Health":"healthy"}
+   EOF
+   cat >"$tree/stub/compose-ps-scratch-alpha.out" <<'EOF'
+   {"Service":"api","Name":"scratch-alpha-api-1","ID":"c-api","State":"running","Health":"healthy","Publishers":[{"PublishedPort":4020}]}
+   {"Service":"web","Name":"scratch-alpha-web-1","ID":"c-web","State":"running"}
+   EOF
+   ```
+
+   `run docker-catalog service catalog` exits 0 with no stderr byte and the one line
+   `{"services":["workspace/db","*/api","*/web"]}`. `calls docker-catalog` prints nothing: the catalog reads the
+   configuration alone.
+6. `run docker-up service up alpha` exits 0 with no stdout byte; its stderr is the two lines that start
+   `scratch-workspace: db ready` and `scratch-alpha: api, web ready`. `calls docker-up` prints six calls: for
+   `scratch-workspace` with `$docker_config/workspace.yml`, then for `scratch-alpha` with `$docker_config/env.yml`, a
+   `ps --all --no-trunc --filter label=com.docker.compose.project=<project>` project check, then `compose -p <project>
+   -f <file> up -d`, then `compose -p <project> -f <file> ps --all --format json`. Each call of `scratch-alpha` records
+   `COMPOSE_PROJECT_NAME=scratch-alpha`, `WINTER_PORT_BASE=4020`, `WSD_PORT_API=4020`, and `WSD_PORT_WEB=4021`; each of
+   `scratch-workspace` records `COMPOSE_PROJECT_NAME=scratch-workspace` and no `WSD_PORT_` variable. `run docker-wait
+   service up alpha --wait` exits 0 with the same streams, and `calls docker-wait` prints the same six calls, then the
+   project check and the `compose … ps` of `scratch-alpha` once more, which is the wait.
+7. `run docker-status service status --json alpha` exits 0 with no stderr byte and one document: `envs` holds the one
+   entry of `alpha`, with `port_base` 4020, a null `session`, and the services `api`, `running` and `healthy` with
+   `ports` `[4020]` and `handle` `scratch-alpha-api-1`, and `web`, `running` and `unknown` with no port and `handle`
+   `scratch-alpha-web-1`. `calls docker-status` prints the project check and the `compose … ps` of `scratch-alpha`.
+8. `echo 7 >"$tree/stub/compose-up.exit"; echo 'no such image' >"$tree/stub/compose-up.err"`, then `run docker-up-fails
+   service up workspace`: exit 7, no stdout byte, and a stderr of `no such image`, then the one line `error: docker
+   service provider — workspace: exit 7: docker exited with code 7`. `calls docker-up-fails` prints the project check
+   and the `compose … up -d` of `scratch-workspace`, and no `compose … ps`. Then `rm "$tree"/stub/compose-up.*`.
+9. `run docker-down service down alpha` exits 0 with no stdout and no stderr byte. `calls docker-down` prints the
+   project check of `scratch-alpha`, then `compose -p scratch-alpha -f $docker_config/env.yml down`, whose `argv:` line
+   ends with `down`: no `-v`, so every volume stays.
+10. `sed -i '1i compose_file = "env.yml"' "$docker_config/config.toml"`, then `run legacy-status service status`: exit
+    1, a stdout of `no services`, and two `error: docker service provider —` lines, for `alpha/*` and `workspace/*`,
+    each naming `$docker_config/config.toml` and saying that `compose_file` is no longer read. `run legacy-catalog
+    service catalog` exits 0 with the line `{"services":[]}` and one stderr line that starts `warning: docker service
+    provider —` and says the same. `calls legacy` prints nothing: a refused configuration starts no docker.
+
+**Success.** Each step's exit, streams, and recorded calls are as stated, and nothing outside `$tree` changed. Retain
+the output of each `run` and `calls`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory:
+`case "$tree" in
 "$base"/manual-service-status.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 
 ### `workspace:manual-service-restart`
 
 Exercises `service restart` through the built binary. Use it when changing the `service` group, `service restart`, its
 domain entry, the routing of patterns, the provider set built into the binary, or its served guidance. No service or
-remote is needed. No provider is built in, so routing, a refused pattern, the failure lines, the provider's exit code,
-and `aborted` after an interrupt cannot be reached through the binary: the unit tests of `services/route.rs`,
-`services/restart.rs`, and the command file hold them, and the change that builds a provider in extends this method with
-them. Complete the feature environment's provision step before building there.
+remote is needed, and no docker daemon: docker is the one provider built in, and the steps that activate it run against
+a recording stand-in for `docker` under `$tree/bin`, never the host's. A process-compose or tmux configuration still
+activates nothing. The stand-in reaches the containers call and the restart, a refused pattern, and the provider's exit
+code and failure line. Routing among several providers and `aborted` after an interrupt are not reached through the
+binary: the unit tests of `services/route.rs`, `services/restart.rs`, and the command file hold them. Complete the
+feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
@@ -608,13 +717,57 @@ mkdir -p "$ws/.winter" "$evidence" "$tree/home" || exit 1
 : >"$ws/.winter/config.toml"
 run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocation, kept under evidence
   name=$1; shift
-  (cd "$ws" && env -i PATH=/usr/bin:/bin "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
+  (cd "$ws" && env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
     >"$evidence/$name.out" 2>"$evidence/$name.err"
   code=$?
   printf '%s: %s -> exit %s, %s stdout bytes\n' "$name" "$*" "$code" "$(wc -c <"$evidence/$name.out")"
   cat "$evidence/$name.err"
 }
+mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
+cat >"$tree/bin/docker" <<'STUB'
+#!/bin/sh
+# A recording stand-in for docker. Each call leaves one file under calls/, named so that they sort in call order,
+# holding its arguments and the variables a provider sets. Its answer is read from stub/<key>.out, .err, and .exit,
+# where <key> is compose-ps-<project>, compose-<subcommand> for any other compose call, containers-<service> for a
+# `ps` that filters on a service, ps for any other, logs-<container>, or restart.
+tree=$(dirname "$(dirname "$0")")
+key=$1
+test "$key" = compose && key=compose-$6
+test "$key" = compose-ps && key=compose-ps-$3
+last=; service=
+for word in "$@"; do
+  last=$word
+  case $word in label=com.docker.compose.service=*) service=${word#*=*=};; esac
+done
+case $key in
+  ps) test -n "$service" && key=containers-$service;;
+  logs) key=logs-$last;;
+esac
+call=$(mktemp "$tree/calls/$(date +%s%N).XXXXXX") || exit 97
+{
+  printf 'argv:'; printf ' %s' "$@"; echo
+  env | grep -E '^(COMPOSE_PROJECT_NAME|WSD_[A-Z0-9_]*|WINTER_[A-Z_]*)=' | sort
+} >"$call"
+test -f "$tree/stub/$key.out" && cat "$tree/stub/$key.out"
+test -f "$tree/stub/$key.err" && cat "$tree/stub/$key.err" >&2
+test -f "$tree/stub/$key.exit" && exit "$(cat "$tree/stub/$key.exit")"
+exit 0
+STUB
+chmod +x "$tree/bin/docker"
+found=$(env -i "PATH=$tree/bin:/usr/bin:/bin" sh -c 'command -v docker')
+test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
+calls() { # calls <name>: the calls recorded since the last one, printed in call order and kept under evidence
+  mkdir "$evidence/$1.calls" || return
+  for call in "$tree"/calls/*; do
+    test -e "$call" || continue
+    cat "$call"; mv "$call" "$evidence/$1.calls/"
+  done
+}
 ```
+
+`run` puts `$tree/bin` first on the `PATH` of every invocation, and the block stops unless `docker` resolves there to
+the stand-in: no step may reach the host's docker. `calls <name>` prints what the stand-in recorded since the last
+`calls`, one `argv:` line and the recorded variables for each call.
 
 Run the steps in order.
 
@@ -627,19 +780,46 @@ Run the steps in order.
    move the directory.
 4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service restart alpha/api`: exit 1,
    no stdout byte, and the configuration error that names the replacement file.
+5. Activate docker: a configuration that declares `api` and `web`, an index for `alpha`, and the one container the
+   stand-in answers the containers call of `api` with, labelled with the compose file of this workspace.
 
-**Success.** Each step's exit and streams are as stated, and nothing outside `$tree` changed. Retain the output of each
-`run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
+   ```bash
+   : >"$ws/.winter/config.toml"
+   rm -rf "$ws/.winter/config/winter-service-tmux"
+   docker_config=$ws/.winter/config/service-docker
+   mkdir -p "$docker_config" && : >"$docker_config/env.yml"
+   printf 'project_prefix = "scratch"\nenvironment_compose_file = "env.yml"\n' >"$docker_config/config.toml"
+   printf '\n[[service]]\nname = "%s"\n' api web >>"$docker_config/config.toml"
+   printf '[env_index]\nalpha = 1\n' >"$ws/.winter/state.toml"
+   printf 'c-api 1 "%s"\n' "$docker_config/env.yml" >"$tree/stub/containers-api.out"
+   ```
+
+   `run docker-restart service restart alpha/api` exits 0 with no stdout and no stderr byte. `calls docker-restart`
+   prints two calls: the containers call, `ps --all --no-trunc` with the filters
+   `label=com.docker.compose.project=scratch-alpha`, `label=com.docker.compose.service=api`, and
+   `label=com.docker.compose.oneoff=False`, then `restart c-api`.
+6. `run docker-glob service restart '*/api'` exits 1 with no stdout byte and the one line `error: docker service
+   provider — */api: exit 1: the scope of a restart pattern is no glob: */api`. `calls docker-glob` prints nothing.
+7. `echo 9 >"$tree/stub/restart.exit"; echo 'cannot restart' >"$tree/stub/restart.err"`, then `run docker-restart-fails
+   service restart alpha/api`: exit 9, no stdout byte, and a stderr of `cannot restart`, then the one line `error:
+   docker service provider — alpha/api: exit 9: a restart did not succeed`. `calls docker-restart-fails` prints the two
+   calls of step 5.
+
+**Success.** Each step's exit, streams, and recorded calls are as stated, and nothing outside `$tree` changed. Retain
+the output of each `run` and `calls`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory:
+`case "$tree" in
 "$base"/manual-service-restart.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 
 ### `workspace:manual-service-logs`
 
 Exercises `service logs` through the built binary. Use it when changing the `service` group, `service logs`, its domain
 entry, the routing of patterns, the provider set built into the binary, or its served guidance. No service or remote is
-needed. No provider is built in, so records, the render, the time bounds, the tail, the failure lines, the provider's
-exit code, exit 130 after an interrupt, and a follow's arrival order, fan-out, closed-stdout stop, and process cleanup
-cannot be reached through the binary: the unit tests of `services/logs.rs` and the command file and the component test of
-`crates/core/tests/service_logs.rs` hold them, and the change that builds a provider in extends this method with them.
+needed, and no docker daemon: docker is the one provider built in, and the steps that activate it run against a
+recording stand-in for `docker` under `$tree/bin`, never the host's. A process-compose or tmux configuration still
+activates nothing. The stand-in reaches the records and their render, the tail and `--timestamps`, a follow's fan-out
+over two services, its closed-stdout stop, and its process cleanup. The time bounds, the failure lines, the provider's
+exit code, exit 130 after an interrupt, and several providers at once are not reached through the binary: the unit tests
+of `services/logs.rs` and the command file and the component test of `crates/core/tests/service_logs.rs` hold them.
 Complete the feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -666,13 +846,64 @@ mkdir -p "$ws/.winter" "$evidence" "$tree/home" || exit 1
 : >"$ws/.winter/config.toml"
 run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocation, kept under evidence
   name=$1; shift
-  (cd "$ws" && env -i PATH=/usr/bin:/bin "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
+  (cd "$ws" && env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
     >"$evidence/$name.out" 2>"$evidence/$name.err"
   code=$?
   printf '%s: %s -> exit %s, %s stdout bytes\n' "$name" "$*" "$code" "$(wc -c <"$evidence/$name.out")"
   cat "$evidence/$name.err"
 }
+mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
+cat >"$tree/bin/docker" <<'STUB'
+#!/bin/sh
+# A recording stand-in for docker. Each call leaves one file under calls/, named so that they sort in call order,
+# holding its arguments and the variables a provider sets. Its answer is read from stub/<key>.out, .err, and .exit,
+# where <key> is compose-ps-<project>, compose-<subcommand> for any other compose call, containers-<service> for a
+# `ps` that filters on a service, ps for any other, logs-<container>, or restart.
+tree=$(dirname "$(dirname "$0")")
+key=$1
+test "$key" = compose && key=compose-$6
+test "$key" = compose-ps && key=compose-ps-$3
+last=; service=
+for word in "$@"; do
+  last=$word
+  case $word in label=com.docker.compose.service=*) service=${word#*=*=};; esac
+done
+case $key in
+  ps) test -n "$service" && key=containers-$service;;
+  logs) key=logs-$last;;
+esac
+call=$(mktemp "$tree/calls/$(date +%s%N).XXXXXX") || exit 97
+{
+  printf 'argv:'; printf ' %s' "$@"; echo
+  env | grep -E '^(COMPOSE_PROJECT_NAME|WSD_[A-Z0-9_]*|WINTER_[A-Z_]*)=' | sort
+} >"$call"
+test -f "$tree/stub/$key.out" && cat "$tree/stub/$key.out"
+test -f "$tree/stub/$key.err" && cat "$tree/stub/$key.err" >&2
+case " $* " in *' --follow '*)
+  # A held follow keeps the FIFO open for writing for as long as it runs, and prints a line every 0.2 seconds.
+  if test -e "$tree/stub/hold"; then
+    exec 9>"$tree/alive"
+    while :; do echo held; sleep 0.2 9>&-; done
+  fi;;
+esac
+test -f "$tree/stub/$key.exit" && exit "$(cat "$tree/stub/$key.exit")"
+exit 0
+STUB
+chmod +x "$tree/bin/docker"
+found=$(env -i "PATH=$tree/bin:/usr/bin:/bin" sh -c 'command -v docker')
+test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
+calls() { # calls <name>: the calls recorded since the last one, printed in call order and kept under evidence
+  mkdir "$evidence/$1.calls" || return
+  for call in "$tree"/calls/*; do
+    test -e "$call" || continue
+    cat "$call"; mv "$call" "$evidence/$1.calls/"
+  done
+}
 ```
+
+`run` puts `$tree/bin` first on the `PATH` of every invocation, and the block stops unless `docker` resolves there to
+the stand-in: no step may reach the host's docker. `calls <name>` prints what the stand-in recorded since the last
+`calls`, one `argv:` line and the recorded variables for each call.
 
 Run the steps in order.
 
@@ -689,9 +920,60 @@ Run the steps in order.
 4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service logs alpha/api` and `run
    capabilities-follow service logs --follow alpha/api`: each exits 1 with no stdout byte and the configuration error
    that names the replacement file.
+5. Activate docker: a configuration that declares `api` and `web`, an index for `alpha`, one container of each, labelled
+   with the compose file of this workspace, and the lines the stand-in answers `logs` of each with.
 
-**Success.** Each step's exit and streams are as stated, and nothing outside `$tree` changed. Retain the output of each
-`run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
+   ```bash
+   : >"$ws/.winter/config.toml"
+   rm -rf "$ws/.winter/config/winter-service-tmux"
+   docker_config=$ws/.winter/config/service-docker
+   mkdir -p "$docker_config" && : >"$docker_config/env.yml"
+   printf 'project_prefix = "scratch"\nenvironment_compose_file = "env.yml"\n' >"$docker_config/config.toml"
+   printf '\n[[service]]\nname = "%s"\n' api web >>"$docker_config/config.toml"
+   printf '[env_index]\nalpha = 1\n' >"$ws/.winter/state.toml"
+   for service in api web; do
+     printf 'c-%s 1 "%s"\n' "$service" "$docker_config/env.yml" >"$tree/stub/containers-$service.out"
+   done
+   printf '2026-01-01T00:00:01Z api one\n2026-01-01T00:00:03Z api two\n' >"$tree/stub/logs-c-api.out"
+   printf '2026-01-01T00:00:02Z web one\n' >"$tree/stub/logs-c-web.out"
+   ```
+
+   `run docker-backlog service logs --tail 5 --timestamps alpha` exits 0 with no stderr byte and the three lines
+   `2026-01-01T00:00:01Z alpha/api | api one`, `2026-01-01T00:00:03Z alpha/api | api two`, and `2026-01-01T00:00:02Z
+   alpha/web | web one`. `calls docker-backlog` prints four calls: the containers call of `api` and then of `web`, each
+   a `ps --all --no-trunc` with the filters `label=com.docker.compose.project=scratch-alpha`,
+   `label=com.docker.compose.service=<service>`, and `label=com.docker.compose.oneoff=False`, then `logs --timestamps
+   --tail 5 c-api` and `logs --timestamps --tail 5 c-web`.
+6. `run docker-follow service logs --follow alpha`: each stand-in prints its lines and exits, so the follow ends by
+   itself with exit 0 and no stderr byte. Its stdout holds `alpha/api | api one` before `alpha/api | api two`, and
+   `alpha/web | web one` at any place among them. `calls docker-follow` prints the two containers calls, then `logs
+   --timestamps --tail 200 --follow c-api` and `logs --timestamps --tail 200 --follow c-web` in either order.
+7. A follow whose stdout closes. Each stand-in now holds the FIFO `$tree/alive` open and prints a line every 0.2 seconds
+   until it is ended; the reader of the FIFO meets its end only once no stand-in is left.
+
+   ```bash
+   mkfifo "$tree/alive" && : >"$tree/stub/hold"
+   cat "$tree/alive" >/dev/null &
+   reader=$!
+   (cd "$ws" && env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" OTEL_SDK_DISABLED=true \
+      "$binary" service logs --follow alpha 2>"$evidence/docker-closed.err"
+    echo "$?" >"$evidence/docker-closed.exit") | head -n 1 >"$evidence/docker-closed.out"
+   for _ in $(seq 50); do kill -0 "$reader" 2>/dev/null || break; sleep 0.1; done
+   if kill -0 "$reader" 2>/dev/null; then
+     echo 'a stand-in still holds the FIFO' >&2; kill "$reader"
+   else
+     echo released >"$evidence/docker-closed.released"
+   fi
+   rm "$tree/stub/hold"
+   ```
+
+   Expect `docker-closed.exit` to hold `1`, `docker-closed.out` one line, `docker-closed.err` no byte, and
+   `docker-closed.released` the line `released`: the follow ended once `head` closed its stdout, and it left no stand-in
+   running. `calls docker-closed` prints the calls of step 6.
+
+**Success.** Each step's exit, streams, and recorded calls are as stated, and nothing outside `$tree` changed. Retain
+the output of each `run` and `calls`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory:
+`case "$tree" in
 "$base"/manual-service-logs.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 
 ### `workspace:manual-service-tmux-log-writer`
@@ -2059,9 +2341,9 @@ rewrite them.
       `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
       `worktree_removed`; `eta/` is gone.
 
-12. **Service stop.** No provider is built in, so the binary reaches an active backend with no implementation, which is
-    silent, and the removed configuration layout, which is one warning for each environment. Step 9 left the project
-    nested, under which a new `ws init` fails, so remove that line first:
+12. **Service stop.** The binary holds no tmux backend, so a tmux configuration reaches an active backend with no
+    implementation, which is silent, and the removed configuration layout, which is one warning for each environment.
+    Step 9 left the project nested, under which a new `ws init` fails, so remove that line first:
 
     ```bash
     sed -i '/^nested = true$/d' "$ws/.winter/config.toml"
@@ -2081,6 +2363,66 @@ rewrite them.
     - `svc-removed`: exit 0; its stderr is exactly two lines that start `stopping services — service-tmux:`, one for
       each environment, each naming the old and the new configuration file; neither action is on stdout; `iota/` and
       `kappa/` are gone, and `.winter/config/winter-service-tmux/config.toml` is still there.
+
+    Docker is built in, so a docker configuration stops the services of a destroyed environment. Set the removed layout
+    aside, which would refuse the stop, and run one destroy against a recording stand-in for `docker`, put first on the
+    `PATH` of that run alone; the block stops unless `docker` resolves there to the stand-in. Each call leaves one file
+    under `$tree/calls`, holding its arguments and the variables the provider sets. The docker configuration is removed
+    again before any later step, so none of them starts a docker.
+
+    ```bash
+    mv "$ws/.winter/config/winter-service-tmux" "$tree/removed-layout"
+    run init-sigma ws init sigma </dev/null
+    mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
+    cat >"$tree/bin/docker" <<'STUB'
+    #!/bin/sh
+    # A recording stand-in for docker. Each call leaves one file under calls/, named so that they sort in call order,
+    # holding its arguments and the variables a provider sets. Its answer is read from stub/<key>.out, .err, and .exit,
+    # where <key> is compose-ps-<project>, compose-<subcommand> for any other compose call, containers-<service> for a
+    # `ps` that filters on a service, ps for any other, logs-<container>, or restart.
+    tree=$(dirname "$(dirname "$0")")
+    key=$1
+    test "$key" = compose && key=compose-$6
+    test "$key" = compose-ps && key=compose-ps-$3
+    last=; service=
+    for word in "$@"; do
+      last=$word
+      case $word in label=com.docker.compose.service=*) service=${word#*=*=};; esac
+    done
+    case $key in
+      ps) test -n "$service" && key=containers-$service;;
+      logs) key=logs-$last;;
+    esac
+    call=$(mktemp "$tree/calls/$(date +%s%N).XXXXXX") || exit 97
+    {
+      printf 'argv:'; printf ' %s' "$@"; echo
+      env | grep -E '^(COMPOSE_PROJECT_NAME|WSD_[A-Z0-9_]*|WINTER_[A-Z_]*)=' | sort
+    } >"$call"
+    test -f "$tree/stub/$key.out" && cat "$tree/stub/$key.out"
+    test -f "$tree/stub/$key.err" && cat "$tree/stub/$key.err" >&2
+    test -f "$tree/stub/$key.exit" && exit "$(cat "$tree/stub/$key.exit")"
+    exit 0
+    STUB
+    chmod +x "$tree/bin/docker"
+    docker_config=$ws/.winter/config/service-docker
+    mkdir -p "$docker_config" && : >"$docker_config/env.yml"
+    printf 'project_prefix = "scratch"\nenvironment_compose_file = "env.yml"\n\n[[service]]\nname = "api"\n' \
+      >"$docker_config/config.toml"
+    pin+=("PATH=$tree/bin:$(dirname "$git_bin"):/usr/bin:/bin")
+    found=$("${pin[@]}" sh -c 'command -v docker')
+    test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
+    run svc-docker ws destroy sigma --force --json </dev/null
+    unset 'pin[-1]'
+    cat "$tree"/calls/* >"$evidence/svc-docker.calls"
+    rm -rf "$docker_config"
+    mv "$tree/removed-layout" "$ws/.winter/config/winter-service-tmux"
+    ```
+
+    Expect `init-sigma` to exit 0, and `svc-docker`: exit 0, empty stderr, and one `services_stopped` action on stdout,
+    with `location` `service-docker`, before the first `worktree_removed`; `sigma/` is gone. `svc-docker.calls` holds
+    two calls, each recording `COMPOSE_PROJECT_NAME=scratch-sigma`: a `ps --all --no-trunc --filter
+    label=com.docker.compose.project=scratch-sigma` project check, then `compose -p scratch-sigma -f
+    $docker_config/env.yml down`, whose `argv:` line ends with `down`: no `-v`, so every volume stays.
 
 13. **Provision teardown.** Remove the removed layout that step 12 left, so stderr carries no stop warning, create
     four environments, and declare three handlers:
@@ -2972,12 +3314,73 @@ step() {
    EOF
    step unchecked provision alpha --stage data
    step bypass provision alpha --stage data --no-service-check
+   ```
+
+   `unchecked` exits 1 with an empty log and says that no service provider is active, since the run configures none.
+   `bypass` exits 0 with the log lines `data apply alpha` and `data needs-service alpha`, and its stdout says the
+   services were not checked.
+
+   Docker is built in, so a docker configuration that declares `db` in the workspace scope lets the same stage check it.
+   The runs go against a recording stand-in for `docker`, put first on the `PATH` of these runs alone, that answers
+   `compose ps` with a running, healthy `db`; the block stops unless `docker` resolves there to the stand-in. Each call
+   leaves one file under `$tree/calls`, holding its arguments and the variables the provider sets. The docker
+   configuration is removed again before the next case, so it starts no docker.
+
+   ```bash
+   mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
+   cat >"$tree/bin/docker" <<'STUB'
+   #!/bin/sh
+   # A recording stand-in for docker. Each call leaves one file under calls/, named so that they sort in call order,
+   # holding its arguments and the variables a provider sets. Its answer is read from stub/<key>.out, .err, and .exit,
+   # where <key> is compose-ps-<project>, compose-<subcommand> for any other compose call, containers-<service> for a
+   # `ps` that filters on a service, ps for any other, logs-<container>, or restart.
+   tree=$(dirname "$(dirname "$0")")
+   key=$1
+   test "$key" = compose && key=compose-$6
+   test "$key" = compose-ps && key=compose-ps-$3
+   last=; service=
+   for word in "$@"; do
+     last=$word
+     case $word in label=com.docker.compose.service=*) service=${word#*=*=};; esac
+   done
+   case $key in
+     ps) test -n "$service" && key=containers-$service;;
+     logs) key=logs-$last;;
+   esac
+   call=$(mktemp "$tree/calls/$(date +%s%N).XXXXXX") || exit 97
+   {
+     printf 'argv:'; printf ' %s' "$@"; echo
+     env | grep -E '^(COMPOSE_PROJECT_NAME|WSD_[A-Z0-9_]*|WINTER_[A-Z_]*)=' | sort
+   } >"$call"
+   test -f "$tree/stub/$key.out" && cat "$tree/stub/$key.out"
+   test -f "$tree/stub/$key.err" && cat "$tree/stub/$key.err" >&2
+   test -f "$tree/stub/$key.exit" && exit "$(cat "$tree/stub/$key.exit")"
+   exit 0
+   STUB
+   chmod +x "$tree/bin/docker"
+   docker_config=$ws/.winter/config/service-docker
+   mkdir -p "$docker_config" && : >"$docker_config/workspace.yml"
+   printf 'project_prefix = "scratch"\nworkspace_compose_file = "workspace.yml"\n\n[[service]]\nname = "db"\nscope = "workspace"\n' \
+     >"$docker_config/config.toml"
+   printf '%s\n' '{"Service":"db","Name":"scratch-workspace-db-1","ID":"c-db","State":"running","Health":"healthy"}' \
+     >"$tree/stub/compose-ps-scratch-workspace.out"
+   pin+=("PATH=$tree/bin:$(dirname "$git_bin"):/usr/bin:/bin")
+   found=$("${pin[@]}" sh -c 'command -v docker')
+   test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
+   step checked provision alpha --stage data
+   step checked-json provision alpha --stage data --json
+   unset 'pin[-1]'
+   cat "$tree"/calls/* >"$evidence/checked.calls"
+   rm -rf "$docker_config"
    cp "$tree/config.base" "$ws/.winter/config.toml"
    ```
 
-   `unchecked` exits 1 with an empty log and says on stderr that no service provider is active, since none is built in.
-   `bypass` exits 0 with the log lines `data apply alpha` and `data needs-service alpha`, and its stdout says the
-   services were not checked.
+   `checked` exits 0 with empty stderr and the log lines `data apply alpha` and `data needs-service alpha`, and its
+   stdout says `services ready: workspace/db`. Every stdout line of `checked-json` parses; its `service_check` event has
+   `status` `passed`, `satisfied` `["workspace/db"]`, and an empty `started`, and each `handler_result` has
+   `service_check` `ok`. `checked.calls` holds only calls that record `COMPOSE_PROJECT_NAME=scratch-workspace`: `ps
+   --all --no-trunc --filter label=com.docker.compose.project=scratch-workspace` project checks and `compose -p
+   scratch-workspace -f $docker_config/workspace.yml ps --all --format json`, and no `up`, since `db` was found running.
 10. **Interrupt.** Add a handler that blocks on a FIFO, start a run with job control on, so that it has a process group
     of its own with SIGINT at its default, and signal the group once the handler is waiting:
 

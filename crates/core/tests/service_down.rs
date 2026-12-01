@@ -1,4 +1,4 @@
-//! `service down` and `service stop` with no provider built in.
+//! `service down` and `service stop` with no docker configuration, so with no active provider.
 
 use winter_workspace_core::Termination;
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};

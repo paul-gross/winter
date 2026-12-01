@@ -60,5 +60,7 @@ has ended: while a quiet one writes no further record it keeps running, and an i
 
 An invalid `--tail`, `--since`, or `--until` is a usage error, exit 2. An interrupt of a backlog lets the running call
 return, calls no further provider, prints nothing more, and exits 130. An interrupt of a follow stops every provider,
-prints no further record, and exits 130. This version has no provider built in, so in a workspace that loads it always
-exits 1.
+prints no further record, and exits 130.
+
+Docker is the one provider built in: `.winter/config/service-docker/config.toml` under the workspace root activates it,
+and a process-compose or tmux configuration still activates nothing.

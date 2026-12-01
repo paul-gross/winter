@@ -1,5 +1,5 @@
-//! `service restart` with no provider built in: what its arguments and each provider configuration of a fixture
-//! workspace are answered with.
+//! `service restart` with no docker configuration, so with no active provider: what its arguments and each other
+//! provider configuration of a fixture workspace are answered with.
 
 use winter_workspace_core::{ConfigError, RemovedKey, Termination};
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};

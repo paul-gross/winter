@@ -86,6 +86,11 @@ Choose the lowest tier that can make the claim:
   commands through the program port of the library, under `InProcess::pinned`: the same commands, directories, and
   closed stdin. A handler writes what it did to a file of its tree. The command also runs the command entries of its
   scopes, as a component test of `run_lookup` does.
+- A component test of the built-in docker provider, in `crates/core/tests/service_docker.rs`, runs the `service`
+  commands under `InProcess::pinned`, and the library starts `docker` through its program port. That `docker` is a
+  `/bin/sh` stand-in the file's one fixture constructor writes to `bin/` of the tree before any run, so no call reaches
+  a docker of the host. The stand-in runs base utilities on the pinned `PATH` and nothing else, records each call under
+  `calls/`, and answers what the test wrote for it in its tree.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no
@@ -339,6 +344,11 @@ One component test of a domain entry also uses the FIFO witness: the follow clea
 stand-in provider of its own and a scripted host of its own. The test makes its FIFO with `mkfifo` in `/bin/sh` through
 `OsPrograms::run`, and the provider runs `/bin/sh` and `sleep` through `OsPrograms::stream_until`, both in the test's
 tree. The interrupt is noted in an `Interrupts` of the test's own.
+
+One component test of a command uses it as well: the follow test of `crates/core/tests/service_docker.rs`, which runs
+`service logs --follow` through `InProcess::pinned` with a stdout of its own that closes. The test makes its FIFO in its
+tree itself, and each `docker` stand-in the library follows holds it open for writing, so end of file after the command
+returns witnesses the stop kill of each.
 
 ## Tests that must fail
 
