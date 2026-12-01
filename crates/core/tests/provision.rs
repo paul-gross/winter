@@ -197,7 +197,6 @@ fn each_refused_combination_or_pattern_runs_nothing() {
             "--destroy requires --stage or --name",
         ),
         (&["a/b"], "'a/b'"),
-        (&["Alpha!"], "Alpha!"),
     ] {
         let ended = refusal(&fixture, arguments);
         let diagnostic = ended.diagnostic().expect("a diagnostic");
@@ -206,6 +205,50 @@ fn each_refused_combination_or_pattern_runs_nothing() {
             "{arguments:?}: {diagnostic}"
         );
     }
+}
+
+#[test]
+fn a_literal_name_the_rule_refuses_runs_nothing() {
+    let fixture = Fixture::staged();
+    for (name, message) in [
+        ("workspace", "is reserved"),
+        ("projects", "is reserved"),
+        ("HEAD", "it is 'HEAD'"),
+        ("a..b", "it holds '..'"),
+        (".hidden", "starts with '.'"),
+    ] {
+        // The rule refuses the name before the feature env is looked for, also after a good one.
+        let ended = refusal(&fixture, &["alpha", name]);
+
+        assert!(
+            matches!(&ended, Termination::Command(error) if matches!(**error, CommandError::EnvName(_))),
+            "{name}: {ended:?}"
+        );
+        let diagnostic = ended.diagnostic().expect("a diagnostic");
+        assert!(
+            diagnostic.contains(&format!("{name:?}")) && diagnostic.contains(message),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn a_name_a_glob_selects_is_refused_by_the_rule() {
+    let fixture = Fixture::new();
+    let log = fixture.log_path();
+    let project = "[[project_repository]]\nname = 'web'\nurl = 'https://fixture.invalid/web.git'\n";
+    let entry = handler(&log, "dependency", "feature-environment", &["apply"], "");
+    fixture.configure(&format!("{project}{entry}"));
+    let root = fixture.tree.workspace_dir();
+    fs::write(root.join(".winter/state.toml"), "[env_index]\nHEAD = 1\n").expect("the state file");
+    fs::create_dir_all(root.join("HEAD/web")).expect("a feature env");
+
+    let ended = refusal(&fixture, &["H*"]);
+
+    assert!(
+        matches!(&ended, Termination::Command(error) if matches!(**error, CommandError::EnvName(_))),
+        "{ended:?}"
+    );
 }
 
 #[test]
