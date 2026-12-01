@@ -786,6 +786,9 @@ mod tests {
 
     /// A program port that records each streamed call; no other method of it starts anything.
     struct Recording {
+        /// The endings of the first calls, in order.
+        first: Mutex<VecDeque<Script>>,
+        /// The ending of every call after those.
         script: Script,
         lines: &'static [&'static [u8]],
         calls: Mutex<Vec<Recorded>>,
@@ -794,6 +797,7 @@ mod tests {
     impl Recording {
         fn new(script: Script) -> Self {
             Self {
+                first: Mutex::default(),
                 script,
                 lines: &[],
                 calls: Mutex::default(),
@@ -845,7 +849,8 @@ mod tests {
                 interrupts: call.interrupts.map(address),
             });
             self.lines.iter().for_each(|bytes| line(bytes));
-            match self.script {
+            let first = self.first.lock().expect("endings").pop_front();
+            match first.unwrap_or(self.script) {
                 Script::Exit(exit) => Ok(Ended::Exit(exit)),
                 Script::Unstartable => Err(io::Error::other("no such program")),
                 Script::Interrupted => {
@@ -1649,6 +1654,18 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_removal_after_a_stop_answers_its_code() {
+        let mut programs = Recording::exiting(3);
+        programs.first = Mutex::new([Script::Exit(Exit::Code(0))].into());
+        let downed = down(&two_services(), "alpha", Some("api"), programs);
+        assert_eq!(downed.answer.expect_err("a failure").exit, 3);
+        assert_eq!(
+            args_of(&downed.calls),
+            [argv(&["stop", "api"]), argv(&["rm", "-f", "api"])]
+        );
+    }
+
+    #[test]
     fn an_interrupt_during_the_stop_answers_interrupted_and_removes_nothing() {
         let programs = Recording::new(Script::Interrupted);
         let downed = down(&two_services(), "alpha", Some("api"), programs);
@@ -1712,7 +1729,7 @@ mod tests {
             ("WINTER_WORKSPACE_PORT_BASE", "4000"),
             ("WINTER_SERVICE_PREFIX", "winter"),
         ];
-        // Compose exits 1 on a `${WSD_PORT_API:?}` form it cannot fill.
+        // A scripted compose failure.
         let programs = Recording::exiting(1);
         let downed = act(&two_services(), "alpha", None, programs, |call, target| {
             Docker::default().down(call, target, &launch(&env))
