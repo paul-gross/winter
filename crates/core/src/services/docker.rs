@@ -1,22 +1,29 @@
-//! The built-in docker provider: its configuration and the services it declares.
+//! The built-in docker provider: its configuration, the services it declares, the compose identity of a scope,
+//! and `up`.
 //!
 //! `<root>/.winter/config/service-docker/config.toml` is the only file read, once per [`Docker`] value; the compose
 //! files it names are left to `docker compose`.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use toml::{Table, Value};
 
+use super::host::ProviderHost;
 use super::provider::{
     Backend, Declared, DeclaredScope, DoctorCheck, Invocation, LogOptions, LogSink,
     ProviderFailure, ServiceProvider, StatusDocument, Target,
 };
 use crate::config_model::is_empty_form;
 use crate::diagnostics;
-use crate::scope_env::LaunchEnvironment;
+use crate::pattern_match::fnmatchcase;
+use crate::process::Interrupts;
+use crate::programs::{Call, Ended, Exit, Group, Program, Stdin};
+use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::workspace_files::{provider_configs, without_dot_parts};
 
 /// The docker provider of one command; the first action on a value loads its configuration, and every later
@@ -32,12 +39,250 @@ pub struct Docker {
 /// directory, and no link is resolved.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct DockerConfig {
+    /// The project-name prefix in place of the service prefix.
+    pub project_prefix: Option<String>,
     pub environment_compose_file: Option<PathBuf>,
     pub workspace_compose_file: Option<PathBuf>,
     /// The services of scope `project`, in declaration order.
     pub env_services: Vec<String>,
     /// The services of scope `workspace`, in declaration order.
     pub workspace_services: Vec<String>,
+}
+
+/// Which of the two sets of services and compose files a scope takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeKind {
+    Env,
+    Workspace,
+}
+
+impl ScopeKind {
+    fn of(scope: &str) -> Self {
+        if scope == WORKSPACE_SCOPE {
+            Self::Workspace
+        } else {
+            Self::Env
+        }
+    }
+}
+
+impl DockerConfig {
+    /// The declared services of `kind`, in declaration order.
+    pub(crate) fn services(&self, kind: ScopeKind) -> &[String] {
+        match kind {
+            ScopeKind::Env => &self.env_services,
+            ScopeKind::Workspace => &self.workspace_services,
+        }
+    }
+
+    pub(crate) fn compose_file(&self, kind: ScopeKind) -> Option<&Path> {
+        match kind {
+            ScopeKind::Env => self.environment_compose_file.as_deref(),
+            ScopeKind::Workspace => self.workspace_compose_file.as_deref(),
+        }
+    }
+}
+
+/// The compose identity of a scope: the project its containers are in and the file that declares them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ComposeScope {
+    pub scope: String,
+    pub kind: ScopeKind,
+    /// `<prefix>-<scope>`, as written.
+    pub project: String,
+    pub file: PathBuf,
+}
+
+/// Why a scope has no compose identity.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Precondition {
+    #[error("the scope declares no service and has no compose file")]
+    Empty,
+    #[error("no compose project prefix: `project_prefix` is unset and the service prefix is empty")]
+    NoPrefix,
+    #[error("the scope declares services and has no compose file")]
+    NoComposeFile,
+    #[error("the compose file {} is not a regular file", path.display())]
+    ComposeFileMissing { path: PathBuf },
+}
+
+/// The one derivation of a scope's compose project and file; every action that needs either calls it. Answers
+/// the first precondition that holds, in the order of [`Precondition`].
+pub(crate) fn compose_scope(
+    config: &DockerConfig,
+    service_prefix: &str,
+    scope: &str,
+    host: &dyn ProviderHost,
+) -> Result<ComposeScope, Precondition> {
+    let kind = ScopeKind::of(scope);
+    let file = config.compose_file(kind);
+    if config.services(kind).is_empty() && file.is_none() {
+        return Err(Precondition::Empty);
+    }
+    let prefix = config.project_prefix.as_deref().unwrap_or(service_prefix);
+    if prefix.is_empty() {
+        return Err(Precondition::NoPrefix);
+    }
+    let Some(file) = file else {
+        return Err(Precondition::NoComposeFile);
+    };
+    if !host.is_file(file) {
+        let path = file.to_owned();
+        return Err(Precondition::ComposeFileMissing { path });
+    }
+    Ok(ComposeScope {
+        scope: scope.to_owned(),
+        kind,
+        project: format!("{prefix}-{scope}"),
+        file: file.to_owned(),
+    })
+}
+
+/// The environment of a compose call of `compose`: `env`, then the project name, then `WSD_PORT_<NAME>` for each
+/// declared service when `env` holds a decimal `WINTER_PORT_BASE`. Each name appears once, with its last value.
+fn compose_environment(
+    env: &LaunchEnvironment,
+    compose: &ComposeScope,
+    config: &DockerConfig,
+) -> LaunchEnvironment {
+    fn lay(vars: &mut Vec<(String, String)>, name: String, value: String) {
+        match vars.iter_mut().find(|(held, _)| *held == name) {
+            Some(entry) => entry.1 = value,
+            None => vars.push((name, value)),
+        }
+    }
+
+    let mut vars = Vec::new();
+    for (name, value) in &env.env {
+        lay(&mut vars, name.clone(), value.clone());
+    }
+    let project = compose.project.clone();
+    lay(&mut vars, "COMPOSE_PROJECT_NAME".to_owned(), project);
+
+    let base = env
+        .env
+        .iter()
+        .rfind(|(name, _)| name == "WINTER_PORT_BASE")
+        .and_then(|(_, value)| value.parse::<i64>().ok());
+    if let Some(base) = base {
+        for (port, service) in (base..).zip(config.services(compose.kind)) {
+            let name = format!("WSD_PORT_{}", service.to_uppercase());
+            lay(&mut vars, name, port.to_string());
+        }
+    }
+    LaunchEnvironment {
+        remove: env.remove.clone(),
+        env: vars,
+    }
+}
+
+/// What a target selects within its scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Selection {
+    /// The whole scope: no service segment, or exactly `*`.
+    Whole,
+    /// The declared services the segment matches, in declaration order.
+    Partial(Vec<String>),
+}
+
+impl Selection {
+    fn of(segment: Option<&str>, services: &[String]) -> Self {
+        match segment {
+            None | Some("*") => Self::Whole,
+            Some(pattern) => Self::Partial(
+                services
+                    .iter()
+                    .filter(|name| fnmatchcase(name, pattern))
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+}
+
+fn failure(exit: u8, message: String) -> ProviderFailure {
+    ProviderFailure { exit, message }
+}
+
+fn interrupted() -> ProviderFailure {
+    failure(1, "interrupted".to_owned())
+}
+
+/// The result of a docker call that ended as `ended`; a pending interrupt outweighs how it ended.
+fn call_ending(ended: io::Result<Exit>, interrupts: &Interrupts) -> Result<(), ProviderFailure> {
+    if interrupts.pending() {
+        return Err(interrupted());
+    }
+    // A code or signal outside the range a process can end with answers 1.
+    let status = |number: i32| u8::try_from(number).unwrap_or(1);
+    match ended {
+        Err(error) => Err(failure(1, format!("docker cannot be started: {error}"))),
+        Ok(Exit::Code(0)) => Ok(()),
+        Ok(Exit::Code(code)) => Err(failure(
+            status(code),
+            format!("docker exited with code {code}"),
+        )),
+        Ok(Exit::Signal(signal)) => Err(failure(
+            status(256_i32.saturating_sub(signal)),
+            format!("docker was ended by signal {signal}"),
+        )),
+    }
+}
+
+/// Runs a docker call, writing each line of its joined output to stderr as it arrives.
+fn stream_to_stderr(
+    call: &mut Invocation<'_, '_>,
+    docker: &Call<'_>,
+) -> Result<(), ProviderFailure> {
+    let err = &mut *call.diagnostics.err;
+    // `stream` takes neither the shared group nor the interrupt; a stop that never answers true follows the
+    // child to its end.
+    let ended = call.programs.stream_until(docker, &|| false, &mut |line| {
+        diagnostics::notice(err, &String::from_utf8_lossy(line));
+    });
+    match ended {
+        Ok(Ended::Stopped) => Err(interrupted()),
+        Ok(Ended::Exit(exit)) => call_ending(Ok(exit), call.interrupts),
+        Err(error) => call_ending(Err(error), call.interrupts),
+    }
+}
+
+/// `docker compose -p <project> -f <file> up -d [services…]` in the compose environment.
+fn start(
+    call: &mut Invocation<'_, '_>,
+    compose: &ComposeScope,
+    environment: &LaunchEnvironment,
+    services: &[String],
+) -> Result<(), ProviderFailure> {
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("docker"),
+        OsStr::new("compose"),
+        OsStr::new("-p"),
+        OsStr::new(&compose.project),
+        OsStr::new("-f"),
+        compose.file.as_os_str(),
+        OsStr::new("up"),
+        OsStr::new("-d"),
+    ];
+    args.extend(services.iter().map(OsStr::new));
+    let env: Vec<(&OsStr, &OsStr)> = environment
+        .env
+        .iter()
+        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+        .collect();
+    let remove: Vec<&OsStr> = environment.remove.iter().map(OsStr::new).collect();
+    let docker = Call {
+        program: Program::Argv,
+        args: &args,
+        cwd: call.root,
+        timeout: None,
+        env: &env,
+        remove: &remove,
+        stdin: Stdin::Inherit,
+        group: Group::Shared,
+        interrupts: Some(call.interrupts),
+    };
+    stream_to_stderr(call, &docker)
 }
 
 /// Why `config.toml` cannot be used.
@@ -87,13 +332,14 @@ pub(crate) enum ConfigFault {
     },
 }
 
+const PROJECT_PREFIX: &str = "project_prefix";
 const ENVIRONMENT_COMPOSE_FILE: &str = "environment_compose_file";
 const WORKSPACE_COMPOSE_FILE: &str = "workspace_compose_file";
 const LEGACY_COMPOSE_FILE: &str = "compose_file";
 
 /// The keys `config.toml` defines at its top level.
 const KEYS: [&str; 4] = [
-    "project_prefix",
+    PROJECT_PREFIX,
     ENVIRONMENT_COMPOSE_FILE,
     WORKSPACE_COMPOSE_FILE,
     "service",
@@ -130,6 +376,7 @@ fn load(call: &mut Invocation<'_, '_>) -> Result<DockerConfig, ConfigFault> {
 
     let directory = path.parent().unwrap_or(&path);
     let mut config = DockerConfig {
+        project_prefix: project_prefix(&table),
         environment_compose_file: compose_file(&table, ENVIRONMENT_COMPOSE_FILE, directory)?,
         workspace_compose_file: compose_file(&table, WORKSPACE_COMPOSE_FILE, directory)?,
         env_services: Vec::new(),
@@ -178,6 +425,17 @@ fn load(call: &mut Invocation<'_, '_>) -> Result<DockerConfig, ConfigFault> {
         diagnostics::notice(call.diagnostics.err, &line);
     }
     Ok(config)
+}
+
+/// The prefix `project_prefix` names: a string as written, any other value as TOML displays it, or `None` when
+/// the key is absent or an empty form.
+fn project_prefix(table: &Table) -> Option<String> {
+    match table.get(PROJECT_PREFIX) {
+        None => None,
+        Some(value) if is_empty_form(value) => None,
+        Some(Value::String(prefix)) => Some(prefix.clone()),
+        Some(value) => Some(value.to_string()),
+    }
 }
 
 /// The compose file `key` names, or `None` when it is absent or an empty form.
@@ -286,11 +544,42 @@ impl ServiceProvider for Docker {
     fn up(
         &self,
         call: &mut Invocation<'_, '_>,
-        _target: &Target,
-        _env: &LaunchEnvironment,
+        target: &Target,
+        env: &LaunchEnvironment,
         _budget: Duration,
     ) -> Result<(), ProviderFailure> {
-        self.unbuilt(call, "up")
+        let config = self.config(call)?;
+        let scope = target.scope.as_str();
+        let declared = config.services(ScopeKind::of(scope));
+        // Ahead of the prefix and the file: a scope with nothing declared starts nothing whatever they are.
+        if declared.is_empty() {
+            let note = format!("no {scope} services declared, nothing started");
+            diagnostics::notice(call.diagnostics.err, &note);
+            return Ok(());
+        }
+        let compose = compose_scope(config, call.service_prefix, scope, call.host)
+            .map_err(|precondition| failure(1, precondition.to_string()))?;
+        let segment = target.service.as_deref();
+        let services = match Selection::of(segment, declared) {
+            Selection::Whole => Vec::new(),
+            Selection::Partial(services) if services.is_empty() => {
+                let pattern = segment.unwrap_or_default();
+                let note = format!("no service matched {scope}/{pattern}, nothing started");
+                diagnostics::notice(call.diagnostics.err, &note);
+                return Ok(());
+            }
+            Selection::Partial(services) => {
+                let note = format!(
+                    "starting {} in project {}",
+                    services.join(", "),
+                    compose.project
+                );
+                diagnostics::notice(call.diagnostics.err, &note);
+                services
+            }
+        };
+        let environment = compose_environment(env, &compose, config);
+        start(call, &compose, &environment, &services)
     }
 
     fn down(
@@ -341,7 +630,7 @@ impl ServiceProvider for Docker {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::io;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -349,7 +638,7 @@ mod tests {
     use crate::files::{MemoryFiles, ReadFiles};
     use crate::logging::Log;
     use crate::process::{Interrupts, ProcessEnv};
-    use crate::programs::{Call, Finished, RunPrograms};
+    use crate::programs::{Finished, RunPrograms};
     use crate::services::host::MemoryHost;
     use crate::services::provider::{Closed, LogRecord, Tail};
 
@@ -360,6 +649,111 @@ mod tests {
     impl RunPrograms for NoPrograms {
         fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
             panic!("no docker call is made")
+        }
+
+        fn stream_until(
+            &self,
+            _: &Call<'_>,
+            _: &(dyn Fn() -> bool + Sync),
+            _: &mut dyn FnMut(&[u8]),
+        ) -> io::Result<Ended> {
+            panic!("no docker call is made")
+        }
+    }
+
+    /// How a [`Recording`] ends each call.
+    #[derive(Debug, Clone, Copy)]
+    enum Script {
+        Exit(Exit),
+        Unstartable,
+        /// An interrupt arrives while the call runs, and the port kills the child.
+        Interrupted,
+    }
+
+    /// What one call asked of the port.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Recorded {
+        program: Program,
+        args: Vec<String>,
+        cwd: PathBuf,
+        timeout: Option<Duration>,
+        env: Vec<(String, String)>,
+        remove: Vec<String>,
+        stdin: Stdin,
+        group: Group,
+        /// The address of the interrupts the call defers to.
+        interrupts: Option<usize>,
+    }
+
+    /// A program port that records each streamed call; no other method of it starts anything.
+    struct Recording {
+        script: Script,
+        lines: &'static [&'static [u8]],
+        calls: Mutex<Vec<Recorded>>,
+    }
+
+    impl Recording {
+        fn new(script: Script) -> Self {
+            Self {
+                script,
+                lines: &[],
+                calls: Mutex::default(),
+            }
+        }
+
+        fn exiting(code: i32) -> Self {
+            Self::new(Script::Exit(Exit::Code(code)))
+        }
+
+        fn calls(self) -> Vec<Recorded> {
+            self.calls.into_inner().expect("calls")
+        }
+    }
+
+    fn text(word: &OsStr) -> String {
+        word.to_str().expect("UTF-8").to_owned()
+    }
+
+    fn address(interrupts: &Interrupts) -> usize {
+        std::ptr::from_ref(interrupts).addr()
+    }
+
+    impl RunPrograms for Recording {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            panic!("every docker call of `up` is streamed")
+        }
+
+        fn stream_until(
+            &self,
+            call: &Call<'_>,
+            stop: &(dyn Fn() -> bool + Sync),
+            line: &mut dyn FnMut(&[u8]),
+        ) -> io::Result<Ended> {
+            assert!(!stop(), "the start is followed to its end");
+            self.calls.lock().expect("calls").push(Recorded {
+                program: call.program,
+                args: call.args.iter().map(|word| text(word)).collect(),
+                cwd: call.cwd.to_owned(),
+                timeout: call.timeout,
+                env: call
+                    .env
+                    .iter()
+                    .map(|(name, value)| (text(name), text(value)))
+                    .collect(),
+                remove: call.remove.iter().map(|name| text(name)).collect(),
+                stdin: call.stdin,
+                group: call.group,
+                interrupts: call.interrupts.map(address),
+            });
+            self.lines.iter().for_each(|bytes| line(bytes));
+            match self.script {
+                Script::Exit(exit) => Ok(Ended::Exit(exit)),
+                Script::Unstartable => Err(io::Error::other("no such program")),
+                Script::Interrupted => {
+                    call.interrupts.expect("interrupts").note();
+                    Ok(Ended::Exit(Exit::Signal(9)))
+                }
+            }
         }
     }
 
@@ -376,8 +770,20 @@ mod tests {
         ports_per_env: i64,
         act: impl FnOnce(&mut Invocation<'_, '_>) -> T,
     ) -> (T, String) {
-        let snapshot = ProcessEnv::from_vars([]);
         let host = MemoryHost::default();
+        invoke_with(files, ports_per_env, "acme", &host, &NoPrograms, act)
+    }
+
+    /// As [`invoke`], with the service prefix and the ports a docker call is made through.
+    fn invoke_with<T>(
+        files: &dyn ReadFiles,
+        ports_per_env: i64,
+        service_prefix: &str,
+        host: &MemoryHost,
+        programs: &dyn RunPrograms,
+        act: impl FnOnce(&mut Invocation<'_, '_>) -> T,
+    ) -> (T, String) {
+        let snapshot = ProcessEnv::from_vars([]);
         let interrupts = Interrupts::new();
         let mut err = Vec::new();
         let mut diagnostics = Diagnostics {
@@ -386,12 +792,12 @@ mod tests {
         };
         let answer = act(&mut Invocation {
             root: Path::new("/ws"),
-            service_prefix: "acme",
+            service_prefix,
             ports_per_env,
             snapshot: &snapshot,
             files,
-            host: &host,
-            programs: &NoPrograms,
+            host,
+            programs,
             interrupts: &interrupts,
             diagnostics: &mut diagnostics,
         });
@@ -696,7 +1102,8 @@ mod tests {
         });
         for (answer, action) in answers
             .into_iter()
-            .zip(["up", "down", "status", "restart", "logs"])
+            .skip(1)
+            .zip(["down", "status", "restart", "logs"])
         {
             let failure = answer.expect_err("a failure");
             assert_eq!(failure.exit, 1);
@@ -711,6 +1118,337 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         assert_eq!(docker.backend(), Backend::Docker);
+    }
+
+    #[test]
+    fn a_project_prefix_that_is_an_empty_form_is_absent() {
+        for value in ["false", "0", "0.0", "\"\"", "[]", "{}"] {
+            let config = loaded(&format!("project_prefix = {value}\n"));
+            assert_eq!(config.project_prefix, None, "{value}");
+        }
+        assert_eq!(loaded("").project_prefix, None);
+    }
+
+    #[test]
+    fn a_project_prefix_is_a_string_as_written_or_any_other_value_as_displayed() {
+        for (value, prefix) in [("\" My App \"", " My App "), ("7", "7"), ("true", "true")] {
+            let config = loaded(&format!("project_prefix = {value}\n"));
+            assert_eq!(config.project_prefix.as_deref(), Some(prefix), "{value}");
+        }
+    }
+
+    const ENV_FILE: &str = "/ws/.winter/config/service-docker/env.yml";
+    const WORKSPACE_FILE: &str = "/ws/.winter/config/service-docker/workspace.yml";
+    const BOTH_FILES: &str =
+        "environment_compose_file = \"env.yml\"\nworkspace_compose_file = \"workspace.yml\"\n";
+
+    /// A host that holds `files` as regular files.
+    fn host(files: &[&str]) -> MemoryHost {
+        let host = MemoryHost::default();
+        host.create_dir_all(Path::new(DIRECTORY), 0o755)
+            .expect("a directory");
+        for file in files {
+            host.replace(Path::new(file), b"").expect("a file");
+        }
+        host
+    }
+
+    /// Both compose files, and the feature services `api` and `db`.
+    fn two_services() -> String {
+        format!(
+            "{BOTH_FILES}{}",
+            services(&[("api", "project"), ("db", "project")])
+        )
+    }
+
+    #[test]
+    fn a_compose_scope_takes_its_prefix_kind_and_file() {
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let config = loaded(&format!("project_prefix = \"app\"\n{BOTH_FILES}"));
+        assert_eq!(
+            compose_scope(&config, "winter", "alpha", &host),
+            Ok(ComposeScope {
+                scope: "alpha".to_owned(),
+                kind: ScopeKind::Env,
+                project: "app-alpha".to_owned(),
+                file: PathBuf::from(ENV_FILE),
+            })
+        );
+
+        let config = loaded(BOTH_FILES);
+        assert_eq!(
+            compose_scope(&config, "winter", "workspace", &host),
+            Ok(ComposeScope {
+                scope: "workspace".to_owned(),
+                kind: ScopeKind::Workspace,
+                project: "winter-workspace".to_owned(),
+                file: PathBuf::from(WORKSPACE_FILE),
+            })
+        );
+    }
+
+    #[test]
+    fn each_kind_of_scope_has_its_own_services() {
+        let config = loaded(&services(&[("web", "project"), ("db", "workspace")]));
+        assert_eq!(config.services(ScopeKind::Env), ["web"]);
+        assert_eq!(config.services(ScopeKind::Workspace), ["db"]);
+    }
+
+    #[test]
+    fn a_compose_scope_answers_the_first_precondition_that_holds() {
+        let host = host(&[]);
+        let answer = |config: &str, prefix: &str| {
+            compose_scope(&loaded(config), prefix, "alpha", &host).expect_err("a precondition")
+        };
+        let declared = services(&[("api", "project")]);
+        let missing = "environment_compose_file = \"a/../gone.yml\"\n";
+
+        assert_eq!(answer("", ""), Precondition::Empty);
+        assert_eq!(answer(&declared, ""), Precondition::NoPrefix);
+        assert_eq!(answer(missing, ""), Precondition::NoPrefix);
+        assert_eq!(answer(&declared, "winter"), Precondition::NoComposeFile);
+        let path = PathBuf::from(format!("{DIRECTORY}/gone.yml"));
+        let precondition = answer(missing, "winter");
+        assert!(
+            precondition
+                .to_string()
+                .contains(&path.display().to_string()),
+            "{precondition}"
+        );
+        assert_eq!(precondition, Precondition::ComposeFileMissing { path });
+    }
+
+    fn launch(env: &[(&str, &str)]) -> LaunchEnvironment {
+        LaunchEnvironment {
+            remove: vec!["WINTER_ENV"],
+            env: pairs(env),
+        }
+    }
+
+    fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
+        env.iter()
+            .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    fn environment_of(config: &str, scope: &str, env: &[(&str, &str)]) -> LaunchEnvironment {
+        let config = loaded(config);
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let compose = compose_scope(&config, "winter", scope, &host).expect("a compose scope");
+        compose_environment(&launch(env), &compose, &config)
+    }
+
+    #[test]
+    fn each_declared_service_gets_the_port_of_its_position() {
+        let answer = environment_of(&two_services(), "alpha", &[("WINTER_PORT_BASE", "4020")]);
+        assert_eq!(answer.remove, ["WINTER_ENV"]);
+        assert_eq!(
+            answer.env,
+            pairs(&[
+                ("WINTER_PORT_BASE", "4020"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                ("WSD_PORT_API", "4020"),
+                ("WSD_PORT_DB", "4021"),
+            ])
+        );
+
+        let reordered = format!(
+            "{BOTH_FILES}{}",
+            services(&[("db", "project"), ("api", "project")])
+        );
+        let answer = environment_of(&reordered, "alpha", &[("WINTER_PORT_BASE", "4020")]);
+        assert_eq!(
+            answer.env[2..],
+            pairs(&[("WSD_PORT_DB", "4020"), ("WSD_PORT_API", "4021")])
+        );
+    }
+
+    #[test]
+    fn a_later_entry_replaces_an_earlier_one_of_the_same_name() {
+        let env = [
+            ("WSD_PORT_API", "9"),
+            ("COMPOSE_PROJECT_NAME", "other"),
+            ("WINTER_PORT_BASE", "4020"),
+        ];
+        let answer = environment_of(&two_services(), "alpha", &env);
+        assert_eq!(
+            answer.env,
+            pairs(&[
+                ("WSD_PORT_API", "4020"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                ("WINTER_PORT_BASE", "4020"),
+                ("WSD_PORT_DB", "4021"),
+            ])
+        );
+    }
+
+    #[test]
+    fn no_decimal_port_base_gives_no_substitution() {
+        let answer = environment_of(&two_services(), "alpha", &[("WINTER_PORT_BASE", "x")]);
+        assert_eq!(
+            answer.env,
+            pairs(&[
+                ("WINTER_PORT_BASE", "x"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+            ])
+        );
+
+        let config = format!("{BOTH_FILES}{}", services(&[("db", "workspace")]));
+        let env = [("WINTER_WORKSPACE_PORT_BASE", "4000")];
+        let answer = environment_of(&config, "workspace", &env);
+        assert_eq!(
+            answer.env,
+            pairs(&[
+                ("WINTER_WORKSPACE_PORT_BASE", "4000"),
+                ("COMPOSE_PROJECT_NAME", "winter-workspace"),
+            ])
+        );
+    }
+
+    /// What `up` of one target did: its answer, stderr, the calls it made, and the address of its interrupts.
+    struct Upped {
+        answer: Result<(), ProviderFailure>,
+        err: String,
+        calls: Vec<Recorded>,
+        interrupts: usize,
+    }
+
+    fn up(config: &str, scope: &str, service: Option<&str>, programs: Recording) -> Upped {
+        let target = Target {
+            scope: scope.to_owned(),
+            service: service.map(str::to_owned),
+        };
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let ((answer, interrupts), err) =
+            invoke_with(&files(config), 20, "winter", &host, &programs, |call| {
+                let env = launch(&[("WINTER_PORT_BASE", "4020")]);
+                let answer = Docker::default().up(call, &target, &env, Duration::ZERO);
+                (answer, address(call.interrupts))
+            });
+        Upped {
+            answer,
+            err,
+            calls: programs.calls(),
+            interrupts,
+        }
+    }
+
+    fn argv(tail: &[&str]) -> Vec<String> {
+        let head = ["docker", "compose", "-p", "winter-alpha", "-f", ENV_FILE];
+        head.iter()
+            .chain(tail)
+            .map(|&word| word.to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_up_starts_the_compose_file_of_the_scope() {
+        for service in [None, Some("*")] {
+            let upped = up(&two_services(), "alpha", service, Recording::exiting(0));
+            assert_eq!(upped.answer, Ok(()));
+            assert_eq!(upped.err, "");
+            let expected = Recorded {
+                program: Program::Argv,
+                args: argv(&["up", "-d"]),
+                cwd: PathBuf::from("/ws"),
+                timeout: None,
+                env: pairs(&[
+                    ("WINTER_PORT_BASE", "4020"),
+                    ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                    ("WSD_PORT_API", "4020"),
+                    ("WSD_PORT_DB", "4021"),
+                ]),
+                remove: vec!["WINTER_ENV".to_owned()],
+                stdin: Stdin::Inherit,
+                group: Group::Shared,
+                interrupts: Some(upped.interrupts),
+            };
+            assert_eq!(upped.calls, [expected], "{service:?}");
+        }
+    }
+
+    #[test]
+    fn a_partial_up_starts_the_matched_services_and_notes_them() {
+        let upped = up(&two_services(), "alpha", Some("a*"), Recording::exiting(0));
+        assert_eq!(upped.answer, Ok(()));
+        assert_eq!(upped.err, "starting api in project winter-alpha\n");
+        let [call] = &upped.calls[..] else {
+            panic!("one call: {:?}", upped.calls);
+        };
+        assert_eq!(call.args, argv(&["up", "-d", "api"]));
+    }
+
+    #[test]
+    fn matched_services_are_started_in_declaration_order() {
+        let upped = up(
+            &two_services(),
+            "alpha",
+            Some("[bad]*"),
+            Recording::exiting(0),
+        );
+        let [call] = &upped.calls[..] else {
+            panic!("one call: {:?}", upped.calls);
+        };
+        assert_eq!(call.args, argv(&["up", "-d", "api", "db"]));
+    }
+
+    #[test]
+    fn a_pattern_that_matches_no_service_starts_nothing() {
+        let upped = up(&two_services(), "alpha", Some("zz"), Recording::exiting(0));
+        assert_eq!(upped.answer, Ok(()));
+        assert_eq!(upped.err, "no service matched alpha/zz, nothing started\n");
+        assert_eq!(upped.calls, []);
+    }
+
+    #[test]
+    fn a_scope_with_a_compose_file_and_no_declared_service_starts_nothing() {
+        let upped = up(BOTH_FILES, "alpha", None, Recording::exiting(0));
+        assert_eq!(upped.answer, Ok(()));
+        assert_eq!(upped.err, "no alpha services declared, nothing started\n");
+        assert_eq!(upped.calls, []);
+    }
+
+    #[test]
+    fn a_precondition_fails_up_with_no_call() {
+        let config = services(&[("api", "project")]);
+        let upped = up(&config, "alpha", Some("zz"), Recording::exiting(0));
+        let expected = failure(1, Precondition::NoComposeFile.to_string());
+        assert_eq!(upped.answer, Err(expected));
+        assert_eq!(upped.calls, []);
+    }
+
+    #[test]
+    fn the_output_of_the_start_goes_line_by_line_to_stderr() {
+        let mut programs = Recording::exiting(0);
+        programs.lines = &[b"Container api  Started", b"\xff"];
+        let upped = up(&two_services(), "alpha", None, programs);
+        assert_eq!(upped.err, "Container api  Started\n\u{fffd}\n");
+    }
+
+    #[test]
+    fn a_failed_start_answers_the_code_of_its_ending() {
+        for (exit, code) in [(Exit::Code(17), 17), (Exit::Signal(15), 241)] {
+            let programs = Recording::new(Script::Exit(exit));
+            let upped = up(&two_services(), "alpha", None, programs);
+            assert_eq!(upped.answer.expect_err("a failure").exit, code, "{exit:?}");
+            assert_eq!(upped.calls.len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_unstartable_docker_fails_naming_the_cause() {
+        let programs = Recording::new(Script::Unstartable);
+        let upped = up(&two_services(), "alpha", None, programs);
+        let expected = failure(1, "docker cannot be started: no such program".to_owned());
+        assert_eq!(upped.answer, Err(expected));
+    }
+
+    #[test]
+    fn an_interrupt_during_the_start_answers_interrupted() {
+        let programs = Recording::new(Script::Interrupted);
+        let upped = up(&two_services(), "alpha", None, programs);
+        assert_eq!(upped.answer, Err(interrupted()));
+        assert_eq!(upped.calls.len(), 1);
     }
 
     /// Files that count their reads.
