@@ -16,14 +16,14 @@ use toml::{Table, Value};
 use super::host::ProviderHost;
 use super::provider::{
     Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, Invocation, LogOptions, LogSink,
-    ProviderFailure, ServiceProvider, StatusDocument, Target,
+    ProviderFailure, ServiceProvider, StatusDocument, Target, helper_call,
 };
 use crate::config_model::is_empty_form;
 use crate::diagnostics;
 use crate::pattern_match::fnmatchcase;
 use crate::process::Interrupts;
 use crate::programs::{Call, Ended, Exit, Group, Program, Stdin};
-use crate::scope_env::{LaunchEnvironment, MANAGED_NAMES, WORKSPACE_SCOPE};
+use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::workspace_files::{provider_configs, without_dot_parts};
 
 /// The docker provider of one command; the first action on a value loads its configuration, and every later
@@ -508,20 +508,9 @@ fn probe(call: &Invocation<'_, '_>, args: &[&str]) -> Result<String, String> {
         .chain(args.iter().copied())
         .map(OsStr::new)
         .collect();
-    let managed = MANAGED_NAMES.map(OsStr::new);
     let finished = call
         .programs
-        .run(&Call {
-            program: Program::Argv,
-            args: &words,
-            cwd: call.root,
-            timeout: None,
-            env: &[],
-            remove: &managed,
-            stdin: Stdin::Null,
-            group: Group::Inherit,
-            interrupts: None,
-        })
+        .run(&helper_call(&words, call.root))
         .map_err(|error| error.to_string())?;
     if finished.exit == Exit::Code(0) {
         return Ok(String::from_utf8_lossy(&finished.stdout).into_owned());
@@ -718,7 +707,8 @@ mod tests {
     use crate::files::{MemoryFiles, ReadFiles};
     use crate::logging::Log;
     use crate::process::{Interrupts, ProcessEnv};
-    use crate::programs::{Finished, RunPrograms};
+    use crate::programs::{Call, Finished, Group, Program, RunPrograms, Stdin};
+    use crate::scope_env::MANAGED_NAMES;
     use crate::services::host::MemoryHost;
     use crate::services::provider::{Closed, LogRecord, Tail};
 
