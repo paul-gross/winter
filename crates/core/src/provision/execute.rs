@@ -286,13 +286,7 @@ pub fn run_leg(
 ) -> Result<HandlerOutcome, Termination> {
     let label = handler.label();
     let mut outcome = HandlerOutcome::unrun(handler, action);
-    let commands = match action {
-        Action::Apply => Some(&handler.apply),
-        Action::Destroy => handler.destroy.as_ref(),
-        Action::Reset => handler.reset.as_ref(),
-        Action::Clean => handler.clean.as_ref(),
-    };
-    let Some(commands) = commands else {
+    let Some(commands) = commands(handler, action) else {
         return Ok(outcome);
     };
     let span_name = match action {
@@ -386,6 +380,16 @@ pub fn run_leg(
     Ok(outcome)
 }
 
+/// The commands `handler` declares for `action`, when it declares any.
+pub(crate) fn commands(handler: &Handler, action: Action) -> Option<&[String]> {
+    match action {
+        Action::Apply => Some(&handler.apply),
+        Action::Destroy => handler.destroy.as_deref(),
+        Action::Reset => handler.reset.as_deref(),
+        Action::Clean => handler.clean.as_deref(),
+    }
+}
+
 /// Runs `plan`: its phases in order, then the report of each missing environment.
 ///
 /// A phase runs its stages, and a stage its steps and their legs, each leg as [`run_leg`] under the variables
@@ -453,19 +457,20 @@ struct Run<'r, 'p, 'd, 's> {
 
 /// What has happened in the phase that is running.
 #[derive(Default)]
-struct Progress {
-    /// The stage and step positions of the steps that [`run_leg`] was called for.
-    started: BTreeSet<(usize, usize)>,
+pub(crate) struct Progress {
+    /// The stage and step positions of the steps that [`run_leg`] was called for; in a preview, those a run
+    /// would call it for.
+    pub(crate) started: BTreeSet<(usize, usize)>,
     /// A handler or a service check of the phase failed.
     failed: bool,
     aborted_at: Option<Stage>,
-    stop: Option<Stop>,
+    pub(crate) stop: Option<Stop>,
 }
 
 impl Progress {
     /// Records that a handler of `stage`, or its check, failed under `action`. A failed apply aborts the
     /// phase at the stage.
-    fn fail(&mut self, action: Action, stage: Stage) {
+    pub(crate) fn fail(&mut self, action: Action, stage: Stage) {
         self.failed = true;
         // The status follows the action that failed: a leg's for a handler, the run's for a check.
         if action == Action::Apply {
@@ -474,7 +479,7 @@ impl Progress {
     }
 
     /// Ends the phase on variables of `scope` that could not be computed.
-    fn unscoped(&mut self, scope: &str, error: EnvError) {
+    pub(crate) fn unscoped(&mut self, scope: &str, error: EnvError) {
         self.stop = Some(Stop::Precondition(Precondition::Scope {
             scope: scope.to_owned(),
             error: Box::new(error),
@@ -482,7 +487,7 @@ impl Progress {
     }
 
     /// The phase of a run of `action` has no later step to start.
-    fn ended(&self, action: Action) -> bool {
+    pub(crate) fn ended(&self, action: Action) -> bool {
         self.stop.is_some()
             || self.aborted_at.is_some()
             // A failed destroy or reset ends the phase too, with no stage to name.
@@ -494,6 +499,24 @@ impl Progress {
     fn interrupt(&mut self, action: Action, stage: Stage) {
         self.stop = Some(Stop::Interrupted);
         self.aborted_at = (action == Action::Apply).then_some(stage);
+    }
+
+    /// How `phase` of `plan` ended, with nothing more of it to start.
+    pub(crate) fn outcome(self, plan: &Plan, phase: &Phase) -> PhaseOutcome {
+        let status = match (&self.stop, self.aborted_at) {
+            (Some(Stop::Interrupted), Some(_)) => Status::Aborted,
+            (Some(_), _) => Status::Error,
+            (None, Some(_)) => Status::Aborted,
+            (None, None) if self.failed => Status::Error,
+            (None, None) => Status::Ok,
+        };
+        PhaseOutcome {
+            scope: phase.scope.clone(),
+            status,
+            aborted_at: self.aborted_at,
+            stop: self.stop,
+            not_attempted: not_attempted(plan, phase, &self.started),
+        }
     }
 }
 
@@ -508,13 +531,9 @@ impl Run<'_, '_, '_, '_> {
         // Why every phase still to come is not attempted.
         let mut held: Option<NotAttempted> = None;
         for phase in &plan.phases {
-            let envs = match &phase.scope {
-                PhaseScope::Workspace => plan.envs.clone(),
-                PhaseScope::Env(env) => vec![env.clone()],
-            };
-            self.started(phase, envs)?;
+            self.send(&started(plan, phase))?;
             let outcome = match &held {
-                Some(cause) => self.unstarted(phase, Stop::NotAttempted(cause.clone())),
+                Some(cause) => unstarted(plan, phase, Stop::NotAttempted(cause.clone())),
                 None => {
                     let outcome = self.phase(phase)?;
                     held = holds_back(&outcome);
@@ -529,36 +548,11 @@ impl Run<'_, '_, '_, '_> {
             let PhaseScope::Env(env) = &phase.scope else {
                 continue;
             };
-            self.started(phase, vec![env.clone()])?;
-            let stop = Stop::Precondition(Precondition::EnvMissing {
-                env: env.clone(),
-                path: self.workspace.root.join(env),
-            });
-            let outcome = self.unstarted(phase, stop);
+            self.send(&started(plan, phase))?;
+            let outcome = unstarted(plan, phase, env_missing(self.workspace, env));
             self.send(&ProvisionEvent::Finished(outcome))?;
         }
         Ok(outcomes)
-    }
-
-    fn started(&mut self, phase: &Phase, envs: Vec<String>) -> Result<(), Termination> {
-        let event = ProvisionEvent::Started {
-            scope: scope_name(&phase.scope).to_owned(),
-            stages: self.plan.stages.clone(),
-            action: self.plan.action,
-            envs,
-        };
-        self.send(&event)
-    }
-
-    /// The outcome of `phase` stopped by `stop` before any step of it started.
-    fn unstarted(&self, phase: &Phase, stop: Stop) -> PhaseOutcome {
-        PhaseOutcome {
-            scope: phase.scope.clone(),
-            status: Status::Error,
-            aborted_at: None,
-            stop: Some(stop),
-            not_attempted: not_attempted(self.plan, phase, &BTreeSet::new()),
-        }
     }
 
     /// Runs `phase`, between its opening and closing events.
@@ -567,26 +561,12 @@ impl Run<'_, '_, '_, '_> {
         if let PhaseScope::Env(env) = &phase.scope {
             let path = self.workspace.root.join(env);
             if !self.ports.files.is_dir(&path) {
-                let env = env.clone();
-                let stop = Stop::Precondition(Precondition::EnvMissing { env, path });
-                return Ok(self.unstarted(phase, stop));
+                let stop = env_missing(self.workspace, env);
+                return Ok(unstarted(self.plan, phase, stop));
             }
         }
         self.stages(phase, &mut progress)?;
-        let status = match (&progress.stop, progress.aborted_at) {
-            (Some(Stop::Interrupted), Some(_)) => Status::Aborted,
-            (Some(_), _) => Status::Error,
-            (None, Some(_)) => Status::Aborted,
-            (None, None) if progress.failed => Status::Error,
-            (None, None) => Status::Ok,
-        };
-        Ok(PhaseOutcome {
-            scope: phase.scope.clone(),
-            status,
-            aborted_at: progress.aborted_at,
-            stop: progress.stop,
-            not_attempted: not_attempted(self.plan, phase, &progress.started),
-        })
+        Ok(progress.outcome(self.plan, phase))
     }
 
     /// Runs the stages of `phase`, returning at the first failure or precondition that ends the phase.
@@ -788,8 +768,41 @@ fn summary(started: &[Started]) -> String {
     format!("started:{}", tokens.join(","))
 }
 
+/// The event that opens `phase`: the Workspace phase serves every environment of `plan`.
+pub(crate) fn started(plan: &Plan, phase: &Phase) -> ProvisionEvent {
+    let envs = match &phase.scope {
+        PhaseScope::Workspace => plan.envs.clone(),
+        PhaseScope::Env(env) => vec![env.clone()],
+    };
+    ProvisionEvent::Started {
+        scope: scope_name(&phase.scope).to_owned(),
+        stages: plan.stages.clone(),
+        action: plan.action,
+        envs,
+    }
+}
+
+/// The outcome of `phase` stopped by `stop` before any step of it started.
+pub(crate) fn unstarted(plan: &Plan, phase: &Phase, stop: Stop) -> PhaseOutcome {
+    PhaseOutcome {
+        scope: phase.scope.clone(),
+        status: Status::Error,
+        aborted_at: None,
+        stop: Some(stop),
+        not_attempted: not_attempted(plan, phase, &BTreeSet::new()),
+    }
+}
+
+/// The stop of a phase whose environment `env` is no directory.
+pub(crate) fn env_missing(workspace: &Workspace, env: &str) -> Stop {
+    Stop::Precondition(Precondition::EnvMissing {
+        env: env.to_owned(),
+        path: workspace.root.join(env),
+    })
+}
+
 /// The name of the scope the handlers of a phase of `scope` run under.
-fn scope_name(scope: &PhaseScope) -> &str {
+pub(crate) fn scope_name(scope: &PhaseScope) -> &str {
     match scope {
         PhaseScope::Workspace => WORKSPACE_SCOPE,
         PhaseScope::Env(env) => env,
@@ -797,7 +810,7 @@ fn scope_name(scope: &PhaseScope) -> &str {
 }
 
 /// The `project` of `handler` and the worktree it names under `scope`, when that is no directory.
-fn absent_project(
+pub(crate) fn absent_project(
     ports: &Ports<'_>,
     workspace: &Workspace,
     scope: &PhaseScope,
@@ -834,7 +847,7 @@ fn interrupted(outcome: &PhaseOutcome) -> bool {
 }
 
 /// Why `outcome` leaves every later phase unattempted, when it does.
-fn holds_back(outcome: &PhaseOutcome) -> Option<NotAttempted> {
+pub(crate) fn holds_back(outcome: &PhaseOutcome) -> Option<NotAttempted> {
     match (&outcome.scope, &outcome.stop) {
         (_, Some(Stop::Interrupted)) => Some(NotAttempted::Interrupted),
         (PhaseScope::Workspace, _) => {

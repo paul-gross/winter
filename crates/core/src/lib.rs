@@ -153,7 +153,7 @@ pub use provision::plan::{
     Notice, Phase, PhaseScope, Plan as ProvisionPlan, Selector, ServiceToken, Shared, StagePlan,
     Step as ProvisionStep, build as build_plan, selector as parse_selector,
 };
-pub use provision::preview::Unverified;
+pub use provision::preview::{Unverified, run as preview_provision};
 pub use provision::services::{
     CheckFailure, CheckOutcome, Started, check as check_required_services,
 };
