@@ -6,7 +6,7 @@ use crate::context::Context;
 use crate::diagnostics::Diagnostics;
 use crate::registry::Registration;
 use crate::termination::Termination;
-use crate::{DispatchPorts, ServiceEnd, load_workspace, service_catalog, services};
+use crate::{DispatchPorts, load_workspace, service_catalog, services};
 
 pub(crate) const REGISTRATION: Registration = Registration::Command {
     args,
@@ -37,18 +37,7 @@ fn run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         err: &mut *cx.err,
         log: cx.log,
     };
-    ending(service_catalog(&ports, &mut diagnostics, &mut *cx.out))
-}
-
-/// How the invocation ends on what the domain entry answered; the entry has written all there is to say.
-fn ending(end: ServiceEnd) -> Termination {
-    match end {
-        ServiceEnd::Success => Termination::Success,
-        ServiceEnd::Refused => Termination::Reported,
-        ServiceEnd::Failed(code) => Termination::Provider(code),
-        ServiceEnd::Interrupted => Termination::Interrupted,
-        ServiceEnd::BrokenPipe => Termination::BrokenPipe,
-    }
+    service_catalog(&ports, &mut diagnostics, &mut *cx.out).into()
 }
 
 #[cfg(test)]
@@ -63,23 +52,5 @@ mod tests {
         assert!(command.clone().try_get_matches_from([""; 0]).is_ok());
         assert!(command.clone().try_get_matches_from(["--json"]).is_err());
         assert!(command.try_get_matches_from(["alpha/api"]).is_err());
-    }
-
-    #[test]
-    fn each_answer_of_the_entry_is_its_ending() {
-        assert!(matches!(ending(ServiceEnd::Success), Termination::Success));
-        assert!(matches!(ending(ServiceEnd::Refused), Termination::Reported));
-        assert!(matches!(
-            ending(ServiceEnd::Failed(3)),
-            Termination::Provider(3)
-        ));
-        assert!(matches!(
-            ending(ServiceEnd::Interrupted),
-            Termination::Interrupted
-        ));
-        assert!(matches!(
-            ending(ServiceEnd::BrokenPipe),
-            Termination::BrokenPipe
-        ));
     }
 }

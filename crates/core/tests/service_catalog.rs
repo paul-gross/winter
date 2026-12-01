@@ -35,6 +35,10 @@ fn with_no_provider_configuration_the_document_names_the_three_paths() {
     assert_eq!(document["services"], json!([]));
     assert_eq!(document.as_object().map(serde_json::Map::len), Some(2));
     let error = document["error"].as_str().expect("a message");
+    assert!(
+        error.starts_with("no service provider is active"),
+        "{error}"
+    );
     for backend in ["docker", "process-compose", "tmux"] {
         let path = format!("{root}/.winter/config/service-{backend}/config.toml");
         assert!(error.contains(&path), "{error}");

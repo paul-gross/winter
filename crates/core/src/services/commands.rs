@@ -32,6 +32,19 @@ pub enum ServiceEnd {
     BrokenPipe,
 }
 
+/// The one mapping of a `service` command's answer to how its invocation ends.
+impl From<ServiceEnd> for Termination {
+    fn from(end: ServiceEnd) -> Self {
+        match end {
+            ServiceEnd::Success => Self::Success,
+            ServiceEnd::Refused => Self::Reported,
+            ServiceEnd::Failed(code) => Self::Provider(code),
+            ServiceEnd::Interrupted => Self::Interrupted,
+            ServiceEnd::BrokenPipe => Self::BrokenPipe,
+        }
+    }
+}
+
 /// Reports the status of the services `patterns` select, every one when there is none: the document on `out`,
 /// as JSON when `json` is set and as text otherwise, then one diagnostic for each failed cell.
 ///
@@ -459,6 +472,72 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_several_providers_are_sorted_together_within_a_scope() {
+        let fixture = declaring_pair(
+            Ok(vec![
+                workspace_service("db"),
+                workspace_service("queue"),
+                env_service("api"),
+                env_service("web"),
+            ]),
+            Ok(vec![
+                workspace_service("cache"),
+                workspace_service("mail"),
+                env_service("jobs"),
+                env_service("worker"),
+            ]),
+        );
+
+        let (_, out, _) = run_catalog(&fixture);
+
+        assert_eq!(
+            listed(&out),
+            json!({ "services": [
+                "workspace/cache",
+                "workspace/db",
+                "workspace/mail",
+                "workspace/queue",
+                "*/api",
+                "*/jobs",
+                "*/web",
+                "*/worker",
+            ] })
+        );
+    }
+
+    /// The ending and stderr of one `service catalog` whose stdout refuses every write with `kind`.
+    fn catalog_to_failing(kind: io::ErrorKind) -> (ServiceEnd, String) {
+        let fixture = declaring_pair(Ok(Vec::new()), Ok(vec![env_service("api")]));
+        let mut err = Vec::new();
+        let end = service_catalog(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &mut Failing(kind),
+        );
+        (end, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    #[test]
+    fn a_catalog_to_a_closed_stdout_is_a_broken_pipe_and_says_nothing() {
+        let (end, err) = catalog_to_failing(io::ErrorKind::BrokenPipe);
+
+        assert_eq!(end, ServiceEnd::BrokenPipe);
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_written_is_refused_with_the_internal_failures_line() {
+        let (end, err) = catalog_to_failing(io::ErrorKind::Other);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert!(err.starts_with("error: "), "{err}");
+        assert!(err.contains("the handle refuses the write"), "{err}");
+    }
+
+    #[test]
     fn one_active_provider_is_read_for_the_catalog() {
         let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(
             RecordingProvider::new(Backend::Tmux, declaring(Ok(vec![env_service("api")]))),
@@ -707,6 +786,25 @@ mod tests {
             lines[2].starts_with("error: tmux service provider"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn each_answer_of_an_entry_is_its_ending() {
+        let ending = Termination::from;
+        assert!(matches!(ending(ServiceEnd::Success), Termination::Success));
+        assert!(matches!(ending(ServiceEnd::Refused), Termination::Reported));
+        assert!(matches!(
+            ending(ServiceEnd::Failed(3)),
+            Termination::Provider(3)
+        ));
+        assert!(matches!(
+            ending(ServiceEnd::Interrupted),
+            Termination::Interrupted
+        ));
+        assert!(matches!(
+            ending(ServiceEnd::BrokenPipe),
+            Termination::BrokenPipe
+        ));
     }
 
     /// A handle whose every write fails with an error of one kind.
