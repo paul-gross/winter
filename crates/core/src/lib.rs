@@ -183,7 +183,7 @@ pub use scope_env::{EnvCommandError, IndexFault};
 pub use scope_env::{
     Identity as ScopeIdentity, MANAGED_NAMES, Scope, WORKSPACE_SCOPE, identity, managed_variables,
 };
-pub use services::commands::{ServiceEnd, service_catalog, service_status};
+pub use services::commands::{ServiceEnd, service_catalog, service_down, service_status};
 pub use services::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PerDispatch, ScopeEnvs,
     Verb, dispatch, dispatch_with,

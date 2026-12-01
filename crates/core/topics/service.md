@@ -8,3 +8,4 @@ provider is active when `.winter/config/service-<backend>/config.toml` exists an
 in.
 
 - Read `winter-workspace context service/status` to report the state of the services.
+- Read `winter-workspace context service/down` to stop services.
