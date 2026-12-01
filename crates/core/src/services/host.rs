@@ -116,8 +116,8 @@ pub(crate) struct MemoryState {
         std::collections::BTreeMap<(u32, Signal), Script<Result<(), SignalError>>>,
     pub(crate) uid: u32,
     pub(crate) os: &'static str,
-    /// Run by each `sleep`, after the clocks have advanced.
-    pub(crate) on_sleep: Option<Box<dyn Fn() + Send>>,
+    /// Run by each `sleep`, after the clocks have advanced and with the state unlocked.
+    pub(crate) on_sleep: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     now: OffsetDateTime,
     monotonic: Duration,
     next_inode: u64,
@@ -375,7 +375,9 @@ impl ProviderHost for MemoryHost {
         let mut state = self.state.lock().expect("host state");
         state.now += duration;
         state.monotonic += duration;
-        if let Some(hook) = &state.on_sleep {
+        let hook = state.on_sleep.clone();
+        drop(state);
+        if let Some(hook) = hook {
             hook();
         }
     }
@@ -678,6 +680,23 @@ mod tests {
         host.sleep(duration);
         assert_eq!(host.now(), now + duration);
         assert_eq!(host.monotonic(), monotonic + duration);
+    }
+
+    #[test]
+    fn a_sleep_hook_may_call_the_host() {
+        let host = std::sync::Arc::new(MemoryHost::default());
+        let (hooked, seen) = (std::sync::Arc::clone(&host), std::sync::mpsc::channel());
+        let send = seen.0;
+        host.state.lock().expect("state").on_sleep = Some(std::sync::Arc::new(move || {
+            // Fails rather than hangs where the state is still held.
+            assert!(hooked.state.try_lock().is_ok(), "the state is locked");
+            send.send(hooked.monotonic()).expect("a receiver");
+        }));
+        let duration = Duration::from_secs(1);
+        host.sleep(duration);
+        assert_eq!(seen.1.try_recv(), Ok(duration));
+        // The hook holds the host, so it is dropped to free both.
+        host.state.lock().expect("state").on_sleep = None;
     }
 
     #[test]

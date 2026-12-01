@@ -386,6 +386,15 @@ pub(super) fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target>
         .collect()
 }
 
+/// The kind of declared service the scope named `scope` holds.
+pub(super) fn declared_scope(scope: &str) -> DeclaredScope {
+    if scope == WORKSPACE_SCOPE {
+        DeclaredScope::Workspace
+    } else {
+        DeclaredScope::Env
+    }
+}
+
 /// Whether the provider of `entry`, one of several, gets calls for the scope named `scope`.
 pub(super) fn takes_part(
     entry: &IndexEntry<'_>,
@@ -398,11 +407,7 @@ pub(super) fn takes_part(
         // own failure to load is that call's failure and its services never pass for stopped.
         return consumer == Consumer::Observe;
     };
-    let kind = if scope == WORKSPACE_SCOPE {
-        DeclaredScope::Workspace
-    } else {
-        DeclaredScope::Env
-    };
+    let kind = declared_scope(scope);
     let mut owned = declared.iter().filter(|service| service.scope == kind);
     if patterns.iter().any(|pattern| pattern.service.is_none()) {
         return owned.next().is_some();
