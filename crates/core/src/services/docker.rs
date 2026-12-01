@@ -15,7 +15,7 @@ use toml::{Table, Value};
 
 use super::host::ProviderHost;
 use super::provider::{
-    Backend, Declared, DeclaredScope, DoctorCheck, Invocation, LogOptions, LogSink,
+    Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, Invocation, LogOptions, LogSink,
     ProviderFailure, ServiceProvider, StatusDocument, Target,
 };
 use crate::config_model::is_empty_form;
@@ -23,7 +23,7 @@ use crate::diagnostics;
 use crate::pattern_match::fnmatchcase;
 use crate::process::Interrupts;
 use crate::programs::{Call, Ended, Exit, Group, Program, Stdin};
-use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
+use crate::scope_env::{LaunchEnvironment, MANAGED_NAMES, WORKSPACE_SCOPE};
 use crate::workspace_files::{provider_configs, without_dot_parts};
 
 /// The docker provider of one command; the first action on a value loads its configuration, and every later
@@ -501,6 +501,83 @@ fn load_failure(root: &Path, fault: &ConfigFault) -> ProviderFailure {
     }
 }
 
+/// Runs `docker` with `args` for a doctor check: its stdout when it exits 0, else why it did not, which is the
+/// first line of its stderr, else of its stdout, or the cause it could not be started with.
+fn probe(call: &Invocation<'_, '_>, args: &[&str]) -> Result<String, String> {
+    let words: Vec<&OsStr> = std::iter::once("docker")
+        .chain(args.iter().copied())
+        .map(OsStr::new)
+        .collect();
+    let managed = MANAGED_NAMES.map(OsStr::new);
+    let finished = call
+        .programs
+        .run(&Call {
+            program: Program::Argv,
+            args: &words,
+            cwd: call.root,
+            timeout: None,
+            env: &[],
+            remove: &managed,
+            stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
+        })
+        .map_err(|error| error.to_string())?;
+    if finished.exit == Exit::Code(0) {
+        return Ok(String::from_utf8_lossy(&finished.stdout).into_owned());
+    }
+    let output = if finished.stderr.is_empty() {
+        finished.stdout
+    } else {
+        finished.stderr
+    };
+    let output = String::from_utf8_lossy(&output);
+    Err(output.lines().next().unwrap_or_default().to_owned())
+}
+
+/// Whether the docker daemon answers the user.
+fn daemon_check(call: &Invocation<'_, '_>) -> DoctorCheck {
+    let (status, message, remediation) = match probe(call, &["info"]) {
+        Ok(_) => (
+            CheckStatus::Pass,
+            "docker daemon is reachable".to_owned(),
+            None,
+        ),
+        Err(cause) => (
+            CheckStatus::Fail,
+            format!("docker daemon is not reachable: {cause}"),
+            Some(
+                "Start the docker daemon, or check permissions on its socket (e.g. your user's \
+                 membership of the docker group).",
+            ),
+        ),
+    };
+    DoctorCheck {
+        name: "docker daemon",
+        status,
+        message: Some(message),
+        remediation: remediation.map(str::to_owned),
+    }
+}
+
+/// Whether `docker compose` is there.
+fn compose_check(call: &Invocation<'_, '_>) -> DoctorCheck {
+    let (status, message, remediation) = match probe(call, &["compose", "version"]) {
+        Ok(version) => (CheckStatus::Pass, version.trim().to_owned(), None),
+        Err(cause) => (
+            CheckStatus::Fail,
+            format!("docker compose v2 not available: {cause}"),
+            Some("Install the Docker Compose v2 plugin, or Docker Desktop."),
+        ),
+    };
+    DoctorCheck {
+        name: "docker compose v2",
+        status,
+        message: Some(message),
+        remediation: remediation.map(str::to_owned),
+    }
+}
+
 impl Docker {
     fn config(&self, call: &mut Invocation<'_, '_>) -> Result<&DockerConfig, ProviderFailure> {
         self.config
@@ -619,8 +696,9 @@ impl ServiceProvider for Docker {
         self.unbuilt(call, "logs")
     }
 
-    fn doctor(&self, _call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
-        Vec::new()
+    /// The daemon check, then the compose check, whatever the first answers; the configuration is not read.
+    fn doctor(&self, call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
+        vec![daemon_check(call), compose_check(call)]
     }
 
     fn env_state(&self, _root: &Path, _env: &str) -> Vec<PathBuf> {
@@ -630,6 +708,7 @@ impl ServiceProvider for Docker {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -765,7 +844,8 @@ mod tests {
         }
     }
 
-    /// Runs `act` with an invocation over `files`, and answers what it answered and what it wrote to stderr.
+    /// Runs `act` with an invocation over `files` that makes no program call, and answers what it answered and
+    /// what it wrote to stderr.
     fn invoke<T>(
         files: &dyn ReadFiles,
         ports_per_env: i64,
@@ -1096,11 +1176,9 @@ mod tests {
     }
 
     #[test]
-    fn an_action_that_is_not_built_fails_naming_itself_and_doctor_answers_no_check() {
+    fn an_action_that_is_not_built_fails_naming_itself() {
         let docker = Docker::default();
-        let ((answers, checks), _) = invoke(&files(""), 20, |call| {
-            (actions(&docker, call), docker.doctor(call))
-        });
+        let (answers, _) = invoke(&files(""), 20, |call| actions(&docker, call));
         for (answer, action) in answers
             .into_iter()
             .skip(1)
@@ -1113,7 +1191,6 @@ mod tests {
                 "{failure}"
             );
         }
-        assert_eq!(checks, []);
         assert_eq!(
             docker.env_state(Path::new("/ws"), "alpha"),
             Vec::<PathBuf>::new()
@@ -1534,5 +1611,195 @@ mod tests {
         let (answer, _) = status(&Docker::default());
         assert!(answer.is_err());
         assert_eq!(counted.reads.load(Ordering::SeqCst), 2);
+    }
+
+    /// One program call as the port was given it.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Made {
+        program: Program,
+        args: Vec<OsString>,
+        cwd: PathBuf,
+        timeout: Option<Duration>,
+        env: usize,
+        remove: Vec<OsString>,
+        stdin: Stdin,
+        group: Group,
+        interruptible: bool,
+    }
+
+    /// The call a doctor check makes with `args`.
+    fn doctor_call(args: &[&str]) -> Made {
+        Made {
+            program: Program::Argv,
+            args: args.iter().map(OsString::from).collect(),
+            cwd: PathBuf::from("/ws"),
+            timeout: None,
+            env: 0,
+            remove: MANAGED_NAMES.map(OsString::from).to_vec(),
+            stdin: Stdin::Null,
+            group: Group::Inherit,
+            interruptible: false,
+        }
+    }
+
+    /// A program port that records each call and answers the next scripted result.
+    struct Scripted {
+        answers: Mutex<VecDeque<io::Result<Finished>>>,
+        made: Mutex<Vec<Made>>,
+    }
+
+    impl RunPrograms for Scripted {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let owned = |words: &[&OsStr]| words.iter().map(|&word| word.to_owned()).collect();
+            self.made.lock().expect("the calls").push(Made {
+                program: call.program,
+                args: owned(call.args),
+                cwd: call.cwd.to_owned(),
+                timeout: call.timeout,
+                env: call.env.len(),
+                remove: owned(call.remove),
+                stdin: call.stdin,
+                group: call.group,
+                interruptible: call.interrupts.is_some(),
+            });
+            let mut answers = self.answers.lock().expect("the answers");
+            answers.pop_front().expect("a scripted answer")
+        }
+    }
+
+    fn finished(exit: Exit, stdout: &str, stderr: &str) -> io::Result<Finished> {
+        Ok(Finished {
+            exit,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        })
+    }
+
+    /// The checks of a doctor whose two calls answer `answers`, after asserting that it made exactly those
+    /// calls, read no file, and wrote nothing.
+    fn doctor(answers: [io::Result<Finished>; 2]) -> Vec<DoctorCheck> {
+        let programs = Scripted {
+            answers: Mutex::new(answers.into()),
+            made: Mutex::default(),
+        };
+        let counted = Counted {
+            files: files(""),
+            reads: AtomicUsize::new(0),
+        };
+        let host = MemoryHost::default();
+        let (checks, err) = invoke_with(&counted, 20, "acme", &host, &programs, |call| {
+            Docker::default().doctor(call)
+        });
+        assert_eq!(
+            *programs.made.lock().expect("the calls"),
+            [
+                doctor_call(&["docker", "info"]),
+                doctor_call(&["docker", "compose", "version"]),
+            ]
+        );
+        assert_eq!(counted.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(err, "");
+        checks
+    }
+
+    fn passed(name: &'static str, message: &str) -> DoctorCheck {
+        DoctorCheck {
+            name,
+            status: CheckStatus::Pass,
+            message: Some(message.to_owned()),
+            remediation: None,
+        }
+    }
+
+    const DAEMON_REMEDIATION: &str = "Start the docker daemon, or check permissions on its socket \
+                                      (e.g. your user's membership of the docker group).";
+    const COMPOSE_REMEDIATION: &str = "Install the Docker Compose v2 plugin, or Docker Desktop.";
+
+    fn failed(name: &'static str, message: &str, remediation: &str) -> DoctorCheck {
+        DoctorCheck {
+            name,
+            status: CheckStatus::Fail,
+            message: Some(message.to_owned()),
+            remediation: Some(remediation.to_owned()),
+        }
+    }
+
+    const VERSION: &str = "Docker Compose version v2.29.0";
+
+    fn composed() -> io::Result<Finished> {
+        finished(Exit::Code(0), &format!("{VERSION}\n"), "")
+    }
+
+    #[test]
+    fn doctor_passes_the_daemon_then_compose_with_its_trimmed_version() {
+        let checks = doctor([finished(Exit::Code(0), "Client:\n", ""), composed()]);
+        assert_eq!(
+            checks,
+            [
+                passed("docker daemon", "docker daemon is reachable"),
+                passed("docker compose v2", VERSION),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_daemon_check_names_the_first_line_of_stderr_and_compose_is_still_checked() {
+        let stderr = "permission denied\nsecond line\n";
+        let checks = doctor([finished(Exit::Code(1), "Client:\n", stderr), composed()]);
+        assert_eq!(
+            checks,
+            [
+                failed(
+                    "docker daemon",
+                    "docker daemon is not reachable: permission denied",
+                    DAEMON_REMEDIATION,
+                ),
+                passed("docker compose v2", VERSION),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_check_with_an_empty_stderr_names_the_first_line_of_stdout() {
+        let checks = doctor([
+            finished(Exit::Signal(9), "cut short\nmore\n", ""),
+            finished(Exit::Code(125), "", ""),
+        ]);
+        assert_eq!(
+            checks,
+            [
+                failed(
+                    "docker daemon",
+                    "docker daemon is not reachable: cut short",
+                    DAEMON_REMEDIATION,
+                ),
+                failed(
+                    "docker compose v2",
+                    "docker compose v2 not available: ",
+                    COMPOSE_REMEDIATION,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_docker_that_cannot_be_started_fails_both_checks_naming_the_cause() {
+        let unstartable = || Err(io::Error::other("no such program"));
+        let checks = doctor([unstartable(), unstartable()]);
+        assert_eq!(
+            checks,
+            [
+                failed(
+                    "docker daemon",
+                    "docker daemon is not reachable: no such program",
+                    DAEMON_REMEDIATION,
+                ),
+                failed(
+                    "docker compose v2",
+                    "docker compose v2 not available: no such program",
+                    COMPOSE_REMEDIATION,
+                ),
+            ]
+        );
     }
 }
