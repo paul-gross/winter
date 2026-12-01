@@ -33,7 +33,8 @@ pub enum ServiceEnd {
 /// as JSON when `json` is set and as text otherwise, then one diagnostic for each failed cell.
 ///
 /// The interrupt is deferred while the status calls run, so that each running call returns; one noted by then
-/// is [`ServiceEnd::Interrupted`], with nothing written to `out`.
+/// is [`ServiceEnd::Interrupted`]: nothing is written to `out`, and what the collection wrote to its
+/// diagnostics is dropped.
 pub fn service_status(
     ports: &DispatchPorts<'_>,
     diagnostics: &mut Diagnostics<'_>,
@@ -50,12 +51,23 @@ pub fn service_status(
     }
     let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
 
+    // Held back until the interrupt is read, since an interrupted run writes nothing.
+    let mut written = Vec::new();
     ports.interrupts.defer();
-    let collected = collect_status(ports, diagnostics, &index, patterns);
+    let collected = collect_status(
+        ports,
+        &mut Diagnostics {
+            err: &mut written,
+            log: diagnostics.log,
+        },
+        &index,
+        patterns,
+    );
     ports.interrupts.release();
     if ports.interrupts.pending() {
         return ServiceEnd::Interrupted;
     }
+    diagnostics::replay(diagnostics.err, &written);
 
     let (document, cells) = match collected {
         Ok(Collected::Ran {
@@ -464,23 +476,54 @@ mod tests {
         let mut provider = RecordingProvider::new(
             Backend::Tmux,
             Script {
-                status: vec![(target("alpha"), Err(failure()))],
+                status: vec![(target("gamma"), Err(failure()))],
                 ..Script::default()
             },
         );
         provider.status_hook = Some(Box::new(move |call, _| {
             *seen.lock().expect("seen") = Some(call.interrupts.is_deferred());
+            diagnostics::notice(call.diagnostics.err, "warning: said by the provider");
             call.interrupts.note();
         }));
         let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
 
-        let (end, out, err) = run(&fixture, &["alpha"], true);
+        // `gamma` has no recorded index, so planning its call warns too.
+        let (end, out, err) = run(&fixture, &["gamma"], true);
 
         assert_eq!(end, ServiceEnd::Interrupted);
         assert_eq!(out, "");
         assert_eq!(err, "");
         assert_eq!(*deferred.lock().expect("seen"), Some(true));
         assert!(!fixture.interrupts.is_deferred());
+    }
+
+    #[test]
+    fn what_the_collection_writes_reaches_stderr_before_the_failure_lines() {
+        let mut provider = RecordingProvider::new(
+            Backend::Tmux,
+            Script {
+                status: vec![(target("gamma"), Err(failure()))],
+                ..Script::default()
+            },
+        );
+        provider.status_hook = Some(Box::new(|call, _| {
+            diagnostics::notice(call.diagnostics.err, "warning: said by the provider");
+        }));
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
+
+        let (_, _, err) = run(&fixture, &["gamma"], true);
+
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 3, "{err}");
+        assert!(
+            lines[0].starts_with("warning: unknown scope 'gamma'"),
+            "{err}"
+        );
+        assert_eq!(lines[1], "warning: said by the provider");
+        assert!(
+            lines[2].starts_with("error: tmux service provider"),
+            "{err}"
+        );
     }
 
     /// A handle whose every write fails with an error of one kind.

@@ -212,10 +212,10 @@ warning names the checkout and the stash is kept. One standalone that fails does
 event per line as it happens.
 
 `service status [PATTERNS]...` reports the state of the matched services, every one when no pattern is given, as the
-service providers answer it, and changes nothing; `--json` prints one document. A provider that fails gives the exit
-code, and one line on stderr for each failure; the document printed then is incomplete. This version has no provider
-built in, so it reports that none is active, naming the configuration files that would activate one, and exits 1. Read
-`winter-workspace context service/status`.
+service providers answer it, and changes nothing; `--json` prints one document. Each failure is one line on stderr, the
+document printed then is incomplete, and the exit code is that of the first: a failing provider's own, or 1 when the
+variables of a scope cannot be computed. This version has no provider built in, so it reports that none is active,
+naming the configuration files that would activate one, and exits 1. Read `winter-workspace context service/status`.
 
 ## Tracing, exit codes, and logging
 
@@ -269,12 +269,13 @@ and it is off unless the environment switches it on.
 | `0`     | Success              | A command completed; `--help`; `--version`.                                                                                                              |
 | `1`     | Failure              | A command failed; a configuration error; a failed git call; a stdout that cannot be written; an internal failure; a declined confirmation; an interrupt. |
 | `2`     | Usage error          | An unknown command or option, a missing or unexpected argument, or no command: the bare root or a bare group.                                            |
-| `130`   | Interrupted          | An interrupt during `service status`.                                                                                                                    |
+| `130`   | Interrupted          | An interrupt while the status calls of `service status` run.                                                                                             |
 | `1–255` | Provider passthrough | `service status` with a failing provider: that provider's exit code, the first of several.                                                               |
 
-An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130; during
-`service status` it instead waits for the running status calls, prints nothing, and exits 130. A process that was
-started with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
+An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
+the status calls of `service status` run, it instead waits for them, prints no result, and exits 130; this version has no
+provider built in, so none runs and no interrupt gives 130. A process that was started with the interrupt signal ignored
+leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 
