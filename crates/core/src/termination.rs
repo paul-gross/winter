@@ -49,6 +49,10 @@ pub enum Termination {
     },
     /// The reader closed stdout before the result was written; nothing more is written.
     BrokenPipe,
+    /// A service provider failed: the exit is its code, 1 to 255. Its diagnostic is already written.
+    Provider(u8),
+    /// An interrupt ended a service command that deferred it; nothing is written.
+    Interrupted,
     Internal(Box<InternalError>),
 }
 
@@ -66,6 +70,8 @@ impl Termination {
             | Self::BrokenPipe
             | Self::Internal(_) => 1,
             Self::Usage(_) | Self::BareGroup { .. } | Self::StatusCollection(_) => 2,
+            Self::Interrupted => 130,
+            Self::Provider(code) => *code,
         }
     }
 
@@ -76,7 +82,11 @@ impl Termination {
     /// repo error or the env error of a failed lookup one line for each detail of the failed call that is present.
     pub fn diagnostic(&self) -> Option<String> {
         match self {
-            Self::Success | Self::Reported | Self::BrokenPipe => None,
+            Self::Success
+            | Self::Reported
+            | Self::BrokenPipe
+            | Self::Provider(_)
+            | Self::Interrupted => None,
             Self::Usage(error) => Some(error.to_string()),
             Self::BareGroup { help } => Some(help.clone()),
             Self::Command(error) => Some(format!("{ERROR_MARKER}{error}")),
@@ -108,6 +118,8 @@ impl Termination {
             Self::Env(_) => Some("Env"),
             Self::Aborted { .. } => Some("Aborted"),
             Self::BrokenPipe => Some("BrokenPipe"),
+            Self::Provider(_) => Some("Provider"),
+            Self::Interrupted => Some("Interrupted"),
             Self::Internal(_) => Some("Internal"),
         }
     }
@@ -1803,6 +1815,8 @@ mod tests {
             Termination::Env(Box::new(unknown_scope())),
             Termination::Aborted { interrupted: false },
             Termination::BrokenPipe,
+            Termination::Provider(3),
+            Termination::Interrupted,
             Termination::Internal(Box::new(panic())),
         ];
 
@@ -1830,6 +1844,8 @@ mod tests {
                 "Env",
                 "Aborted",
                 "BrokenPipe",
+                "Provider",
+                "Interrupted",
                 "Internal"
             ]
         );
@@ -1912,6 +1928,24 @@ mod tests {
     fn a_broken_pipe_exits_1_and_has_no_diagnostic() {
         assert_eq!(Termination::BrokenPipe.exit_code(), 1);
         assert_eq!(Termination::BrokenPipe.diagnostic(), None);
+    }
+
+    #[test]
+    fn a_provider_ending_exits_with_the_providers_code_and_has_no_diagnostic() {
+        for code in [1, 3, 143, 255] {
+            let ending = Termination::Provider(code);
+
+            assert_eq!(ending.exit_code(), code);
+            assert_eq!(ending.diagnostic(), None);
+            assert_eq!(ending.error_type(), Some("Provider"));
+        }
+    }
+
+    #[test]
+    fn an_interrupted_ending_exits_130_and_has_no_diagnostic() {
+        assert_eq!(Termination::Interrupted.exit_code(), 130);
+        assert_eq!(Termination::Interrupted.diagnostic(), None);
+        assert_eq!(Termination::Interrupted.error_type(), Some("Interrupted"));
     }
 
     #[test]

@@ -504,6 +504,65 @@ only there. Run the cases in order.
 Everything else about discovery is automatic: the path rules, the message of each, and the generated registry are unit
 tests of the library, under `workspace:unit-test`.
 
+### `workspace:manual-service-status`
+
+Exercises `service status` through the built binary. Use it when changing the `service` group, `service status`, its
+domain entry, the provider set built into the binary, or its served guidance. No service or remote is needed. No
+provider is built in, so the status document, the failure lines, the provider's exit code, and exit 130 cannot be
+reached through the binary: the unit tests of `services/commands.rs` hold them, and the change that builds a provider in
+extends this method with them. Complete the feature environment's provision step before building there.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
+from the checkout after bootstrap, in one Bash shell without `set -e`, since the expected failures need captured
+statuses. Never substitute a live workspace for the fixture.
+
+```bash
+cargo build --workspace --locked || exit 1
+binary=$(realpath target/debug/winter-workspace)
+base=$(realpath "${BLIZZARD_TMPDIR:-${TMPDIR:-/tmp}}") || exit 1
+p=$base
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-service-status.XXXXXX") || exit 1
+ws=$tree/workspace; evidence=$tree/evidence
+mkdir -p "$ws/.winter" "$evidence" "$tree/home" || exit 1
+: >"$ws/.winter/config.toml"
+run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocation, kept under evidence
+  name=$1; shift
+  (cd "$ws" && env -i PATH=/usr/bin:/bin "HOME=$tree/home" OTEL_SDK_DISABLED=true "$binary" "$@") \
+    >"$evidence/$name.out" 2>"$evidence/$name.err"
+  code=$?
+  printf '%s: %s -> exit %s, %s stdout bytes\n' "$name" "$*" "$code" "$(wc -c <"$evidence/$name.out")"
+  cat "$evidence/$name.err"
+}
+```
+
+Run the steps in order.
+
+1. `run help --help` and `run group-help service --help` exit 0, listing `service` and then `status`. `run topic context
+   service` and `run status-topic context service/status` exit 0. `run bare service` exits 2 with the help of the group,
+   and `run bogus service status --bogus` exits 2.
+2. With no provider configuration, `run none service status`, `run none-json service status --json`, and `run
+   none-pattern service status alpha/api` each exit 1 with no stdout byte and one diagnostic that names the three
+   `.winter/config/service-<backend>/config.toml` paths.
+3. `mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"`, then
+   `run old service status`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move the
+   directory. Then `mv "$ws/.winter/config/winter-service-tmux" "$ws/.winter/config/service-tmux"` and `run current
+   service status`: exit 1 with the diagnostic of step 2, since no backend is built in.
+4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service status`: exit 1, no stdout
+   byte, and the configuration error that names the replacement file.
+
+**Success.** Each step's exit and streams are as stated, and nothing outside `$tree` changed. Retain the output of each
+`run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
+"$base"/manual-service-status.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
+
 ### `workspace:manual-interrupt`
 
 Exercises what the built binary does with SIGINT: that `main` calls the installer of `crates/cli/src/interrupt.rs`, and

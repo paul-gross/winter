@@ -12,3 +12,4 @@ does. Read `winter-workspace context topics` for every topic this version holds.
 - Read `winter-workspace context env` to inspect or export a scope's environment variables.
 - Read `winter-workspace context ws` for the commands on feature environments and the workspace they are cut from.
 - Read `winter-workspace context repo` for the commands on the repositories a workspace declares.
+- Read `winter-workspace context service` for the commands on the services of a workspace.
