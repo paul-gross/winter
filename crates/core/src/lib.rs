@@ -137,7 +137,8 @@ pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
-    Call, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms, Stdin,
+    Call, Ended, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms,
+    Stdin,
 };
 pub use provision::events::{
     PlannedLeg, ProvisionEvent, ProvisionSink, TextStream as ProvisionTextStream, WarnKind,

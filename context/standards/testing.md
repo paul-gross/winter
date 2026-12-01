@@ -263,17 +263,17 @@ package. In practice:
   with a script the test spells out. The named exception below also permits a local owned-child fixture.
 - It resolves no host name. Fixture remotes are the tree's own bare repositories.
 - It opens no socket but those [The trace collector](#the-trace-collector) lists.
-- It sends no signal to another process except as follows. The runner sends SIGKILL to the
-  process group of the child it started, before it reaps that child, on every way out of the call, an unwind included.
-  One test of the support package, in `crates/test-support/tests/process.rs`, starts a process that leaves that group,
-  where the runner's kill does not reach it, and ends it with SIGKILL by the id the process reported. The program port,
-  `OsPrograms`, sends SIGKILL to a program and its children, to its process group, or to the program alone, as the group
-  of the call says, when its deadline passes or an interrupt the call watches is pending, and component tests exercise
-  both against stubs in their own tree. The named exception below permits owned-child host signals and probes, not
-  signalling arbitrary reported PIDs or inspecting descendants. An interrupt test notes the interrupt in an
-  `Interrupts` of its own and raises no signal. No test sends SIGINT to another process.
-  Outside the named exception, a test needing a signalled child has the child signal itself. The driver is
-  outside this rule: its step runner, in `crates/dev/src/step.rs`, kills the process group of a step it ends.
+- It sends no signal to another process except as follows. The runner sends SIGKILL to the process group of the child it
+  started, before it reaps that child, on every way out of the call, an unwind included. One test of the support
+  package, in `crates/test-support/tests/process.rs`, starts a process that leaves that group, where the runner's kill
+  does not reach it, and ends it with SIGKILL by the id the process reported. The program port, `OsPrograms`, sends
+  SIGKILL to a program and its children, to its process group, or to the program alone, as the group of the call says,
+  when its deadline passes, an interrupt the call watches is pending, or the `stop` of a `stream_until` call answers
+  true, and component tests exercise each against stubs in their own tree. The named exception below permits owned-child
+  host signals and probes, not signalling arbitrary reported PIDs or inspecting descendants. An interrupt test notes the
+  interrupt in an `Interrupts` of its own and raises no signal. No test sends SIGINT to another process. Outside the
+  named exception, a test needing a signalled child has the child signal itself. The driver is outside this rule: its
+  step runner, in `crates/dev/src/step.rs`, kills the process group of a step it ends.
 - It lets nothing of the developer's environment or home directory reach a child or decide a result. The test process
   reads its own environment only for `WINTER_TEST_` variables and for the directory of the host's git on `PATH`. The two
   fixtures of `crates/cli/src/trace.rs` and the program-adapter stdin fixture are the exceptions: each is a child that
@@ -317,11 +317,12 @@ the probe: even if it exits, its unreaped group membership still reserves the ID
 kill-and-reap guards; the sibling is released only after the probe, and the leader's PID is never used afterwards.
 This needs no user or PID namespace. All other process tests keep the owned-child rule.
 
-Descendants are witnessed through a FIFO in the isolated tree, held open for reading by the test: after readiness,
-EOF establishes that every writer is gone, within a bounded deadline. Tests do not inspect descendant `/proc` files
-or probe or signal descendant PIDs. A guarded child fixture through `invoke` can contain descendants in the runner's
-owned process group so its existing cleanup still applies on failure. Provider and domain tests use the scripted host,
-not this exception.
+Descendants are witnessed through a FIFO in the isolated tree, held open for reading by the test: after readiness, EOF
+establishes that every writer is gone, within a bounded deadline. Tests do not inspect descendant `/proc` files or probe
+or signal descendant PIDs. The stop kill of `stream_until` is witnessed the same way, and a test may show its direct
+child reaped by a non-blocking `waitpid` of that child's PID, which then finds no child. A guarded child fixture through
+`invoke` can contain descendants in the runner's owned process group so its existing cleanup still applies on failure.
+Provider and domain tests use the scripted host, not this exception.
 
 ## Tests that must fail
 
