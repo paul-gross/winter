@@ -32,7 +32,7 @@ fn args(command: clap::Command) -> clap::Command {
             Arg::new("wait")
                 .long("wait")
                 .action(ArgAction::SetTrue)
-                .help("Wait until no selected service is unhealthy"),
+                .help("Wait until every selected service is observed and none is unhealthy"),
         )
         .arg(
             Arg::new("timeout")

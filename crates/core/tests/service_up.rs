@@ -58,12 +58,7 @@ fn with_no_provider_configuration_it_names_the_three_paths() {
         let ended = InProcess::new(arguments).cwd(&root).run();
 
         assert_eq!(snapshot(&root), before);
-        assert!(
-            matches!(ended.termination, Termination::Reported),
-            "{arguments:?}: {:?}",
-            ended.termination
-        );
-        assert_eq!(ended.termination.exit_code(), 1);
+        ended.assert_reported(&format!("{arguments:?}"));
         assert_eq!(ended.stdout, "");
         assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
         for backend in ["docker", "process-compose", "tmux"] {
