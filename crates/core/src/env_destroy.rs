@@ -4,13 +4,15 @@
 //!
 //! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
 //! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the destroy
-//! of each environment of those workspaces and then the stop of their workspace services, the removal of the
-//! worktrees and of an emptied directory, the exclude block, and the index. A dry run meets the same refusals,
-//! then reports what would become of the nested workspaces, the worktrees, the directory, and the exclude
-//! block, runs nothing more in a nested workspace, and writes nothing.
+//! of each environment of those workspaces and then the stop of their workspace services, the stop of the
+//! environment's own services, the removal of the worktrees and of an emptied directory, the exclude block, and
+//! the index. A dry run meets the same refusals, then reports what would become of the nested workspaces, the
+//! worktrees, the directory, and the exclude block, runs nothing more in a nested workspace, stops no service,
+//! and writes nothing.
 //!
 //! A nested workspace that cannot be read, whose environment cannot be destroyed, or whose services cannot be
-//! stopped keeps its environment, `force` or not.
+//! stopped keeps its environment, `force` or not. A service of the environment that cannot be stopped is only a
+//! warning, and keeps the state its provider holds for it.
 //!
 //! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
 //! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
@@ -18,6 +20,7 @@
 //! answer permits a removal.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent, InitSink, git_text};
@@ -32,7 +35,12 @@ use crate::nested::teardown::{self, Audit, Child, Forwarded};
 use crate::pattern_match::{bare_name, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::process::ProcessEnv;
+use crate::process::{Interrupts, ProcessEnv};
+use crate::services::dispatch::{
+    self, CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, Verb,
+};
+use crate::services::host::ProviderHost;
+use crate::services::{self, ProviderIndex, ReadDeclared};
 use crate::state_registry;
 use crate::termination::{
     ConfigError, EnvNameError, InternalError, RepoMessage, SelectionError, Termination,
@@ -92,12 +100,17 @@ fn config_error(error: ConfigError) -> DestroyError {
 /// names selected before anything else happens. `confirm` is then handed the names, in the order they are torn
 /// down, when more than one pattern was given or one is a glob, unless [`Options::force`] or
 /// [`Options::dry_run`]; its `Err` ends the run with nothing attempted.
+///
+/// The providers are those of one [`services::builtin`] call, indexed once, after any question and before the
+/// first target, and every target is stopped through that index.
 #[allow(
     clippy::too_many_arguments,
     reason = "the one call of a command: its ports, inputs, and the two callbacks it owns"
 )]
 pub(crate) fn run(
     ports: &Ports<'_>,
+    host: &dyn ProviderHost,
+    interrupts: &Interrupts,
     env: &ProcessEnv,
     diagnostics: &mut Diagnostics<'_>,
     start: &Path,
@@ -124,9 +137,33 @@ pub(crate) fn run(
     {
         return Ok(Destroyed::Ran(RunEnd::Stopped(ending)));
     }
+    let providers = services::builtin();
+    let dispatch = DispatchPorts {
+        providers: &providers,
+        workspace: &workspace,
+        snapshot: env,
+        files: ports.files,
+        host,
+        programs: ports.programs,
+        interrupts,
+    };
+    let index = services::active(&dispatch).map(|active| {
+        services::declared_index(&dispatch, diagnostics, &active, ReadDeclared::WhenSeveral)
+    });
     let mut success = true;
     for name in &names {
-        match destroy(ports, env, diagnostics, &workspace, name, options, sink) {
+        let ended = destroy(
+            ports,
+            env,
+            diagnostics,
+            &workspace,
+            name,
+            options,
+            &dispatch,
+            &index,
+            sink,
+        );
+        match ended {
             RunEnd::Completed { success: target } => success &= target,
             stopped @ RunEnd::Stopped(_) => return Ok(Destroyed::Ran(stopped)),
         }
@@ -180,9 +217,18 @@ fn check_patterns(workspace: &Workspace, patterns: &[String]) -> Result<(), Dest
 /// Tears down the environment `name` of `workspace`, or under [`Options::dry_run`] only reports what that would
 /// do. The name is one the caller has already checked.
 ///
+/// The environment's services are stopped through the providers of `index`, each called with what `dispatch`
+/// holds; an `Err` index calls none.
+///
+/// Precondition: `index` is the one of the active providers of `dispatch`.
+///
 /// What happens is handed to `sink` between the start and the completion of the target `name`; every fault is
 /// an event of the target, and a location that is skipped or kept is also warned of on stderr. Answers whether
 /// the target succeeded, or the ending of a sink that could not write.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one target's ports and inputs, the providers built once for the run, and the sink"
+)]
 pub fn destroy(
     ports: &Ports<'_>,
     env: &ProcessEnv,
@@ -190,6 +236,8 @@ pub fn destroy(
     workspace: &Workspace,
     name: &str,
     options: Options,
+    dispatch: &DispatchPorts<'_>,
+    index: &Result<ProviderIndex<'_>, DispatchError>,
     sink: &mut InitSink<'_>,
 ) -> RunEnd {
     ports.in_own_repository(|ports| {
@@ -200,6 +248,8 @@ pub fn destroy(
             workspace,
             name,
             directory: workspace.root.join(name),
+            dispatch,
+            index,
             diagnostics,
             sink,
             success: true,
@@ -221,6 +271,8 @@ struct Target<'t, 'd, 's> {
     name: &'t str,
     /// `<root>/<name>`.
     directory: PathBuf,
+    dispatch: &'t DispatchPorts<'t>,
+    index: &'t Result<ProviderIndex<'t>, DispatchError>,
     diagnostics: &'t mut Diagnostics<'d>,
     sink: &'t mut InitSink<'s>,
     /// Whether no error was reported.
@@ -267,6 +319,7 @@ impl Target<'_, '_, '_> {
         if !self.retire(&children, options)? {
             return Ok(());
         }
+        self.stop_services()?;
         if !self.remove_worktrees(&inventory, options.force)? {
             return Ok(());
         }
@@ -553,6 +606,125 @@ impl Target<'_, '_, '_> {
         ending.map_or(Ok(done), Err)
     }
 
+    /// Stops the services of the environment in every active provider, and removes the state of each provider
+    /// whose every call succeeded. A stop that fails is a warning and fails nothing.
+    fn stop_services(&mut self) -> Result<(), Termination> {
+        let index = match self.index {
+            Ok(index) => index,
+            Err(error) => {
+                self.warn_unstopped(error);
+                return Ok(());
+            }
+        };
+        let patterns = [self.name.to_owned()];
+        let cells = match dispatch::dispatch(
+            self.dispatch,
+            self.diagnostics,
+            index,
+            Verb::Down,
+            &patterns,
+        ) {
+            Ok(Dispatched::Ran { cells, .. }) => cells,
+            Ok(Dispatched::NoProvider | Dispatched::NoCell) => return Ok(()),
+            Err(error) => {
+                self.warn_unstopped(&error);
+                return Ok(());
+            }
+        };
+        for cell in &cells {
+            self.report_cell(cell)?;
+        }
+        self.remove_service_state(index, &cells)
+    }
+
+    /// The warning of a refusal made before any provider was called.
+    fn warn_unstopped(&mut self, error: &DispatchError) {
+        let provider = services::check_source;
+        let named = match error {
+            DispatchError::RemovedLayout { backend, .. } => Some(provider(*backend).to_owned()),
+            DispatchError::Collision { first, second, .. } => {
+                Some(format!("{}, {}", provider(*first), provider(*second)))
+            }
+            DispatchError::Config(_) | DispatchError::Internal(_) => None,
+        };
+        let named = named.map_or_else(String::new, |named| format!("{named}: "));
+        self.warn(&format!("stopping services — {named}{error}"));
+    }
+
+    fn report_cell(&mut self, cell: &CellOutcome) -> Result<(), Termination> {
+        let provider = services::check_source(cell.backend);
+        let cause = match &cell.result {
+            CellResult::Ok => {
+                let name = self.name;
+                let location = Path::new(provider);
+                return self.action(name, location, Action::ServicesStopped, String::new());
+            }
+            CellResult::Failed(failure) => failure.to_string(),
+            CellResult::Scope(error) => error.to_string(),
+            CellResult::NotMade => return Ok(()),
+        };
+        self.warn(&format!("stopping services — {provider}: {cause}"));
+        Ok(())
+    }
+
+    /// Removes the state of each provider of `index` that was called, every call of which succeeded, and then the
+    /// directory `.winter` of the environment when that leaves it empty. A provider with any other outcome keeps
+    /// its state, so that its logs remain.
+    fn remove_service_state(
+        &mut self,
+        index: &ProviderIndex<'_>,
+        cells: &[CellOutcome],
+    ) -> Result<(), Termination> {
+        for entry in &index.entries {
+            let backend = entry.provider.backend();
+            let mut calls = cells
+                .iter()
+                .filter(|cell| cell.backend == backend)
+                .peekable();
+            if calls.peek().is_none() || !calls.all(|cell| matches!(cell.result, CellResult::Ok)) {
+                continue;
+            }
+            for path in entry.provider.env_state(&self.workspace.root, self.name) {
+                self.remove_state(&path)?;
+            }
+        }
+        let holder = self.directory.join(".winter");
+        let files = self.ports.files;
+        // A link there is not a directory Winter made.
+        if !files.is_dir(&holder) || !matches!(files.read_link(&holder), Ok(None)) {
+            return Ok(());
+        }
+        let removed = match files.entries(&holder) {
+            Ok(names) if names.is_empty() => self.ports.writer.remove_empty_dir(&holder),
+            Ok(_) => Ok(()),
+            Err(cause) => Err(cause),
+        };
+        match removed {
+            Ok(()) => Ok(()),
+            Err(cause) => self.state_error(&cause),
+        }
+    }
+
+    /// Removes the state path `path`, whole, where there is something at it.
+    fn remove_state(&mut self, path: &Path) -> Result<(), Termination> {
+        let files = self.ports.files;
+        // A path that cannot be looked at is not taken for absent: its removal says why.
+        if files.missing(path) && matches!(files.read_link(path), Ok(None)) {
+            return Ok(());
+        }
+        match self.ports.writer.remove(path) {
+            Ok(()) => {
+                let name = self.name;
+                self.action(name, path, Action::ServiceStateRemoved, String::new())
+            }
+            Err(cause) => self.state_error(&cause),
+        }
+    }
+
+    fn state_error(&mut self, cause: &io::Error) -> Result<(), Termination> {
+        self.env_error(format!("removing service state — {cause}"))
+    }
+
     /// Removes each worktree of `inventory`, and answers whether every one went.
     fn remove_worktrees(
         &mut self,
@@ -704,12 +876,11 @@ fn listed(mut names: Vec<OsString>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
     use crate::logging::Log;
     use crate::programs::{Call, Finished, RunPrograms};
+    use crate::services::host::MemoryHost;
     use crate::trace::NoTrace;
 
     /// Ports that fail the test when a write or a program is asked of them.
@@ -763,6 +934,8 @@ mod tests {
 
         let destroyed = run(
             &ports,
+            &MemoryHost::default(),
+            &Interrupts::new(),
             &ProcessEnv::from_vars([]),
             &mut diagnostics,
             Path::new("/ws"),

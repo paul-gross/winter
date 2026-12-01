@@ -1,26 +1,27 @@
 //! `service logs` with no provider built in: what its arguments and each provider configuration of a fixture
 //! workspace are answered with. And what a follow of a stand-in provider leaves running once it is interrupted.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use time::OffsetDateTime;
 use winter_workspace_core::{
     Backend, Call, ConfigError, DeclaredService, Diagnostics, DispatchPorts, DoctorCheck,
-    Ended as Streamed, Exit, FileId, Interrupts, LaunchEnvironment, LockGuard, Log, LogOptions,
-    LogRequest, LogSink, LogsEnd, OsFiles, OsPrograms, ProcStat, ProcessEnv, ProcessGroup, Program,
-    ProviderFailure, ProviderHost, ProviderInvocation, RemovedKey, RunPrograms, ServiceProvider,
-    Signal, SignalError, StatusDocument, Stdin, Tail, Target, Termination, load_workspace,
-    service_logs,
+    Ended as Streamed, Exit, Interrupts, LaunchEnvironment, Log, LogOptions, LogRequest, LogSink,
+    LogsEnd, OsFiles, OsPrograms, ProcessEnv, ProcessGroup, Program, ProviderFailure,
+    ProviderInvocation, RemovedKey, RunPrograms, ServiceProvider, StatusDocument, Stdin, Tail,
+    Target, Termination, load_workspace, service_logs,
 };
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
+#[path = "support/hosts.rs"]
+mod hosts;
 #[path = "support/in_process.rs"]
 mod in_process;
 
+use hosts::ScriptedHost;
 use in_process::{Ended, InProcess};
 
 /// One `service logs` with `args` in a fixture workspace of the configuration `config` that holds an empty file
@@ -120,81 +121,6 @@ fn a_configuration_that_does_not_load_is_its_config_error() {
     );
     assert_eq!(ended.stdout, "");
     assert_eq!(ended.stderr, "");
-}
-
-/// A host whose clock stands still and which nothing else is asked of.
-struct ScriptedHost;
-
-impl ProviderHost for ScriptedHost {
-    fn now(&self) -> OffsetDateTime {
-        OffsetDateTime::UNIX_EPOCH
-    }
-    fn is_dir(&self, _: &Path) -> bool {
-        unimplemented!()
-    }
-    fn is_file(&self, _: &Path) -> bool {
-        unimplemented!()
-    }
-    fn is_executable(&self, _: &Path) -> bool {
-        unimplemented!()
-    }
-    fn exists(&self, _: &Path) -> bool {
-        unimplemented!()
-    }
-    fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
-        unimplemented!()
-    }
-    fn create_dir(&self, _: &Path) -> io::Result<()> {
-        unimplemented!()
-    }
-    fn create_dir_all(&self, _: &Path, _: u32) -> io::Result<()> {
-        unimplemented!()
-    }
-    fn replace(&self, _: &Path, _: &[u8]) -> io::Result<()> {
-        unimplemented!()
-    }
-    fn remove(&self, _: &Path) -> io::Result<()> {
-        unimplemented!()
-    }
-    fn remove_dir_all(&self, _: &Path) -> io::Result<()> {
-        unimplemented!()
-    }
-    fn list_dir(&self, _: &Path) -> io::Result<Vec<OsString>> {
-        unimplemented!()
-    }
-    fn file_id(&self, _: &Path) -> Option<FileId> {
-        unimplemented!()
-    }
-    fn read_from(&self, _: &Path, _: u64, _: usize) -> io::Result<Vec<u8>> {
-        unimplemented!()
-    }
-    fn lock(&self, _: &Path) -> io::Result<LockGuard> {
-        unimplemented!()
-    }
-    fn uid(&self) -> u32 {
-        unimplemented!()
-    }
-    fn pids(&self) -> Vec<u32> {
-        unimplemented!()
-    }
-    fn cmdline(&self, _: u32) -> Option<Vec<Vec<u8>>> {
-        unimplemented!()
-    }
-    fn stat(&self, _: u32) -> Option<ProcStat> {
-        unimplemented!()
-    }
-    fn signal(&self, _: u32, _: Signal) -> Result<(), SignalError> {
-        unimplemented!()
-    }
-    fn monotonic(&self) -> Duration {
-        unimplemented!()
-    }
-    fn sleep(&self, _: Duration) {
-        unimplemented!()
-    }
-    fn os(&self) -> &'static str {
-        unimplemented!()
-    }
 }
 
 /// A provider whose `logs` follows, through `stream_until`, a child that holds the FIFO `witness`, and notes

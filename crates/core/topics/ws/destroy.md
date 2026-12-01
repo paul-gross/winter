@@ -3,9 +3,9 @@ id: ws/destroy
 title: Tear down feature environments
 ---
 
-`winter-workspace ws destroy <PATTERNS>...` removes the worktrees of each feature environment the patterns select,
-its directory when nothing else is in it, its block in the workspace exclude file, and its port-offset index. It is
-destructive: read what it keeps before you run it.
+`winter-workspace ws destroy <PATTERNS>...` stops the services of each feature environment the patterns select, then
+removes its worktrees, its directory when nothing else is in it, its block in the workspace exclude file, and its
+port-offset index. It is destructive: read what it keeps before you run it.
 
 ## Selection
 
@@ -62,13 +62,26 @@ the preview of `--dry-run`.
 A failure of either keeps the environment, its exclude block, and its index, with `--force` too. What a nested workspace
 has already destroyed or stopped stays so.
 
+## Services
+
+Before any worktree is removed, the environment's services are stopped in every active service provider. Services of the
+workspace scope keep running. A stop that fails, or a provider configuration that is refused, is a warning on stderr
+that starts `stopping services —`; the environment is still destroyed. An environment with no recorded index is warned
+of too, and its providers are called without an index or a port base.
+
+The state a provider holds for the environment is removed when every stop of that provider succeeded, and then
+`<env>/.winter` when nothing is left in it. A provider that failed keeps its state, so that its logs remain. State that
+cannot be removed fails that environment, and the teardown goes on.
+
+`--dry-run` stops no service and does not list the stop; it may list `.winter` as keeping the directory.
+
 ## What is removed and what stays
 
 A worktree is removed only through `git worktree remove`, and only when it is a worktree of its source checkout under
 `projects/`. Ignored files in a removed worktree go with it. Without `--force`, one worktree with uncommitted work
 keeps the whole environment.
 
-Everything else in the environment directory stays, and the directory with it: other files, clones, and worktrees of
+Apart from provider state, everything else in the environment directory stays, and the directory with it: other files, clones, and worktrees of
 anything else. The branch `<env>` of each source checkout stays, as do its stashes. Sibling environments, `projects/`,
 and standalones are not changed. When a worktree cannot be removed, the directory, the exclude block, and the index
 stay.

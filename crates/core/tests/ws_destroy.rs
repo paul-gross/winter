@@ -442,3 +442,69 @@ fn a_stdout_that_cannot_be_written_ends_the_run_with_the_later_environments_unat
     );
     assert_eq!(snapshot_outside_git(&tree.workspace_dir()), before);
 }
+
+#[test]
+fn a_removed_provider_layout_warns_once_for_each_environment_and_both_are_destroyed() {
+    let tree = fixture();
+    let old = path(&tree, ".winter/config/winter-service-tmux/config.toml");
+    fs::create_dir_all(old.parent().expect("a directory")).expect("the old directory");
+    fs::write(&old, "").expect("the old configuration");
+    for env in ["alpha", "beta"] {
+        let state = path(&tree, &format!("{env}/.winter/logs"));
+        fs::create_dir_all(state).expect("provider state");
+    }
+
+    let ended = destroy(&tree, &["--force", "alpha", "beta", "--json"], "");
+
+    ended.assert_succeeded("a removed layout");
+    let warnings: Vec<&str> = ended.stderr.lines().collect();
+    assert_eq!(warnings.len(), 2, "{}", ended.stderr);
+    for warning in warnings {
+        assert!(
+            warning.starts_with("stopping services — service-tmux: "),
+            "{warning}"
+        );
+        assert!(
+            warning.contains(&old.display().to_string())
+                && warning.contains(".winter/config/service-tmux/config.toml"),
+            "{warning}"
+        );
+    }
+    for absent in ["services_stopped", "service_state_removed"] {
+        assert!(!ended.stdout.contains(absent), "{}", ended.stdout);
+    }
+    for env in ["alpha", "beta"] {
+        assert!(
+            path(&tree, &format!("{env}/.winter/logs")).is_dir(),
+            "{env}"
+        );
+        assert!(!path(&tree, &format!("{env}/api")).exists(), "{env}");
+    }
+}
+
+#[test]
+fn a_workspace_with_no_active_provider_stops_nothing_and_warns_of_nothing() {
+    let tree = fixture();
+
+    let ended = destroy(&tree, &["--force", "alpha"], "");
+
+    ended.assert_success("no provider");
+    assert_eq!(ended.stdout, destroyed(&tree, "alpha"));
+}
+
+#[test]
+fn a_dry_run_reports_no_service_stop_and_no_warning_of_one() {
+    let tree = fixture();
+    let old = path(&tree, ".winter/config/winter-service-tmux/config.toml");
+    fs::create_dir_all(old.parent().expect("a directory")).expect("the old directory");
+    fs::write(&old, "").expect("the old configuration");
+
+    let ended = destroy(&tree, &["alpha", "--dry-run", "--json"], "");
+
+    ended.assert_success("a dry run");
+    assert!(
+        !ended.stdout.contains("services_stopped"),
+        "{}",
+        ended.stdout
+    );
+}
