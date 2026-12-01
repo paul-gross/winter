@@ -1,6 +1,8 @@
 //! The shared contract implemented by every built-in service provider.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use time::OffsetDateTime;
@@ -9,8 +11,8 @@ use super::host::ProviderHost;
 use crate::diagnostics::Diagnostics;
 use crate::files::ReadFiles;
 use crate::process::{Interrupts, ProcessEnv};
-use crate::programs::RunPrograms;
-use crate::scope_env::LaunchEnvironment;
+use crate::programs::{Call, Group, Program, RunPrograms, Stdin};
+use crate::scope_env::{LaunchEnvironment, MANAGED_NAMES};
 use crate::workspace_files::SERVICE_BACKENDS;
 
 /// Declaration order is provider order.
@@ -60,6 +62,24 @@ pub struct Invocation<'a, 'd> {
     pub programs: &'a dyn RunPrograms,
     pub interrupts: &'a Interrupts,
     pub diagnostics: &'a mut Diagnostics<'d>,
+}
+
+/// The start of a helper, a program without a scope workload: `args`, the first naming the program, run in
+/// `cwd` and captured, without the managed variables, with no input and no timeout, in the group of this process.
+pub(crate) fn helper_call<'a>(args: &'a [&'a OsStr], cwd: &'a Path) -> Call<'a> {
+    static MANAGED: LazyLock<[&OsStr; MANAGED_NAMES.len()]> =
+        LazyLock::new(|| MANAGED_NAMES.map(OsStr::new));
+    Call {
+        program: Program::Argv,
+        args,
+        cwd,
+        timeout: None,
+        env: &[],
+        remove: MANAGED.as_slice(),
+        stdin: Stdin::Null,
+        group: Group::Inherit,
+        interrupts: None,
+    }
 }
 
 /// One provider value is shared across concurrent calls.

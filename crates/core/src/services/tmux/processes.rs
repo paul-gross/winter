@@ -8,9 +8,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin};
-use crate::scope_env::MANAGED_NAMES;
+use crate::programs::{Exit, Finished, OsPrograms, RunPrograms};
 use crate::services::host::{ProviderHost, Signal, SignalError};
+use crate::services::provider::helper_call;
 
 /// How long descendants have to end after `TERM` before they are sent `KILL`.
 const GRACE: Duration = Duration::from_secs(1);
@@ -21,23 +21,7 @@ const NOT_RUN: Exit = Exit::Code(126);
 /// The base environment: what the program port gives every child of an invocation with `snapshot`, without the
 /// managed variables.
 pub fn base_environment(snapshot: &ProcessEnv) -> BTreeMap<OsString, OsString> {
-    let managed = MANAGED_NAMES.map(OsStr::new);
-    OsPrograms::new(snapshot, false).composed(&base_call(&[], Path::new("/"), &managed))
-}
-
-/// The start of a helper with the base environment, `managed` being [`MANAGED_NAMES`].
-fn base_call<'a>(args: &'a [&'a OsStr], cwd: &'a Path, managed: &'a [&'a OsStr]) -> Call<'a> {
-    Call {
-        program: Program::Argv,
-        args,
-        cwd,
-        timeout: None,
-        env: &[],
-        remove: managed,
-        stdin: Stdin::Null,
-        group: Group::Inherit,
-        interrupts: None,
-    }
+    OsPrograms::new(snapshot, false).composed(&helper_call(&[], Path::new("/")))
 }
 
 /// What the provider reads of the processes of the system.
@@ -90,9 +74,8 @@ impl<'a> OsProcessTable<'a> {
             .chain([pid.as_str()])
             .map(OsStr::new)
             .collect();
-        let managed = MANAGED_NAMES.map(OsStr::new);
         self.programs
-            .run(&base_call(&words, self.cwd, &managed))
+            .run(&helper_call(&words, self.cwd))
             .map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => ProcessError::Missing { program },
                 _ => ProcessError::Failed {
@@ -234,6 +217,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::programs::{Call, Program, Stdin};
+    use crate::scope_env::MANAGED_NAMES;
     use crate::services::host::MemoryHost;
 
     const ROOT: u32 = 10;
