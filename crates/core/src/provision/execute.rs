@@ -455,19 +455,46 @@ struct Run<'r, 'p, 'd, 's> {
     sink: &'r mut ProvisionSink<'s>,
 }
 
-/// What has happened in the phase that is running.
+/// What has happened in a phase, as it is run or previewed.
 #[derive(Default)]
 pub(crate) struct Progress {
     /// The stage and step positions of the steps that [`run_leg`] was called for; in a preview, those a run
     /// would call it for.
-    pub(crate) started: BTreeSet<(usize, usize)>,
+    started: BTreeSet<(usize, usize)>,
     /// A handler or a service check of the phase failed.
     failed: bool,
     aborted_at: Option<Stage>,
-    pub(crate) stop: Option<Stop>,
+    stop: Option<Stop>,
 }
 
 impl Progress {
+    /// Records that the step at the stage and step positions `at` started.
+    pub(crate) fn start(&mut self, at: (usize, usize)) {
+        self.started.insert(at);
+    }
+
+    /// Applies the boundary of a leg `action` of `handler` whose `project` worktree, `path`, is no directory.
+    /// Under clean that is a failure of the handler, for the caller to record, and the answer is its error.
+    /// Under any other action the phase stops on the precondition, and the answer is `None`.
+    pub(crate) fn absent_worktree(
+        &mut self,
+        action: Action,
+        handler: &Handler,
+        project: String,
+        path: PathBuf,
+    ) -> Option<String> {
+        if action == Action::Clean {
+            return Some(missing_worktree(&project, &path));
+        }
+        self.stop = Some(Stop::Precondition(Precondition::ProjectWorktreeMissing {
+            label: handler.label(),
+            name: handler.name.clone(),
+            project,
+            path,
+        }));
+        None
+    }
+
     /// Records that a handler of `stage`, or its check, failed under `action`. A failed apply aborts the
     /// phase at the stage.
     pub(crate) fn fail(&mut self, action: Action, stage: Stage) {
@@ -696,7 +723,7 @@ impl Run<'_, '_, '_, '_> {
             let mut outcome =
                 match absent_project(self.ports, self.workspace, &phase.scope, handler) {
                     None => {
-                        progress.started.insert(at);
+                        progress.start(at);
                         run_leg(
                             self.ports.programs,
                             self.ports.tracer,
@@ -710,8 +737,11 @@ impl Run<'_, '_, '_, '_> {
                             self.sink,
                         )?
                     }
-                    Some((project, path)) if leg == Action::Clean => {
-                        let error = missing_worktree(&project, &path);
+                    Some((project, path)) => {
+                        let Some(error) = progress.absent_worktree(leg, handler, project, path)
+                        else {
+                            return Ok(());
+                        };
                         self.send(&ProvisionEvent::ExecutionError {
                             label: handler.label(),
                             error: error.clone(),
@@ -720,16 +750,6 @@ impl Run<'_, '_, '_, '_> {
                             error: Some(error),
                             ..HandlerOutcome::unrun(handler, leg)
                         }
-                    }
-                    Some((project, path)) => {
-                        progress.stop =
-                            Some(Stop::Precondition(Precondition::ProjectWorktreeMissing {
-                                label: handler.label(),
-                                name: handler.name.clone(),
-                                project,
-                                path,
-                            }));
-                        return Ok(());
                     }
                 };
             outcome.service_check = service_check.map(str::to_owned);
