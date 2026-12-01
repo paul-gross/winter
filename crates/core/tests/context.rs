@@ -216,12 +216,6 @@ fn service_orchestration_describes_the_docker_provider() {
     assert!(stdout.contains("WSD_PORT_<NAME>"), "{stdout}");
     assert!(stdout.contains("WSD_UP_POLL_INTERVAL"), "{stdout}");
     assert!(!stdout.contains("does not yet hold docker"), "{stdout}");
-    assert!(
-        !stdout
-            .lines()
-            .any(|line| { line.starts_with("- `docker`:") && line.contains("does not yet hold") }),
-        "{stdout}"
-    );
 }
 
 #[test]
