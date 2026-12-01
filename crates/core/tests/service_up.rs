@@ -1,4 +1,4 @@
-//! `service up` and `service start` with no provider built in.
+//! `service up` and `service start` with no docker configuration, so with no active provider.
 
 use winter_workspace_core::Termination;
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};

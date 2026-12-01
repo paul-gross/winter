@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::diagnostics::{self, Diagnostics};
 use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
+use docker::Docker;
 use provider::{Backend, CheckStatus, Declared, DoctorCheck, ProviderFailure, ServiceProvider};
 
 /// The providers of one command, with what each declares.
@@ -71,9 +72,9 @@ pub enum ReadDeclared {
     WhenSeveral,
 }
 
-/// The providers built into this binary, a fresh list on each call; none is built in yet.
+/// The providers built into this binary, a fresh list on each call: docker.
 pub(crate) fn builtin() -> Vec<Box<dyn ServiceProvider>> {
-    Vec::new()
+    vec![Box::new(Docker::default())]
 }
 
 /// What the configuration files of one backend say.
@@ -427,9 +428,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_answers_no_provider_on_each_call() {
-        assert!(builtin().is_empty());
-        assert!(builtin().is_empty());
+    fn builtin_answers_docker_alone_on_each_call() {
+        for _ in 0..2 {
+            let providers = builtin();
+            assert_eq!(providers.len(), 1);
+            assert_eq!(providers[0].backend(), Backend::Docker);
+        }
     }
 
     type Entry = Option<Result<Vec<Declared>, ProviderFailure>>;

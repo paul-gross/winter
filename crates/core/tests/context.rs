@@ -205,11 +205,11 @@ fn backend_lines(backend: &str) -> Vec<String> {
 }
 
 #[test]
-fn service_orchestration_says_docker_is_not_yet_held() {
+fn service_orchestration_says_docker_is_held() {
     assert_eq!(
         backend_lines("docker"),
         [
-            "- `docker`: this build does not yet hold this backend, so its configuration activates nothing."
+            "- `docker`: this build holds this backend, so `.winter/config/service-docker/config.toml` activates its provider."
         ]
     );
 }

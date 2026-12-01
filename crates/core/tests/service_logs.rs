@@ -1,5 +1,5 @@
-//! `service logs` with no provider built in: what its arguments and each provider configuration of a fixture
-//! workspace are answered with. And what a follow of a stand-in provider leaves running once it is interrupted.
+//! `service logs` with no docker configuration, so with no active provider: what its arguments and each other
+//! provider configuration of a fixture workspace are answered with. And what a follow of a stand-in provider leaves running once it is interrupted.
 
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
