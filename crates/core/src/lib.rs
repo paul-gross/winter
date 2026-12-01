@@ -154,6 +154,9 @@ pub use provision::plan::{
     Step as ProvisionStep, build as build_plan, selector as parse_selector,
 };
 pub use provision::preview::Unverified;
+pub use provision::services::{
+    CheckFailure, CheckOutcome, Started, check as check_required_services,
+};
 pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
     Stage, parse_handlers,

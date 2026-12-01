@@ -71,7 +71,7 @@ impl fmt::Display for ServiceToken {
 
 /// Splits a declared token at its first `/`. A token with none is the service whole, under an empty scope, so it reads
 /// the same as one that begins with `/`.
-fn token(raw: &str) -> ServiceToken {
+pub(crate) fn token(raw: &str) -> ServiceToken {
     let (scope, service) = raw.split_once('/').unwrap_or(("", raw));
     ServiceToken {
         scope: scope.to_owned(),
