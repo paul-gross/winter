@@ -150,7 +150,7 @@ fn a_workspace_whose_configuration_does_not_parse_changes_nothing_and_prints_the
 }
 
 #[test]
-fn the_setup_topic_lists_exactly_its_three_leaves() {
+fn the_setup_topic_lists_exactly_its_five_leaves() {
     let document = InProcess::new(&["context", "setup", "--json"])
         .run()
         .document("setup");
@@ -160,7 +160,9 @@ fn the_setup_topic_lists_exactly_its_three_leaves() {
         serde_json::json!([
             "setup/walkthrough",
             "setup/contributing",
-            "setup/project-setup"
+            "setup/project-setup",
+            "setup/service-discovery",
+            "setup/service-orchestration"
         ])
     );
 }
@@ -176,4 +178,58 @@ fn the_setup_walkthrough_names_init_then_repo_add_then_ws_init() {
     };
     let (init, add, reconcile) = (at("init`"), at("repo add "), at("ws init`"));
     assert!(init < add && add < reconcile, "{init} {add} {reconcile}");
+}
+
+#[test]
+fn the_setup_walkthrough_refers_to_service_discovery_where_it_records_the_services() {
+    let stdout = printed(&["setup/walkthrough"]);
+
+    let (_, step) = stdout
+        .split_once("Record the application's services")
+        .expect("the step that records the services");
+    let step = step.split("\n## ").next().expect("the step's body");
+    assert!(
+        step.contains("`winter-workspace context setup/service-discovery`"),
+        "{step}"
+    );
+}
+
+/// The lines of `setup/service-orchestration` that are the entry of `backend`.
+fn backend_lines(backend: &str) -> Vec<String> {
+    let entry = format!("- `{backend}`:");
+    printed(&["setup/service-orchestration"])
+        .lines()
+        .filter(|line| line.starts_with(&entry))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn service_orchestration_says_docker_is_not_yet_held() {
+    assert_eq!(
+        backend_lines("docker"),
+        [
+            "- `docker`: this build does not yet hold this backend, so its configuration activates nothing."
+        ]
+    );
+}
+
+#[test]
+fn service_orchestration_says_process_compose_is_not_yet_held() {
+    assert_eq!(
+        backend_lines("process-compose"),
+        [
+            "- `process-compose`: this build does not yet hold this backend, so its configuration activates nothing."
+        ]
+    );
+}
+
+#[test]
+fn service_orchestration_says_tmux_is_not_yet_held() {
+    assert_eq!(
+        backend_lines("tmux"),
+        [
+            "- `tmux`: this build does not yet hold this backend, so its configuration activates nothing."
+        ]
+    );
 }
