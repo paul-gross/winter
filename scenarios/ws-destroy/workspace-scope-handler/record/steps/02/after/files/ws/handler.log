@@ -1,0 +1,2 @@
+data destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+resource destroy env=unset pwd=<ROOT>/ws worktree=absent

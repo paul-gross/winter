@@ -1,0 +1,16 @@
+summary = "A workspace-scope apply runs once for two selected environments."
+
+[[step]]
+args = ["provision", "alpha", "beta"]
+
+[[step]]
+args = ["provision", "alpha", "beta", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+  "decision:running-environments/resource-provisioning/handler-environment",
+]

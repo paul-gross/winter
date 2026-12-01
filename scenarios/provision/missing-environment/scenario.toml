@@ -1,0 +1,16 @@
+summary = "A selected environment with no directory is reported after the one that exists ran."
+
+[[step]]
+args = ["provision", "aaa", "alpha"]
+
+[[step]]
+args = ["provision", "aaa", "alpha", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/missing-environment-outcome",
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

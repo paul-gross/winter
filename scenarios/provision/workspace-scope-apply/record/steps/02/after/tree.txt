@@ -1,0 +1,14 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d ws
+d ws/.winter
+f - b34cf19a509694226b6bae8ac7879e38e72be3b6 ws/.winter/config.toml
+f - b830c9f004a78fa7bee2ea8b3c4f24c3a80f4c98 ws/.winter/state.toml
+d ws/alpha
+f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/alpha/.keep
+d ws/beta
+f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/beta/.keep
+f - e84e061f9743f2a045475d69209b054a854b69c8 ws/handler.log
+f - 5413a874089892302f4238763bcbd7710df30aa5 ws/handler.sh

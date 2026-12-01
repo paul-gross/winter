@@ -1,0 +1,11 @@
+summary = "A malformed service token on the first environment is refused after its earlier stages ran in the reference."
+
+[[step]]
+args = ["provision", "alpha", "beta"]
+
+[[step]]
+args = ["provision", "alpha", "beta", "--json"]
+stdout = "json"
+
+[deviation]
+decision = "decision:running-environments/resource-provisioning/required-service-validation"

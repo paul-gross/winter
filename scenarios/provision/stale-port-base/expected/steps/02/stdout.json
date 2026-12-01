@@ -1,0 +1,11 @@
+{"action":"apply","env":"alpha","envs":["alpha"],"subtargets":["dependency","resource","data"],"type":"started"}
+{"subtarget":"dependency","type":"subtarget_started"}
+{"subtarget":"dependency","type":"no_handlers"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"apply","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"band env=alpha BAND_KEY=from-band WINTER_PORT_BASE=5010","type":"execution_output_line"}
+{"action":"apply","exit_status":0,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"apply","exit_status":0,"name":"db","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":0}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"subtarget":"data","type":"subtarget_started"}
+{"subtarget":"data","type":"no_handlers"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

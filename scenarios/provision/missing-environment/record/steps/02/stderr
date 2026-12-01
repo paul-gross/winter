@@ -1,0 +1,1 @@
+Error: Environment 'aaa' does not exist (expected directory: <ROOT>/ws/aaa). Run 'winter ws init aaa' to create it.

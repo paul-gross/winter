@@ -1,0 +1,18 @@
+summary = "A handler gets the environment its scope resolves, whatever port base the caller held."
+
+[[step]]
+args = ["provision", "alpha"]
+env = { WINTER_PORT_BASE = "9999" }
+
+[[step]]
+args = ["provision", "alpha", "--json"]
+stdout = "json"
+env = { WINTER_PORT_BASE = "9999" }
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/handler-environment",
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

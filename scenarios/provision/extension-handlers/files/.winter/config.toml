@@ -1,0 +1,8 @@
+[[standalone_repository]]
+url = "https://fixture.invalid/ext.git"
+path = "tools/ext"
+
+[[provision.resource]]
+name = "db"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"

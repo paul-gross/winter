@@ -1,0 +1,24 @@
+summary = "A workspace-scope destroy handler is not run by the provision teardown of one environment."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["ws", "init", "alpha"]
+
+[[step]]
+args = ["ws", "destroy", "alpha"]
+
+[deviation]
+decision = "decision:running-environments/resource-provisioning/shared-cleanup-policy"

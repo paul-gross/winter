@@ -1,0 +1,28 @@
+{"type": "started", "env": "alpha", "subtargets": ["dependency", "resource", "data"], "action": "apply"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "execution_started", "label": "project/resource[workspace]", "action": "apply", "cwd": "<ROOT>/ws"}
+{"type": "execution_output_line", "label": "project/resource[workspace]", "line": "resource apply env=unset pwd=<ROOT>/ws worktree=absent"}
+{"type": "execution_completed", "label": "project/resource[workspace]", "action": "apply", "exit_status": 0}
+{"type": "handler_result", "subtarget": "resource", "scope": "workspace", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws", "exit_status": 0}], "exit_status": 0}
+{"type": "subtarget_started", "subtarget": "data"}
+{"type": "execution_started", "label": "project/data[feature-environment]", "action": "apply", "cwd": "<ROOT>/ws/alpha"}
+{"type": "execution_output_line", "label": "project/data[feature-environment]", "line": "data apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent"}
+{"type": "execution_completed", "label": "project/data[feature-environment]", "action": "apply", "exit_status": 0}
+{"type": "handler_result", "subtarget": "data", "scope": "feature-environment", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/alpha", "exit_status": 0}], "exit_status": 0}
+{"type": "finished", "status": "ok", "aborted_at": null}
+{"type": "started", "env": "beta", "subtargets": ["dependency", "resource", "data"], "action": "apply"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "execution_started", "label": "project/resource[workspace]", "action": "apply", "cwd": "<ROOT>/ws"}
+{"type": "execution_output_line", "label": "project/resource[workspace]", "line": "resource apply env=unset pwd=<ROOT>/ws worktree=absent"}
+{"type": "execution_completed", "label": "project/resource[workspace]", "action": "apply", "exit_status": 0}
+{"type": "handler_result", "subtarget": "resource", "scope": "workspace", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws", "exit_status": 0}], "exit_status": 0}
+{"type": "subtarget_started", "subtarget": "data"}
+{"type": "execution_started", "label": "project/data[feature-environment]", "action": "apply", "cwd": "<ROOT>/ws/beta"}
+{"type": "execution_output_line", "label": "project/data[feature-environment]", "line": "data apply env=beta pwd=<ROOT>/ws/beta worktree=absent"}
+{"type": "execution_completed", "label": "project/data[feature-environment]", "action": "apply", "exit_status": 0}
+{"type": "handler_result", "subtarget": "data", "scope": "feature-environment", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/beta", "exit_status": 0}], "exit_status": 0}
+{"type": "finished", "status": "ok", "aborted_at": null}
