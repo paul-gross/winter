@@ -93,10 +93,10 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   builds `DispatchPorts` from the context, including `cx.host`; it constructs no OS adapter and calls no host method
   itself. `DispatchPorts` borrows the loaded workspace and the providers, so such a file also loads the workspace with
   the crate-root `load_workspace`, mapping its `ConfigError` to `Termination::Config`, and takes the providers from
-  `services::builtin`. A domain entry that loads the workspace itself, as `env_destroy::run` and `provision::run` do, is instead handed
-  `cx.host` and `cx.interrupts`, and builds `DispatchPorts` from them with `services::builtin`; its command file names
-  nothing of `services`. For a domain entry that reports on stderr, the file builds a `Diagnostics` from `cx.err` and
-  `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
+  `services::builtin`. A domain entry that loads the workspace itself, as `env_destroy::run` and `provision::run` do, is
+  instead handed `cx.host` and `cx.interrupts`, and builds `DispatchPorts` from them with `services::builtin`; its
+  command file names nothing of `services`. For a domain entry that reports on stderr, the file builds a `Diagnostics`
+  from `cx.err` and `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
   none, except through the event sink described below;
 - the mapping of that call's typed outcome to a `Termination`;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
