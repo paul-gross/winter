@@ -12,7 +12,7 @@ use super::dispatch::{
 };
 use super::observe::{Collected, collect_status};
 use super::provider::{
-    Backend, DeclaredScope, Health, ServiceStatus, State, StatusDocument, Target,
+    Backend, DeclaredScope, Health, ProviderFailure, ServiceStatus, State, StatusDocument, Target,
 };
 use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
@@ -203,14 +203,14 @@ fn ended(diagnostics: &mut Diagnostics<'_>, written: Termination) -> ServiceEnd 
     }
 }
 
-/// Writes the diagnostic of a refused dispatch or collection.
-fn refused(diagnostics: &mut Diagnostics<'_>, error: &DispatchError) -> ServiceEnd {
+/// Writes the diagnostic of a refused dispatch, collection, or restart.
+pub(super) fn refused(diagnostics: &mut Diagnostics<'_>, error: &DispatchError) -> ServiceEnd {
     diagnostics::notice(diagnostics.err, &format!("error: {error}"));
     ServiceEnd::Refused
 }
 
 /// Writes the diagnostic of a workspace with no active provider.
-fn no_provider(diagnostics: &mut Diagnostics<'_>, root: &Path) -> ServiceEnd {
+pub(super) fn no_provider(diagnostics: &mut Diagnostics<'_>, root: &Path) -> ServiceEnd {
     let line = format!("error: {}", no_provider_message(root));
     diagnostics::notice(diagnostics.err, &line);
     ServiceEnd::Refused
@@ -256,15 +256,8 @@ fn failed_cells(diagnostics: &mut Diagnostics<'_>, cells: &[CellOutcome]) -> Ser
 fn failure(cell: &CellOutcome) -> Option<(String, u8)> {
     match &cell.result {
         CellResult::Failed(failure) => {
-            let code = failure.exit.max(1);
-            let line = format!(
-                "error: {} service provider — {}: exit {}: {}",
-                cell.backend.name(),
-                shown(&cell.target),
-                failure.exit,
-                failure.message
-            );
-            Some((line, code))
+            let line = failure_line(cell.backend, &shown(&cell.target), failure);
+            Some((line, failure.exit.max(1)))
         }
         CellResult::Scope(error) => {
             let line = format!("error: scope {}: {}", cell.target.scope, error.detailed());
@@ -272,6 +265,16 @@ fn failure(cell: &CellOutcome) -> Option<(String, u8)> {
         }
         CellResult::Ok | CellResult::NotMade => None,
     }
+}
+
+/// The diagnostic of a call to the provider of `backend` that failed; `target` is what the call was given.
+pub(super) fn failure_line(backend: Backend, target: &str, failure: &ProviderFailure) -> String {
+    format!(
+        "error: {} service provider — {target}: exit {}: {}",
+        backend.name(),
+        failure.exit,
+        failure.message
+    )
 }
 
 fn shown(target: &Target) -> String {
@@ -378,7 +381,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use super::super::provider::{Declared, EnvStatus, ProviderFailure};
+    use super::super::provider::{Declared, EnvStatus};
     use super::super::testing::{
         Fixture, LOOKUP, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
         env_service, failure, owned, shown, succeeding, workspace_service,

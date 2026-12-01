@@ -253,6 +253,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-env",
             "workspace:manual-registration",
             "workspace:manual-service-status",
+            "workspace:manual-service-restart",
             "workspace:manual-interrupt",
             "workspace:manual-repo-add",
             "workspace:manual-repo-remove",
@@ -288,6 +289,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             ]
         } else if id == "workspace:manual-env"
             || id == "workspace:manual-service-status"
+            || id == "workspace:manual-service-restart"
             || id.starts_with("workspace:manual-repo-")
             || id.starts_with("workspace:manual-ws-")
         {

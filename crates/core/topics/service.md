@@ -9,3 +9,4 @@ in.
 
 - Read `winter-workspace context service/status` to report the state of the services.
 - Read `winter-workspace context service/down` to stop services.
+- Read `winter-workspace context service/restart` to restart services.

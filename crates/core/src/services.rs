@@ -5,6 +5,8 @@ pub(crate) mod dispatch;
 pub(crate) mod host;
 pub(crate) mod observe;
 pub(crate) mod provider;
+pub(crate) mod restart;
+pub(crate) mod route;
 #[cfg(test)]
 pub(crate) mod testing;
 
