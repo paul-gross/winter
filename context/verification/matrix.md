@@ -1877,10 +1877,10 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-destroy`
 
-Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line,
-JSON, nested audit, nested preview, nested retirement, and service stop. Use it when changing the selection, the
-confirmation, the teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
-binary against disposable repositories. It needs `jq`.
+Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
+nested audit, nested preview, nested retirement, and service stop. Use it when changing the selection, the confirmation,
+the teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this
+exercise checks the built binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
@@ -2082,9 +2082,8 @@ rewrite them.
       `kappa/` are gone, and `.winter/config/winter-service-tmux/config.toml` is still there.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
-environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp - "$evidence/refs.before"`
-exits 0.
-Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
+environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp -
+"$evidence/refs.before"` exits 0. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
 ### `workspace:manual-ws-fetch`
 

@@ -12,16 +12,18 @@
 //!
 //! A nested workspace that cannot be read, whose environment cannot be destroyed, or whose services cannot be
 //! stopped keeps its environment, `force` or not. A service of the environment that cannot be stopped is only a
-//! warning, and keeps the state its provider holds for it.
+//! warning, and keeps the state its provider holds for it. An interrupt that a provider's call leaves pending ends
+//! the run before any state or worktree is removed.
 //!
-//! Only git removes a worktree, and only an empty directory is removed here: whatever the environment
+//! Only git removes a worktree. Beyond that, an empty directory is removed here, and the state of a provider
+//! whose every stop succeeded, whole, where no link leads to it from the environment directory; whatever else that
 //! directory holds beside its worktrees stays. What a worktree holds goes with it, its ignored files always and
 //! its uncommitted work under `force`. Every git call runs through [`Ports::in_own_repository`], because its
 //! answer permits a removal.
 
 use std::ffi::OsString;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::fmt::Display;
+use std::path::{Component, Path, PathBuf};
 
 use crate::bootstrap::{Action, InitEvent, InitSink, git_text};
 use crate::config_load;
@@ -72,7 +74,7 @@ pub(crate) enum Destroyed {
     /// The patterns, all of them globs, select no environment; `line` says so.
     NoMatch { line: String },
     /// `Completed` when every selected environment was attempted, with `success` false when one failed;
-    /// `Stopped` with the ending of a declined question or of a sink that could not write.
+    /// `Stopped` with the ending of a declined question, of a sink that could not write, or of an interrupt.
     Ran(RunEnd),
 }
 
@@ -224,7 +226,8 @@ fn check_patterns(workspace: &Workspace, patterns: &[String]) -> Result<(), Dest
 ///
 /// What happens is handed to `sink` between the start and the completion of the target `name`; every fault is
 /// an event of the target, and a location that is skipped or kept is also warned of on stderr. Answers whether
-/// the target succeeded, or the ending of a sink that could not write.
+/// the target succeeded, or the ending of a sink that could not write or of an interrupt left pending by a
+/// provider's call.
 #[allow(
     clippy::too_many_arguments,
     reason = "one target's ports and inputs, the providers built once for the run, and the sink"
@@ -263,7 +266,8 @@ pub fn destroy(
     })
 }
 
-/// One environment under teardown. An `Err` of a method is the ending of a sink that could not write.
+/// One environment under teardown. An `Err` of a method is the ending of the run: that of a sink that could not
+/// write, or of an interrupt.
 struct Target<'t, 'd, 's> {
     ports: &'t Ports<'t>,
     nesting: &'t Nesting<'t>,
@@ -634,16 +638,20 @@ impl Target<'_, '_, '_> {
         for cell in &cells {
             self.report_cell(cell)?;
         }
+        // A provider's call may defer the interrupt around its own child, and leaves it to be read here.
+        if self.dispatch.interrupts.pending() {
+            return Err(Termination::Aborted { interrupted: true });
+        }
         self.remove_service_state(index, &cells)
     }
 
     /// The warning of a refusal made before any provider was called.
     fn warn_unstopped(&mut self, error: &DispatchError) {
-        let provider = services::check_source;
+        let source = services::source_name;
         let named = match error {
-            DispatchError::RemovedLayout { backend, .. } => Some(provider(*backend).to_owned()),
+            DispatchError::RemovedLayout { backend, .. } => Some(source(*backend).to_owned()),
             DispatchError::Collision { first, second, .. } => {
-                Some(format!("{}, {}", provider(*first), provider(*second)))
+                Some(format!("{}, {}", source(*first), source(*second)))
             }
             DispatchError::Config(_) | DispatchError::Internal(_) => None,
         };
@@ -652,7 +660,7 @@ impl Target<'_, '_, '_> {
     }
 
     fn report_cell(&mut self, cell: &CellOutcome) -> Result<(), Termination> {
-        let provider = services::check_source(cell.backend);
+        let provider = services::source_name(cell.backend);
         let cause = match &cell.result {
             CellResult::Ok => {
                 let name = self.name;
@@ -705,12 +713,41 @@ impl Target<'_, '_, '_> {
         }
     }
 
-    /// Removes the state path `path`, whole, where there is something at it.
+    /// Removes the state path `path`, whole, where there is something at it. A path that is not inside the
+    /// environment directory, or that a symbolic link below that directory leads to, is kept and fails the target:
+    /// the removal would reach what the environment does not hold.
     fn remove_state(&mut self, path: &Path) -> Result<(), Termination> {
         let files = self.ports.files;
-        // A path that cannot be looked at is not taken for absent: its removal says why.
+        // A path that cannot be looked at is not taken for absent: what follows says why.
         if files.missing(path) && matches!(files.read_link(path), Ok(None)) {
             return Ok(());
+        }
+        let below = path.strip_prefix(&self.directory).ok().filter(|below| {
+            let mut parts = below.components().peekable();
+            parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+        });
+        let Some(below) = below else {
+            let cause = format!("{} is not inside the environment directory", path.display());
+            return self.state_error(&cause);
+        };
+        // The directory itself was confined before anything was done.
+        let mut ancestor = self.directory.clone();
+        for part in below.parent().into_iter().flat_map(Path::components) {
+            ancestor.push(part);
+            match files.read_link(&ancestor) {
+                Ok(Some(_)) => {
+                    let cause = format!(
+                        "{} is reached through the symbolic link {}",
+                        path.display(),
+                        ancestor.display()
+                    );
+                    return self.state_error(&cause);
+                }
+                // Nothing is below a file, so there is nothing at the path.
+                Ok(None) if files.is_file(&ancestor) => return Ok(()),
+                Ok(None) => {}
+                Err(cause) => return self.state_error(&cause),
+            }
         }
         match self.ports.writer.remove(path) {
             Ok(()) => {
@@ -721,7 +758,7 @@ impl Target<'_, '_, '_> {
         }
     }
 
-    fn state_error(&mut self, cause: &io::Error) -> Result<(), Termination> {
+    fn state_error(&mut self, cause: &dyn Display) -> Result<(), Termination> {
         self.env_error(format!("removing service state — {cause}"))
     }
 
@@ -876,6 +913,8 @@ fn listed(mut names: Vec<OsString>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
     use crate::logging::Log;

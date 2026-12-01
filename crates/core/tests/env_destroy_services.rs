@@ -1,8 +1,10 @@
 //! The service stop of `destroy`, with stand-in providers, against the host's git in fixture workspaces: what is
 //! called and when, what each outcome reports, and which provider state is removed.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,8 +13,8 @@ use winter_workspace_core::{
     Action, Backend, Call, DeclaredScope, DeclaredService, Diagnostics, DispatchPorts, DoctorCheck,
     Exit, Finished, InitEvent, Interrupts, LaunchEnvironment, Log, LogOptions, LogSink, Options,
     OsFiles, OsPrograms, PinPorts, ProcessEnv, ProviderFailure, ProviderInvocation, ReadDeclared,
-    RunEnd, RunPrograms, ServiceProvider, StatusDocument, Target, WriteFiles, active,
-    declared_index, destroy, load_workspace,
+    ReadFiles, RunEnd, RunPrograms, ServiceProvider, StatusDocument, Target, Termination,
+    WriteFiles, active, declared_index, destroy, load_workspace,
 };
 use winter_workspace_test_support::{CommitSpec, TempTree, WorkspaceBuilder, snapshot};
 
@@ -39,6 +41,10 @@ struct StandIn {
     backend: Backend,
     declared: Vec<(&'static str, DeclaredScope)>,
     down: Result<(), ProviderFailure>,
+    /// Whether `down` leaves an interrupt pending, as a program call that deferred one does.
+    interrupting: bool,
+    /// The state paths, relative to the environment directory, in place of the provider's own.
+    state: Option<Vec<&'static str>>,
     calls: Calls,
 }
 
@@ -49,6 +55,8 @@ impl StandIn {
             backend,
             declared: vec![(service, DeclaredScope::Env)],
             down: Ok(()),
+            interrupting: false,
+            state: None,
             calls: Arc::clone(calls),
         }
     }
@@ -92,7 +100,7 @@ impl ServiceProvider for StandIn {
 
     fn down(
         &self,
-        _: &mut ProviderInvocation<'_, '_>,
+        call: &mut ProviderInvocation<'_, '_>,
         target: &Target,
         _: &LaunchEnvironment,
     ) -> Result<(), ProviderFailure> {
@@ -102,11 +110,18 @@ impl ServiceProvider for StandIn {
             &self.calls,
             format!("down {name} {}/{service}", target.scope),
         );
+        if self.interrupting {
+            call.interrupts.note();
+        }
         self.down.clone()
     }
 
     /// The state directory of the provider, and a second path nothing is ever at.
     fn env_state(&self, root: &Path, env: &str) -> Vec<PathBuf> {
+        if let Some(state) = &self.state {
+            let directory = root.join(env);
+            return state.iter().map(|path| directory.join(path)).collect();
+        }
         let holder = root.join(env).join(".winter");
         let name = state_name(self.backend);
         vec![holder.join(name), holder.join(format!("{name}-absent"))]
@@ -247,6 +262,8 @@ fn fixture_recording(state: &str) -> Fixture {
 
 struct Ran {
     events: Vec<InitEvent>,
+    end: RunEnd,
+    /// Whether the target completed with success.
     success: bool,
     stderr: String,
 }
@@ -281,6 +298,17 @@ impl Fixture {
 
     /// Tears down `alpha` under `force` with `providers`, indexed as a run of the command indexes them.
     fn run(&self, providers: Vec<StandIn>, dry_run: bool, writer: &dyn WriteFiles) -> Ran {
+        self.run_over(providers, dry_run, &OsFiles, writer)
+    }
+
+    /// [`run`](Self::run), reading through `files` in the teardown.
+    fn run_over(
+        &self,
+        providers: Vec<StandIn>,
+        dry_run: bool,
+        files: &dyn ReadFiles,
+        writer: &dyn WriteFiles,
+    ) -> Ran {
         let env = ProcessEnv::from_vars(
             self.tree
                 .env()
@@ -295,7 +323,7 @@ impl Fixture {
         let workspace = load_workspace(&OsFiles, &self.root).expect("a configuration");
         let spans = Spans::default();
         let ports = PinPorts {
-            files: &OsFiles,
+            files,
             writer,
             programs: &programs,
             tracer: &spans,
@@ -343,11 +371,10 @@ impl Fixture {
                 },
             )
         };
-        let RunEnd::Completed { success } = end else {
-            panic!("{end:?}: {events:?}");
-        };
+        let success = matches!(end, RunEnd::Completed { success: true });
         Ran {
             events,
+            end,
             success,
             stderr: String::from_utf8(stderr).expect("text"),
         }
@@ -546,6 +573,210 @@ fn a_state_path_that_cannot_be_removed_fails_the_target_and_the_worktrees_still_
             f.action("alpha", "alpha/.winter/tmux", Action::ServiceStateRemoved),
         ]
     );
+    assert!(f.path("alpha/.winter/docker/log").is_file());
+    assert!(!f.path("alpha/api").exists());
+}
+
+/// The errors of the target of `ran`.
+fn errors(ran: &Ran) -> Vec<&str> {
+    ran.events
+        .iter()
+        .filter_map(|event| match event {
+            InitEvent::RepoError { error, .. } => Some(error.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_interrupt_left_by_a_stop_ends_the_run_with_the_state_and_the_worktrees_in_place() {
+    let f = fixture();
+    let mut docker = StandIn::new(Backend::Docker, "database", &f.calls);
+    docker.interrupting = true;
+
+    let ran = f.destroy(vec![docker, StandIn::new(Backend::Tmux, "web", &f.calls)]);
+
+    assert!(
+        matches!(
+            ran.end,
+            RunEnd::Stopped(Termination::Aborted { interrupted: true })
+        ),
+        "{:?}",
+        ran.end
+    );
+    assert_eq!(f.downs(), ["down docker alpha/*"]);
+    assert_eq!(service_events(&ran), [stopped("service-docker")]);
+    assert!(
+        !ran.events
+            .iter()
+            .any(|event| matches!(event, InitEvent::TargetCompleted { .. })),
+        "{:?}",
+        ran.events
+    );
+    assert!(f.path("alpha/.winter/docker/log").is_file());
+    assert!(f.path("alpha/api/README").is_file());
+}
+
+#[test]
+fn state_behind_a_linked_holder_is_kept_and_fails_the_target() {
+    let f = fixture();
+    let outside = f.tree.root().join("outside");
+    fs::rename(f.path("alpha/.winter"), &outside).expect("the state moved out");
+    symlink(&outside, f.path("alpha/.winter")).expect("a link to it");
+    let before = snapshot(&outside);
+
+    let ran = f.destroy(vec![
+        StandIn::new(Backend::Docker, "database", &f.calls),
+        StandIn::new(Backend::Tmux, "web", &f.calls),
+    ]);
+
+    assert!(!ran.success, "{:?}", ran.events);
+    let link = f.path("alpha/.winter");
+    assert_eq!(
+        errors(&ran),
+        ["docker", "tmux"].map(|name| format!(
+            "removing service state — {} is reached through the symbolic link {}",
+            link.join(name).display(),
+            link.display()
+        ))
+    );
+    assert_eq!(snapshot(&outside), before);
+    assert!(!f.path("alpha/api").exists());
+}
+
+#[test]
+fn state_that_is_not_inside_the_environment_directory_is_kept_and_fails_the_target() {
+    for path in ["../projects/api", ""] {
+        let f = fixture();
+        let mut tmux = StandIn::new(Backend::Tmux, "web", &f.calls);
+        tmux.state = Some(vec![path]);
+        fs::remove_file(f.path(".winter/config/service-docker/config.toml")).expect("one provider");
+
+        let ran = f.destroy(vec![tmux]);
+
+        assert!(!ran.success, "{path:?}: {:?}", ran.events);
+        assert_eq!(errors(&ran).len(), 1, "{path:?}: {:?}", ran.events);
+        assert!(
+            errors(&ran)[0].ends_with("is not inside the environment directory"),
+            "{path:?}: {:?}",
+            errors(&ran)
+        );
+        assert!(f.path("projects/api/README").is_file(), "{path:?}");
+        assert!(f.path("alpha/.winter/tmux/log").is_file(), "{path:?}");
+    }
+}
+
+#[test]
+fn a_holder_that_is_a_file_holds_no_state_and_fails_nothing() {
+    let f = fixture();
+    fs::remove_dir_all(f.path("alpha/.winter")).expect("no holder");
+    fs::write(f.path("alpha/.winter"), "mine\n").expect("a file in its place");
+
+    let ran = f.destroy(vec![
+        StandIn::new(Backend::Docker, "database", &f.calls),
+        StandIn::new(Backend::Tmux, "web", &f.calls),
+    ]);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert_eq!(
+        service_events(&ran),
+        [stopped("service-docker"), stopped("service-tmux")]
+    );
+    assert!(f.path("alpha/.winter").is_file());
+}
+
+#[test]
+fn a_linked_holder_with_no_state_is_left_as_it_is() {
+    let f = fixture();
+    let outside = f.tree.root().join("outside");
+    fs::create_dir(&outside).expect("an empty directory");
+    fs::remove_dir_all(f.path("alpha/.winter")).expect("no holder");
+    symlink(&outside, f.path("alpha/.winter")).expect("a link to it");
+
+    let ran = f.destroy(vec![
+        StandIn::new(Backend::Docker, "database", &f.calls),
+        StandIn::new(Backend::Tmux, "web", &f.calls),
+    ]);
+
+    assert!(ran.success, "{:?}", ran.events);
+    assert!(outside.is_dir());
+    assert!(fs::symlink_metadata(f.path("alpha/.winter")).is_ok());
+}
+
+/// The host's files, but for the listing of one directory.
+struct Unlistable(PathBuf);
+
+impl ReadFiles for Unlistable {
+    fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        OsFiles.read(path)
+    }
+    fn is_file(&self, path: &Path) -> bool {
+        OsFiles.is_file(path)
+    }
+    fn exists(&self, path: &Path) -> bool {
+        OsFiles.exists(path)
+    }
+    fn missing(&self, path: &Path) -> bool {
+        OsFiles.missing(path)
+    }
+    fn is_dir(&self, path: &Path) -> bool {
+        OsFiles.is_dir(path)
+    }
+    fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        if path == self.0 {
+            return Err(io::Error::other("no listing"));
+        }
+        OsFiles.entries(path)
+    }
+    fn read_link(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        OsFiles.read_link(path)
+    }
+}
+
+#[test]
+fn a_holder_that_cannot_be_listed_fails_the_target_and_the_worktrees_still_go() {
+    let f = fixture();
+
+    let ran = f.run_over(
+        vec![
+            StandIn::new(Backend::Docker, "database", &f.calls),
+            StandIn::new(Backend::Tmux, "web", &f.calls),
+        ],
+        false,
+        &Unlistable(f.path("alpha/.winter")),
+        &OsFiles,
+    );
+
+    assert!(!ran.success, "{:?}", ran.events);
+    assert_eq!(errors(&ran), ["removing service state — no listing"]);
+    assert!(f.path("alpha/.winter").is_dir());
+    assert!(!f.path("alpha/api").exists());
+}
+
+#[test]
+fn a_registry_that_cannot_be_read_at_the_stop_is_a_warning_that_names_no_provider() {
+    let f = fixture_recording("[env_index\n");
+
+    let ran = f.destroy(vec![
+        StandIn::new(Backend::Docker, "database", &f.calls),
+        StandIn::new(Backend::Tmux, "web", &f.calls),
+    ]);
+
+    assert_eq!(
+        ran.stderr.matches("stopping services").count(),
+        1,
+        "{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.starts_with("stopping services — ")
+            && !ran.stderr.starts_with("stopping services — service-")
+            && ran.stderr.contains("state.toml"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(f.downs(), [""; 0]);
+    assert_eq!(service_events(&ran).len(), 1, "the release alone fails");
     assert!(f.path("alpha/.winter/docker/log").is_file());
     assert!(!f.path("alpha/api").exists());
 }
