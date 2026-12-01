@@ -83,8 +83,9 @@ What to know when writing one:
 - A fixture can remove a path through a git alias, which needs `workspace_git = true`: two `[[fixture.git]]` calls,
   `["config", "alias.drop", "!rm -rf alpha"]` then `["drop"]`, as in `ws-init/env-registration-gone`. Nothing checks the
   shell command of an alias, so each path it names must be relative and stay inside the workspace.
-- A `ws destroy` step keeps `text` stdout: the reference reports provision teardown in its JSON even with no handler
-  declared, and the binary runs no provision teardown yet, so the two streams cannot agree.
+- A `ws destroy` step keeps `text` stdout: no recorded `ws-destroy` step holds the reference's JSON, and a replayed
+  `json-lines` step compares only what the record stored. The binary reports provision teardown even with no handler
+  declared, as the reference does in its JSON, so the stream is covered by the component tests until a step records it.
 - A step's `stdout` is `text` (the default), `json`, or `json-lines`. Only the last two are compared.
 - Every path is relative and stays inside the tree: `cwd` and the fixture paths under `<ROOT>/ws`, `stdin` a regular
   file of the scenario directory. No step argument and no `env` value starts with `/`; a value names a path through

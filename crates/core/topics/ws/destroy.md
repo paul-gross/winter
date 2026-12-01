@@ -3,8 +3,9 @@ id: ws/destroy
 title: Tear down feature environments
 ---
 
-`winter-workspace ws destroy <PATTERNS>...` stops the services of each feature environment the patterns select whose
-directory is there, then removes its worktrees, its directory when nothing else is in it, its block in the workspace
+`winter-workspace ws destroy <PATTERNS>...` runs the `destroy` of the data handlers and then of the resource handlers
+that the workspace declares under `[provision]` for each feature environment the patterns select, stops its services,
+then removes its worktrees, its directory when nothing else is in it, its block in the workspace
 exclude file, and its port-offset index. It is destructive: read what it keeps before you run it.
 
 ## Selection
@@ -30,7 +31,12 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 - `--force` does not ask, tears down a worktree that has uncommitted work, or whose nested workspace holds uncommitted
   or unpushed work, gives git its own `--force`, and passes `--force` to the destroy of each nested environment. That
   work is lost.
-- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing. It refuses as the real run
+- `--no-provision-teardown` skips the `destroy` of the provision handlers. The services are still stopped.
+- `--strict` keeps the environment when a provision teardown fails: the failure is reported, the run of that
+  environment stops before its services are stopped, and its worktrees, exclude block, and index stay. Without it, the
+  failure is reported, the environment's exit is 1, and the teardown goes on.
+- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing, and it lists each provision
+  handler that would run as `would_provision_teardown`. It refuses as the real run
   would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment or nested work.
   Ahead of the worktrees, it names each nested environment that would be destroyed and each nested workspace whose
   services would be stopped, those that bind a service provider (see
@@ -61,6 +67,13 @@ found and one cannot be looked at, as under a directory that cannot be searched,
 the preview of `--dry-run`.
 A failure of either keeps the environment, its exclude block, and its index, with `--force` too. What a nested workspace
 has already destroyed or stopped stays so.
+
+## Provision teardown
+
+Before the services are stopped, the `destroy` of each data handler runs, and then that of each resource handler, that
+`[provision]` declares for the scope of the feature environment. Handlers of the workspace scope never run: each is
+warned of. An unreadable `[provision]` table fails the environment's provision teardown, once for each of data and
+resource. Run it with `--no-provision-teardown` to skip all of it.
 
 ## Services
 
