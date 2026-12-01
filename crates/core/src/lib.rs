@@ -195,6 +195,8 @@ pub use services::provider::{
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
     ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
 };
+pub use services::restart::{RestartCall, Restarted, restart as service_restart};
+pub use services::route::{Routed, Routing, route};
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
 };

@@ -60,8 +60,10 @@ pub(crate) enum Recorded {
 #[derive(Default)]
 pub(crate) struct Script {
     pub calls: Vec<Recorded>,
-    /// Whether each `up` and `down` call notes an interrupt while it runs.
+    /// Whether each `up`, `down`, and `restart` call notes an interrupt while it runs.
     pub interrupting: bool,
+    /// Whether the interrupt was deferred during each `restart` call, in call order.
+    pub deferred: Vec<bool>,
     pub declared: VecDeque<Result<Vec<Declared>, ProviderFailure>>,
     pub up: VecDeque<Result<(), ProviderFailure>>,
     pub down: VecDeque<Result<(), ProviderFailure>>,
@@ -226,6 +228,10 @@ impl ServiceProvider for RecordingProvider {
         script
             .calls
             .push(Recorded::Restart(Context::from(&*call), patterns.to_vec()));
+        script.deferred.push(call.interrupts.is_deferred());
+        if script.interrupting {
+            call.interrupts.note();
+        }
         script.restart.pop_front().expect("scripted restart")
     }
 

@@ -225,6 +225,13 @@ never matches `workspace`, so the shared services stop only when it is named. A 
 name is refused as for `service status`. This version has no provider built in, so otherwise it reports that none is
 active and exits 1. Read `winter-workspace context service/down`.
 
+`service restart PATTERNS...` restarts the matched services and no others. Every pattern is checked before anything is
+restarted, and a refused one is named in one line on stderr and ends the command with exit code 1. Each provider is
+called at most once; a failed call is one line on stderr, the other providers are still called, and the exit code is
+that of the first failing provider. No runtime values are loaded again unless the provider runs
+`winter env SCOPE --resolve`, and no readiness is checked. With no provider built in, this version reports that none is
+active and exits 1. Read `winter-workspace context service/restart`.
+
 ## Tracing, exit codes, and logging
 
 ### Tracing
@@ -278,13 +285,14 @@ and it is off unless the environment switches it on.
 | `1`     | Failure              | A command failed; a configuration error; a failed git call; a stdout that cannot be written; an internal failure; a declined confirmation; an interrupt. |
 | `2`     | Usage error          | An unknown command or option, a missing or unexpected argument, or no command: the bare root or a bare group.                                            |
 | `130`   | Interrupted          | An interrupt while the status calls of `service status` run.                                                                                             |
-| `1–255` | Provider passthrough | `service status` or `service down` with a failing provider: that provider's exit code, the first of several.                                             |
+| `1–255` | Provider passthrough | `service status`, `service down`, or `service restart` with a failing provider: that provider's exit code, the first of several.                         |
 
 An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
 the status calls of `service status` run, it instead waits for them, prints no result, and exits 130. While the stop
-calls of `service down` run, it waits for the running one, makes no later one, and exits 1. This version has no provider
-built in, so none of these calls runs and no interrupt gives 130. A process that was started with the interrupt signal
-ignored leaves it ignored, and an interrupt does nothing to it.
+calls of `service down` run, it waits for the running one, makes no later one, and exits 1. While a call of
+`service restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1. This
+version has no provider built in, so none of these calls runs and no interrupt gives 130. A process that was started
+with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 

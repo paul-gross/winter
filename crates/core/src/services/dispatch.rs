@@ -299,7 +299,7 @@ pub fn dispatch_with(
 
 /// One pattern, split at its first `/`.
 pub(super) struct PatternParts<'a> {
-    scope: &'a str,
+    pub(super) scope: &'a str,
     pub(super) service: Option<&'a str>,
 }
 
