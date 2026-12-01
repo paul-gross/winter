@@ -1,5 +1,5 @@
 //! The built-in docker provider: its configuration, the services it declares, the compose identity of a scope,
-//! `up`, and `down`.
+//! `up`, `down`, and `status` with its reading of `compose ps`.
 //!
 //! `<root>/.winter/config/service-docker/config.toml` is the only file read, once per [`Docker`] value; the compose
 //! files it names are left to `docker compose`.
@@ -11,18 +11,20 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use serde_json::Value as Json;
 use toml::{Table, Value};
 
 use super::host::ProviderHost;
 use super::provider::{
-    Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, Invocation, LogOptions, LogSink,
-    ProviderFailure, ServiceProvider, StatusDocument, Target, helper_call,
+    Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, EnvStatus, Health, Invocation,
+    LogOptions, LogSink, ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument,
+    Target, helper_call,
 };
 use crate::config_model::is_empty_form;
-use crate::diagnostics;
+use crate::diagnostics::{self, Diagnostics};
 use crate::pattern_match::fnmatchcase;
 use crate::process::Interrupts;
-use crate::programs::{Call, Ended, Exit, Group, Program, Stdin};
+use crate::programs::{Call, Ended, Exit, Finished, Group, Program, Stdin};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::workspace_files::{provider_configs, without_dot_parts};
 
@@ -138,12 +140,41 @@ pub(crate) fn compose_scope(
     })
 }
 
+const PORT_BASE: &str = "WINTER_PORT_BASE";
+const WORKSPACE_PORT_BASE: &str = "WINTER_WORKSPACE_PORT_BASE";
+
+/// The variable that holds the port band of a scope of `kind` where its status is read.
+fn status_port_base(kind: ScopeKind) -> &'static str {
+    match kind {
+        ScopeKind::Env => PORT_BASE,
+        ScopeKind::Workspace => WORKSPACE_PORT_BASE,
+    }
+}
+
+/// The integer the last entry of `env` named `name` holds.
+fn integer_of(env: &LaunchEnvironment, name: &str) -> Option<i64> {
+    env.env
+        .iter()
+        .rfind(|(held, _)| held == name)
+        .and_then(|(_, value)| value.parse().ok())
+}
+
 /// The environment of a compose call of `compose`: `env`, then the project name, then `WSD_PORT_<NAME>` for each
 /// declared service when `env` holds a decimal `WINTER_PORT_BASE`. Each name appears once, with its last value.
 fn compose_environment(
     env: &LaunchEnvironment,
     compose: &ComposeScope,
     config: &DockerConfig,
+) -> LaunchEnvironment {
+    compose_environment_from(env, compose, config, PORT_BASE)
+}
+
+/// [`compose_environment`], with the ports counted from the base `base_name` holds.
+fn compose_environment_from(
+    env: &LaunchEnvironment,
+    compose: &ComposeScope,
+    config: &DockerConfig,
+    base_name: &str,
 ) -> LaunchEnvironment {
     fn lay(vars: &mut Vec<(String, String)>, name: String, value: String) {
         match vars.iter_mut().find(|(held, _)| *held == name) {
@@ -159,12 +190,7 @@ fn compose_environment(
     let project = compose.project.clone();
     lay(&mut vars, "COMPOSE_PROJECT_NAME".to_owned(), project);
 
-    let base = env
-        .env
-        .iter()
-        .rfind(|(name, _)| name == "WINTER_PORT_BASE")
-        .and_then(|(_, value)| value.parse::<i64>().ok());
-    if let Some(base) = base {
+    if let Some(base) = integer_of(env, base_name) {
         // Wider than the base, so that no position added to it overflows.
         for (port, service) in (i128::from(base)..).zip(config.services(compose.kind)) {
             let name = format!("WSD_PORT_{}", service.to_uppercase());
@@ -285,6 +311,258 @@ fn compose_call(
         interrupts: Some(call.interrupts),
     };
     stream_to_stderr(call, &docker)
+}
+
+/// The stdout of a captured docker call that exited 0; the failure of one that exited otherwise carries its
+/// stderr, trimmed.
+fn captured(
+    finished: io::Result<Finished>,
+    interrupts: &Interrupts,
+) -> Result<Vec<u8>, ProviderFailure> {
+    match finished {
+        Ok(finished) => match call_ending(Ok(finished.exit), interrupts) {
+            Ok(()) => Ok(finished.stdout),
+            Err(mut failed) => {
+                let stderr = String::from_utf8_lossy(&finished.stderr);
+                let stderr = stderr.trim();
+                if !interrupts.pending() && !stderr.is_empty() {
+                    failed.message = format!("{}: {stderr}", failed.message);
+                }
+                Err(failed)
+            }
+        },
+        // A call that did not start has no output; its ending is always a failure.
+        Err(error) => call_ending(Err(error), interrupts).map(|()| Vec::new()),
+    }
+}
+
+/// `docker compose -p <project> -f <file> ps --all --format json` in the compose environment: what it wrote to
+/// stdout.
+fn list_containers(
+    call: &Invocation<'_, '_>,
+    compose: &ComposeScope,
+    environment: &LaunchEnvironment,
+) -> Result<Vec<u8>, ProviderFailure> {
+    let args = [
+        OsStr::new("docker"),
+        OsStr::new("compose"),
+        OsStr::new("-p"),
+        OsStr::new(&compose.project),
+        OsStr::new("-f"),
+        compose.file.as_os_str(),
+        OsStr::new("ps"),
+        OsStr::new("--all"),
+        OsStr::new("--format"),
+        OsStr::new("json"),
+    ];
+    let env: Vec<(&OsStr, &OsStr)> = environment
+        .env
+        .iter()
+        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+        .collect();
+    let remove: Vec<&OsStr> = environment.remove.iter().map(OsStr::new).collect();
+    let docker = Call {
+        program: Program::Argv,
+        args: &args,
+        cwd: call.root,
+        timeout: None,
+        env: &env,
+        remove: &remove,
+        stdin: Stdin::Inherit,
+        group: Group::Shared,
+        interrupts: Some(call.interrupts),
+    };
+    captured(call.programs.run(&docker), call.interrupts)
+}
+
+/// One container of `docker compose ps --all --format json`, as far as this provider reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PsContainer {
+    service: Option<String>,
+    name: Option<String>,
+    id: Option<String>,
+    /// Empty when docker names no state.
+    state: String,
+    health: Option<String>,
+    /// The host ports docker reports bound, in first-seen order, each once.
+    published: Vec<u16>,
+    started_at: Option<String>,
+}
+
+impl PsContainer {
+    fn read(object: &serde_json::Map<String, Json>) -> Self {
+        let text = |value: Option<&Json>| {
+            value
+                .and_then(Json::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let health = match object.get("Health") {
+            Some(Json::Object(health)) => health.get("Status"),
+            health => health,
+        };
+        let mut published = Vec::new();
+        let publishers = object.get("Publishers").and_then(Json::as_array);
+        for publisher in publishers.into_iter().flatten() {
+            let port = publisher
+                .get("PublishedPort")
+                .and_then(Json::as_u64)
+                .and_then(|port| u16::try_from(port).ok());
+            if let Some(port) = port
+                && port > 0
+                && !published.contains(&port)
+            {
+                published.push(port);
+            }
+        }
+        Self {
+            service: text(object.get("Service")),
+            name: text(object.get("Name")),
+            id: text(object.get("ID")),
+            state: text(object.get("State")).unwrap_or_default(),
+            health: text(health),
+            published,
+            started_at: text(object.get("StartedAt")),
+        }
+    }
+
+    /// The state and health of the container in a status document.
+    fn observed(&self) -> (State, Health) {
+        match (self.state.as_str(), self.health.as_deref()) {
+            ("running", Some("healthy")) => (State::Running, Health::Healthy),
+            ("running", Some("unhealthy")) => (State::Running, Health::Unhealthy),
+            // No healthcheck and one still starting alike.
+            ("running", _) => (State::Running, Health::Unknown),
+            ("exited" | "created" | "dead" | "removing" | "paused", _) => {
+                (State::Stopped, Health::Unknown)
+            }
+            _ => (State::Unknown, Health::Unknown),
+        }
+    }
+}
+
+/// What the stdout of `compose ps` reads as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PsOutput {
+    Containers(Vec<PsContainer>),
+    /// There is output and none of it is a container, which says nothing about the project.
+    Malformed,
+}
+
+/// Reads the stdout of `compose ps`: a JSON array, or one JSON object per line. A line that is no object is
+/// skipped, with one warning per call when other lines read as containers.
+fn parse_ps(stdout: &str, diagnostics: &mut Diagnostics<'_>) -> PsOutput {
+    let stdout = stdout.trim();
+    if stdout.is_empty() {
+        return PsOutput::Containers(Vec::new());
+    }
+    // Compose before 2.21 prints one array, `[]` for a project with no container.
+    if stdout.starts_with('[')
+        && let Ok(Json::Array(items)) = serde_json::from_str(stdout)
+    {
+        let objects = items.iter().filter_map(Json::as_object);
+        return PsOutput::Containers(objects.map(PsContainer::read).collect());
+    }
+    let mut containers = Vec::new();
+    let mut skipped = false;
+    for line in stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        match serde_json::from_str(line) {
+            Ok(Json::Object(object)) => containers.push(PsContainer::read(&object)),
+            _ => skipped = true,
+        }
+    }
+    if containers.is_empty() {
+        return PsOutput::Malformed;
+    }
+    if skipped {
+        let warning = "warning: skipped output of `docker compose ps` that is no container";
+        diagnostics::notice(diagnostics.err, warning);
+    }
+    PsOutput::Containers(containers)
+}
+
+/// The entries of the declared services in declaration order, then of each undeclared service of `containers`
+/// in first-seen order, those `segment` selects: one per container, or one stopped entry for a declared service
+/// with none. Each selected undeclared service is warned of.
+fn service_entries(
+    declared: &[String],
+    containers: &[PsContainer],
+    segment: Option<&str>,
+    project: &str,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Vec<ServiceStatus> {
+    let mut names: Vec<&str> = declared.iter().map(String::as_str).collect();
+    for name in containers.iter().filter_map(|held| held.service.as_deref()) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut entries = Vec::new();
+    for (position, name) in names.into_iter().enumerate() {
+        if segment.is_some_and(|pattern| !fnmatchcase(name, pattern)) {
+            continue;
+        }
+        if position >= declared.len() {
+            let warning = format!(
+                "warning: service {name:?} of compose project {project} is not declared in config.toml, so no \
+                 target selects it and no gate covers it"
+            );
+            diagnostics::notice(diagnostics.err, &warning);
+        }
+        let before = entries.len();
+        let replicas = containers
+            .iter()
+            .filter(|held| held.service.as_deref() == Some(name));
+        entries.extend(replicas.map(|container| {
+            let (state, health) = container.observed();
+            ServiceStatus {
+                name: name.to_owned(),
+                state,
+                health,
+                ports: container.published.clone(),
+                handle: container.name.clone().or_else(|| container.id.clone()),
+                log_path: None,
+                since: container.started_at.clone(),
+            }
+        }));
+        if entries.len() == before {
+            entries.push(absent(name));
+        }
+    }
+    entries
+}
+
+/// The entry of a declared service with no container.
+fn absent(name: &str) -> ServiceStatus {
+    ServiceStatus {
+        name: name.to_owned(),
+        state: State::Stopped,
+        health: Health::Unknown,
+        ports: Vec::new(),
+        handle: None,
+        log_path: None,
+        since: None,
+    }
+}
+
+/// The status document of one scope.
+fn status_document(
+    scope: &str,
+    port_base: Option<i64>,
+    services: Vec<ServiceStatus>,
+) -> StatusDocument {
+    StatusDocument {
+        envs: vec![EnvStatus {
+            env: scope.to_owned(),
+            session: None,
+            port_base,
+            services,
+        }],
+    }
 }
 
 /// Why `config.toml` cannot be used.
@@ -690,10 +968,34 @@ impl ServiceProvider for Docker {
     fn status(
         &self,
         call: &mut Invocation<'_, '_>,
-        _target: &Target,
-        _env: &LaunchEnvironment,
+        target: &Target,
+        env: &LaunchEnvironment,
     ) -> Result<StatusDocument, ProviderFailure> {
-        self.unbuilt(call, "status")
+        let config = self.config(call)?;
+        let scope = target.scope.as_str();
+        let compose = match compose_scope(config, call.service_prefix, scope, call.host) {
+            Err(Precondition::Empty) => return Ok(status_document(scope, None, Vec::new())),
+            compose => compose.map_err(|precondition| failure(1, precondition.to_string()))?,
+        };
+        let base_name = status_port_base(compose.kind);
+        let environment = compose_environment_from(env, &compose, config, base_name);
+        let stdout = list_containers(call, &compose, &environment)?;
+        let stdout = String::from_utf8_lossy(&stdout);
+        let PsOutput::Containers(containers) = parse_ps(&stdout, call.diagnostics) else {
+            let message = format!(
+                "compose ps output could not be read for project {}",
+                compose.project
+            );
+            return Err(failure(1, message));
+        };
+        let services = service_entries(
+            config.services(compose.kind),
+            &containers,
+            target.service.as_deref(),
+            &compose.project,
+            call.diagnostics,
+        );
+        Ok(status_document(scope, integer_of(env, base_name), services))
     }
 
     fn restart(
@@ -821,6 +1123,24 @@ mod tests {
         std::ptr::from_ref(interrupts).addr()
     }
 
+    fn recorded(call: &Call<'_>) -> Recorded {
+        Recorded {
+            program: call.program,
+            args: call.args.iter().map(|word| text(word)).collect(),
+            cwd: call.cwd.to_owned(),
+            timeout: call.timeout,
+            env: call
+                .env
+                .iter()
+                .map(|(name, value)| (text(name), text(value)))
+                .collect(),
+            remove: call.remove.iter().map(|name| text(name)).collect(),
+            stdin: call.stdin,
+            group: call.group,
+            interrupts: call.interrupts.map(address),
+        }
+    }
+
     impl RunPrograms for Recording {
         fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
             panic!("every docker call of `up` and `down` is streamed")
@@ -833,21 +1153,7 @@ mod tests {
             line: &mut dyn FnMut(&[u8]),
         ) -> io::Result<Ended> {
             assert!(!stop(), "the call is followed to its end");
-            self.calls.lock().expect("calls").push(Recorded {
-                program: call.program,
-                args: call.args.iter().map(|word| text(word)).collect(),
-                cwd: call.cwd.to_owned(),
-                timeout: call.timeout,
-                env: call
-                    .env
-                    .iter()
-                    .map(|(name, value)| (text(name), text(value)))
-                    .collect(),
-                remove: call.remove.iter().map(|name| text(name)).collect(),
-                stdin: call.stdin,
-                group: call.group,
-                interrupts: call.interrupts.map(address),
-            });
+            self.calls.lock().expect("calls").push(recorded(call));
             self.lines.iter().for_each(|bytes| line(bytes));
             let first = self.first.lock().expect("endings").pop_front();
             match first.unwrap_or(self.script) {
@@ -1203,11 +1509,8 @@ mod tests {
     fn an_action_that_is_not_built_fails_naming_itself() {
         let docker = Docker::default();
         let (answers, _) = invoke(&files(""), 20, |call| actions(&docker, call));
-        for (answer, action) in answers
-            .into_iter()
-            .skip(2)
-            .zip(["status", "restart", "logs"])
-        {
+        let [_, _, _, restart, logs] = answers;
+        for (answer, action) in [(restart, "restart"), (logs, "logs")] {
             let failure = answer.expect_err("a failure");
             assert_eq!(failure.exit, 1);
             assert!(
@@ -1816,7 +2119,7 @@ mod tests {
         assert_eq!(counted.reads.load(Ordering::SeqCst), 1);
 
         let (answer, _) = status(&Docker::default());
-        assert!(answer.is_err());
+        answer.expect("the document of an empty scope");
         assert_eq!(counted.reads.load(Ordering::SeqCst), 2);
     }
 
@@ -2008,5 +2311,429 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    fn parse(stdout: &str) -> (PsOutput, String) {
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let output = parse_ps(stdout, &mut diagnostics);
+        (output, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    fn containers(stdout: &str) -> Vec<PsContainer> {
+        match parse(stdout).0 {
+            PsOutput::Containers(containers) => containers,
+            PsOutput::Malformed => panic!("malformed: {stdout}"),
+        }
+    }
+
+    const SKIPPED: &str = "warning: skipped output of `docker compose ps` that is no container\n";
+    const API: &str = r#"{"Service":"api","Name":"p-api-1","ID":"a1","State":"running"}"#;
+    const DB: &str = r#"{"Service":"db","Name":"p-db-1","ID":"d1","State":"exited"}"#;
+
+    #[test]
+    fn no_output_and_an_empty_array_are_no_container() {
+        for stdout in ["", " \n\t\n", "[]", "[]\n", "[1, \"a\"]"] {
+            let none = (PsOutput::Containers(Vec::new()), String::new());
+            assert_eq!(parse(stdout), none, "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn an_array_and_the_same_objects_on_lines_read_alike() {
+        let array = containers(&format!("[{API},\n 7, {DB}]"));
+        assert_eq!(array.len(), 2);
+        assert_eq!(containers(&format!("{API}\n\n{DB}\n")), array);
+        assert_eq!(array[0].service.as_deref(), Some("api"));
+        assert_eq!(array[1].state, "exited");
+    }
+
+    #[test]
+    fn a_line_that_is_no_object_is_skipped_with_one_warning_per_call() {
+        let stdout = format!("warning: a\n{API}\n[1]\n");
+        let (output, err) = parse(&stdout);
+        assert_eq!(output, PsOutput::Containers(containers(API)));
+        assert_eq!(err, SKIPPED);
+    }
+
+    #[test]
+    fn output_with_no_container_is_malformed() {
+        for stdout in ["not json", "[", "7\n\"a\""] {
+            assert_eq!(parse(stdout).0, PsOutput::Malformed, "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_reads_each_field_docker_names() {
+        let stdout = r#"{"Service":"api","Name":"p-api-1","ID":"a1","State":"running","Health":"healthy",
+            "StartedAt":"2026-01-02T03:04:05Z","Publishers":[{"PublishedPort":0},{"PublishedPort":8080},
+            {"PublishedPort":8080},{"PublishedPort":5432},{"PublishedPort":-1},{"TargetPort":9}]}"#;
+        let expected = PsContainer {
+            service: Some("api".to_owned()),
+            name: Some("p-api-1".to_owned()),
+            id: Some("a1".to_owned()),
+            state: "running".to_owned(),
+            health: Some("healthy".to_owned()),
+            published: vec![8080, 5432],
+            started_at: Some("2026-01-02T03:04:05Z".to_owned()),
+        };
+        assert_eq!(containers(&format!("[{stdout}]")), [expected]);
+
+        let bare = PsContainer {
+            service: None,
+            name: None,
+            id: None,
+            state: String::new(),
+            health: None,
+            published: Vec::new(),
+            started_at: None,
+        };
+        let empty = r#"{"Health":"","StartedAt":"","Publishers":null}"#;
+        for stdout in ["{}", empty] {
+            assert_eq!(containers(stdout), std::slice::from_ref(&bare), "{stdout}");
+        }
+        let nested = containers(r#"{"Health":{"Status":"unhealthy"}}"#);
+        assert_eq!(nested[0].health.as_deref(), Some("unhealthy"));
+    }
+
+    /// The state and health of a container docker names `state` and `health`.
+    fn observed(state: &str, health: &str) -> (State, Health) {
+        let stdout = format!(r#"{{"State":"{state}","Health":"{health}"}}"#);
+        containers(&stdout)[0].observed()
+    }
+
+    #[test]
+    fn a_running_container_takes_the_health_of_its_healthcheck() {
+        for (health, expected) in [
+            ("healthy", Health::Healthy),
+            ("", Health::Unknown),
+            ("starting", Health::Unknown),
+            ("unhealthy", Health::Unhealthy),
+        ] {
+            let expected = (State::Running, expected);
+            assert_eq!(observed("running", health), expected, "{health:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_that_is_not_running_has_unknown_health() {
+        for state in ["exited", "created", "dead", "removing", "paused"] {
+            let expected = (State::Stopped, Health::Unknown);
+            assert_eq!(observed(state, "healthy"), expected, "{state}");
+        }
+        for state in ["restarting", "other", ""] {
+            let expected = (State::Unknown, Health::Unknown);
+            assert_eq!(observed(state, "healthy"), expected, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_declared_service_with_no_container_is_stopped() {
+        let status = status_of(&two_services(), "alpha", None, &[], listed(""));
+        assert_eq!(status.document().services, [absent("api"), absent("db")]);
+        let expected = ServiceStatus {
+            name: "api".to_owned(),
+            state: State::Stopped,
+            health: Health::Unknown,
+            ports: Vec::new(),
+            handle: None,
+            log_path: None,
+            since: None,
+        };
+        assert_eq!(absent("api"), expected);
+    }
+
+    /// What `status` of one target did: its answer, stderr, the calls it made, and the address of its
+    /// interrupts.
+    struct Observed {
+        answer: Result<StatusDocument, ProviderFailure>,
+        err: String,
+        calls: Vec<Recorded>,
+        interrupts: usize,
+    }
+
+    impl Observed {
+        fn document(&self) -> &EnvStatus {
+            let document = self.answer.as_ref().expect("a document");
+            let [env] = &document.envs[..] else {
+                panic!("one env: {document:?}");
+            };
+            env
+        }
+
+        fn names(&self) -> Vec<&str> {
+            let services = &self.document().services;
+            services.iter().map(|held| held.name.as_str()).collect()
+        }
+    }
+
+    /// A program port that records each captured call and answers all of them alike.
+    struct Listing {
+        /// `None` for a docker that cannot be started.
+        finished: Option<Finished>,
+        /// Whether an interrupt arrives while the call runs.
+        interrupted: bool,
+        calls: Mutex<Vec<Recorded>>,
+    }
+
+    impl RunPrograms for Listing {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            self.calls.lock().expect("calls").push(recorded(call));
+            if self.interrupted {
+                call.interrupts.expect("interrupts").note();
+            }
+            let finished = self.finished.clone();
+            finished.ok_or_else(|| io::Error::other("no such program"))
+        }
+
+        fn stream_until(
+            &self,
+            _: &Call<'_>,
+            _: &(dyn Fn() -> bool + Sync),
+            _: &mut dyn FnMut(&[u8]),
+        ) -> io::Result<Ended> {
+            panic!("the call of `status` is captured")
+        }
+    }
+
+    fn ending(exit: Exit, stdout: &str, stderr: &str) -> Listing {
+        Listing {
+            finished: finished(exit, stdout, stderr).ok(),
+            interrupted: false,
+            calls: Mutex::default(),
+        }
+    }
+
+    fn listed(stdout: &str) -> Listing {
+        ending(Exit::Code(0), stdout, "")
+    }
+
+    fn status_of(
+        config: &str,
+        scope: &str,
+        service: Option<&str>,
+        env: &[(&str, &str)],
+        programs: Listing,
+    ) -> Observed {
+        status_with("winter", config, scope, service, env, programs)
+    }
+
+    fn status_with(
+        prefix: &str,
+        config: &str,
+        scope: &str,
+        service: Option<&str>,
+        env: &[(&str, &str)],
+        programs: Listing,
+    ) -> Observed {
+        let target = Target {
+            scope: scope.to_owned(),
+            service: service.map(str::to_owned),
+        };
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let ((answer, interrupts), err) =
+            invoke_with(&files(config), 20, prefix, &host, &programs, |call| {
+                let answer = Docker::default().status(call, &target, &launch(env));
+                (answer, address(call.interrupts))
+            });
+        Observed {
+            answer,
+            err,
+            calls: programs.calls.into_inner().expect("calls"),
+            interrupts,
+        }
+    }
+
+    /// Two replicas of `api`, one `db`, and `cache`, which nothing declares, out of declaration order.
+    const PROJECT: &str = concat!(
+        r#"{"Service":"cache","Name":"winter-alpha-cache-1","State":"running"}"#,
+        "\n",
+        r#"{"Service":"api","Name":"winter-alpha-api-1","State":"running","Health":"healthy","#,
+        r#""Publishers":[{"PublishedPort":4020}],"StartedAt":"2026-01-02T03:04:05Z"}"#,
+        "\n",
+        r#"{"Service":"db","ID":"d1","State":"exited"}"#,
+        "\n",
+        r#"{"Service":"api","Name":"winter-alpha-api-2","State":"restarting"}"#,
+        "\n",
+    );
+
+    fn undeclared(service: &str) -> String {
+        format!(
+            "warning: service \"{service}\" of compose project winter-alpha is not declared in config.toml, \
+             so no target selects it and no gate covers it\n"
+        )
+    }
+
+    #[test]
+    fn status_answers_each_replica_in_declaration_order_then_each_undeclared_service() {
+        let status = status_of(&two_services(), "alpha", None, &[], listed(PROJECT));
+        assert_eq!(status.names(), ["api", "api", "db", "cache"]);
+        assert_eq!(status.err, undeclared("cache"));
+        let document = status.document();
+        assert_eq!(document.env, "alpha");
+        assert_eq!(document.session, None);
+        let first = ServiceStatus {
+            name: "api".to_owned(),
+            state: State::Running,
+            health: Health::Healthy,
+            ports: vec![4020],
+            handle: Some("winter-alpha-api-1".to_owned()),
+            log_path: None,
+            since: Some("2026-01-02T03:04:05Z".to_owned()),
+        };
+        assert_eq!(document.services[0], first);
+        let second = &document.services[1];
+        assert_eq!(second.handle.as_deref(), Some("winter-alpha-api-2"));
+        assert_eq!(second.state, State::Unknown);
+        assert_eq!(document.services[2].handle.as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn status_keeps_the_services_the_target_matches() {
+        let status = status_of(&two_services(), "alpha", Some("a*"), &[], listed(PROJECT));
+        assert_eq!(status.names(), ["api", "api"]);
+        assert_eq!(status.err, "");
+
+        let status = status_of(
+            &two_services(),
+            "alpha",
+            Some("cache"),
+            &[],
+            listed(PROJECT),
+        );
+        assert_eq!(status.names(), ["cache"]);
+        assert_eq!(status.err, undeclared("cache"));
+    }
+
+    #[test]
+    fn a_compose_file_with_no_declared_service_reports_what_docker_holds() {
+        let status = status_of(BOTH_FILES, "alpha", None, &[], listed(API));
+        assert_eq!(status.names(), ["api"]);
+        assert_eq!(status.err, undeclared("api"));
+    }
+
+    #[test]
+    fn a_container_with_neither_name_nor_id_has_no_handle() {
+        let stdout = r#"{"Service":"api","State":"running"}"#;
+        let status = status_of(&two_services(), "alpha", Some("api"), &[], listed(stdout));
+        assert_eq!(status.document().services[0].handle, None);
+    }
+
+    #[test]
+    fn the_port_base_is_the_integer_the_scope_holds() {
+        for (value, expected) in [("4020", Some(4020)), ("x", None)] {
+            let env = [("WINTER_PORT_BASE", value)];
+            let status = status_of(&two_services(), "alpha", None, &env, listed(""));
+            assert_eq!(status.document().port_base, expected, "{value}");
+        }
+
+        let config = format!("{BOTH_FILES}{}", services(&[("db", "workspace")]));
+        let env = [
+            ("WINTER_PORT_BASE", "4020"),
+            ("WINTER_WORKSPACE_PORT_BASE", "4000"),
+        ];
+        let status = status_of(&config, "workspace", None, &env, listed(""));
+        assert_eq!(status.document().port_base, Some(4000));
+        let [call] = &status.calls[..] else {
+            panic!("one call: {:?}", status.calls);
+        };
+        assert!(
+            call.env
+                .contains(&("WSD_PORT_DB".to_owned(), "4000".to_owned())),
+            "{:?}",
+            call.env
+        );
+    }
+
+    #[test]
+    fn status_lists_the_containers_of_the_compose_project() {
+        let env = [("WINTER_PORT_BASE", "4020")];
+        let status = status_of(&two_services(), "alpha", None, &env, listed(""));
+        let expected = Recorded {
+            program: Program::Argv,
+            args: argv(&["ps", "--all", "--format", "json"]),
+            cwd: PathBuf::from("/ws"),
+            timeout: None,
+            env: pairs(&[
+                ("WINTER_PORT_BASE", "4020"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                ("WSD_PORT_API", "4020"),
+                ("WSD_PORT_DB", "4021"),
+            ]),
+            remove: vec!["WINTER_ENV".to_owned()],
+            stdin: Stdin::Inherit,
+            group: Group::Shared,
+            interrupts: Some(status.interrupts),
+        };
+        assert_eq!(status.calls, [expected]);
+    }
+
+    #[test]
+    fn an_empty_scope_is_a_document_with_no_service_and_no_call() {
+        let env = [("WINTER_PORT_BASE", "4020")];
+        let status = status_of("", "alpha", None, &env, listed(PROJECT));
+        let expected = status_document("alpha", None, Vec::new());
+        assert_eq!(status.answer, Ok(expected));
+        assert_eq!(status.calls, []);
+    }
+
+    #[test]
+    fn a_precondition_fails_status_with_no_call() {
+        let unfiled = services(&[("api", "project")]);
+        let gone = "environment_compose_file = \"gone.yml\"\n";
+        let path = PathBuf::from(format!("{DIRECTORY}/gone.yml"));
+        for (prefix, config, precondition) in [
+            ("winter", unfiled.as_str(), Precondition::NoComposeFile),
+            ("", unfiled.as_str(), Precondition::NoPrefix),
+            ("winter", gone, Precondition::ComposeFileMissing { path }),
+        ] {
+            let status = status_with(prefix, config, "alpha", None, &[], listed(""));
+            assert_eq!(status.answer, Err(failure(1, precondition.to_string())));
+            assert_eq!(status.calls, []);
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_answers_its_code_and_stderr() {
+        let stderr = "Cannot connect to the Docker daemon\n";
+        for (exit, code) in [(Exit::Code(1), 1), (Exit::Signal(15), 241)] {
+            let programs = ending(exit, "", stderr);
+            let status = status_of(&two_services(), "alpha", None, &[], programs);
+            let failed = status.answer.expect_err("a failure");
+            assert_eq!(failed.exit, code);
+            assert!(
+                failed
+                    .message
+                    .ends_with(": Cannot connect to the Docker daemon"),
+                "{failed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_that_cannot_be_started_fails_naming_the_cause() {
+        let mut programs = listed("");
+        programs.finished = None;
+        let status = status_of(&two_services(), "alpha", None, &[], programs);
+        let expected = failure(1, "docker cannot be started: no such program".to_owned());
+        assert_eq!(status.answer, Err(expected));
+    }
+
+    #[test]
+    fn an_interrupt_during_the_listing_answers_interrupted() {
+        let mut programs = ending(Exit::Signal(9), "", "cut short");
+        programs.interrupted = true;
+        let status = status_of(&two_services(), "alpha", None, &[], programs);
+        assert_eq!(status.answer, Err(interrupted()));
+    }
+
+    #[test]
+    fn output_that_cannot_be_read_is_a_failed_observation() {
+        let status = status_of(&two_services(), "alpha", None, &[], listed("not json"));
+        let message = "compose ps output could not be read for project winter-alpha";
+        assert_eq!(status.answer, Err(failure(1, message.to_owned())));
     }
 }
