@@ -1,9 +1,13 @@
-//! The domain entry of `service logs`: the patterns are routed, each routed provider's backlog is drained in
-//! provider order through one filter, render, and tail, and the kept lines are written once, after the last
-//! provider returns. No variables of a scope are computed.
+//! The domain entry of `service logs`: the patterns are routed, and each routed provider's records go through
+//! one filter and render. A backlog drains the providers in provider order, keeps the tail, and writes the kept
+//! lines once, after the last provider returns. A follow runs every provider at once, each on a thread of its
+//! own that writes into one bounded queue, and the calling thread writes each line as it takes it. No variables
+//! of a scope are computed.
 
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 
 use time::format_description::well_known::Rfc3339;
@@ -15,13 +19,19 @@ use super::provider::{Backend, Closed, LogOptions, LogRecord, LogSink, ProviderF
 use super::route::{Routed, Routing, route};
 use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
+use crate::logging::Log;
 use crate::output;
 use crate::pattern_match::{fnmatchcase, is_glob};
+use crate::process::Interrupts;
 use crate::termination::repr;
 
 const PARTLY_BOUNDED: &str =
     "warning: the time bounds were partly applied: a record with no timestamp is kept";
 const UNTIMED: &str = "warning: a record with no timestamp is printed without one";
+
+/// How many messages of a follow may wait for the calling thread; a provider that sends into a full queue
+/// blocks until one is taken.
+const FOLLOW_CAPACITY: usize = 256;
 
 /// One bound of a time range, as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +55,15 @@ impl LogBound {
     }
 }
 
-/// What a backlog is asked for.
+/// What a `service logs` is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogRequest {
     pub tail: Tail,
     pub since: Option<LogBound>,
     pub until: Option<LogBound>,
     pub timestamps: bool,
+    /// Whether the records are printed as they arrive, until every provider returns.
+    pub follow: bool,
 }
 
 /// How a `service logs` ended. Whatever there is to say about it is already written.
@@ -65,27 +77,33 @@ pub enum LogsEnd {
         unmatched: Vec<String>,
     },
     Ran {
-        /// The failed calls, in provider order.
+        /// The failed calls, in provider order for a backlog and in the order the providers ended for a follow.
         failures: Vec<(Backend, ProviderFailure)>,
         /// The patterns that name nothing served, each once, in the order given.
         unmatched: Vec<String>,
-        /// Whether an interrupt was noted; nothing was written after it.
+        /// Whether an interrupt was noted. A backlog writes nothing after it; a follow writes no further record
+        /// and no failure line, and still writes what the providers report themselves.
         interrupted: bool,
         /// Whether the lines could not be written to the end.
         closed: bool,
     },
 }
 
-/// Writes to `out` the backlog of the services `patterns` match: the last `request.tail` rendered lines over
-/// every routed provider, or all of them, once the last provider has returned.
+/// Writes to `out` the logs of the services `patterns` match. A backlog is the last `request.tail` rendered
+/// lines over every routed provider, or all of them, once the last provider has returned.
+///
+/// With `request.follow`, every routed provider is called at once, on a scoped thread of its own, and each line
+/// is written as the calling thread takes it, in the order the lines arrive. The tail is the providers' to
+/// apply and is not applied again. One provider's return ends no other; an interrupt or a stdout that cannot be
+/// written makes every sink answer `Closed`, and every thread is joined before the entry returns.
 ///
 /// A sole provider is given every pattern. Of two or more, each is given the patterns that match a service it
 /// owns, and those that match nothing are named in one warning while the others are served. A time bound is
 /// resolved against the clock once, before any provider is called. A record is dropped when it matches no
 /// pattern or lies outside the bounds. A provider that fails is one diagnostic, and its peers are still called.
 ///
-/// The interrupt is deferred while the calls run, so that the running call returns; once one is noted no later
-/// provider is called and nothing more is written.
+/// The interrupt is deferred while the calls run, so that each running call returns; once one is noted a
+/// backlog calls no later provider and writes nothing more.
 ///
 /// Fails on a removed configuration layout, a name two providers declare, or a failed read of what the patterns
 /// are matched against, with the diagnostic written and no call made.
@@ -130,11 +148,31 @@ pub fn logs(
         tail: request.tail,
         since: request.since.map(|bound| bound.resolve(now)),
         until: request.until.map(|bound| bound.resolve(now)),
-        follow: false,
+        follow: request.follow,
         timestamps: request.timestamps,
     };
-    let mut backlog = Backlog::new(patterns, &options);
+    let selection = Selection::new(patterns, &options);
 
+    if request.follow {
+        ports.interrupts.defer();
+        let followed = follow(
+            ports,
+            diagnostics,
+            routing.routed,
+            &options,
+            &selection,
+            out,
+        );
+        ports.interrupts.release();
+        return Ok(LogsEnd::Ran {
+            failures: followed.failures,
+            unmatched,
+            interrupted: ports.interrupts.pending(),
+            closed: followed.closed,
+        });
+    }
+
+    let mut backlog = Backlog::new(selection);
     ports.interrupts.defer();
     let failures = call(ports, diagnostics, routing.routed, &options, &mut backlog);
     ports.interrupts.release();
@@ -149,12 +187,7 @@ pub fn logs(
 
     // Read off the lines the tail kept, so that neither warning speaks of a record that is not printed.
     if backlog.lines.iter().any(|line| line.untimed) {
-        if options.since.is_some() || options.until.is_some() {
-            diagnostics::notice(diagnostics.err, PARTLY_BOUNDED);
-        }
-        if options.timestamps {
-            diagnostics::notice(diagnostics.err, UNTIMED);
-        }
+        warn_untimed(diagnostics, &options);
     }
     let written = output::text(out, &backlog.text());
     let closed = ended(diagnostics, written) != ServiceEnd::Success;
@@ -164,6 +197,16 @@ pub fn logs(
         interrupted: false,
         closed,
     })
+}
+
+/// Writes what a printed record with no timestamp is warned about under `options`.
+fn warn_untimed(diagnostics: &mut Diagnostics<'_>, options: &LogOptions) {
+    if options.since.is_some() || options.until.is_some() {
+        diagnostics::notice(diagnostics.err, PARTLY_BOUNDED);
+    }
+    if options.timestamps {
+        diagnostics::notice(diagnostics.err, UNTIMED);
+    }
 }
 
 /// The patterns that name nothing served, each once, in the order given: none with a sole provider, which owns
@@ -224,24 +267,201 @@ fn call(
     failures
 }
 
-/// The sink of one backlog: it drops what was not asked for, renders what was, and keeps the last lines of the
-/// tail, whichever provider each came from.
-struct Backlog<'a> {
+/// What the thread of a followed provider sends to the calling thread.
+enum Message {
+    Record(LogRecord),
+    /// One diagnostic line, with its newline.
+    Line(Vec<u8>),
+    /// The provider's `logs` returned; the last message of its thread.
+    Ended {
+        backend: Backend,
+        patterns: Vec<String>,
+        result: Result<(), ProviderFailure>,
+    },
+}
+
+/// What a follow came to.
+struct Followed {
+    /// The failed calls, in the order the providers ended.
+    failures: Vec<(Backend, ProviderFailure)>,
+    /// Whether the lines could not be written to the end.
+    closed: bool,
+}
+
+/// Follows each of `routed` on a scoped thread of its own, and writes what they send as it is taken, until
+/// every one has returned. The queue is drained to its end, whatever stopped the writing, so that no sender
+/// stays blocked.
+fn follow(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    routed: Vec<Routed<'_>>,
+    options: &LogOptions,
+    selection: &Selection<'_>,
+    out: &mut dyn Write,
+) -> Followed {
+    let log = diagnostics.log;
+    let closed = AtomicBool::new(false);
+    let mut failures = Vec::new();
+    let mut warned = false;
+    std::thread::scope(|threads| {
+        // Made inside the scope, so that an unwind of this thread releases the senders before they are joined.
+        let (send, receive) = mpsc::sync_channel(FOLLOW_CAPACITY);
+        for routed in routed {
+            let send = send.clone();
+            let closed = &closed;
+            threads.spawn(move || follow_one(ports, log, routed, options, send, closed));
+        }
+        drop(send);
+
+        for message in receive {
+            match message {
+                Message::Line(line) => diagnostics::replay(diagnostics.err, &line),
+                Message::Record(record) => {
+                    if ports.interrupts.pending() || closed.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let Some(line) = selection.line(&record) else {
+                        continue;
+                    };
+                    if line.untimed && !warned {
+                        warned = true;
+                        warn_untimed(diagnostics, options);
+                    }
+                    let written = output::line(out, &line.text);
+                    if ended(diagnostics, written) != ServiceEnd::Success {
+                        closed.store(true, Ordering::SeqCst);
+                    }
+                }
+                Message::Ended {
+                    backend,
+                    patterns,
+                    result: Err(failure),
+                } => {
+                    if !ports.interrupts.pending() {
+                        let line = failure_line(backend, &patterns.join(", "), &failure);
+                        diagnostics::notice(diagnostics.err, &line);
+                    }
+                    failures.push((backend, failure));
+                }
+                Message::Ended { result: Ok(()), .. } => {}
+            }
+        }
+    });
+    Followed {
+        failures,
+        closed: closed.into_inner(),
+    }
+}
+
+/// The body of one provider's thread: its `logs`, with its records and diagnostic lines sent in order, and then
+/// how it ended. A send fails only once the calling thread is unwinding, so a failed one is dropped.
+fn follow_one(
+    ports: &DispatchPorts<'_>,
+    log: Log,
+    Routed { provider, patterns }: Routed<'_>,
+    options: &LogOptions,
+    send: SyncSender<Message>,
+    closed: &AtomicBool,
+) {
+    let backend = provider.backend();
+    let mut lines = LineSender {
+        send: send.clone(),
+        partial: Vec::new(),
+    };
+    let mut sink = Queued {
+        send: send.clone(),
+        closed,
+        interrupts: ports.interrupts,
+    };
+    let result = provider.logs(
+        &mut ports.invocation(&mut Diagnostics {
+            err: &mut lines,
+            log,
+        }),
+        &patterns,
+        options,
+        &mut sink,
+    );
+    lines.finish();
+    let _ = send.send(Message::Ended {
+        backend,
+        patterns,
+        result,
+    });
+}
+
+/// The sink of one followed provider: it only enqueues, and is closed once an interrupt is pending or stdout
+/// took no more.
+struct Queued<'a> {
+    send: SyncSender<Message>,
+    closed: &'a AtomicBool,
+    interrupts: &'a Interrupts,
+}
+
+impl LogSink for Queued<'_> {
+    fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
+        if self.interrupts.pending() || self.closed.load(Ordering::SeqCst) {
+            return Err(Closed);
+        }
+        self.send.send(Message::Record(record)).map_err(|_| Closed)
+    }
+}
+
+/// The diagnostics handle of one followed provider: it sends each complete line as one message.
+struct LineSender {
+    send: SyncSender<Message>,
+    /// What was written after the last newline.
+    partial: Vec<u8>,
+}
+
+impl LineSender {
+    /// Sends the line still open, ended by a newline.
+    fn finish(&mut self) {
+        if !self.partial.is_empty() {
+            self.partial.push(b'\n');
+            self.send_line();
+        }
+    }
+
+    fn send_line(&mut self) {
+        let _ = self
+            .send
+            .send(Message::Line(std::mem::take(&mut self.partial)));
+    }
+}
+
+impl Write for LineSender {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for piece in bytes.split_inclusive(|&byte| byte == b'\n') {
+            self.partial.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                self.send_line();
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What both paths do to a record: drop one that was not asked for, and render the rest.
+struct Selection<'a> {
     patterns: &'a [String],
     options: &'a LogOptions,
     /// Whether each line opens with the service it is from.
     prefixed: bool,
-    lines: VecDeque<Line>,
 }
 
-/// One rendered record of a backlog.
+/// One rendered record.
 struct Line {
     text: String,
     /// Whether its record had no timestamp, to print or to hold against a time bound.
     untimed: bool,
 }
 
-impl<'a> Backlog<'a> {
+impl<'a> Selection<'a> {
     fn new(patterns: &'a [String], options: &'a LogOptions) -> Self {
         // One literal `<scope>/<service>` names the one service every line is from.
         let single = matches!(patterns, [pattern] if pattern.contains('/') && !is_glob(pattern));
@@ -249,8 +469,18 @@ impl<'a> Backlog<'a> {
             patterns,
             options,
             prefixed: !single,
-            lines: VecDeque::new(),
         }
+    }
+
+    /// The line of `record`; `None` when no pattern matches it or it lies outside the bounds.
+    fn line(&self, record: &LogRecord) -> Option<Line> {
+        if !self.asked_for(record) || record.ts.is_some_and(|ts| !self.within(ts)) {
+            return None;
+        }
+        Some(Line {
+            text: self.render(record),
+            untimed: record.ts.is_none(),
+        })
     }
 
     /// Whether some pattern matches the service of `record`, segment by segment.
@@ -282,6 +512,21 @@ impl<'a> Backlog<'a> {
         line.push_str(&record.msg);
         line
     }
+}
+
+/// The sink of one backlog: it keeps the last lines of the tail, whichever provider each came from.
+struct Backlog<'a> {
+    selection: Selection<'a>,
+    lines: VecDeque<Line>,
+}
+
+impl<'a> Backlog<'a> {
+    fn new(selection: Selection<'a>) -> Self {
+        Self {
+            selection,
+            lines: VecDeque::new(),
+        }
+    }
 
     /// The kept lines, each ended by a newline.
     fn text(&self) -> String {
@@ -294,15 +539,11 @@ impl<'a> Backlog<'a> {
 
 impl LogSink for Backlog<'_> {
     fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
-        if !self.asked_for(&record) || record.ts.is_some_and(|ts| !self.within(ts)) {
+        let Some(line) = self.selection.line(&record) else {
             return Ok(());
-        }
-        let line = Line {
-            text: self.render(&record),
-            untimed: record.ts.is_none(),
         };
         self.lines.push_back(line);
-        if let Tail::Last(kept) = self.options.tail {
+        if let Tail::Last(kept) = self.selection.options.tail {
             while self.lines.len() > kept as usize {
                 self.lines.pop_front();
             }
@@ -327,8 +568,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::super::testing::{
-        Fixture, LOOKUP, Lookup, Recorded, RecordingProvider, STATE, Script, env_service, failure,
-        owned, workspace_service,
+        Fixture, Gate, LOOKUP, LogsHook, Lookup, Recorded, RecordingProvider, STATE, Script,
+        env_service, failure, owned, workspace_service,
     };
     use super::*;
     use crate::logging::Log;
@@ -352,11 +593,21 @@ mod tests {
         }
 
         fn over(state: &str, providers: Vec<(Backend, Script)>) -> Self {
+            let providers = providers
+                .into_iter()
+                .map(|(backend, script)| RecordingProvider::new(backend, script));
+            Self::activating(state, providers.collect())
+        }
+
+        fn of(providers: Vec<RecordingProvider>) -> Self {
+            Self::activating(STATE, providers)
+        }
+
+        fn activating(state: &str, providers: Vec<RecordingProvider>) -> Self {
             let mut fixture = Fixture::new(LOOKUP, state, Script::default());
             let mut scripts = Vec::new();
-            for (backend, script) in providers {
-                let provider = RecordingProvider::new(backend, script);
-                scripts.push((backend, Arc::clone(&provider.script)));
+            for provider in providers {
+                scripts.push((provider.backend, Arc::clone(&provider.script)));
                 fixture = fixture.activating(provider);
             }
             Self { fixture, scripts }
@@ -378,12 +629,38 @@ mod tests {
             request: LogRequest,
             out: &mut dyn Write,
         ) -> (Result<LogsEnd, DispatchError>, String) {
-            let programs = Lookup::default();
             let mut err = Vec::new();
+            let answer = self.run_over(patterns, request, out, &mut err);
+            (answer, String::from_utf8(err).expect("UTF-8"))
+        }
+
+        /// One `logs` whose two streams are both recorded in `seen` as they are written.
+        fn follow(
+            &self,
+            patterns: &[&str],
+            request: LogRequest,
+            seen: &Arc<Gate<Seen>>,
+        ) -> Result<LogsEnd, DispatchError> {
+            self.run_over(
+                patterns,
+                request,
+                &mut Observed::new(seen, Stream::Out),
+                &mut Observed::new(seen, Stream::Err),
+            )
+        }
+
+        fn run_over(
+            &self,
+            patterns: &[&str],
+            request: LogRequest,
+            out: &mut dyn Write,
+            err: &mut dyn Write,
+        ) -> Result<LogsEnd, DispatchError> {
+            let programs = Lookup::default();
             let answer = logs(
                 &self.fixture.ports(&programs),
                 &mut Diagnostics {
-                    err: &mut err,
+                    err,
                     log: Log::DEFAULT,
                 },
                 &owned(patterns),
@@ -392,7 +669,7 @@ mod tests {
             );
             assert_eq!(programs.count(), 0);
             assert!(!self.fixture.interrupts.is_deferred());
-            (answer, String::from_utf8(err).expect("UTF-8"))
+            answer
         }
 
         fn script(&self, backend: Backend) -> &Mutex<Script> {
@@ -427,6 +704,7 @@ mod tests {
             since: None,
             until: None,
             timestamps: false,
+            follow: false,
         }
     }
 
@@ -704,7 +982,7 @@ mod tests {
             },
         );
         // The clock moves between the two calls, so a later reading would show.
-        docker.logs_hook = Some(Box::new(|call| {
+        docker.logs_hook = Some(Box::new(|call, _| {
             call.host.sleep(Duration::from_secs(600));
         }));
         let tmux = RecordingProvider::new(
@@ -1016,5 +1294,367 @@ mod tests {
         assert_eq!(ran(answer), (Vec::new(), Vec::new(), false, true));
         assert!(err.starts_with("error: "), "{err}");
         assert!(err.contains("the handle refuses the write"), "{err}");
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Stream {
+        Out,
+        Err,
+    }
+
+    /// What a follow has written so far, over both streams in the order of the writes.
+    #[derive(Default)]
+    struct Seen {
+        writes: Vec<(Stream, String)>,
+        /// The lines of the tmux service `api` on stdout.
+        api: usize,
+    }
+
+    impl Seen {
+        fn text(&self, stream: Stream) -> String {
+            self.writes
+                .iter()
+                .filter(|(held, _)| *held == stream)
+                .map(|(_, text)| text.as_str())
+                .collect()
+        }
+    }
+
+    /// One stream of a follow, readable by the providers while it runs.
+    struct Observed {
+        seen: Arc<Gate<Seen>>,
+        stream: Stream,
+        /// Run before each write is taken, to hold the calling thread.
+        before: Option<Box<dyn FnMut()>>,
+    }
+
+    impl Observed {
+        fn new(seen: &Arc<Gate<Seen>>, stream: Stream) -> Self {
+            Self {
+                seen: Arc::clone(seen),
+                stream,
+                before: None,
+            }
+        }
+    }
+
+    impl Write for Observed {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Some(before) = &mut self.before {
+                before();
+            }
+            let text = String::from_utf8(bytes.to_vec()).expect("UTF-8");
+            let api = self.stream == Stream::Out && text.starts_with("alpha/api | ");
+            self.seen.change(|seen| {
+                seen.api += usize::from(api);
+                seen.writes.push((self.stream, text));
+            });
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn following() -> LogRequest {
+        LogRequest {
+            follow: true,
+            ..request()
+        }
+    }
+
+    /// A provider whose one `logs` runs `hook` and then succeeds, declaring the env service `service`.
+    fn hooked(backend: Backend, service: &str, hook: LogsHook) -> RecordingProvider {
+        let script = Script {
+            declared: [Ok(vec![env_service(service)])].into(),
+            ..answering((Vec::new(), Ok(())))
+        };
+        let mut provider = RecordingProvider::new(backend, script);
+        provider.logs_hook = Some(hook);
+        provider
+    }
+
+    /// Docker declaring the env service `db` and tmux `api`, each running its hook.
+    fn both(docker: LogsHook, tmux: LogsHook) -> Active {
+        Active::of(vec![
+            hooked(Backend::Docker, "db", docker),
+            hooked(Backend::Tmux, "api", tmux),
+        ])
+    }
+
+    fn db(msg: &str) -> LogRecord {
+        record("alpha", "db", msg, None)
+    }
+
+    #[test]
+    fn a_follow_prints_a_quiet_providers_records_while_a_busy_one_is_still_writing() {
+        let seen = Arc::new(Gate::<Seen>::default());
+        let busy: LogsHook = {
+            let seen = Arc::clone(&seen);
+            Box::new(move |_, sink| {
+                for line in 0..10_000 {
+                    sink.record(db(&format!("busy {line}"))).expect("open");
+                    // The quiet record of each third is printed before the busy provider goes on, so every one
+                    // is printed before it ends.
+                    if line % 3_000 == 2_999 {
+                        drop(seen.wait_until(|seen| seen.api > line / 3_000));
+                    }
+                }
+            })
+        };
+        let quiet: LogsHook = {
+            let seen = Arc::clone(&seen);
+            Box::new(move |_, sink| {
+                for line in 0..3 {
+                    sink.record(api(&format!("quiet {line}"))).expect("open");
+                    drop(seen.wait_until(|seen| seen.api > line));
+                }
+            })
+        };
+        let active = both(busy, quiet);
+
+        let (answer, err) = active.run_to(
+            &["alpha/*"],
+            following(),
+            &mut Observed::new(&seen, Stream::Out),
+        );
+
+        assert_eq!(ran(answer), clean());
+        assert_eq!(err, "");
+        let out = seen.read().text(Stream::Out);
+        assert_eq!(out.lines().count(), 10_003);
+        let busy: Vec<_> = out
+            .lines()
+            .filter_map(|line| line.strip_prefix("alpha/db | busy "))
+            .collect();
+        assert!(busy.iter().copied().eq((0..10_000).map(|n| n.to_string())));
+    }
+
+    #[test]
+    fn a_provider_blocked_on_a_full_queue_does_not_stop_its_peers_records() {
+        /// How far each side has come: the busy provider's returned sends, and whether the stall is over.
+        #[derive(Default)]
+        struct Progress {
+            sent: usize,
+            released: bool,
+        }
+
+        let seen = Arc::new(Gate::<Seen>::default());
+        let progress = Arc::new(Gate::<Progress>::default());
+        // The calling thread holds one message and the queue the rest.
+        let full = FOLLOW_CAPACITY + 1;
+        let busy: LogsHook = {
+            let (seen, progress) = (Arc::clone(&seen), Arc::clone(&progress));
+            Box::new(move |_, sink| {
+                for line in 0..full * 3 {
+                    sink.record(db(&format!("busy {line}"))).expect("open");
+                    progress.change(|progress| progress.sent += 1);
+                }
+                drop(seen.wait_until(|seen| seen.api == 1));
+            })
+        };
+        let peer: LogsHook = {
+            let progress = Arc::clone(&progress);
+            Box::new(move |_, sink| {
+                drop(progress.wait_until(|progress| progress.released));
+                sink.record(api("peer")).expect("open");
+            })
+        };
+        let active = both(busy, peer);
+        let mut out = Observed::new(&seen, Stream::Out);
+        let stalled = Arc::clone(&progress);
+        out.before = Some(Box::new(move || {
+            if stalled.read().released {
+                return;
+            }
+            drop(stalled.wait_until(|progress| progress.sent >= full));
+            // A send beyond the bound would return within this.
+            stalled.linger(Duration::from_millis(100), |progress| progress.sent > full);
+            assert_eq!(stalled.read().sent, full);
+            stalled.change(|progress| progress.released = true);
+        }));
+
+        let (answer, _) = active.run_to(&["alpha/*"], following(), &mut out);
+
+        assert_eq!(ran(answer), clean());
+        let out = seen.read().text(Stream::Out);
+        assert_eq!(out.lines().count(), full * 3 + 1);
+        assert!(out.contains("alpha/api | peer\n"));
+    }
+
+    #[test]
+    fn a_failed_provider_leaves_its_peer_following_until_the_interrupt() {
+        let seen = Arc::new(Gate::<Seen>::default());
+        let failing = Script {
+            declared: [Ok(vec![env_service("db")])].into(),
+            ..answering((Vec::new(), Err(failure())))
+        };
+        let peer: LogsHook = {
+            let seen = Arc::clone(&seen);
+            Box::new(move |call, sink| {
+                drop(seen.wait_until(|seen| seen.text(Stream::Err).contains("exit 3")));
+                sink.record(api("still following")).expect("open");
+                drop(seen.wait_until(|seen| seen.api == 1));
+                call.interrupts.note();
+            })
+        };
+        let active = Active::of(vec![
+            RecordingProvider::new(Backend::Docker, failing),
+            hooked(Backend::Tmux, "api", peer),
+        ]);
+
+        let answer = active.follow(&["alpha/*"], following(), &seen);
+
+        assert_eq!(
+            ran(answer),
+            (vec![(Backend::Docker, 3)], Vec::new(), true, false)
+        );
+        let seen = seen.read();
+        assert_eq!(seen.text(Stream::Out), "alpha/api | still following\n");
+        assert_eq!(
+            seen.text(Stream::Err),
+            "error: docker service provider — alpha/*: exit 3: it failed\n"
+        );
+    }
+
+    #[test]
+    fn after_an_interrupt_every_sink_is_closed_and_no_record_or_failure_is_written() {
+        let seen = Arc::new(Gate::<Seen>::default());
+        let noted = Arc::new(Gate::<bool>::default());
+        let interrupting: LogsHook = {
+            let (seen, noted) = (Arc::clone(&seen), Arc::clone(&noted));
+            Box::new(move |call, sink| {
+                sink.record(db("before")).expect("open");
+                drop(seen.wait_until(|seen| !seen.writes.is_empty()));
+                call.interrupts.note();
+                assert_eq!(sink.record(db("after")), Err(Closed));
+                call.diagnostics
+                    .err
+                    .write_all(b"stopping\n")
+                    .expect("a line");
+                noted.change(|noted| *noted = true);
+            })
+        };
+        let peer: LogsHook = {
+            let noted = Arc::clone(&noted);
+            Box::new(move |_, sink| {
+                drop(noted.wait_until(|noted| *noted));
+                assert_eq!(sink.record(api("after")), Err(Closed));
+            })
+        };
+        let docker = hooked(Backend::Docker, "db", interrupting);
+        docker.script.lock().unwrap().logs = [(Vec::new(), Err(failure()))].into();
+        let tmux = hooked(Backend::Tmux, "api", peer);
+        let active = Active::of(vec![docker, tmux]);
+
+        let answer = active.follow(&["alpha/*"], following(), &seen);
+
+        assert_eq!(
+            ran(answer),
+            (vec![(Backend::Docker, 3)], Vec::new(), true, false)
+        );
+        let seen = seen.read();
+        assert_eq!(seen.text(Stream::Out), "alpha/db | before\n");
+        assert_eq!(seen.text(Stream::Err), "stopping\n");
+        assert_eq!(
+            active.script(Backend::Tmux).lock().unwrap().deferred,
+            [true]
+        );
+    }
+
+    #[test]
+    fn a_closed_stdout_closes_every_sink_and_every_provider_ends() {
+        let stopped = Arc::new(Gate::<usize>::default());
+        let endless = |record: fn(&str) -> LogRecord| -> LogsHook {
+            let stopped = Arc::clone(&stopped);
+            Box::new(move |_, sink| {
+                // Bounded, so that a sink that never closes fails the test and does not hang it.
+                let closed = (0..1_000_000).any(|_| sink.record(record("line")).is_err());
+                assert!(closed);
+                stopped.change(|stopped| *stopped += 1);
+            })
+        };
+        let active = both(endless(db), endless(api));
+
+        let (answer, err) = active.run_to(
+            &["alpha/*"],
+            following(),
+            &mut Failing(io::ErrorKind::BrokenPipe),
+        );
+
+        assert_eq!(ran(answer), (Vec::new(), Vec::new(), false, true));
+        assert_eq!(err, "");
+        assert_eq!(*stopped.read(), 2);
+    }
+
+    #[test]
+    fn another_failed_write_of_a_follow_is_said_once() {
+        let active = sole(vec![api("one"), api("two")]);
+
+        let (answer, err) = active.run_to(
+            &["alpha/api"],
+            following(),
+            &mut Failing(io::ErrorKind::Other),
+        );
+
+        assert_eq!(ran(answer), (Vec::new(), Vec::new(), false, true));
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("the handle refuses the write"), "{err}");
+    }
+
+    #[test]
+    fn a_followed_providers_diagnostic_lines_arrive_in_order_and_a_partial_one_is_ended() {
+        let seen = Arc::new(Gate::<Seen>::default());
+        let hook: LogsHook = Box::new(|call, sink| {
+            let err = &mut call.diagnostics.err;
+            err.write_all(b"first\nsec").expect("a line");
+            err.write_all(b"ond\n").expect("a line");
+            sink.record(api("record")).expect("open");
+            call.diagnostics.err.write_all(b"par").expect("a part");
+            call.diagnostics.err.write_all(b"tial").expect("a part");
+        });
+        let active = Active::of(vec![hooked(Backend::Tmux, "api", hook)]);
+
+        let answer = active.follow(&["alpha/*"], following(), &seen);
+
+        assert_eq!(ran(answer), clean());
+        let writes = &seen.read().writes;
+        let expected = [
+            (Stream::Err, "first\n"),
+            (Stream::Err, "second\n"),
+            (Stream::Out, "alpha/api | record\n"),
+            (Stream::Err, "partial\n"),
+        ];
+        assert_eq!(
+            *writes,
+            expected.map(|(stream, text)| (stream, text.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_follow_filters_and_renders_each_record_and_does_not_apply_the_tail_again() {
+        let timed = |msg, seconds| record("alpha", "api", msg, Some(at(seconds)));
+        let active = sole(vec![
+            timed("early", -1),
+            timed("first", 0),
+            api("one"),
+            record("alpha", "web", "other service", None),
+            api("two"),
+        ]);
+        let request = LogRequest {
+            tail: Tail::Last(1),
+            since: Some(LogBound::At(at(0))),
+            timestamps: true,
+            ..following()
+        };
+
+        let run = active.run(&["alpha/api"], request);
+
+        assert_eq!(ran(run.answer), clean());
+        assert_eq!(run.out, "2026-01-01T00:00:00Z first\none\ntwo\n");
+        assert_eq!(run.err, format!("{PARTLY_BOUNDED}\n{UNTIMED}\n"));
+        let (_, options) = &active.calls(Backend::Tmux)[0];
+        assert_eq!((options.follow, options.tail), (true, Tail::Last(1)));
     }
 }
