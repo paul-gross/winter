@@ -229,8 +229,8 @@ active and exits 1. Read `winter-workspace context service/down`.
 restarted, and a refused one is named in one line on stderr and ends the command with exit code 1. Each provider is
 called at most once; a failed call is one line on stderr, the other providers are still called, and the exit code is
 that of the first failing provider. No runtime values are loaded again unless the provider runs
-`winter env SCOPE --resolve`, and no readiness is checked. With no provider built in, this version reports that none is
-active and exits 1. Read `winter-workspace context service/restart`.
+`winter env SCOPE --resolve`, and no readiness is checked. This version has no provider built in, so in a workspace
+that loads it always exits 1. Read `winter-workspace context service/restart`.
 
 ## Tracing, exit codes, and logging
 

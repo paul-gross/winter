@@ -2,10 +2,11 @@
 //! each pattern matches. It calls no provider and writes nothing; the caller judges what is refused.
 
 use super::ProviderIndex;
-use super::dispatch::{DispatchError, DispatchPorts, PatternParts, declared_scope};
+use super::dispatch::{
+    DispatchError, DispatchPorts, PatternParts, declared_scope, environment_names,
+};
 use super::provider::{Declared, ServiceProvider};
 use crate::env_selection::known_env;
-use crate::environments::present;
 use crate::pattern_match::{fnmatchcase, is_glob};
 use crate::scope_env::WORKSPACE_SCOPE;
 use crate::state_registry;
@@ -125,7 +126,7 @@ fn scope_failures(
 ) -> Result<Vec<String>, DispatchError> {
     let root = &ports.workspace.root;
     let registry = state_registry::read_in_order(ports.files, root)?;
-    let mut environments: Option<Vec<String>> = None;
+    let mut environments = None;
     let mut failed = Vec::new();
     for pattern in distinct(patterns) {
         let scope = PatternParts::of(pattern).scope;
@@ -140,17 +141,11 @@ fn scope_failures(
         if !is_glob(scope) && known_env(ports.files, root, &registry, scope) {
             continue;
         }
-        if environments.is_none() {
-            let present = present(ports.files, root, &ports.workspace.config, &registry)?;
-            let recorded = registry.iter().map(|(name, _)| name.clone());
-            environments = Some(
-                recorded
-                    .chain(present)
-                    .filter(|name| name != WORKSPACE_SCOPE)
-                    .collect(),
-            );
-        }
-        if !environments.iter().flatten().any(|env| either(env, scope)) {
+        let names = match &mut environments {
+            Some(names) => names,
+            unread => unread.insert(environment_names(ports, &registry)?),
+        };
+        if !names.iter().any(|env| either(env, scope)) {
             failed.push(pattern.to_owned());
         }
     }
@@ -238,6 +233,15 @@ mod tests {
         let patterns = ["", "/api", "work*", "gam*"];
 
         assert_eq!(one(&sole(), &patterns).1, owned(&patterns));
+    }
+
+    #[test]
+    fn a_glob_reaches_an_environment_that_is_only_recorded_or_only_present() {
+        // `delta` is recorded and has no directory; `beta` is present and not recorded.
+        let state = "[env_index]\nalpha = 1\ndelta = 3\n";
+        let fixture = Fixture::new(LOOKUP, state, Script::default());
+
+        assert_eq!(one(&fixture, &["del*", "bet*"]).1, Vec::<String>::new());
     }
 
     #[test]

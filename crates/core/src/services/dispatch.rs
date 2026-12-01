@@ -347,14 +347,10 @@ pub(super) fn selected_scopes(
         }
     }
     if !globs.is_empty() {
-        let present = present(ports.files, root, &ports.workspace.config, registry)?;
-        let recorded = registry.iter().map(|(name, _)| name);
         envs.extend(
-            recorded
-                .chain(&present)
-                .filter(|name| name.as_str() != WORKSPACE_SCOPE)
-                .filter(|name| globs.iter().any(|glob| fnmatchcase(name, glob)))
-                .cloned(),
+            environment_names(ports, registry)?
+                .into_iter()
+                .filter(|name| globs.iter().any(|glob| fnmatchcase(name, glob))),
         );
     }
     let mut selected: Vec<String> = envs.into_iter().collect();
@@ -362,6 +358,22 @@ pub(super) fn selected_scopes(
         selected.push(WORKSPACE_SCOPE.to_owned());
     }
     Ok(selected)
+}
+
+/// The names of the environments a glob is matched against: those recorded and those present, never the name
+/// of the workspace scope.
+pub(super) fn environment_names(
+    ports: &DispatchPorts<'_>,
+    registry: &[(String, i64)],
+) -> Result<BTreeSet<String>, DispatchError> {
+    let workspace = ports.workspace;
+    let present = present(ports.files, &workspace.root, &workspace.config, registry)?;
+    Ok(registry
+        .iter()
+        .map(|(name, _)| name.clone())
+        .chain(present)
+        .filter(|name| name != WORKSPACE_SCOPE)
+        .collect())
 }
 
 /// The targets of the calls one provider gets for the scope named `scope`: the whole scope when a bare
