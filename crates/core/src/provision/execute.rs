@@ -17,6 +17,7 @@ use crate::provision::events::{ProvisionEvent, ProvisionSink, WarnKind, missing_
 use crate::provision::plan::{Phase, PhaseScope, Plan, Step};
 use crate::provision::{Action, Handler, HandlerScope, Stage};
 use crate::scope_env::{Computed, Consumer, WORKSPACE_SCOPE, compute, launch_environment};
+use crate::services::dispatch::{DispatchPorts, PerDispatch, ScopeEnvs, computed_for};
 use crate::termination::{EnvError, Termination};
 use crate::trace::{CommandTracer, ENV_ATTRIBUTE, OperationSpan, lay_context};
 
@@ -145,17 +146,21 @@ pub enum Executed {
 }
 
 /// The scope environments of one invocation: each scope is computed for [`Consumer::Launch`] at most once, and
-/// the answer, a failure included, is kept for every later handler of the scope.
+/// the answer, a failure included, is kept for every later handler of the scope and every service started for
+/// it. What [`ScopeEnvs`] is asked for another consumer is kept apart.
 #[derive(Debug)]
 pub struct Scopes {
     registry: BTreeMap<String, i64>,
     launched: BTreeMap<String, Result<Computed, EnvError>>,
+    /// The answers for every consumer but [`Consumer::Launch`].
+    others: PerDispatch,
 }
 
 impl Scopes {
     /// Nothing computed yet, over the recorded indexes of `registry`.
     pub fn new(registry: BTreeMap<String, i64>) -> Self {
         Self {
+            others: PerDispatch::new(registry.clone()),
             registry,
             launched: BTreeMap::new(),
         }
@@ -183,6 +188,23 @@ impl Scopes {
                 diagnostics,
             )
         })
+    }
+}
+
+impl ScopeEnvs for Scopes {
+    fn get(
+        &mut self,
+        ports: &DispatchPorts<'_>,
+        diagnostics: &mut Diagnostics<'_>,
+        scope: &str,
+        consumer: Consumer,
+    ) -> &Result<Computed, EnvError> {
+        if consumer != Consumer::Launch {
+            return self.others.get(ports, diagnostics, scope, consumer);
+        }
+        self.launched
+            .entry(scope.to_owned())
+            .or_insert_with(|| computed_for(ports, &self.registry, scope, consumer, diagnostics))
     }
 }
 
@@ -373,7 +395,7 @@ pub fn run_leg(
 ///
 /// No required service is checked.
 ///
-/// `interrupts` is read after each command, after each [`Scopes::launch`], and after each handler's result is
+/// The interrupt of the invocation is that of `dispatch`. It is read after each command, after each [`Scopes::launch`], and after each handler's result is
 /// sent, and at no other point: an interrupt noted between two reads does not hold back a lookup or command that
 /// starts before the next one. From the read that finds one pending, nothing later starts: the running handler's
 /// result, when a leg of it ran, is sent with the runs it made, its phase ends with [`Stop::Interrupted`],
@@ -391,7 +413,7 @@ pub fn run(
     diagnostics: &mut Diagnostics<'_>,
     workspace: &Workspace,
     plan: &Plan,
-    interrupts: &Interrupts,
+    dispatch: &DispatchPorts<'_>,
     scopes: &mut Scopes,
     sink: &mut ProvisionSink<'_>,
 ) -> Executed {
@@ -400,7 +422,7 @@ pub fn run(
         diagnostics,
         workspace,
         plan,
-        interrupts,
+        dispatch,
         scopes,
         sink,
     };
@@ -417,7 +439,7 @@ struct Run<'r, 'p, 'd, 's> {
     diagnostics: &'r mut Diagnostics<'d>,
     workspace: &'r Workspace,
     plan: &'r Plan,
-    interrupts: &'r Interrupts,
+    dispatch: &'r DispatchPorts<'p>,
     scopes: &'r mut Scopes,
     sink: &'r mut ProvisionSink<'s>,
 }
@@ -579,12 +601,13 @@ impl Run<'_, '_, '_, '_> {
             let scope = scope_name(&phase.scope);
             let launched = self.scopes.launch(
                 self.ports,
-                self.interrupts,
+                self.dispatch.interrupts,
                 self.workspace,
                 self.diagnostics,
                 scope,
             );
-            if self.interrupts.pending() || matches!(launched, Err(EnvError::Interrupted)) {
+            if self.dispatch.interrupts.pending() || matches!(launched, Err(EnvError::Interrupted))
+            {
                 progress.interrupt(leg, handler.stage);
                 return Ok(());
             }
@@ -610,7 +633,7 @@ impl Run<'_, '_, '_, '_> {
                         handler,
                         leg,
                         computed,
-                        self.interrupts,
+                        self.dispatch.interrupts,
                         self.sink,
                     )?
                 }
@@ -638,7 +661,7 @@ impl Run<'_, '_, '_, '_> {
             };
             let ok = outcome.ok();
             self.send(&ProvisionEvent::HandlerResult(outcome))?;
-            if self.interrupts.pending() {
+            if self.dispatch.interrupts.pending() {
                 progress.interrupt(leg, handler.stage);
                 return Ok(());
             }
@@ -799,6 +822,8 @@ mod tests {
     use crate::provision::plan::{self, Shared};
     use crate::provision::{CheckMode, Request, parse_handlers};
     use crate::scope_env::resolve::ScopeEnv;
+    use crate::services::host::MemoryHost;
+    use crate::services::testing::{Fixture, LOOKUP, Lookup, STATE, Script};
     use crate::trace::{NoTrace, TraceLog};
 
     /// Two projects, declared out of the order of their names.
@@ -1526,6 +1551,17 @@ mod tests {
             ("alpha".to_owned(), 1),
             ("beta".to_owned(), 2),
         ]));
+        let snapshot = ProcessEnv::from_vars([]);
+        let host = MemoryHost::default();
+        let dispatch = DispatchPorts {
+            providers: &[],
+            workspace: &workspace,
+            snapshot: &snapshot,
+            files: &files,
+            host: &host,
+            programs,
+            interrupts: &programs.interrupts,
+        };
         let mut events = Vec::new();
         let mut refuse = setup.refuse;
         let mut err = Vec::new();
@@ -1537,7 +1573,7 @@ mod tests {
             },
             &workspace,
             &plan,
-            &programs.interrupts,
+            &dispatch,
             &mut scopes,
             &mut |event, _| {
                 let line = crate::provision::events::json(event);
@@ -2565,6 +2601,59 @@ mod tests {
         let last = events.last().expect("an event");
         assert_eq!(last["stop"]["kind"], "precondition");
         assert_eq!(last["not_attempted"][0]["name"], "create");
+    }
+
+    /// The consumers of `scopes` asked for `alpha`, and the lookups its program port ran.
+    fn lookups_of(asks: &[Option<Consumer>]) -> usize {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+        let programs = Lookup::default();
+        let dispatch = fixture.ports(&programs);
+        let ports = Ports {
+            files: &fixture.files,
+            writer: &OsFiles,
+            programs: &programs,
+            tracer: &NoTrace,
+        };
+        let mut scopes = Scopes::new(BTreeMap::from([("alpha".to_owned(), 1)]));
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        for ask in asks {
+            let answered = match *ask {
+                Some(consumer) => scopes
+                    .get(&dispatch, &mut diagnostics, "alpha", consumer)
+                    .is_ok(),
+                None => scopes
+                    .launch(
+                        &ports,
+                        &fixture.interrupts,
+                        &fixture.workspace,
+                        &mut diagnostics,
+                        "alpha",
+                    )
+                    .is_ok(),
+            };
+            assert!(answered);
+        }
+        programs.count()
+    }
+
+    #[test]
+    fn a_launch_asked_through_either_way_is_one_computation() {
+        let get = Some(Consumer::Launch);
+
+        assert_eq!(lookups_of(&[get, None]), 1);
+        assert_eq!(lookups_of(&[None, get]), 1);
+    }
+
+    #[test]
+    fn an_observation_runs_no_lookup_and_leaves_the_launch_uncomputed() {
+        let observe = Some(Consumer::Observe);
+
+        assert_eq!(lookups_of(&[observe, observe]), 0);
+        assert_eq!(lookups_of(&[observe, None]), 1);
     }
 
     fn outcome(exits: &[i32], error: Option<&str>) -> HandlerOutcome {
