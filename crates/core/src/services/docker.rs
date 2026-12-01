@@ -1158,6 +1158,132 @@ fn compose_check(call: &Invocation<'_, '_>) -> DoctorCheck {
     }
 }
 
+/// One container the containers call answered.
+#[derive(Debug, PartialEq, Eq)]
+struct Collected {
+    id: String,
+    /// The compose container number, `None` when it is empty or no integer.
+    number: Option<i64>,
+    /// The JSON string line of the `config_files` label.
+    label: String,
+}
+
+/// The containers of `<id> <number> <label>` lines, ordered by number ascending with a missing or non-integer
+/// number last in output order; `Err` for a line that does not read so.
+fn parse_containers(stdout: &str) -> Result<Vec<Collected>, ()> {
+    let mut found = Vec::new();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let mut parts = line.trim().splitn(3, ' ');
+        let (Some(id), Some(number), Some(label)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(());
+        };
+        if id.is_empty() || serde_json::from_str::<String>(label).is_err() {
+            return Err(());
+        }
+        found.push(Collected {
+            id: id.to_owned(),
+            number: number.parse().ok(),
+            label: label.to_owned(),
+        });
+    }
+    found.sort_by_key(|container| (container.number.is_none(), container.number));
+    Ok(found)
+}
+
+/// The containers of `service` in the project of `compose`, the one-off ones left out, by their compose labels.
+/// Runs with no scope environment, on the daemon every such call reaches.
+fn collect_containers(
+    call: &mut Invocation<'_, '_>,
+    compose: &ComposeScope,
+    service: &str,
+) -> Result<Vec<Collected>, ProviderFailure> {
+    let project = format!("label=com.docker.compose.project={}", compose.project);
+    let service = format!("label=com.docker.compose.service={service}");
+    let format = r#"{{.ID}} {{.Label "com.docker.compose.container-number"}} {{json (.Label "com.docker.compose.project.config_files")}}"#;
+    let words = [
+        "docker",
+        "ps",
+        "--all",
+        "--no-trunc",
+        "--filter",
+        &project,
+        "--filter",
+        &service,
+        "--filter",
+        "label=com.docker.compose.oneoff=False",
+        "--format",
+        format,
+    ];
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let docker = helper_call(&args, call.root);
+    let stdout = captured(call.programs.run(&docker), call.interrupts)?;
+    parse_containers(&String::from_utf8_lossy(&stdout)).map_err(|()| {
+        failure(
+            1,
+            format!(
+                "docker ps containers output could not be read for project {}",
+                compose.project
+            ),
+        )
+    })
+}
+
+/// `docker restart ID…`, streamed to stderr, with the input, group, and interrupts of an action's call.
+fn restart_containers(call: &mut Invocation<'_, '_>, ids: &[&str]) -> Result<(), ProviderFailure> {
+    let words: Vec<&OsStr> = ["docker", "restart"]
+        .into_iter()
+        .chain(ids.iter().copied())
+        .map(OsStr::new)
+        .collect();
+    let docker = Call {
+        stdin: Stdin::Inherit,
+        group: Group::Shared,
+        interrupts: Some(call.interrupts),
+        ..helper_call(&words, call.root)
+    };
+    stream_to_stderr(call, &docker)
+}
+
+/// The `(scope, service)` pairs `patterns` select, each scope in its first appearance, its services in
+/// declaration order; `Err` names the patterns whose scope segment holds a wildcard.
+fn restart_pairs(
+    config: &DockerConfig,
+    patterns: &[String],
+) -> Result<Vec<(String, String)>, Vec<String>> {
+    let split = |pattern: &'_ String| match pattern.split_once('/') {
+        Some((scope, service)) => (scope.to_owned(), service.to_owned()),
+        None => (pattern.clone(), "*".to_owned()),
+    };
+    let wild: Vec<String> = patterns
+        .iter()
+        .filter(|pattern| split(pattern).0.contains(['*', '?', '[']))
+        .cloned()
+        .collect();
+    if !wild.is_empty() {
+        return Err(wild);
+    }
+    let split: Vec<(String, String)> = patterns.iter().map(split).collect();
+    let mut scopes: Vec<&String> = Vec::new();
+    for (scope, _) in &split {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    let mut pairs = Vec::new();
+    for scope in scopes {
+        for name in config.services(ScopeKind::of(scope)) {
+            let selected = split
+                .iter()
+                .any(|(held, glob)| held == scope && fnmatchcase(name, glob));
+            if selected {
+                pairs.push((scope.clone(), name.clone()));
+            }
+        }
+    }
+    Ok(pairs)
+}
+
 impl Docker {
     fn config(&self, call: &mut Invocation<'_, '_>) -> Result<&DockerConfig, ProviderFailure> {
         self.config
@@ -1324,9 +1450,89 @@ impl ServiceProvider for Docker {
     fn restart(
         &self,
         call: &mut Invocation<'_, '_>,
-        _patterns: &[String],
+        patterns: &[String],
     ) -> Result<(), ProviderFailure> {
-        self.unbuilt(call, "restart")
+        let config = self.config(call)?;
+        let prefix = config
+            .project_prefix
+            .as_deref()
+            .unwrap_or(call.service_prefix);
+        if prefix.is_empty() {
+            return Err(failure(1, Precondition::NoPrefix.to_string()));
+        }
+        let pairs = match restart_pairs(config, patterns) {
+            Ok(pairs) if pairs.is_empty() => {
+                let message = format!("no service matched {}", patterns.join(" "));
+                return Err(failure(1, message));
+            }
+            Ok(pairs) => pairs,
+            Err(wild) => {
+                let message = format!(
+                    "the scope of a restart pattern is no glob: {}",
+                    wild.join(" ")
+                );
+                return Err(failure(1, message));
+            }
+        };
+
+        let mut code = 0_u8;
+        let mut collected = Vec::new();
+        for (scope, service) in pairs {
+            let compose = compose_scope(config, call.service_prefix, &scope, call.host)
+                .map_err(|precondition| failure(1, precondition.to_string()));
+            let found = compose.and_then(|compose| {
+                collect_containers(call, &compose, &service).map(|found| (compose, found))
+            });
+            match found {
+                Ok((compose, found)) => collected.push((scope, service, compose, found)),
+                Err(_) if call.interrupts.pending() => return Err(interrupted()),
+                Err(failed) => {
+                    let note = format!("{scope}/{service}: {}", failed.message);
+                    diagnostics::notice(call.diagnostics.err, &note);
+                    code = code.max(failed.exit);
+                }
+            }
+        }
+
+        let mut foreign = Vec::new();
+        for (_, _, compose, found) in &collected {
+            let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
+            // Every label was read as a JSON string when the line was.
+            if let Ok(Ownership::Foreign { project, .. }) =
+                ownership_of(&labels.join("\n"), compose)
+                && !foreign.contains(&project)
+            {
+                foreign.push(project);
+            }
+        }
+        if !foreign.is_empty() {
+            let message = format!(
+                "compose project {} holds a container created from another compose file, so it is not \
+                 this workspace's; nothing is restarted",
+                foreign.join(", ")
+            );
+            return Err(failure(1, message));
+        }
+
+        for (scope, service, _, found) in &collected {
+            if found.is_empty() {
+                let note = format!("no container of {scope}/{service}, nothing restarted");
+                diagnostics::notice(call.diagnostics.err, &note);
+                continue;
+            }
+            let ids: Vec<&str> = found.iter().map(|c| c.id.as_str()).collect();
+            if let Err(failed) = restart_containers(call, &ids) {
+                if call.interrupts.pending() {
+                    return Err(interrupted());
+                }
+                code = code.max(failed.exit);
+            }
+        }
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(failure(code, "a restart did not succeed".to_owned()))
+        }
     }
 
     fn logs(
@@ -1871,15 +2077,10 @@ mod tests {
     fn an_action_that_is_not_built_fails_naming_itself() {
         let docker = Docker::default();
         let (answers, _) = invoke(&files(""), 20, |call| actions(&docker, call));
-        let [_, _, _, restart, logs] = answers;
-        for (answer, action) in [(restart, "restart"), (logs, "logs")] {
-            let failure = answer.expect_err("a failure");
-            assert_eq!(failure.exit, 1);
-            assert!(
-                failure.message.contains(&format!("`{action}`")),
-                "{failure}"
-            );
-        }
+        let [_, _, _, _, logs] = answers;
+        let failure = logs.expect_err("a failure");
+        assert_eq!(failure.exit, 1);
+        assert!(failure.message.contains("`logs`"), "{failure}");
         assert_eq!(
             docker.env_state(Path::new("/ws"), "alpha"),
             Vec::<PathBuf>::new()
@@ -3754,5 +3955,223 @@ mod tests {
         let status = status_of(&two_services(), "alpha", None, &[], programs);
         assert!(status.answer.is_err());
         assert_eq!(status.calls, []);
+    }
+
+    /// A port for restarts: containers calls answer from `containers` by project and service, restarts end as
+    /// `endings` in turn (then 0), and every call is recorded.
+    struct Restarts {
+        containers: Vec<(&'static str, &'static str, String)>,
+        endings: Mutex<VecDeque<Script>>,
+        runs: Mutex<Vec<Recorded>>,
+        restarts: Mutex<Vec<Recorded>>,
+    }
+
+    impl Restarts {
+        fn new(containers: Vec<(&'static str, &'static str, String)>) -> Self {
+            Self {
+                containers,
+                endings: Mutex::default(),
+                runs: Mutex::default(),
+                restarts: Mutex::default(),
+            }
+        }
+
+        fn ending(self, endings: &[Script]) -> Self {
+            *self.endings.lock().expect("endings") = endings.iter().copied().collect();
+            self
+        }
+    }
+
+    impl RunPrograms for Restarts {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            self.runs.lock().expect("runs").push(recorded(call));
+            let args: Vec<String> = call.args.iter().map(|word| text(word)).collect();
+            let has = |wanted: String| args.contains(&wanted);
+            let out = self
+                .containers
+                .iter()
+                .find(|(project, service, _)| {
+                    has(format!("label=com.docker.compose.project={project}"))
+                        && has(format!("label=com.docker.compose.service={service}"))
+                })
+                .map(|(.., out)| out.clone())
+                .unwrap_or_default();
+            finished(Exit::Code(0), &out, "")
+        }
+
+        fn stream_until(
+            &self,
+            call: &Call<'_>,
+            _: &(dyn Fn() -> bool + Sync),
+            _: &mut dyn FnMut(&[u8]),
+        ) -> io::Result<Ended> {
+            self.restarts.lock().expect("restarts").push(recorded(call));
+            let ending = self.endings.lock().expect("endings").pop_front();
+            match ending.unwrap_or(Script::Exit(Exit::Code(0))) {
+                Script::Exit(exit) => Ok(Ended::Exit(exit)),
+                Script::Unstartable => Err(io::Error::other("no such program")),
+                Script::Interrupted => {
+                    call.interrupts.expect("interrupts").note();
+                    Ok(Ended::Exit(Exit::Signal(9)))
+                }
+            }
+        }
+    }
+
+    fn lines(entries: &[(&str, &str)]) -> String {
+        let label = own_label();
+        entries
+            .iter()
+            .map(|(id, number)| format!("{id} {number} {label}\n"))
+            .collect()
+    }
+
+    fn restarted(
+        config: &str,
+        patterns: &[&str],
+        programs: &Restarts,
+    ) -> (Result<(), ProviderFailure>, String) {
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        invoke_with(&files(config), 20, "winter", &host, programs, |call| {
+            Docker::default().restart(call, &patterns)
+        })
+    }
+
+    fn restart_args(programs: &Restarts) -> Vec<Vec<String>> {
+        let restarts = programs.restarts.lock().expect("restarts");
+        args_of(&restarts)
+    }
+
+    fn id_args(ids: &[&str]) -> Vec<String> {
+        ["docker", "restart"]
+            .iter()
+            .chain(ids)
+            .map(|word| (*word).to_owned())
+            .collect()
+    }
+
+    fn all_containers() -> Vec<(&'static str, &'static str, String)> {
+        ["alpha", "beta"]
+            .into_iter()
+            .flat_map(|scope| ["api", "db"].map(|service| (scope, service)))
+            .map(|(scope, service)| {
+                let project = match scope {
+                    "alpha" => "winter-alpha",
+                    _ => "winter-beta",
+                };
+                let id = format!("{scope}-{service}");
+                (project, service, lines(&[(&id, "1")]))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn restart_resolves_patterns_to_pairs_in_order() {
+        let programs = Restarts::new(all_containers());
+        let (answer, _) = restarted(&two_services(), &["alpha/api", "beta"], &programs);
+        assert_eq!(answer, Ok(()));
+        assert_eq!(
+            restart_args(&programs),
+            [
+                id_args(&["alpha-api"]),
+                id_args(&["beta-api"]),
+                id_args(&["beta-db"])
+            ]
+        );
+
+        let programs = Restarts::new(all_containers());
+        let (answer, _) = restarted(&two_services(), &["alpha/api", "alpha/a*"], &programs);
+        assert_eq!(answer, Ok(()));
+        assert_eq!(restart_args(&programs), [id_args(&["alpha-api"])]);
+    }
+
+    #[test]
+    fn restart_refuses_wildcard_scopes_and_unmatched_patterns_with_no_call() {
+        for patterns in [&["*/api"][..], &["alpha/api", "a?pha/db"], &["alpha/zz"]] {
+            let programs = Restarts::new(all_containers());
+            let (answer, _) = restarted(&two_services(), patterns, &programs);
+            assert_eq!(answer.expect_err("refused").exit, 1, "{patterns:?}");
+            assert_eq!(programs.runs.lock().expect("runs").len(), 0);
+            assert_eq!(restart_args(&programs), Vec::<Vec<String>>::new());
+        }
+        let programs = Restarts::new(all_containers());
+        let (answer, _) = restarted(&two_services(), &["a?pha/db"], &programs);
+        let message = answer.expect_err("refused").message;
+        assert!(message.contains("a?pha/db"), "{message}");
+    }
+
+    #[test]
+    fn restart_orders_containers_by_number_with_unnumbered_last() {
+        let out = lines(&[("c", "x"), ("b", "2"), ("a", "1")]);
+        let programs = Restarts::new(vec![("winter-alpha", "api", out)]);
+        let (answer, _) = restarted(&two_services(), &["alpha/api"], &programs);
+        assert_eq!(answer, Ok(()));
+        assert_eq!(restart_args(&programs), [id_args(&["a", "b", "c"])]);
+    }
+
+    #[test]
+    fn restart_attempts_each_pair_and_answers_the_largest_code() {
+        let programs = Restarts::new(all_containers())
+            .ending(&[Script::Exit(Exit::Code(1)), Script::Exit(Exit::Code(0))]);
+        let (answer, _) = restarted(&two_services(), &["alpha"], &programs);
+        assert_eq!(answer.expect_err("failed").exit, 1);
+        assert_eq!(restart_args(&programs).len(), 2);
+
+        let programs = Restarts::new(all_containers()).ending(&[Script::Exit(Exit::Signal(9))]);
+        let (answer, _) = restarted(&two_services(), &["alpha/api"], &programs);
+        assert_eq!(answer.expect_err("failed").exit, 247);
+    }
+
+    #[test]
+    fn restart_carries_stdin_group_and_interrupts_and_stops_on_an_interrupt() {
+        let programs = Restarts::new(all_containers()).ending(&[Script::Interrupted]);
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let patterns = ["alpha".to_owned()];
+        let ((answer, interrupts), _) = invoke_with(
+            &files(&two_services()),
+            20,
+            "winter",
+            &host,
+            &programs,
+            |call| {
+                let answer = Docker::default().restart(call, &patterns);
+                (answer, address(call.interrupts))
+            },
+        );
+        assert_eq!(answer, Err(interrupted()));
+        let restarts = programs.restarts.lock().expect("restarts");
+        assert_eq!(restarts.len(), 1);
+        assert_eq!(restarts[0].stdin, Stdin::Inherit);
+        assert_eq!(restarts[0].group, Group::Shared);
+        assert_eq!(restarts[0].interrupts, Some(interrupts));
+        let runs = programs.runs.lock().expect("runs");
+        assert!(runs.iter().all(|run| {
+            run.stdin == Stdin::Null && run.group == Group::Inherit && run.env.is_empty()
+        }));
+    }
+
+    #[test]
+    fn restart_continues_past_a_pair_without_a_compose_file_and_refuses_foreign_containers() {
+        let config = format!(
+            "environment_compose_file = \"env.yml\"\n{}",
+            services(&[("api", "project")])
+        );
+        // The workspace scope has no compose file: its pair is code 1 and the next still restarts.
+        let config = format!("{config}{}", services(&[("w", "workspace")]));
+        let programs = Restarts::new(all_containers());
+        let (answer, _) = restarted(&config, &["workspace", "alpha"], &programs);
+        assert_eq!(answer.expect_err("failed").exit, 1);
+        assert_eq!(restart_args(&programs), [id_args(&["alpha-api"])]);
+
+        let foreign = "x 1 \"/elsewhere/a.yml\"\n".to_owned();
+        let mut containers = all_containers();
+        containers[2].2 = foreign;
+        let programs = Restarts::new(containers);
+        let (answer, _) = restarted(&two_services(), &["alpha/api", "beta/api"], &programs);
+        let failed = answer.expect_err("refused");
+        assert_eq!(failed.exit, 1);
+        assert!(failed.message.contains("winter-beta"), "{}", failed.message);
+        assert_eq!(restart_args(&programs), Vec::<Vec<String>>::new());
     }
 }
