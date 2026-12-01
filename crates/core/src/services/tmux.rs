@@ -21,6 +21,11 @@ use super::provider::{
 };
 use crate::scope_env::LaunchEnvironment;
 
+pub use processes::{
+    OsProcessTable, ProcessError, ProcessTable, Terminated, TerminationFailure, base_environment,
+    terminate,
+};
+
 /// The provider that runs services in tmux panes.
 pub struct Tmux;
 
