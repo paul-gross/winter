@@ -68,7 +68,7 @@ stdout = "json"
 | `[[compare.fan_out]]`       | `types`, `key`                                                                      |
 | `[[compare.file]]`          | `path`, `mode` (`bytes`, `toml`, `presence`, `ignore`), `reason`                    |
 | `[[stub]]`                  | `name`, `exit`, `stdout`, `env`                                                     |
-| `[deviation]`               | `decision`                                                                          |
+| `[deviation]`               | `decision`: one id, or a non-empty list of distinct ids                             |
 
 What to know when writing one:
 
@@ -300,7 +300,9 @@ The order matters:
 
 1. Record the scenario, so `record/` holds what the reference does.
 2. Copy the affected files of `record/steps/<nn>/` to `expected/steps/<nn>/` and edit them to the decided behaviour. Add
-   `[deviation]` with `decision = "<the id of the decision>"` to `scenario.toml`.
+   `[deviation]` with `decision = "<the id of the decision>"` to `scenario.toml`. When the expectation relies on several
+   decisions, `decision` is a list of their ids: `decision = ["<id>", "<id>"]`. An empty list, a repeated id, or a value
+   that is not a string is malformed.
 3. Record again with `--rerecord`.
 
 The last step is needed because `record/meta.toml` stores a digest of the description, and `[deviation]` changed
@@ -308,6 +310,9 @@ The last step is needed because `record/meta.toml` stores a digest of the descri
 
 Rules of an expectation:
 
+- Start from the record's own step files and change only what the listed decisions decide: the field and event changes
+  the decision's text assigns, its exit code, its state. Every other value stays the reference's, and the binary's output
+  is never copied into `expected/`. A scenario lists exactly the decisions its `expected/` relies on.
 - `expected/` without `[deviation]`, and `[deviation]` without `expected/`, are each malformed. Add both in one edit.
 - It may hold `exit-code`, `stdout`, `stderr`, `stdout.json`, `after/tree.txt`, `after/git.txt`, and
   `after/files/<path>` of a step the record has, and nothing else. `before/` is never replaced.

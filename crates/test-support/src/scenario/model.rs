@@ -248,7 +248,8 @@ pub struct Stub {
 /// The registered deviation a scenario's expectation is written under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deviation {
-    pub decision: String,
+    /// The ids of the decisions the expectation relies on: one or more, each distinct.
+    pub decisions: Vec<String>,
 }
 
 impl Scenario {
@@ -693,6 +694,31 @@ fn is_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
+/// The `decision` of a `[deviation]`: one string, or a non-empty list of distinct strings.
+fn parse_decisions(section: &Section<'_>) -> Result<Vec<String>, InvalidKey> {
+    let decisions = match section.table.get("decision") {
+        None => return Err(section.missing("decision")),
+        Some(toml::Value::String(decision)) => vec![decision.clone()],
+        Some(toml::Value::Array(_)) => section.strs("decision").map_err(|_| {
+            section.invalid("decision", "the value is not a string or a list of strings")
+        })?,
+        Some(_) => {
+            return Err(
+                section.invalid("decision", "the value is not a string or a list of strings")
+            );
+        }
+    };
+    if decisions.is_empty() {
+        return Err(section.invalid("decision", "the list names no decision"));
+    }
+    for (index, decision) in decisions.iter().enumerate() {
+        if decisions[..index].contains(decision) {
+            return Err(section.invalid("decision", format!("{decision:?} is named twice")));
+        }
+    }
+    Ok(decisions)
+}
+
 /// What `scenario.toml` holds.
 struct Description {
     summary: String,
@@ -774,7 +800,7 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
         .section("deviation", &["decision"])?
         .map(|section| {
             Ok(Deviation {
-                decision: section.required_str("decision")?.to_owned(),
+                decisions: parse_decisions(&section)?,
             })
         })
         .transpose()?;
