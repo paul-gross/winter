@@ -140,6 +140,58 @@ pub(crate) fn compose_scope(
     })
 }
 
+/// The answer of the ownership check: whether every container of a compose project was created from the
+/// project's compose file of this workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Owned,
+    Foreign {
+        project: String,
+        config_files: String,
+    },
+}
+
+/// The ownership of the containers whose `com.docker.compose.project.config_files` labels, one JSON string per
+/// non-empty line of `stdout`, are given: a container is this workspace's exactly when its label, split at `,`,
+/// holds the scope's compose file as an identical string. `Err` for a line that is no JSON string.
+fn ownership_of(stdout: &str, compose: &ComposeScope) -> Result<Ownership, ()> {
+    let file = compose.file.to_string_lossy();
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(label) = serde_json::from_str::<String>(line.trim()) else {
+            return Err(());
+        };
+        if !label.split(',').any(|held| held == file) {
+            return Ok(Ownership::Foreign {
+                project: compose.project.clone(),
+                config_files: label,
+            });
+        }
+    }
+    Ok(Ownership::Owned)
+}
+
+impl Ownership {
+    /// Where an action goes on: `Owned`; otherwise the failure that refuses the project.
+    fn require(self, compose: &ComposeScope) -> Result<(), ProviderFailure> {
+        let Self::Foreign {
+            project,
+            config_files,
+        } = self
+        else {
+            return Ok(());
+        };
+        let file = compose.file.display();
+        Err(failure(
+            1,
+            format!(
+                "compose project {project} holds a container created from `{config_files}`, not from `{file}`, \
+                 so it is not this workspace's; if the containers are this workspace's after all, remove them by \
+                 hand with `docker compose -p {project} down` or `docker rm -f <id>…`; winter runs neither"
+            ),
+        ))
+    }
+}
+
 const PORT_BASE: &str = "WINTER_PORT_BASE";
 const WORKSPACE_PORT_BASE: &str = "WINTER_WORKSPACE_PORT_BASE";
 
@@ -365,6 +417,55 @@ fn list_containers(
     with_compose_call(call, compose, environment, &ps, &[], |call, docker| {
         captured(call.programs.run(docker), call.interrupts)
     })
+}
+
+/// The project check: refuses a compose project that holds a container created from another compose file.
+/// `docker ps --all --no-trunc --filter label=com.docker.compose.project=P --format <config_files label>`, run
+/// on the daemon the compose calls reach.
+fn check_ownership(
+    call: &mut Invocation<'_, '_>,
+    compose: &ComposeScope,
+    environment: &LaunchEnvironment,
+) -> Result<(), ProviderFailure> {
+    let filter = format!("label=com.docker.compose.project={}", compose.project);
+    let format = r#"{{json (.Label "com.docker.compose.project.config_files")}}"#;
+    let words = [
+        "docker",
+        "ps",
+        "--all",
+        "--no-trunc",
+        "--filter",
+        &filter,
+        "--format",
+        format,
+    ];
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let env: Vec<(&OsStr, &OsStr)> = environment
+        .env
+        .iter()
+        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+        .collect();
+    let remove: Vec<&OsStr> = environment.remove.iter().map(OsStr::new).collect();
+    let docker = Call {
+        program: Program::Argv,
+        args: &args,
+        cwd: call.root,
+        timeout: None,
+        env: &env,
+        remove: &remove,
+        stdin: Stdin::Null,
+        group: Group::Inherit,
+        interrupts: None,
+    };
+    let stdout = captured(call.programs.run(&docker), call.interrupts)?;
+    let Ok(ownership) = ownership_of(&String::from_utf8_lossy(&stdout), compose) else {
+        let message = format!(
+            "docker ps project check output could not be read for project {}",
+            compose.project
+        );
+        return Err(failure(1, message));
+    };
+    ownership.require(compose)
 }
 
 /// One container of `docker compose ps --all --format json`, as far as this provider reads it.
@@ -1117,6 +1218,8 @@ impl ServiceProvider for Docker {
         }
         let compose = compose_scope(config, call.service_prefix, scope, call.host)
             .map_err(|precondition| failure(1, precondition.to_string()))?;
+        let environment = compose_environment(env, &compose, config);
+        check_ownership(call, &compose, &environment)?;
         let segment = target.service.as_deref();
         let services = match Selection::of(segment, declared) {
             Selection::Whole => Vec::new(),
@@ -1136,7 +1239,6 @@ impl ServiceProvider for Docker {
                 services
             }
         };
-        let environment = compose_environment(env, &compose, config);
         compose_call(call, &compose, &environment, &["up", "-d"], &services)?;
         let covered = if services.is_empty() {
             declared
@@ -1165,6 +1267,7 @@ impl ServiceProvider for Docker {
             compose => compose.map_err(|precondition| failure(1, precondition.to_string()))?,
         };
         let environment = compose_environment(env, &compose, config);
+        check_ownership(call, &compose, &environment)?;
         let segment = target.service.as_deref();
         match Selection::of(segment, config.services(compose.kind)) {
             // No flag, so every volume stays.
@@ -1197,6 +1300,7 @@ impl ServiceProvider for Docker {
         };
         let base_name = status_port_base(compose.kind);
         let environment = compose_environment_from(env, &compose, config, base_name);
+        check_ownership(call, &compose, &environment)?;
         let stdout = list_containers(call, &compose, &environment)?;
         let stdout = String::from_utf8_lossy(&stdout);
         let PsOutput::Containers(containers) = parse_ps(&stdout, call.diagnostics) else {
@@ -1316,6 +1420,10 @@ mod tests {
         /// one repeats, and none answers every service of `up`'s tests ready.
         polls: Mutex<VecDeque<Option<Finished>>>,
         polled: Mutex<Vec<Recorded>>,
+        /// What the project check prints: one JSON string per container.
+        labels: &'static str,
+        /// The project checks, which are run, not streamed.
+        checks: Mutex<Vec<Recorded>>,
     }
 
     impl Recording {
@@ -1327,6 +1435,8 @@ mod tests {
                 calls: Mutex::default(),
                 polls: Mutex::default(),
                 polled: Mutex::default(),
+                labels: "",
+                checks: Mutex::default(),
             }
         }
 
@@ -1342,6 +1452,11 @@ mod tests {
         fn calls(self) -> Vec<Recorded> {
             self.calls.into_inner().expect("calls")
         }
+    }
+
+    /// The compose file of the scope `alpha` as the label of a container made from it.
+    fn own_label() -> String {
+        format!("{ENV_FILE:?}")
     }
 
     fn text(word: &OsStr) -> String {
@@ -1372,6 +1487,10 @@ mod tests {
 
     impl RunPrograms for Recording {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            if call.args.iter().any(|word| *word == "--no-trunc") {
+                self.checks.lock().expect("checks").push(recorded(call));
+                return Ok(finished(Exit::Code(0), self.labels, ""));
+            }
             self.polled.lock().expect("polled").push(recorded(call));
             let mut polls = self.polls.lock().expect("polls");
             let answer = if polls.len() > 1 {
@@ -1973,6 +2092,7 @@ mod tests {
         answer: Result<(), ProviderFailure>,
         err: String,
         calls: Vec<Recorded>,
+        checks: Vec<Recorded>,
         interrupts: usize,
     }
 
@@ -1994,10 +2114,12 @@ mod tests {
                 let answer = action(call, &target);
                 (answer, address(call.interrupts))
             });
+        let checks = std::mem::take(&mut *programs.checks.lock().expect("checks"));
         Acted {
             answer,
             err,
             calls: programs.calls(),
+            checks,
             interrupts,
         }
     }
@@ -3156,6 +3278,7 @@ mod tests {
         answer: Result<StatusDocument, ProviderFailure>,
         err: String,
         calls: Vec<Recorded>,
+        checks: Vec<Recorded>,
         interrupts: usize,
     }
 
@@ -3181,10 +3304,17 @@ mod tests {
         /// Whether an interrupt arrives while the call runs.
         interrupted: bool,
         calls: Mutex<Vec<Recorded>>,
+        /// What the project check prints.
+        labels: &'static str,
+        checks: Mutex<Vec<Recorded>>,
     }
 
     impl RunPrograms for Listing {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            if call.args.iter().any(|word| *word == "--no-trunc") {
+                self.checks.lock().expect("checks").push(recorded(call));
+                return finished(Exit::Code(0), self.labels, "");
+            }
             self.calls.lock().expect("calls").push(recorded(call));
             if self.interrupted {
                 call.interrupts.expect("interrupts").note();
@@ -3208,6 +3338,8 @@ mod tests {
             finished: finished(exit, stdout, stderr).ok(),
             interrupted: false,
             calls: Mutex::default(),
+            labels: "",
+            checks: Mutex::default(),
         }
     }
 
@@ -3247,6 +3379,7 @@ mod tests {
             answer,
             err,
             calls: programs.calls.into_inner().expect("calls"),
+            checks: programs.checks.into_inner().expect("checks"),
             interrupts,
         }
     }
@@ -3439,5 +3572,176 @@ mod tests {
         let status = status_of(&two_services(), "alpha", None, &[], listed("not json"));
         let message = "compose ps output could not be read for project winter-alpha";
         assert_eq!(status.answer, Err(failure(1, message.to_owned())));
+    }
+
+    fn scope_of(file: &str) -> ComposeScope {
+        ComposeScope {
+            scope: "alpha".to_owned(),
+            kind: ScopeKind::Env,
+            project: "winter-alpha".to_owned(),
+            file: PathBuf::from(file),
+        }
+    }
+
+    #[test]
+    fn a_project_is_owned_when_no_container_is_foreign() {
+        let scope = scope_of("/ws/a.yml");
+        for stdout in [
+            "",
+            "\n",
+            "\"/ws/a.yml\"\n",
+            "\"/ws/b.yml,/ws/a.yml\"\n\"/ws/a.yml\"\n",
+        ] {
+            assert_eq!(
+                ownership_of(stdout, &scope),
+                Ok(Ownership::Owned),
+                "{stdout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_container_whose_label_lacks_the_file_as_an_identical_string_is_foreign() {
+        let scope = scope_of("/ws/a.yml");
+        let old = "/ws/.winter/config/winter-service-docker/a.yml";
+        for label in ["", old, "/ws/a.yml/", "/ws/a.yml.bak,/ws/b.yml"] {
+            let stdout = format!("\"/ws/a.yml\"\n{label:?}\n");
+            let expected = Ownership::Foreign {
+                project: "winter-alpha".to_owned(),
+                config_files: label.to_owned(),
+            };
+            assert_eq!(ownership_of(&stdout, &scope), Ok(expected), "{label:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_no_json_string_is_no_answer() {
+        let scope = scope_of("/ws/a.yml");
+        for stdout in ["not json\n", "42\n", "\"/ws/a.yml\"\nnot json\n"] {
+            assert_eq!(ownership_of(stdout, &scope), Err(()), "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_check_names_the_call_and_the_project() {
+        let mut programs = Recording::exiting(0);
+        programs.labels = "not json\n";
+        let upped = up(&two_services(), "alpha", None, programs);
+        let message = "docker ps project check output could not be read for project winter-alpha";
+        assert_eq!(upped.answer, Err(failure(1, message.to_owned())));
+        assert_eq!(upped.calls, []);
+    }
+
+    #[test]
+    fn the_foreign_message_names_the_project_the_label_the_file_and_both_removals() {
+        let mut programs = Recording::exiting(0);
+        programs.labels = "\"/elsewhere/a.yml\"\n";
+        let upped = up(&two_services(), "alpha", None, programs);
+        let message = upped.answer.expect_err("refused").message;
+        for part in [
+            "winter-alpha",
+            "/elsewhere/a.yml",
+            ENV_FILE,
+            "`docker compose -p winter-alpha down`",
+            "`docker rm -f <id>…`",
+        ] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_project_check_is_one_captured_call_in_the_compose_environment() {
+        let upped = up(&two_services(), "alpha", None, Recording::exiting(0));
+        let expected = Recorded {
+            program: Program::Argv,
+            args: [
+                "docker",
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                "label=com.docker.compose.project=winter-alpha",
+                "--format",
+                r#"{{json (.Label "com.docker.compose.project.config_files")}}"#,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            cwd: PathBuf::from("/ws"),
+            timeout: None,
+            env: pairs(&[
+                ("WINTER_PORT_BASE", "4020"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                ("WSD_PORT_API", "4020"),
+                ("WSD_PORT_DB", "4021"),
+            ]),
+            remove: vec!["WINTER_ENV".to_owned()],
+            stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
+        };
+        assert_eq!(upped.checks, [expected]);
+        assert_eq!(upped.calls.len(), 1);
+    }
+
+    #[test]
+    fn a_foreign_project_is_refused_by_up_and_down_after_the_check_and_before_any_effect() {
+        let own = own_label();
+        let foreign = format!("{own}\n\"/elsewhere/a.yml\"\n");
+        let foreign: &'static str = Box::leak(foreign.into_boxed_str());
+        for action in [up, down] {
+            let mut programs = Recording::exiting(0);
+            programs.labels = foreign;
+            let acted = action(&two_services(), "alpha", None, programs);
+            assert_eq!(acted.answer.expect_err("refused").exit, 1);
+            assert_eq!(acted.checks.len(), 1);
+            assert_eq!(acted.calls, []);
+            assert_eq!(acted.err, "");
+        }
+    }
+
+    #[test]
+    fn an_owned_project_goes_on_after_one_check() {
+        let own: &'static str = Box::leak(format!("{}\n", own_label()).into_boxed_str());
+        for action in [up, down] {
+            let mut programs = Recording::exiting(0);
+            programs.labels = own;
+            let acted = action(&two_services(), "alpha", None, programs);
+            assert_eq!(acted.answer, Ok(()));
+            assert_eq!(acted.checks.len(), 1);
+            assert_eq!(acted.calls.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_scope_without_a_compose_file_records_no_project_check() {
+        let config = services(&[("api", "project")]);
+        for action in [up, down] {
+            let acted = action(&config, "alpha", None, Recording::exiting(0));
+            assert!(acted.answer.is_err());
+            assert_eq!(acted.checks, []);
+            assert_eq!(acted.calls, []);
+        }
+        let status = status_of(&config, "alpha", None, &[], listed(""));
+        assert!(status.answer.is_err());
+        assert_eq!(status.checks, []);
+    }
+
+    #[test]
+    fn a_foreign_project_reports_no_status_and_lists_nothing() {
+        let mut programs = listed(PROJECT);
+        programs.labels = "\"/elsewhere/a.yml\"\n";
+        let status = status_of(&two_services(), "alpha", None, &[], programs);
+        assert_eq!(status.answer.expect_err("refused").exit, 1);
+        assert_eq!(status.checks.len(), 1);
+        assert_eq!(status.calls, []);
+    }
+
+    #[test]
+    fn a_failed_check_of_status_is_the_failure_of_the_call() {
+        let mut programs = listed(PROJECT);
+        programs.labels = "not json";
+        let status = status_of(&two_services(), "alpha", None, &[], programs);
+        assert!(status.answer.is_err());
+        assert_eq!(status.calls, []);
     }
 }
