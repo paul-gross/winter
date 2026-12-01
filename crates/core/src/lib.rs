@@ -146,8 +146,8 @@ pub use provision::events::{
     json as provision_json, text as provision_text,
 };
 pub use provision::execute::{
-    CwdRun, Executed, HandlerOutcome, NotAttempted, PhaseOutcome, Precondition, Scopes, Status,
-    StepRef, Stop as ProvisionStop, run as run_provision, run_leg,
+    CwdRun, Executed, HandlerOutcome, NotAttempted, PhaseOutcome, Precondition, Status, StepRef,
+    Stop as ProvisionStop, run_leg,
 };
 pub use provision::plan::{
     Notice, Phase, PhaseScope, Plan as ProvisionPlan, Selector, ServiceToken, Shared, StagePlan,

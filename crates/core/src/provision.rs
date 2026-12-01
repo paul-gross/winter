@@ -1,13 +1,32 @@
 //! Provisioning: the handlers the workspace configuration declares, and what one `provision` or `clean`
 //! invocation asks of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 
 use toml::{Table, Value};
 
-use crate::config_model::{ProjectRepository, RawTable, config_value, value_type};
-use crate::termination::{CommandFault, CommandField, ProvisionEntryError};
+use crate::config_load;
+use crate::config_model::{ProjectRepository, RawTable, Workspace, config_value, value_type};
+use crate::diagnostics::Diagnostics;
+use crate::env_name::{self, Reserved};
+use crate::environments::present;
+use crate::pattern_match::{bare_name, fnmatchcase, is_glob};
+use crate::pins::repin::RunEnd;
+use crate::ports::Ports;
+use crate::process::{Interrupts, ProcessEnv};
+use crate::provision::events::ProvisionSink;
+use crate::provision::execute::{Executed, Scopes, Status};
+use crate::provision::plan::Shared;
+use crate::services::builtin;
+use crate::services::dispatch::DispatchPorts;
+use crate::services::host::ProviderHost;
+use crate::state_registry;
+use crate::termination::{
+    CommandFault, CommandField, ConfigError, EnvNameError, InternalError, ProvisionCommandError,
+    ProvisionEntryError, SelectionError,
+};
 
 pub(crate) mod events;
 pub(crate) mod execute;
@@ -358,6 +377,211 @@ pub enum CheckMode {
     Bypass,
     /// No stage requires a service.
     Off,
+}
+
+/// What a text preview ends with, on stdout.
+pub(crate) const PREVIEW_DISCLAIMER: &str = "Commands run through sh -c with the caller's permissions; \
+    a working directory is where a command starts, not a limit on what it can reach.";
+
+/// What one invocation came to.
+#[derive(Debug)]
+pub(crate) enum Provisioned {
+    /// The patterns, all of them globs, select no environment; `line` says so.
+    NoMatch { line: String },
+    /// `Completed` once every phase has closed, with `success` when each ended [`Status::Ok`] and no selected
+    /// environment is missing; `Stopped` with the ending of a sink that could not write.
+    Ran(RunEnd),
+    /// An interrupt was noted while the run deferred it. The invocation ends as an interrupted one, whatever
+    /// the run it holds came to.
+    Interrupted(
+        #[allow(
+            dead_code,
+            reason = "what the run came to, which the interrupt overrides"
+        )]
+        RunEnd,
+    ),
+}
+
+/// Why a run ended before any phase started: nothing ran, and no event was sent.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ProvisionError {
+    #[error("{0}")]
+    Config(#[source] Box<ConfigError>),
+    #[error("{0}")]
+    Command(#[source] ProvisionCommandError),
+    #[error("{0}")]
+    EnvName(#[source] EnvNameError),
+    #[error("{0}")]
+    Selection(#[source] SelectionError),
+    #[error("{0}")]
+    Internal(#[source] Box<InternalError>),
+}
+
+fn config_error(error: ConfigError) -> ProvisionError {
+    ProvisionError::Config(Box::new(error))
+}
+
+/// Runs, or under [`Request::dry_run`] previews, what `request` asks of the workspace found from `start`, and
+/// sends each event to `sink`.
+///
+/// Each pattern is checked for its shape before anything is read. The configuration is then loaded, the env
+/// index registry read, and the environments selected. A selection with no existing environment is refused
+/// before the `[provision]` table is parsed; otherwise each selected environment that is no directory is
+/// reported after the last phase. Every refusal comes before the first event and the first command.
+///
+/// `interrupts` is deferred from the first phase until the last closing event of a run, not of a preview, and is
+/// released before this returns.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the one call of a command: its ports, inputs, and the sink it owns"
+)]
+pub(crate) fn run(
+    ports: &Ports<'_>,
+    host: &dyn ProviderHost,
+    interrupts: &Interrupts,
+    env: &ProcessEnv,
+    diagnostics: &mut Diagnostics<'_>,
+    start: &Path,
+    request: &Request,
+    sink: &mut ProvisionSink<'_>,
+) -> Result<Provisioned, ProvisionError> {
+    for pattern in &request.patterns {
+        bare_name(pattern).map_err(ProvisionError::Selection)?;
+    }
+    let workspace = config_load::load(ports.files, start).map_err(config_error)?;
+    let registry =
+        state_registry::read_in_order(ports.files, &workspace.root).map_err(config_error)?;
+    let names = select(ports, &workspace, &registry, &request.patterns)?;
+    if names.is_empty() {
+        let line = format!("No environments matched: {}", request.patterns.join(" "));
+        return Ok(Provisioned::NoMatch { line });
+    }
+
+    let (envs, missing): (Vec<String>, Vec<String>) = names
+        .into_iter()
+        .partition(|name| ports.files.is_dir(&workspace.root.join(name)));
+    if envs.is_empty()
+        && let Some(first) = missing.first()
+    {
+        return Err(ProvisionError::Command(ProvisionCommandError::EnvMissing {
+            env: first.clone(),
+            path: workspace.root.join(first),
+        }));
+    }
+
+    let handlers = parse_handlers(
+        &workspace.config.provision,
+        &workspace.config.project_repositories,
+    )
+    .map_err(|error| config_error(ConfigError::ProvisionEntry(error)))?;
+    let selector = request
+        .name
+        .as_deref()
+        .map(plan::selector)
+        .transpose()
+        .map_err(ProvisionError::Command)?;
+    let plan = plan::build(
+        &handlers,
+        request,
+        Shared::Run,
+        selector.as_ref(),
+        &envs,
+        &missing,
+    )
+    .map_err(ProvisionError::Command)?;
+
+    let providers = builtin();
+    let dispatch = DispatchPorts {
+        providers: &providers,
+        workspace: &workspace,
+        snapshot: env,
+        files: ports.files,
+        host,
+        programs: ports.programs,
+        interrupts,
+    };
+    let registry: BTreeMap<String, i64> = registry.into_iter().collect();
+    if request.dry_run {
+        let previewed = preview::run(
+            ports,
+            diagnostics,
+            &workspace,
+            &registry,
+            &plan,
+            &dispatch,
+            sink,
+        );
+        return Ok(Provisioned::Ran(ended(previewed, &plan)));
+    }
+
+    interrupts.defer();
+    let executed = execute::run(
+        ports,
+        diagnostics,
+        &workspace,
+        &plan,
+        &dispatch,
+        &mut Scopes::new(registry),
+        sink,
+    );
+    interrupts.release();
+    let ran = ended(executed, &plan);
+    Ok(if interrupts.pending() {
+        Provisioned::Interrupted(ran)
+    } else {
+        Provisioned::Ran(ran)
+    })
+}
+
+/// How a run of `plan` that ended as `executed` is answered. An interrupted run is never a success.
+fn ended(executed: Executed, plan: &plan::Plan) -> RunEnd {
+    match executed {
+        Executed::Completed(outcomes) => RunEnd::Completed {
+            success: plan.missing.is_empty()
+                && outcomes.iter().all(|outcome| outcome.status == Status::Ok),
+        },
+        Executed::Interrupted(_) => RunEnd::Completed { success: false },
+        Executed::Stopped(ending) => RunEnd::Stopped(ending),
+    }
+}
+
+/// The environments `patterns` select, given the env index `registry`: the literal names, without repeats and
+/// sorted by code point, whether or not each names an environment; then the environments present that a glob
+/// matches and no literal names, sorted. Each name selected passes [`env_name::check`], the literals first, in
+/// the order given.
+///
+/// A literal that names no environment is kept, for [`run`] to report; so this is not
+/// [`env_selection::reach`](crate::reach), which refuses one.
+fn select(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    registry: &[(String, i64)],
+    patterns: &[String],
+) -> Result<Vec<String>, ProvisionError> {
+    let (globs, literals): (Vec<&str>, Vec<&str>) = patterns
+        .iter()
+        .map(String::as_str)
+        .partition(|pattern| is_glob(pattern));
+    let reserved = Reserved::of(&workspace.config);
+    for literal in &literals {
+        env_name::check(literal, &reserved).map_err(ProvisionError::EnvName)?;
+    }
+    let literals: BTreeSet<&str> = literals.into_iter().collect();
+    let mut names: Vec<String> = literals.iter().map(|&name| name.to_owned()).collect();
+    if globs.is_empty() {
+        return Ok(names);
+    }
+    let mut globbed = present(ports.files, &workspace.root, &workspace.config, registry)
+        .map_err(|error| ProvisionError::Internal(Box::new(error)))?;
+    globbed.retain(|name| {
+        !literals.contains(name.as_str()) && globs.iter().any(|glob| fnmatchcase(name, glob))
+    });
+    globbed.sort();
+    for name in &globbed {
+        env_name::check(name, &reserved).map_err(ProvisionError::EnvName)?;
+    }
+    names.append(&mut globbed);
+    Ok(names)
 }
 
 #[cfg(test)]

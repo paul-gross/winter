@@ -35,6 +35,7 @@ there, stops the services of the environments it destroys and removes their prov
 `ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `ws clean` removes the untracked files and directories of the worktrees of that workspace.
 `ws restack` rewrites a chain of environment branches and can leave a worktree mid-rebase for manual recovery.
+`provision` and `clean` run the shell commands the configuration of that workspace declares.
 `ws fetch` fetches into the source checkouts and standalones of that workspace and fast-forwards source checkouts.
 `ws pull` does that too, and moves the branches of its worktrees and standalones, may stash their changes, and writes
 its lock.
@@ -213,6 +214,18 @@ unless `--autostash` is given, which stashes the changes and restores them after
 warning names the checkout and the stash is kept. One standalone that fails does not stop the next. `--json` prints one
 event per line as it happens.
 
+`provision PATTERNS...` installs the dependencies, creates the resources, and loads the data of each matched feature
+environment, running the `[provision]` handlers of the configuration stage by stage: `dependency`, `resource`, `data`.
+`--stage` runs one stage, `--destroy` and `--reset`, each with `--stage` or `--name`, run the other commands, `--seed`
+runs resource and then data, `--name SCOPE.NAME` runs one handler, `--dry-run` runs nothing, and `--json` prints one
+event per line. Nothing asks for confirmation: a destructive command of a workspace-scope handler runs only under
+`--name workspace.<name>`. Each command is a fresh `sh -c` with the caller's permissions. A stage whose handlers
+require services checks them first and starts only the ones not running; this version has no provider built in, so such a
+stage fails unless `--no-service-check` is given. `clean PATTERNS...` runs only the declared `clean` commands and takes
+`--stage`, `--name`, `--no-service-check`, `--dry-run`, and `--json`; it is not `ws clean`. Both exit 0 when everything
+succeeded or only globs matched nothing, and 1 otherwise. Read `winter-workspace context provision` and
+`winter-workspace context clean`.
+
 `service status [PATTERNS]...` reports the state of the matched services, every one when no pattern is given, as the
 service providers answer it, and changes nothing; `--json` prints one document. Each failure is one line on stderr, the
 document printed then is incomplete, and the exit code is that of the first: a failing provider's own, or 1 when the
@@ -310,14 +323,16 @@ and it is off unless the environment switches it on.
 | `1–255` | Provider passthrough | `service status`, `down`, `restart`, `up`, or `logs` with a failing provider: that provider's exit code, the first of several.                           |
 
 An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
-the status calls of `service status` run, it instead waits for them, prints no result, and exits 130. While the stop
-calls of `service down` or the start calls of `service up` run, it waits for the running one, makes no later one, and
-exits 1. While a call of `service restart` runs, it waits for that call, calls no further provider, and ends with
-`aborted` and exit code 1. While a call of a `service logs` backlog runs, it waits for that call, calls no further
-provider, prints nothing more, and exits 130. While `service logs --follow` runs, it stops every provider, prints no
-further record, and exits 130. During the wait of `service up --wait` it exits 130, after what the command had already
-written. This version has no provider built in, so none of these calls runs and no interrupt gives 130. A process that
-was started with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
+the phases of `provision` or `clean` run, it instead waits for the running command, starts nothing more, writes what was
+not attempted, and ends with `aborted` and exit code 1; under `--dry-run` it ends at once. While the status calls of
+`service status` run, it instead waits for them, prints no result, and exits 130. While the stop calls of `service down`
+or the start calls of `service up` run, it waits for the running one, makes no later one, and exits 1. While a call of
+`service restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1.
+While a call of a `service logs` backlog runs, it waits for that call, calls no further provider, prints nothing more,
+and exits 130. While `service logs --follow` runs, it stops every provider, prints no further record, and exits 130.
+During the wait of `service up --wait` it exits 130, after what the command had already written. This version has no
+provider built in, so none of these calls runs and no interrupt gives 130. A process that was started with the interrupt
+signal ignored leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 

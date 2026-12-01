@@ -2820,6 +2820,136 @@ heads() { local wt; for wt in {alpha,beta}/{api,web,docs}; do rev "$wt" HEAD; do
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-provision`
+
+Exercises `provision` and `clean` through the built binary: what they run and in which order, their refusals and
+selection, their preview, the handling of shared destructive commands and required services, and what SIGINT does to a
+run. Use it when changing the selection they make, their refusals, how a run is made or interrupted, their results, or
+the command wiring. Component tests cover the same contract automatically, except SIGINT, which
+[no test sends](../standards/testing.md#what-a-test-never-does): case 10 is the only exercise of it end to end. It needs
+`jq` and bash on Linux.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
+setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does so and says what it makes; run it, and
+then this, in the same shell. It records the env indexes, without which no handler of a feature env can run, and
+declares handlers that each append what they ran to `$log`. `step` runs the binary as `run` does, with an empty stdin,
+and keeps the log of that run alone:
+
+```bash
+printf '[env_index]\nalpha = 1\nbeta = 2\n' >"$ws/.winter/state.toml"
+log=$evidence/handlers.log
+cat >>"$ws/.winter/config.toml" <<EOF
+
+[[provision.dependency]]
+scope = "feature-environment"
+apply = 'echo "dependency apply \$WINTER_ENV" >>$log'
+
+[[provision.resource]]
+scope = "workspace"
+name = "db"
+apply = 'echo "resource apply workspace" >>$log'
+destroy = 'echo "resource destroy workspace" >>$log'
+
+[[provision.resource]]
+scope = "feature-environment"
+apply = 'echo "resource apply \$WINTER_ENV" >>$log'
+destroy = 'echo "resource destroy \$WINTER_ENV" >>$log'
+clean = 'echo "resource clean \$WINTER_ENV" >>$log'
+
+[[provision.data]]
+scope = "feature-environment"
+apply = 'echo "data apply \$WINTER_ENV" >>$log'
+EOF
+cp "$ws/.winter/config.toml" "$tree/config.base"
+step() {
+  : >"$log"
+  run "$@" </dev/null
+  cp "$log" "$evidence/$1.log"
+}
+```
+
+1. **Chain.** `step chain provision alpha`. Expect exit 0, empty stderr, and a log of `resource apply workspace`, then
+   `dependency apply alpha`, `resource apply alpha`, and `data apply alpha`. `step chain-json provision alpha --json`:
+   every stdout line parses with `jq -c .`, and the last is `finished` with `status` `ok`.
+2. **Seed.** `step seed provision alpha --stage resource --seed`. Expect exit 0 and a log of
+   `resource apply workspace`, `resource apply alpha`, and `data apply alpha`.
+3. **Refusals.**
+
+   ```bash
+   step both provision alpha --reset --destroy
+   step seedless provision alpha --seed
+   step untargeted provision alpha --destroy
+   ```
+
+   Each exits 1 with zero stdout bytes and an empty log. Their stderr says, in turn,
+   `--reset and --destroy are mutually exclusive`, `--seed requires --stage resource`, and
+   `--destroy requires --stage or --name`.
+4. **Selection.** `step sorted provision beta alpha alpha` exits 0; the log holds the workspace line, then the three
+   lines of `alpha`, then the three of `beta`, once each. `step nomatch provision 'zz*'` exits 0 with stdout
+   `No environments matched: zz*` and an empty log.
+5. **Missing.** `step typo provision typo` exits 1 with a stderr that names `winter ws init typo`, zero stdout bytes,
+   and an empty log. `step partial provision alpha typo` exits 1; the log holds the lines of case 1, stdout ends
+   with the opening line of `typo`, and stderr says that it does not exist.
+6. **Preview.** `step preview provision alpha --dry-run` exits 0 with an empty log, and its last stdout line is
+   `Commands run through sh -c with the caller's permissions; a working directory is where a command starts, not a limit on what it can reach.`
+   `step preview-json provision alpha --dry-run --json` exits 0 with an empty log; every line parses, some have `type`
+   `plan_handler`, and none is that sentence.
+7. **Shared destroy.** `step destroy provision alpha beta --destroy --stage resource`. Expect exit 0, no prompt, a log
+   of `resource destroy alpha` and `resource destroy beta` alone, and a stdout that says the workspace-scope handler was
+   skipped and names `--name workspace.db`. `step destroy-json provision alpha beta --destroy --stage resource --json`
+   has one `handler_warn`, with `notice` `shared_skipped`.
+8. **Clean.** `step clean clean alpha`. Expect exit 0 and a log of `resource clean alpha` alone.
+9. **Required service.** A handler that requires a service is declared for this case alone:
+
+   ```bash
+   cat >>"$ws/.winter/config.toml" <<EOF
+
+   [[provision.data]]
+   scope = "feature-environment"
+   required_services = ["workspace/db"]
+   apply = 'echo "data needs-service \$WINTER_ENV" >>$log'
+   EOF
+   step unchecked provision alpha --stage data
+   step bypass provision alpha --stage data --no-service-check
+   cp "$tree/config.base" "$ws/.winter/config.toml"
+   ```
+
+   `unchecked` exits 1 with an empty log and says on stderr that no service provider is active, since none is built in.
+   `bypass` exits 0 with the log lines `data apply alpha` and `data needs-service alpha`, and its stdout says the
+   services were not checked.
+10. **Interrupt.** Add a handler that blocks on a FIFO, start a run with job control on, so that it has a process group
+    of its own with SIGINT at its default, and signal the group once the handler is waiting:
+
+    ```bash
+    mkfifo "$tree/block"
+    cat >>"$ws/.winter/config.toml" <<EOF
+
+    [[provision.dependency]]
+    scope = "feature-environment"
+    apply = 'echo "blocked \$WINTER_ENV" >>$log; : >$tree/ready; read line <$tree/block'
+    EOF
+    : >"$log"
+    set -m
+    (cd "$ws" && exec "${pin[@]}" "$binary" provision alpha beta --json </dev/null) \
+      >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr" &
+    job=$!
+    set +m
+    for _ in $(seq 100); do test -e "$tree/ready" && break; sleep 0.1; done
+    if test -e "$tree/ready"; then kill -INT -- "-$job"; else kill -KILL -- "-$job"; echo 'never ready' >&2; fi
+    wait "$job"; printf '%s\n' "$?" >"$evidence/interrupt.exit"
+    cp "$log" "$evidence/interrupt.log"
+    cp "$tree/config.base" "$ws/.winter/config.toml"
+    ```
+
+    Expect exit 1, `aborted` on stderr, and a log that ends with `blocked alpha`: nothing of the later stages or of
+    `beta` ran. Every stdout line parses. The events of `alpha` end with the blocked handler's `handler_result`, then
+    `finished` with `stop.kind` `interrupted`, and its `not_attempted` names the `resource` and `data` handlers. After
+    them come `started` and `finished` for `beta`, with `not_attempted` naming each of its handlers, and nothing else.
+
+**Success.** Every case has the stated exit, streams, and log. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
+outside `$tree` is touched.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |

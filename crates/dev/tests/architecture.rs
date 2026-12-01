@@ -274,7 +274,8 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-ws-push",
             "workspace:manual-ws-reset",
             "workspace:manual-ws-clean",
-            "workspace:manual-ws-checkout"
+            "workspace:manual-ws-checkout",
+            "workspace:manual-provision"
         ]
     );
     for (id, text) in &methods {
@@ -294,6 +295,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             || id == "workspace:manual-service-restart"
             || id == "workspace:manual-service-logs"
             || id == "workspace:manual-service-tmux-log-writer"
+            || id == "workspace:manual-provision"
             || id.starts_with("workspace:manual-repo-")
             || id.starts_with("workspace:manual-ws-")
         {
