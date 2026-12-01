@@ -3,9 +3,9 @@ id: ws/destroy
 title: Tear down feature environments
 ---
 
-`winter-workspace ws destroy <PATTERNS>...` stops the services of each feature environment the patterns select, then
-removes its worktrees, its directory when nothing else is in it, its block in the workspace exclude file, and its
-port-offset index. It is destructive: read what it keeps before you run it.
+`winter-workspace ws destroy <PATTERNS>...` stops the services of each feature environment the patterns select whose
+directory is there, then removes its worktrees, its directory when nothing else is in it, its block in the workspace
+exclude file, and its port-offset index. It is destructive: read what it keeps before you run it.
 
 ## Selection
 
@@ -67,11 +67,16 @@ has already destroyed or stopped stays so.
 Before any worktree is removed, the environment's services are stopped in every active service provider. Services of the
 workspace scope keep running. A stop that fails, or a provider configuration that is refused, is a warning on stderr
 that starts `stopping services —`; the environment is still destroyed. An environment with no recorded index is warned
-of too, and its providers are called without an index or a port base.
+of too, and its providers are called without an index or a port base. An interrupt noted during the stop ends the run
+with `aborted`, before any provider state or worktree of that environment is removed.
+
+An environment whose directory is already gone has no service stopped, and its index is released all the same. Run
+`winter-workspace service down <env>` before this command to stop what it still runs.
 
 The state a provider holds for the environment is removed when every stop of that provider succeeded, and then
 `<env>/.winter` when nothing is left in it. A provider that failed keeps its state, so that its logs remain. State that
-cannot be removed fails that environment, and the teardown goes on.
+cannot be removed fails that environment, and the teardown goes on. So does state that is outside the environment
+directory, or that a symbolic link below it leads to, as when `<env>/.winter` is one: it is kept.
 
 `--dry-run` stops no service and does not list the stop; it may list `.winter` as keeping the directory.
 
@@ -81,10 +86,10 @@ A worktree is removed only through `git worktree remove`, and only when it is a 
 `projects/`. Ignored files in a removed worktree go with it. Without `--force`, one worktree with uncommitted work
 keeps the whole environment.
 
-Apart from provider state, everything else in the environment directory stays, and the directory with it: other files, clones, and worktrees of
-anything else. The branch `<env>` of each source checkout stays, as do its stashes. Sibling environments, `projects/`,
-and standalones are not changed. When a worktree cannot be removed, the directory, the exclude block, and the index
-stay.
+Apart from provider state, everything else in the environment directory stays, and the directory with it: other files,
+clones, and worktrees of anything else. The branch `<env>` of each source checkout stays, as do its stashes. Sibling
+environments, `projects/`, and standalones are not changed. When a worktree cannot be removed, the directory, the
+exclude block, and the index stay.
 
 ## Exit codes and recovery
 

@@ -152,6 +152,8 @@ calls as `crate::service_status`, likewise defers on its command's behalf, aroun
 around its dispatch, `service_up` defers around each dispatch and around the wait, and `restart` of
 `services/restart.rs`, called as `crate::service_restart`, and `logs` of `services/logs.rs`, called as
 `crate::service_logs`, defer around their provider calls; their command files map the answer and touch no `Interrupts`.
+`env_destroy` defers nothing around its service stop, and reads `pending()` after the dispatch, since a provider's call
+may have deferred around its own child.
 
 A command file names none of these:
 

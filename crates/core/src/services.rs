@@ -192,7 +192,7 @@ pub fn doctor_checks(
     let mut checks = Vec::new();
     let mut any_active = false;
     for backend in Backend::ALL {
-        let source = check_source(backend);
+        let source = source_name(backend);
         let current = match configuration(ports, backend) {
             Configuration::Current(current) => current,
             Configuration::Removed { old, new } => {
@@ -228,7 +228,7 @@ pub fn doctor_checks(
 }
 
 /// The provider of `backend` as a source of what the user reads: `service-<backend>`.
-pub(crate) fn check_source(backend: Backend) -> &'static str {
+pub(crate) fn source_name(backend: Backend) -> &'static str {
     match backend {
         Backend::Docker => "service-docker",
         Backend::ProcessCompose => "service-process-compose",

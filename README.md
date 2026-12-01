@@ -30,7 +30,8 @@ it does with agent files that are already there.
 `ws prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
 `ws connect` and `ws disconnect` write the git configuration of the worktrees of that workspace.
 `ws destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
-there, and runs `ws destroy` and `service down workspace` in its nested workspaces.
+there, stops the services of the environments it destroys and removes their provider state, and runs `ws destroy` and
+`service down workspace` in its nested workspaces.
 `ws reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `ws clean` removes the untracked files and directories of the worktrees of that workspace.
 `ws restack` rewrites a chain of environment branches and can leave a worktree mid-rebase for manual recovery.
@@ -87,16 +88,17 @@ skipped, and the first failure stops the run with exit code 1, keeping what was 
 
 `ws destroy PATTERNS...` tears down the feature environments the patterns name or match, one at a time: it removes each
 project's worktree, the environment directory when nothing else is in it, the environment's exclude block, and its
-port-offset index. Branches stay in the source checkouts, and whatever else the environment directory holds stays. It
-refuses an environment whose worktrees hold uncommitted work, or whose nested workspaces hold uncommitted or unpushed
-work, and with more than one pattern or any glob it asks first: `--force` does not ask and removes that work,
-`--dry-run` only reports, naming also the nested environments that would be destroyed and the nested workspaces whose
-services would be stopped, and `--json` prints one event per line. A nested workspace that cannot be read keeps its
-environment, with `--force` too. Before anything is removed, each nested workspace's environments are destroyed by its
-own `ws destroy`, and then its workspace services are stopped where it holds a service provider's configuration file,
-`.winter/config/service-<backend>/config.toml` or its old `winter-service-<backend>/` counterpart; a failure of either
-keeps the environment, with `--force` too. It exits 1 when any environment failed. Like the other mutating commands, it
-must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read
+port-offset index. Before the worktrees go, it stops the environment's services in every active provider and removes the
+state of each provider that stopped. Branches stay in the source checkouts, and whatever else the environment directory
+holds stays. It refuses an environment whose worktrees hold uncommitted work, or whose nested workspaces hold
+uncommitted or unpushed work, and with more than one pattern or any glob it asks first: `--force` does not ask and
+removes that work, `--dry-run` only reports, naming also the nested environments that would be destroyed and the nested
+workspaces whose services would be stopped, and `--json` prints one event per line. A nested workspace that cannot be
+read keeps its environment, with `--force` too. Before anything is removed, each nested workspace's environments are
+destroyed by its own `ws destroy`, and then its workspace services are stopped where it holds a service provider's
+configuration file, `.winter/config/service-<backend>/config.toml` or its old `winter-service-<backend>/` counterpart; a
+failure of either keeps the environment, with `--force` too. It exits 1 when any environment failed. Like the other
+mutating commands, it must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read
 `winter-workspace context ws/destroy`.
 
 `ws fetch [PATTERNS]...` fetches `origin` once for each project that has a matched worktree, every worktree when no
