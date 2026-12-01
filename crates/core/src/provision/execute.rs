@@ -14,8 +14,9 @@ use crate::ports::Ports;
 use crate::process::Interrupts;
 use crate::programs::{Call, Exit, Group, Program, RunPrograms, Stdin};
 use crate::provision::events::{ProvisionEvent, ProvisionSink, WarnKind, missing_worktree};
-use crate::provision::plan::{Phase, PhaseScope, Plan, Step};
-use crate::provision::{Action, Handler, HandlerScope, Stage};
+use crate::provision::plan::{Phase, PhaseScope, Plan, StagePlan, Step};
+use crate::provision::services::{self, CheckFailure, Started};
+use crate::provision::{Action, CheckMode, Handler, HandlerScope, Stage};
 use crate::scope_env::{Computed, Consumer, WORKSPACE_SCOPE, compute, launch_environment};
 use crate::services::dispatch::{DispatchPorts, PerDispatch, ScopeEnvs, computed_for};
 use crate::termination::{EnvError, Termination};
@@ -393,16 +394,22 @@ pub fn run_leg(
 /// that is not [`Status::Ok`] leaves every Env phase unattempted, and a precondition other than a missing
 /// environment leaves every later phase unattempted. Nothing a handler did is undone.
 ///
-/// No required service is checked.
+/// Before the first handler of a stage that requires services, they are checked as
+/// [`check_required_services`](crate::check_required_services) checks them, over `dispatch`, unless the plan
+/// bypasses the check, and [`ProvisionEvent::ServiceCheck`] is sent. A failed check fails the stage as a failure
+/// of the run's action would, before any of its handlers; a failure of the variables of the phase's own scope
+/// is the [`Precondition::Scope`] its first handler would have met. Each leg of a checked stage holds the
+/// summary of the check.
 ///
-/// The interrupt of the invocation is that of `dispatch`. It is read after each command, after each [`Scopes::launch`], and after each handler's result is
-/// sent, and at no other point: an interrupt noted between two reads does not hold back a lookup or command that
-/// starts before the next one. From the read that finds one pending, nothing later starts: the running handler's
-/// result, when a leg of it ran, is sent with the runs it made, its phase ends with [`Stop::Interrupted`],
-/// [`Status::Aborted`] at its stage when the leg is an apply and [`Status::Error`] otherwise, every later phase is
-/// [`NotAttempted::Interrupted`], the missing environments are reported, and the answer is
-/// [`Executed::Interrupted`]. The caller defers the interrupt around the call; without that, an interrupt ends
-/// the process before any of this.
+/// The interrupt of the invocation is that of `dispatch`. It is read after each command, after each
+/// [`Scopes::launch`], within the service check, and after each handler's result is sent, and at no other
+/// point: an interrupt noted between two reads does not hold back a lookup or command that starts before the
+/// next one. From the read that finds one pending, nothing later starts: the running handler's result, when a
+/// leg of it ran, is sent with the runs it made, its phase ends with [`Stop::Interrupted`], [`Status::Aborted`]
+/// at its stage when the leg is an apply and [`Status::Error`] otherwise, an interrupted check counting as a
+/// leg of the run's action, every later phase is [`NotAttempted::Interrupted`], the missing environments are
+/// reported, and the answer is [`Executed::Interrupted`]. The caller defers the interrupt around the call;
+/// without that, an interrupt ends the process before any of this.
 ///
 /// The first event the sink refuses ends the run as [`Executed::Stopped`]: a command already running is read to
 /// its end, nothing later starts, and nothing more is sent.
@@ -456,6 +463,32 @@ struct Progress {
 }
 
 impl Progress {
+    /// Records that a handler of `stage`, or its check, failed under `action`. A failed apply aborts the
+    /// phase at the stage.
+    fn fail(&mut self, action: Action, stage: Stage) {
+        self.failed = true;
+        // The status follows the action that failed: a leg's for a handler, the run's for a check.
+        if action == Action::Apply {
+            self.aborted_at = Some(stage);
+        }
+    }
+
+    /// Ends the phase on variables of `scope` that could not be computed.
+    fn unscoped(&mut self, scope: &str, error: EnvError) {
+        self.stop = Some(Stop::Precondition(Precondition::Scope {
+            scope: scope.to_owned(),
+            error: Box::new(error),
+        }));
+    }
+
+    /// The phase of a run of `action` has no later step to start.
+    fn ended(&self, action: Action) -> bool {
+        self.stop.is_some()
+            || self.aborted_at.is_some()
+            // A failed destroy or reset ends the phase too, with no stage to name.
+            || (self.failed && action != Action::Clean)
+    }
+
     /// Ends the phase on an interrupt that arrived during the leg `leg` of a handler of `stage`.
     fn interrupt(&mut self, leg: Action, stage: Stage) {
         self.stop = Some(Stop::Interrupted);
@@ -563,18 +596,78 @@ impl Run<'_, '_, '_, '_> {
                 self.send(&ProvisionEvent::NoHandlers { stage: stage.stage })?;
                 continue;
             }
+            let summary = match self.check(phase, stage, progress)? {
+                Checked::Passed(summary) => summary,
+                // No handler of the stage runs; under clean the later stages still do.
+                Checked::Failed if progress.ended(self.plan.action) => return Ok(()),
+                Checked::Failed => continue,
+            };
             for (step_at, step) in stage.steps.iter().enumerate() {
-                self.step(phase, (stage_at, step_at), step, progress)?;
-                if progress.stop.is_some() || progress.aborted_at.is_some() {
-                    return Ok(());
-                }
-                // A failed destroy or reset leg ends the phase too, with no stage to name.
-                if progress.failed && self.plan.action != Action::Clean {
+                self.step(
+                    phase,
+                    (stage_at, step_at),
+                    step,
+                    summary.as_deref(),
+                    progress,
+                )?;
+                if progress.ended(self.plan.action) {
                     return Ok(());
                 }
             }
         }
         Ok(())
+    }
+
+    /// Checks the services `stage` requires, when it requires any, and sends what the check came to. A check
+    /// that did not pass is recorded in `progress`.
+    fn check(
+        &mut self,
+        phase: &Phase,
+        stage: &StagePlan,
+        progress: &mut Progress,
+    ) -> Result<Checked, Termination> {
+        if stage.required.is_empty() {
+            return Ok(Checked::Passed(None));
+        }
+        let (outcome, summary) = match self.plan.service_check {
+            // A plan built under Off requires nothing.
+            CheckMode::Off => return Ok(Checked::Passed(None)),
+            CheckMode::Bypass => (None, "skipped".to_owned()),
+            CheckMode::Run => {
+                let outcome = services::check(
+                    self.dispatch,
+                    self.diagnostics,
+                    &stage.required,
+                    self.scopes,
+                );
+                let summary = summary(&outcome.started);
+                (Some(outcome), summary)
+            }
+        };
+        let failure = outcome
+            .as_ref()
+            .and_then(|outcome| outcome.failure.as_ref());
+        let checked = match failure {
+            None => Checked::Passed(Some(summary)),
+            Some(failure) => {
+                match failure {
+                    CheckFailure::Interrupted => {
+                        progress.interrupt(self.plan.action, stage.stage);
+                    }
+                    CheckFailure::Scope { scope, error } if scope == scope_name(&phase.scope) => {
+                        progress.unscoped(scope, (**error).clone());
+                    }
+                    _ => progress.fail(self.plan.action, stage.stage),
+                }
+                Checked::Failed
+            }
+        };
+        self.send(&ProvisionEvent::ServiceCheck {
+            stage: stage.stage,
+            required: stage.required.clone(),
+            outcome,
+        })?;
+        Ok(checked)
     }
 
     /// Warns of the notice of `step`, then runs its legs until one fails, a precondition is not met, or an
@@ -584,6 +677,7 @@ impl Run<'_, '_, '_, '_> {
         phase: &Phase,
         at: (usize, usize),
         step: &Step,
+        service_check: Option<&str>,
         progress: &mut Progress,
     ) -> Result<(), Termination> {
         let plan = self.plan;
@@ -614,51 +708,50 @@ impl Run<'_, '_, '_, '_> {
             let computed = match launched {
                 Ok(computed) => computed,
                 Err(error) => {
-                    progress.stop = Some(Stop::Precondition(Precondition::Scope {
-                        scope: scope.to_owned(),
-                        error: Box::new(error.clone()),
-                    }));
+                    progress.unscoped(scope, error.clone());
                     return Ok(());
                 }
             };
-            let outcome = match absent_project(self.ports, self.workspace, &phase.scope, handler) {
-                None => {
-                    progress.started.insert(at);
-                    run_leg(
-                        self.ports.programs,
-                        self.ports.tracer,
-                        self.diagnostics,
-                        self.workspace,
-                        &phase.scope,
-                        handler,
-                        leg,
-                        computed,
-                        self.dispatch.interrupts,
-                        self.sink,
-                    )?
-                }
-                Some((project, path)) if leg == Action::Clean => {
-                    let error = missing_worktree(&project, &path);
-                    self.send(&ProvisionEvent::ExecutionError {
-                        label: handler.label(),
-                        error: error.clone(),
-                    })?;
-                    HandlerOutcome {
-                        error: Some(error),
-                        ..HandlerOutcome::unrun(handler, leg)
+            let mut outcome =
+                match absent_project(self.ports, self.workspace, &phase.scope, handler) {
+                    None => {
+                        progress.started.insert(at);
+                        run_leg(
+                            self.ports.programs,
+                            self.ports.tracer,
+                            self.diagnostics,
+                            self.workspace,
+                            &phase.scope,
+                            handler,
+                            leg,
+                            computed,
+                            self.dispatch.interrupts,
+                            self.sink,
+                        )?
                     }
-                }
-                Some((project, path)) => {
-                    progress.stop =
-                        Some(Stop::Precondition(Precondition::ProjectWorktreeMissing {
+                    Some((project, path)) if leg == Action::Clean => {
+                        let error = missing_worktree(&project, &path);
+                        self.send(&ProvisionEvent::ExecutionError {
                             label: handler.label(),
-                            name: handler.name.clone(),
-                            project,
-                            path,
-                        }));
-                    return Ok(());
-                }
-            };
+                            error: error.clone(),
+                        })?;
+                        HandlerOutcome {
+                            error: Some(error),
+                            ..HandlerOutcome::unrun(handler, leg)
+                        }
+                    }
+                    Some((project, path)) => {
+                        progress.stop =
+                            Some(Stop::Precondition(Precondition::ProjectWorktreeMissing {
+                                label: handler.label(),
+                                name: handler.name.clone(),
+                                project,
+                                path,
+                            }));
+                        return Ok(());
+                    }
+                };
+            outcome.service_check = service_check.map(str::to_owned);
             let ok = outcome.ok();
             self.send(&ProvisionEvent::HandlerResult(outcome))?;
             if self.dispatch.interrupts.pending() {
@@ -666,16 +759,32 @@ impl Run<'_, '_, '_, '_> {
                 return Ok(());
             }
             if !ok {
-                progress.failed = true;
-                // The status follows the action of the leg, not that of the run.
-                if leg == Action::Apply {
-                    progress.aborted_at = Some(handler.stage);
-                }
+                progress.fail(leg, handler.stage);
                 return Ok(());
             }
         }
         Ok(())
     }
+}
+
+/// How the check before the handlers of a stage came out.
+enum Checked {
+    /// The handlers run, each with this summary; `None` when the stage requires nothing.
+    Passed(Option<String>),
+    /// No handler of the stage runs.
+    Failed,
+}
+
+/// The summary of a passed check that started `started`.
+fn summary(started: &[Started]) -> String {
+    if started.is_empty() {
+        return "ok".to_owned();
+    }
+    let tokens: Vec<String> = started
+        .iter()
+        .map(|started| started.token.to_string())
+        .collect();
+    format!("started:{}", tokens.join(","))
 }
 
 /// The name of the scope the handlers of a phase of `scope` run under.
@@ -811,7 +920,7 @@ impl HandlerEnvironment {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::config_load;
@@ -823,7 +932,11 @@ mod tests {
     use crate::provision::{CheckMode, Request, parse_handlers};
     use crate::scope_env::resolve::ScopeEnv;
     use crate::services::host::MemoryHost;
-    use crate::services::testing::{Fixture, LOOKUP, Lookup, STATE, Script};
+    use crate::services::provider::{Backend, Health, ServiceProvider, State, Target};
+    use crate::services::testing::{
+        Fixture, LOOKUP, Lookup, Recorded, RecordingProvider, STATE, Script, env_service, listing,
+        succeeding, workspace_service,
+    };
     use crate::trace::{NoTrace, TraceLog};
 
     /// Two projects, declared out of the order of their names.
@@ -920,6 +1033,8 @@ mod tests {
         cannot_start_in: Option<&'static str>,
         /// The program of each captured call.
         lookups: Mutex<Vec<String>>,
+        /// The captured program that exits 1.
+        failing_lookup: Option<&'static str>,
         /// The interrupt of the invocation.
         interrupts: Interrupts,
         /// The command or lookup during which an interrupt arrives.
@@ -971,8 +1086,11 @@ mod tests {
                 .expect("the lookups")
                 .push(call.args[0].to_string_lossy().into_owned());
             self.interrupt_at(call.args[0]);
+            let failed = self
+                .failing_lookup
+                .is_some_and(|failing| call.args[0] == failing);
             Ok(Finished {
-                exit: Exit::Code(0),
+                exit: Exit::Code(i32::from(failed)),
                 stdout: b"found".to_vec(),
                 stderr: Vec::new(),
             })
@@ -1488,6 +1606,9 @@ mod tests {
         refuse: Option<&'static str>,
         /// The event, as [`brief`] words it, during whose sending an interrupt arrives.
         interrupt_at_event: Option<&'static str>,
+        check: CheckMode,
+        /// The service providers, each with its configuration file present.
+        providers: Vec<Box<dyn ServiceProvider>>,
     }
 
     impl Default for Setup {
@@ -1500,6 +1621,8 @@ mod tests {
                 dirs: &["alpha", "beta"],
                 refuse: None,
                 interrupt_at_event: None,
+                check: CheckMode::Off,
+                providers: Vec::new(),
             }
         }
     }
@@ -1507,7 +1630,16 @@ mod tests {
     /// The run of `setup`, and each event it sent, with `alpha` and `beta` recorded.
     fn ran(programs: &Recording, setup: Setup) -> (Executed, Vec<serde_json::Value>) {
         let text = format!("{CONFIG}{LOOKUPS}{}", setup.entries);
-        let mut files = MemoryFiles::default().with("/ws/.winter/config.toml", text.as_bytes());
+        let mut files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", text.as_bytes())
+            .with("/ws/.winter/state.toml", STATE.as_bytes());
+        for provider in &setup.providers {
+            let config = format!(
+                "/ws/.winter/config/service-{}/config.toml",
+                provider.backend().name()
+            );
+            files = files.with(&config, b"");
+        }
         for dir in setup.dirs {
             files = files.dir(&format!("/ws/{dir}"));
         }
@@ -1529,7 +1661,7 @@ mod tests {
             action: setup.action,
             seed: false,
             name: None,
-            service_check: CheckMode::Off,
+            service_check: setup.check,
             dry_run: false,
         };
         let plan = plan::build(
@@ -1554,7 +1686,7 @@ mod tests {
         let snapshot = ProcessEnv::from_vars([]);
         let host = MemoryHost::default();
         let dispatch = DispatchPorts {
-            providers: &[],
+            providers: &setup.providers,
             workspace: &workspace,
             snapshot: &snapshot,
             files: &files,
@@ -1619,6 +1751,7 @@ mod tests {
                     "execution_output_line" => text("line"),
                     "execution_completed" => event["exit_status"].to_string(),
                     "execution_error" => text("error"),
+                    "service_check" => text("status"),
                     "handler_result" => {
                         format!(
                             "{} {} {}",
@@ -2654,6 +2787,337 @@ mod tests {
 
         assert_eq!(lookups_of(&[observe, observe]), 0);
         assert_eq!(lookups_of(&[observe, None]), 1);
+    }
+
+    /// A stage entry of `alpha` or any env, requiring `token`, whose `apply` is `<name>`.
+    fn requiring(stage: &str, name: &str, token: &str) -> String {
+        entry(
+            stage,
+            "feature-environment",
+            name,
+            &format!("apply = \"{name}\"\nrequired_services = [\"{token}\"]"),
+        )
+    }
+
+    /// The one provider of a run, and what it records.
+    fn provider(script: Script) -> (Vec<Box<dyn ServiceProvider>>, Arc<Mutex<Script>>) {
+        let provider = RecordingProvider::new(Backend::Tmux, script);
+        let recorded = Arc::clone(&provider.script);
+        (vec![Box::new(provider)], recorded)
+    }
+
+    /// A script declaring the service `db` of the scope `scope` for `checks` checks, whose `status` answers
+    /// give `states` in order and whose starts succeed.
+    fn db(scope: &str, checks: usize, states: &[State]) -> Script {
+        let declared = if scope == WORKSPACE_SCOPE {
+            workspace_service("db")
+        } else {
+            env_service("db")
+        };
+        let target = Target {
+            scope: scope.to_owned(),
+            service: Some("db".to_owned()),
+        };
+        Script {
+            declared: std::iter::repeat_n(Ok(vec![declared]), checks).collect(),
+            status: states
+                .iter()
+                .map(|&state| {
+                    let answer = listing(scope, &[("db", state, Health::Unknown)]);
+                    (target.clone(), answer)
+                })
+                .collect(),
+            ..succeeding()
+        }
+    }
+
+    /// The setup of a run that checks, over `providers`.
+    fn checking(entries: String, providers: Vec<Box<dyn ServiceProvider>>) -> Setup {
+        Setup {
+            entries,
+            check: CheckMode::Run,
+            providers,
+            ..Setup::default()
+        }
+    }
+
+    /// The `service_check` of each `handler_result` of `events`.
+    fn summaries(events: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+        events
+            .iter()
+            .filter(|event| event["type"] == "handler_result")
+            .map(|event| &event["service_check"])
+            .collect()
+    }
+
+    fn actions(script: &Mutex<Script>) -> Vec<&'static str> {
+        script
+            .lock()
+            .expect("the script")
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                Recorded::Status(..) => Some("status"),
+                Recorded::Up(..) => Some("up"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_passed_check_is_sent_before_the_handlers_and_summarized_on_each() {
+        for (states, summary) in [
+            (&[State::Running, State::Running][..], "ok"),
+            (&[State::Stopped, State::Running][..], "started:alpha/db"),
+        ] {
+            let (providers, _) = provider(db("alpha", 1, states));
+            let entries = requiring("resource", "one", "alpha/db")
+                + &requiring("resource", "two", "alpha/db");
+
+            let (outcomes, events) = completed(&Recording::default(), checking(entries, providers));
+
+            assert_eq!(outcomes[0].status, Status::Ok);
+            let brief = brief(&events);
+            let checked = brief.iter().position(|row| row == "service_check passed");
+            let first = brief
+                .iter()
+                .position(|row| row.starts_with("execution_started"));
+            assert!(checked.is_some() && checked < first, "{brief:?}");
+            assert_eq!(summaries(&events), [summary, summary]);
+        }
+    }
+
+    #[test]
+    fn a_failed_check_under_apply_aborts_the_phase_before_any_handler() {
+        let programs = Recording::default();
+        let entries = requiring("resource", "one", "alpha/db") + &applying("data", "two");
+
+        // No provider is active.
+        let (outcomes, events) = completed(&programs, checking(entries, Vec::new()));
+
+        assert_eq!(outcomes[0].status, Status::Aborted);
+        assert_eq!(outcomes[0].aborted_at, Some(Stage::Resource));
+        assert_eq!(names(&outcomes[0].not_attempted), ["one", "two"]);
+        assert_eq!(commands(&programs), Vec::<String>::new());
+        assert_eq!(summaries(&events), Vec::<&serde_json::Value>::new());
+        assert!(brief(&events).contains(&"service_check failed".to_owned()));
+    }
+
+    #[test]
+    fn a_failed_check_under_clean_leaves_the_later_stages_running() {
+        let programs = Recording::default();
+        let clean = |stage: &str, name: &str, required: &str| {
+            entry(
+                stage,
+                "feature-environment",
+                name,
+                &format!("apply = \"true\"\nclean = \"{name}\"\n{required}"),
+            )
+        };
+        let entries = clean("resource", "one", "required_services = [\"alpha/db\"]")
+            + &clean("resource", "two", "")
+            + &clean("data", "three", "");
+        let setup = Setup {
+            action: Action::Clean,
+            ..checking(entries, Vec::new())
+        };
+
+        let (outcomes, _) = completed(&programs, setup);
+
+        assert_eq!(outcomes[0].status, Status::Error);
+        assert_eq!(outcomes[0].aborted_at, None);
+        assert_eq!(commands(&programs), ["alpha three"]);
+        assert_eq!(names(&outcomes[0].not_attempted), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_failed_check_under_destroy_or_reset_ends_the_phase_in_error() {
+        for action in [Action::Destroy, Action::Reset] {
+            let programs = Recording::default();
+            let entries = entry(
+                "resource",
+                "feature-environment",
+                "one",
+                "apply = \"up\"\ndestroy = \"down\"\nreset = \"again\"\n\
+                 required_services = [\"alpha/db\"]",
+            );
+            let setup = Setup {
+                action,
+                ..checking(entries, Vec::new())
+            };
+
+            let (outcomes, _) = completed(&programs, setup);
+
+            assert_eq!(outcomes[0].status, Status::Error, "{action:?}");
+            assert_eq!(outcomes[0].aborted_at, None, "{action:?}");
+            assert!(outcomes[0].stop.is_none(), "{action:?}");
+            assert_eq!(commands(&programs), Vec::<String>::new(), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_lookup_failing_for_the_phases_own_scope_is_the_precondition_of_that_scope() {
+        let programs = Recording {
+            failing_lookup: Some("read-token"),
+            ..Recording::default()
+        };
+        let (providers, _) = provider(db("alpha", 1, &[State::Stopped]));
+        let setup = checking(requiring("resource", "one", "alpha/db"), providers);
+
+        let (outcomes, events) = completed(&programs, setup);
+
+        assert_eq!(outcomes[0].status, Status::Error);
+        assert!(
+            matches!(
+                &outcomes[0].stop,
+                Some(Stop::Precondition(Precondition::Scope { scope, .. })) if scope == "alpha"
+            ),
+            "{outcomes:?}"
+        );
+        let check = events
+            .iter()
+            .find(|event| event["type"] == "service_check")
+            .expect("a check");
+        assert_eq!(check["failure"]["kind"], "scope");
+        assert_eq!(commands(&programs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lookup_failing_for_the_workspace_in_an_env_phase_is_a_failed_check() {
+        let programs = Recording {
+            failing_lookup: Some("read-shared"),
+            ..Recording::default()
+        };
+        // The second check fails on the kept failure of the workspace.
+        let (providers, _) = provider(db(WORKSPACE_SCOPE, 2, &[State::Stopped, State::Stopped]));
+        let setup = Setup {
+            envs: &["alpha", "beta"],
+            ..checking(requiring("resource", "one", "workspace/db"), providers)
+        };
+
+        let (outcomes, events) = completed(&programs, setup);
+
+        for outcome in &outcomes {
+            assert_eq!(outcome.status, Status::Aborted);
+            assert_eq!(outcome.aborted_at, Some(Stage::Resource));
+            assert!(outcome.stop.is_none(), "{outcome:?}");
+        }
+        assert_eq!(
+            brief(&events)
+                .iter()
+                .filter(|row| *row == "service_check failed")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_bypassed_check_calls_no_provider_and_is_summarized_as_skipped() {
+        let (providers, recorded) = provider(Script::default());
+        let setup = Setup {
+            check: CheckMode::Bypass,
+            ..checking(requiring("resource", "one", "alpha/db"), providers)
+        };
+
+        let (outcomes, events) = completed(&Recording::default(), setup);
+
+        assert_eq!(outcomes[0].status, Status::Ok);
+        assert!(brief(&events).contains(&"service_check skipped".to_owned()));
+        assert_eq!(summaries(&events), ["skipped"]);
+        // The harness asks each provider its backend to write its configuration file; the run asks nothing.
+        assert_eq!(
+            recorded.lock().expect("the script").calls,
+            [Recorded::Backend]
+        );
+    }
+
+    #[test]
+    fn a_stage_that_requires_nothing_is_not_checked() {
+        let (providers, recorded) = provider(Script::default());
+        // A dependency entry cannot require a service, and a step with no leg requires none.
+        let acting = |stage: &str, name: &str| {
+            entry(
+                stage,
+                "feature-environment",
+                name,
+                "apply = \"true\"\ndestroy = \"true\"",
+            )
+        };
+        let entries = acting("dependency", "one")
+            + &acting("resource", "two")
+            + &requiring("data", "three", "alpha/db");
+        // Under destroy the entry that requires a service declares nothing to run.
+        let setup = Setup {
+            action: Action::Destroy,
+            ..checking(entries, providers)
+        };
+
+        let programs = Recording::default();
+        let (_, events) = completed(&programs, setup);
+
+        assert_eq!(commands(&programs), ["alpha true", "alpha true"]);
+        assert!(
+            !brief(&events)
+                .iter()
+                .any(|row| row.starts_with("service_check")),
+            "{events:?}"
+        );
+        assert_eq!(
+            recorded.lock().expect("the script").calls,
+            [Recorded::Backend]
+        );
+    }
+
+    #[test]
+    fn a_started_service_and_the_handler_that_requires_it_share_one_computation() {
+        let programs = Recording::default();
+        let (providers, recorded) = provider(db("alpha", 1, &[State::Stopped, State::Running]));
+        let entries = requiring("resource", "one", "alpha/db");
+
+        let (outcomes, _) = completed(&programs, checking(entries, providers));
+
+        assert_eq!(outcomes[0].status, Status::Ok);
+        assert_eq!(actions(&recorded), ["status", "up", "status"]);
+        assert_eq!(commands(&programs), ["alpha one"]);
+        assert_eq!(
+            *programs.lookups.lock().expect("the lookups"),
+            ["read-shared", "read-token"]
+        );
+    }
+
+    #[test]
+    fn an_interrupt_during_a_start_waits_for_nothing_and_closes_the_run() {
+        let programs = Recording::default();
+        programs.interrupts.defer();
+        let mut script = db(WORKSPACE_SCOPE, 1, &[State::Stopped]);
+        script.interrupting = true;
+        let (providers, recorded) = provider(script);
+        let setup = Setup {
+            envs: &["alpha", "beta"],
+            ..checking(requiring("resource", "one", "workspace/db"), providers)
+        };
+
+        let (outcomes, events) = match ran(&programs, setup) {
+            (Executed::Interrupted(outcomes), events) => (outcomes, events),
+            (executed, _) => panic!("not interrupted: {executed:?}"),
+        };
+
+        assert_eq!(actions(&recorded), ["status", "up"]);
+        assert_eq!(commands(&programs), Vec::<String>::new());
+        assert_eq!(outcomes[0].status, Status::Aborted);
+        assert_eq!(outcomes[0].aborted_at, Some(Stage::Resource));
+        assert!(matches!(outcomes[0].stop, Some(Stop::Interrupted)));
+        assert!(matches!(
+            outcomes[1].stop,
+            Some(Stop::NotAttempted(NotAttempted::Interrupted))
+        ));
+        assert_eq!(
+            brief(&events)
+                .iter()
+                .filter(|row| row.starts_with("service_check"))
+                .count(),
+            1
+        );
     }
 
     fn outcome(exits: &[i32], error: Option<&str>) -> HandlerOutcome {
