@@ -224,12 +224,13 @@ write and the flush of its question, the one write to stdout outside `output.rs`
 | Fails with `std::io::ErrorKind::BrokenPipe` | `Termination::BrokenPipe`: exit 1 and no diagnostic, since the reader closed stdout |
 | Fails with any other error                  | `Termination::Internal(InternalError::Unexpected { .. })`, with the error as source |
 
-A domain entry of a `service` command writes its command's result itself: `service_status` of `services/commands.rs` is
-handed the stdout handle, writes the document through `output`, and answers a `ServiceEnd`, which the command file maps
-and nothing more: `Refused` to `Termination::Reported`, `Failed` to `Termination::Provider`, and `Interrupted`,
-`BrokenPipe`, and `Success` to the ending of the same name. `ServiceEnd` has no internal failure, so here a write that
-fails with an error other than a broken pipe is the one exception to the table: the entry writes the internal failure's
-error line and answers `Refused`.
+A domain entry of a `service` command writes its command's result itself: `service_status` and `service_catalog` of
+`services/commands.rs` are handed the stdout handle, write their document through `output`, and answer a `ServiceEnd`.
+The command file converts it into its `Termination` with `into` and nothing more. The one `From<ServiceEnd>` beside the
+entries maps `Refused` to `Termination::Reported`, `Failed` to `Termination::Provider`, and `Interrupted`, `BrokenPipe`,
+and `Success` to the ending of the same name. `ServiceEnd` has no internal failure, so here a write that fails with an
+error other than a broken pipe is the one exception to the table: the entry writes the internal failure's error line and
+answers `Refused`.
 
 A document that cannot be encoded was never handed to the handle. `output::document` ends it as the same internal
 failure, built through `InternalError::unexpected` with the encoder's error as source.
