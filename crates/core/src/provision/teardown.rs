@@ -49,7 +49,12 @@ pub enum StageEnd {
 /// [`Scopes`], so the lookups of the environment run at most once. A malformed `[provision]` ends both stages as
 /// [`StageEnd::Config`] before anything runs. The first event the sink refuses ends the run.
 ///
-/// The interrupt of `dispatch` is expected not to be deferred, so that an interrupt ends the process.
+/// The caller does not defer the interrupt of `dispatch`, so an interrupt ends the process, except during a
+/// lookup: the program port defers around that child, and the interrupt is only noted. The stage then ends with
+/// an `interrupted` stop and no later handler starts, but the later stage is still run and reported, and ends
+/// [`StageEnd::Ok`] when no handler of it acts. The caller reads
+/// [`Interrupts::pending`](crate::Interrupts::pending) after this returns and ends the invocation when it is
+/// true.
 ///
 /// Precondition: `registry` is the one the state file of `workspace` holds.
 #[allow(
@@ -84,13 +89,7 @@ pub fn teardown(
     let mut scopes = Scopes::new(registry.clone());
     let mut stages = Vec::new();
     for stage in STAGES {
-        let planned = match planned(&handlers, stage, &envs, dry_run) {
-            Ok(planned) => planned,
-            Err(end) => {
-                stages.push((stage, end));
-                continue;
-            }
-        };
+        let planned = planned(&handlers, stage, &envs, dry_run);
         let executed = if dry_run {
             preview::run(
                 ports,
@@ -139,12 +138,7 @@ pub fn teardown(
 }
 
 /// The plan that destroys `stage` for `envs` alone.
-fn planned(
-    handlers: &[Handler],
-    stage: Stage,
-    envs: &[String],
-    dry_run: bool,
-) -> Result<plan::Plan, StageEnd> {
+fn planned(handlers: &[Handler], stage: Stage, envs: &[String], dry_run: bool) -> plan::Plan {
     let request = Request {
         patterns: envs.to_vec(),
         stage: Some(stage),
@@ -154,16 +148,16 @@ fn planned(
         service_check: CheckMode::Off,
         dry_run,
     };
-    // A plan is refused for a selector or a required-service token, and this request has neither checked.
+    // A plan is refused only for its selector, or for a required-service token under `CheckMode::Run`.
     plan::build(handlers, &request, Shared::Omit, None, envs, &[])
-        .map_err(|error| StageEnd::Config(error.to_string()))
+        .expect("a plan with no selector and no service check is never refused")
 }
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
     use std::io;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
@@ -239,8 +233,7 @@ mod tests {
     }
 
     fn fixture(config: &str) -> Fixture {
-        let provider = RecordingProvider::new(Backend::Tmux, Script::default());
-        Fixture::new(&format!("{LOOKUP}{config}"), STATE, succeeding()).activating(provider)
+        Fixture::new(&format!("{LOOKUP}{config}"), STATE, succeeding())
     }
 
     /// The teardown of `name`, with its events as their `--json` objects. The sink refuses the first event of
@@ -367,18 +360,21 @@ mod tests {
 
     #[test]
     fn a_required_service_is_neither_checked_nor_started() {
+        let provider = RecordingProvider::new(Backend::Tmux, Script::default());
+        let script = Arc::clone(&provider.script);
         let fixture = fixture(&entry(
             "resource",
             "feature-environment",
             "drop-resource",
             "required_services = [\"alpha/db\"]",
-        ));
+        ))
+        .activating(provider);
         let programs = Programs::default();
 
         let (teardown, events) = torn_down(&fixture, &programs, "alpha", false, None);
 
         assert_eq!(programs.commands(), ["drop-resource"]);
-        assert!(fixture.script.lock().expect("the script").calls.is_empty());
+        assert!(script.lock().expect("the script").calls.is_empty());
         assert_eq!(of(&events, "service_check"), Vec::<&Value>::new());
         assert_eq!(teardown.stages, both_ok());
     }
