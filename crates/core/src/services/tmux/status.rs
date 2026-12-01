@@ -46,6 +46,19 @@ pub enum LogPatternError {
         /// The start of the refused group.
         group: String,
     },
+    /// A condition that tests the group it is written in, which Python counts as unmatched and `fancy-regex` as
+    /// matched.
+    #[error("a condition cannot test the group `{group}` that encloses it")]
+    OpenGroup {
+        /// The number or the name the condition gives.
+        group: String,
+    },
+    /// A quantifier that follows another, or that starts the pattern, a group, or an alternative.
+    #[error("the quantifier `{quantifier}` has nothing to repeat or repeats a repeat")]
+    Repeat {
+        /// The first character of the refused quantifier.
+        quantifier: char,
+    },
     /// The translated pattern does not compile.
     #[error("the pattern does not compile: {message}")]
     Refused {
@@ -92,13 +105,26 @@ impl Flags {
     }
 }
 
+/// A group that is still open.
+struct Open {
+    /// The flags to restore as the group closes.
+    flags: Flags,
+    /// The number and the name of the group, when it captures.
+    capture: Option<(u32, Option<String>)>,
+}
+
 /// One pass over a pattern, from Python's dialect to that of `fancy-regex`.
 struct Translation<'a> {
     rest: Peekable<Chars<'a>>,
     out: String,
     flags: Flags,
-    /// The flags to restore as each open group closes.
-    outer: Vec<Flags>,
+    /// The open groups, the innermost last.
+    open: Vec<Open>,
+    /// The number of capturing groups read.
+    captures: u32,
+    /// Whether a quantifier may come next: not at the start of the pattern, of a group, or of an alternative,
+    /// and not after a quantifier. Comments and the blanks of verbose mode leave it as it is.
+    repeatable: bool,
     /// Whether nothing but comments and global flags has been read.
     at_start: bool,
 }
@@ -109,7 +135,9 @@ impl<'a> Translation<'a> {
             rest: pattern.chars().peekable(),
             out: String::with_capacity(pattern.len()),
             flags: Flags::default(),
-            outer: Vec::new(),
+            open: Vec::new(),
+            captures: 0,
+            repeatable: false,
             at_start: true,
         };
         while let Some(next) = translation.rest.next() {
@@ -120,9 +148,8 @@ impl<'a> Translation<'a> {
 
     fn token(&mut self, next: char) -> Result<(), LogPatternError> {
         if self.flags.verbose && matches!(next, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
-            // `fancy-regex` reads a vertical tab and a form feed as literals.
-            let skipped = matches!(next, '\x0b' | '\x0c');
-            self.out.push(if skipped { ' ' } else { next });
+            // `fancy-regex` reads a vertical tab and a form feed as literals, so every blank is written as a space.
+            self.out.push(' ');
             return Ok(());
         }
         if self.flags.verbose && next == '#' {
@@ -133,19 +160,47 @@ impl<'a> Translation<'a> {
         }
         self.at_start = false;
         match next {
+            '*' | '+' | '?' => {
+                self.repeat(next)?;
+                self.out.push(next);
+                self.repeat_mode();
+                return Ok(());
+            }
+            '{' => return self.brace(),
+            '|' => {
+                self.out.push(next);
+                self.repeatable = false;
+                return Ok(());
+            }
             '\\' => self.escape()?,
             '[' => self.class()?,
-            '{' => self.brace(),
             '$' if !self.flags.multiline => self.out.push_str(r"(?=\n?\z)"),
             ')' => {
-                if let Some(flags) = self.outer.pop() {
-                    self.flags = flags;
+                if let Some(group) = self.open.pop() {
+                    self.flags = group.flags;
                 }
                 self.out.push(next);
             }
             _ => self.out.push(next),
         }
+        self.repeatable = true;
         Ok(())
+    }
+
+    /// Takes the quantifier that starts with `quantifier`. Python refuses one with nothing to repeat, which
+    /// `fancy-regex` would read as the start of a group's kind or as the mode of the quantifier before it.
+    fn repeat(&mut self, quantifier: char) -> Result<(), LogPatternError> {
+        if !self.repeatable {
+            return Err(LogPatternError::Repeat { quantifier });
+        }
+        self.repeatable = false;
+        Ok(())
+    }
+
+    /// Copies the lazy or possessive mark, which belongs to a quantifier only when nothing parts them.
+    fn repeat_mode(&mut self) {
+        self.out
+            .extend(self.rest.next_if(|next| matches!(next, '?' | '+')));
     }
 
     /// Copies a `#` comment of verbose mode through the newline that ends it.
@@ -184,7 +239,7 @@ impl<'a> Translation<'a> {
     /// Reads what follows a `(`.
     fn group(&mut self) -> Result<(), LogPatternError> {
         if self.rest.next_if_eq(&'?').is_none() {
-            self.open("(", self.flags);
+            self.capture("(", None);
             return Ok(());
         }
         let Some(kind) = self.rest.next() else {
@@ -201,7 +256,7 @@ impl<'a> Translation<'a> {
                 None => return Err(unknown_group("(?<")),
             },
             'P' => match self.rest.next() {
-                Some('<') => self.open("(?P<", self.flags),
+                Some('<') => self.named_group()?,
                 Some('=') => self.named_backreference()?,
                 _ => return Err(unknown_group("(?P")),
             },
@@ -215,9 +270,43 @@ impl<'a> Translation<'a> {
     /// Writes the opener of a group inside which `flags` are in effect.
     fn open(&mut self, opener: &str, flags: Flags) {
         self.at_start = false;
+        self.repeatable = false;
         self.out.push_str(opener);
-        self.outer.push(self.flags);
+        self.open.push(Open {
+            flags: self.flags,
+            capture: None,
+        });
         self.flags = flags;
+    }
+
+    /// Writes the opener of the next capturing group.
+    fn capture(&mut self, opener: &str, name: Option<String>) {
+        self.open(opener, self.flags);
+        self.captures += 1;
+        if let Some(group) = self.open.last_mut() {
+            group.capture = Some((self.captures, name));
+        }
+    }
+
+    /// Reads `name>` after `(?P<`.
+    fn named_group(&mut self) -> Result<(), LogPatternError> {
+        let mut name = String::new();
+        while let Some(next) = self.rest.next_if(|next| in_a_name(*next)) {
+            name.push(next);
+        }
+        if !is_name(&name) || self.rest.next_if_eq(&'>').is_none() {
+            return Err(unknown_group(&format!("(?P<{name}")));
+        }
+        self.capture(&format!("(?P<{name}>"), Some(name));
+        Ok(())
+    }
+
+    /// Whether `group`, a number or a name, is a group still open.
+    fn is_open(&self, group: &str) -> bool {
+        self.open
+            .iter()
+            .filter_map(|open| open.capture.as_ref())
+            .any(|(number, name)| name.as_deref() == Some(group) || number.to_string() == group)
     }
 
     /// Reads `group)` after `(?(`, the group by its name or its number.
@@ -230,27 +319,31 @@ impl<'a> Translation<'a> {
                 None => break false,
             }
         };
-        let reference = if condition.chars().all(|next| next.is_ascii_digit()) {
+        let number = condition.chars().all(|next| next.is_ascii_digit());
+        let group = if number {
             let number = condition.parse::<u32>().ok().filter(|number| *number > 0);
             number.map(|number| number.to_string())
         } else {
-            // `fancy-regex` reads a bare name as an expression to match, not as a group.
-            is_name(&condition).then(|| format!("<{condition}>"))
+            is_name(&condition).then(|| condition.clone())
         };
-        match reference {
-            Some(reference) if closed => {
-                // The `)` that ends the condition does not close the group. The empty lookahead keeps
-                // `fancy-regex` from reading a conditional with empty branches as a test of the group.
-                self.open(&format!("(?({reference})(?=)"), self.flags);
-                Ok(())
-            }
-            _ => Err(unknown_group(&format!("(?({condition}"))),
+        let Some(group) = group.filter(|_| closed) else {
+            return Err(unknown_group(&format!("(?({condition}")));
+        };
+        if self.is_open(&group) {
+            return Err(LogPatternError::OpenGroup { group });
         }
+        // `fancy-regex` reads a bare name as an expression to match, not as a group.
+        let reference = if number { group } else { format!("<{group}>") };
+        // The `)` that ends the condition does not close the group. The empty lookahead keeps `fancy-regex`
+        // from reading a conditional with empty branches as a test of the group.
+        self.open(&format!("(?({reference})(?=)"), self.flags);
+        Ok(())
     }
 
     /// Reads `name)` after `(?P=`.
     fn named_backreference(&mut self) -> Result<(), LogPatternError> {
         self.at_start = false;
+        self.repeatable = true;
         let mut name = String::new();
         while let Some(next) = self.rest.next_if(|next| in_a_name(*next)) {
             name.push(next);
@@ -428,7 +521,7 @@ impl<'a> Translation<'a> {
     }
 
     /// Reads a `{`, which opens a quantifier only as `{m}`, `{m,}`, `{,n}`, `{m,n}`, or `{,}`.
-    fn brace(&mut self) {
+    fn brace(&mut self) -> Result<(), LogPatternError> {
         let mut ahead = self.rest.clone();
         let mut body = String::new();
         let closed = loop {
@@ -442,8 +535,10 @@ impl<'a> Translation<'a> {
         };
         if !closed || body.is_empty() {
             self.out.push_str(r"\{");
-            return;
+            self.repeatable = true;
+            return Ok(());
         }
+        self.repeat('{')?;
         self.rest = ahead;
         self.out.push('{');
         if body.starts_with(',') {
@@ -451,6 +546,8 @@ impl<'a> Translation<'a> {
         }
         self.out.push_str(&body);
         self.out.push('}');
+        self.repeat_mode();
+        Ok(())
     }
 }
 
@@ -497,9 +594,12 @@ mod tests {
 
     #[track_caller]
     fn refusal(pattern: &str) -> LogPatternError {
-        let error = log_pattern(pattern).expect_err(pattern);
-        assert!(!error.to_string().is_empty(), "{pattern:?}");
-        error
+        log_pattern(pattern).expect_err(pattern)
+    }
+
+    #[track_caller]
+    fn assert_refused(pattern: &str, cause: &str) {
+        assert_eq!(refusal(pattern).to_string(), cause, "{pattern:?}");
     }
 
     #[test]
@@ -602,8 +702,7 @@ mod tests {
         assert_search("(?x)^a#\\\nb", &["a", "ac"], &["b"]);
         assert_search("(?x)^a#\\\nb\nc$", &["ac"], &["abc"]);
         assert_search("(?x)^a#\\\\\nb$", &["ab"], &["a"]);
-        let error = refusal("(?x)a#\\");
-        assert!(matches!(error, LogPatternError::Escape { .. }), "{error:?}");
+        assert_refused("(?x)a#\\", r"bad escape `\\`");
     }
 
     #[test]
@@ -615,19 +714,77 @@ mod tests {
         ] {
             assert_search(pattern, &["ab", "c"], &["nb", "b", "a"]);
         }
-        for pattern in [
-            "(a)(?(0)b)",
-            "(a)(?((?=a))b)",
-            "(a)(?(+1)b)",
-            "(a)(?()b)",
-            "(a)(?(1",
+        for (pattern, group) in [
+            ("(a)(?(0)b)", "(?(0"),
+            ("(a)(?((?=a))b)", "(?((?=a"),
+            ("(a)(?(+1)b)", "(?(+1"),
+            ("(a)(?()b)", "(?("),
+            ("(a)(?(1", "(?(1"),
         ] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::Group { .. }),
-                "{pattern:?}: {error:?}"
+            assert_refused(pattern, &format!("unknown group `{group}`"));
+        }
+    }
+
+    #[test]
+    fn a_condition_cannot_test_the_group_around_it() {
+        for (pattern, group) in [
+            ("^(a(?(1)b|c))$", "1"),
+            ("^(?P<n>a(?(n)b|c))$", "n"),
+            ("(x)((?:(?(2)b)))", "2"),
+            ("(?P<n>a(?(1)b))", "1"),
+        ] {
+            assert_refused(
+                pattern,
+                &format!("a condition cannot test the group `{group}` that encloses it"),
             );
         }
+        assert_search("^((a)(?(2)b|c))$", &["ab"], &["ac"]);
+        assert_search("^(?:(a)(?(1)b|c))$", &["ab"], &["ac"]);
+    }
+
+    #[test]
+    fn a_quantifier_with_nothing_to_repeat_is_refused() {
+        for (pattern, quantifier) in [
+            ("(?x)( ?u:a)", '?'),
+            ("(?x)( ?-i)", '?'),
+            ("(?x)( ?<w>a)", '?'),
+            ("(?x)( ?m:a$)", '?'),
+            ("(?x)(#c\n?:a)", '?'),
+            ("((?#c)?:a)", '?'),
+            ("(?x)a+ ?b", '?'),
+            ("a+(?#c)?b", '?'),
+            ("(?x)a{2} +", '+'),
+            ("a**", '*'),
+            ("a*??", '?'),
+            ("a{2}{3}", '{'),
+            ("*a", '*'),
+            ("a|+", '+'),
+            ("(?:{2})", '{'),
+            ("(?P<n>?a)", '?'),
+            ("(?i)*", '*'),
+            ("(a)(?(1)*)", '*'),
+        ] {
+            assert_refused(
+                pattern,
+                &format!("the quantifier `{quantifier}` has nothing to repeat or repeats a repeat"),
+            );
+        }
+        for pattern in [
+            "^a+?$",
+            "^a*+$",
+            "^a??a$",
+            "^a{1,}?$",
+            "^(?:a)+$",
+            "^(?P<n>a)+$",
+            "^(?P<n>a)(?P=n)*$",
+            "(?x)^a +$",
+            "(?x)^a # c\n +$",
+            "^a(?#c)+$",
+            "(?x)^(?: a | b ) +$",
+        ] {
+            assert_search(pattern, &["a"], &["c"]);
+        }
+        assert_search("^a{+$", &["a{", "a{{"], &["a"]);
     }
 
     #[test]
@@ -651,12 +808,60 @@ mod tests {
             &["abcdefghijj8"],
             &["abcdefghija08"],
         );
-        for pattern in [r"\400", r"[\777]", r"[\8]"] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::Escape { .. }),
-                "{pattern:?}: {error:?}"
-            );
+        for (pattern, digit) in [(r"\400", '4'), (r"[\777]", '7'), (r"[\8]", '8')] {
+            assert_refused(pattern, &format!(r"bad escape `\{digit}`"));
+        }
+    }
+
+    #[test]
+    fn every_escape_python_defines_is_accepted_outside_a_class() {
+        for (pattern, text) in [
+            (r"\Aa", "a"),
+            (r"a\b", "a "),
+            (r"a\Bb", "ab"),
+            (r"\d", "1"),
+            (r"\D", "a"),
+            (r"\s", " "),
+            (r"\S", "a"),
+            (r"\w", "a"),
+            (r"\W", "-"),
+            (r"a\Z", "a"),
+            (r"a\z", "a"),
+            (r"\a", "\x07"),
+            (r"\f", "\x0c"),
+            (r"\n", "\n"),
+            (r"\r", "\r"),
+            (r"\t", "\t"),
+            (r"\v", "\x0b"),
+            (r"\x41", "A"),
+            (r"\u00e9", "\u{e9}"),
+            (r"\U0001F600", "\u{1f600}"),
+        ] {
+            assert_search(pattern, &[text], &[""]);
+        }
+    }
+
+    #[test]
+    fn every_escape_python_defines_is_accepted_in_a_class() {
+        for (escape, found, missed) in [
+            (r"\b", "\x08", "b"),
+            (r"\d", "1", "d"),
+            (r"\D", "D", "1"),
+            (r"\s", " ", "s"),
+            (r"\S", "S", " "),
+            (r"\w", "a", "-"),
+            (r"\W", "-", "W"),
+            (r"\a", "\x07", "a"),
+            (r"\f", "\x0c", "f"),
+            (r"\n", "\n", "n"),
+            (r"\r", "\r", "r"),
+            (r"\t", "\t", "t"),
+            (r"\v", "\x0b", "v"),
+            (r"\x41", "A", "x"),
+            (r"\u00e9", "\u{e9}", "u"),
+            (r"\U0001F600", "\u{1f600}", "U"),
+        ] {
+            assert_search(&format!("^[{escape}]$"), &[found], &[missed]);
         }
     }
 
@@ -670,55 +875,67 @@ mod tests {
             (r"(?a:\w)", 'a'),
             ("x(?-u:a)", 'u'),
         ] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::Flag { flag: found } if found == flag),
-                "{pattern:?}: {error:?}"
+            assert_refused(
+                pattern,
+                &format!("the inline flag `{flag}` is not supported"),
             );
         }
     }
 
     #[test]
     fn global_flags_are_refused_after_the_start_or_when_they_remove_a_flag() {
-        for pattern in ["x(?m)y", "a|(?i)b", "((?i)a)", "(?-i)a", "(?i-s)a"] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::GlobalFlags { .. }),
-                "{pattern:?}: {error:?}"
+        for (pattern, group) in [
+            ("x(?m)y", "(?m)"),
+            ("a|(?i)b", "(?i)"),
+            ("((?i)a)", "(?i)"),
+            ("(?-i)a", "(?-i)"),
+            ("(?i-s)a", "(?i-s)"),
+        ] {
+            assert_refused(
+                pattern,
+                &format!(
+                    "the global flags `{group}` must start the pattern and cannot remove a flag"
+                ),
             );
         }
     }
 
     #[test]
     fn escapes_python_does_not_define_are_refused() {
-        for pattern in [
-            r"\h", r"[\h]", r"\G", r"\K", r"\k<a>", r"\p{L}", r"[\B]", r"[\Z]", r"\x{41}",
-            r"[\x4]", r"\u12",
+        for (pattern, letter) in [
+            (r"\h", 'h'),
+            (r"[\h]", 'h'),
+            (r"\G", 'G'),
+            (r"\K", 'K'),
+            (r"\k<a>", 'k'),
+            (r"\p{L}", 'p'),
+            (r"[\A]", 'A'),
+            (r"[\B]", 'B'),
+            (r"[\Z]", 'Z'),
+            (r"[\z]", 'z'),
+            (r"\x{41}", 'x'),
+            (r"[\x4]", 'x'),
+            (r"\u12", 'u'),
+            (r"\U0041", 'U'),
         ] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::Escape { .. }),
-                "{pattern:?}: {error:?}"
-            );
+            assert_refused(pattern, &format!(r"bad escape `\{letter}`"));
         }
     }
 
     #[test]
     fn groups_python_does_not_define_are_refused() {
-        for pattern in [
-            "(?U)a",
-            "(?<w>a)",
-            "(?|a)",
-            "(?)",
-            "(?",
-            "(?P>w)",
-            "(a)(?P=1)",
+        for (pattern, group) in [
+            ("(?U)a", "(?U"),
+            ("(?<w>a)", "(?<"),
+            ("(?|a)", "(?|"),
+            ("(?)", "(?)"),
+            ("(?", "(?"),
+            ("(?P>w)", "(?P"),
+            ("(?P<1>a)", "(?P<1"),
+            ("(?P<n a)", "(?P<n"),
+            ("(a)(?P=1)", "(?P=1"),
         ] {
-            let error = refusal(pattern);
-            assert!(
-                matches!(error, LogPatternError::Group { .. }),
-                "{pattern:?}: {error:?}"
-            );
+            assert_refused(pattern, &format!("unknown group `{group}`"));
         }
     }
 
@@ -731,6 +948,7 @@ mod tests {
             "[a--]",
             "a\\",
             r"\N{DASH}",
+            r"[\N]",
             r"\1",
             r"(a)\2",
             "(?(a)b|c)",
@@ -738,9 +956,15 @@ mod tests {
             "(?x:a#c\\\n)b",
         ] {
             let error = refusal(pattern);
-            assert!(
-                matches!(&error, LogPatternError::Refused { message } if !message.is_empty()),
-                "{pattern:?}: {error:?}"
+            let LogPatternError::Refused { message } = &error else {
+                panic!("{pattern:?}: {error:?}");
+            };
+            let engine = fancy_regex::Regex::new(&super::Translation::of(pattern).expect(pattern))
+                .expect_err(pattern);
+            assert_eq!(message, &engine.to_string(), "{pattern:?}");
+            assert_eq!(
+                error.to_string(),
+                format!("the pattern does not compile: {message}")
             );
         }
     }
