@@ -38,6 +38,7 @@ mod index_lookup;
 mod integration;
 mod load_select;
 mod locations;
+mod log_writer;
 mod logging;
 mod managed_block;
 mod merge;

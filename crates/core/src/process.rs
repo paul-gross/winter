@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::context::Context;
 use crate::diagnostics::{self, Record};
-use crate::files::{OsFiles, OsProviderHost};
+use crate::files::{OsFiles, OsLogFiles, OsProviderHost};
 use crate::logging::Level;
 use crate::output;
 use crate::parse::{self, Outcome, Parsed, Stage};
@@ -236,6 +236,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 files: &OsFiles,
                 file_writer: &OsFiles,
                 scratch: &OsFiles,
+                log_files: &OsLogFiles,
                 programs: &programs,
                 host: &host,
                 tracer,

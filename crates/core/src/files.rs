@@ -393,6 +393,59 @@ impl ScratchFiles for OsFiles {
     }
 }
 
+/// The files of a log that is appended to and rotated into numbered segments.
+pub(crate) trait LogFiles {
+    /// Creates `path` and any missing parent directories; an existing directory succeeds.
+    fn create_dir_all(&self, path: &Path) -> io::Result<()>;
+
+    /// The bytes the file at `path` holds, with symbolic links followed, or `None` when no such file exists. A
+    /// directory is an error, so that none is rotated as a log.
+    fn len(&self, path: &Path) -> io::Result<Option<u64>>;
+
+    /// A handle that appends to the file at `path`, which is created when absent.
+    fn open_append(&self, path: &Path) -> io::Result<Box<dyn Write>>;
+
+    /// Renames the entry `from` to `to`, replacing a file at `to`.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Removes the file at `path`; a missing one succeeds.
+    fn remove(&self, path: &Path) -> io::Result<()>;
+}
+
+/// The log files of the operating system.
+pub(crate) struct OsLogFiles;
+
+impl LogFiles for OsLogFiles {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn len(&self, path: &Path) -> io::Result<Option<u64>> {
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Err(io::Error::from(io::ErrorKind::IsADirectory)),
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn open_append(&self, path: &Path) -> io::Result<Box<dyn Write>> {
+        let file = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        Ok(Box::new(file))
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        accept_kind(std::fs::remove_file(path), io::ErrorKind::NotFound)
+    }
+}
+
 /// The files of the operating system.
 pub struct OsFiles;
 
@@ -767,6 +820,47 @@ mod tests {
     use winter_workspace_test_support::TempTree;
 
     use super::*;
+
+    #[test]
+    fn a_log_file_is_created_appended_to_measured_renamed_and_removed() {
+        let tree = TempTree::new().expect("an isolated tree");
+        let directory = tree.root().join("logs/nested");
+        let (path, segment) = (directory.join("a.log"), directory.join("a.log.1"));
+        OsLogFiles.create_dir_all(&directory).expect("parents");
+        OsLogFiles.create_dir_all(&directory).expect("existing");
+        assert_eq!(OsLogFiles.len(&path).expect("absent"), None);
+
+        let mut file = OsLogFiles.open_append(&path).expect("created");
+        assert_eq!(OsLogFiles.len(&path).expect("empty"), Some(0));
+        file.write_all(b"one").expect("written");
+        drop(file);
+        let mut file = OsLogFiles.open_append(&path).expect("reopened");
+        file.write_all(b"two").expect("appended");
+        drop(file);
+        assert_eq!(OsLogFiles.len(&path).expect("held"), Some(6));
+
+        OsLogFiles.rename(&path, &segment).expect("renamed");
+        assert_eq!(std::fs::read(&segment).expect("segment"), b"onetwo");
+        assert_eq!(OsLogFiles.len(&path).expect("gone"), None);
+
+        OsLogFiles.remove(&segment).expect("removed");
+        OsLogFiles.remove(&segment).expect("already absent");
+        assert!(!segment.exists());
+    }
+
+    #[test]
+    fn a_directory_is_no_log_file_to_measure_or_remove() {
+        let tree = TempTree::new().expect("an isolated tree");
+        let path = tree.root().join("held");
+        std::fs::create_dir_all(&path).expect("a directory");
+
+        assert_eq!(
+            OsLogFiles.len(&path).expect_err("a directory").kind(),
+            io::ErrorKind::IsADirectory
+        );
+        assert!(OsLogFiles.remove(&path).is_err());
+        assert!(path.is_dir());
+    }
 
     #[test]
     fn directories_are_created_recursively_and_an_existing_directory_succeeds() {
