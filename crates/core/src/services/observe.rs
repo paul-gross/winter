@@ -1,16 +1,19 @@
 //! Collecting `status` from the service providers: which cells the patterns select, the concurrent calls,
-//! and the one document their answers make.
+//! and the one document their answers make; and the wait that polls it until the selected services are ready.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use super::ProviderIndex;
 use super::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, PatternParts, PerDispatch, scope_launch,
     selected_scopes, takes_part, targets,
 };
-use super::provider::{ProviderFailure, ServiceProvider, StatusDocument, Target};
+use super::provider::{
+    Backend, DeclaredScope, Health, ProviderFailure, ServiceProvider, State, StatusDocument, Target,
+};
 use crate::diagnostics::{self, Diagnostics};
 use crate::logging::Log;
 use crate::pattern_match::fnmatchcase;
@@ -22,6 +25,9 @@ const AT_ONCE: usize = 8;
 
 /// The service filter of a call for every service of its scope.
 const EVERY_SERVICE: &str = "*";
+
+/// How long [`await_ready`] waits between one poll and the next.
+const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What [`collect_status`] came to.
 #[derive(Debug)]
@@ -36,6 +42,53 @@ pub enum Collected {
         /// Whether an interrupt was pending when the calls had returned; none was started after it.
         interrupted: bool,
     },
+}
+
+/// What [`await_ready`] asks of every selected service, beside that the document lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyRule {
+    /// Its health is not `unhealthy`.
+    Health,
+    /// Its health is not `unhealthy`, and its state is `running`.
+    RunningAndHealth,
+}
+
+/// What [`await_ready`] came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    /// No provider is active.
+    NoProvider,
+    /// A poll passed the rule.
+    Ready,
+    /// No poll passed in time. The lists are of the last poll, each service as `<env>/<service>`.
+    TimedOut {
+        timeout: Duration,
+        unhealthy: Vec<String>,
+        /// Empty under [`ReadyRule::Health`].
+        not_running: Vec<String>,
+        /// The selected services the document does not list.
+        absent: Vec<String>,
+        /// The providers with a status call that did not succeed, in provider order.
+        failed_status: Vec<Backend>,
+    },
+    /// An interrupt was pending after a poll, or after the wait for the next.
+    Interrupted,
+}
+
+/// A service the patterns select from what the providers declare.
+#[derive(PartialEq, Eq)]
+struct Selected {
+    scope: String,
+    service: String,
+}
+
+/// What kept one poll from passing; all empty when it passed.
+#[derive(Default)]
+struct Shortfall {
+    unhealthy: Vec<String>,
+    not_running: Vec<String>,
+    absent: Vec<String>,
+    failed_status: Vec<Backend>,
 }
 
 /// One status call, before it is made.
@@ -85,14 +138,7 @@ pub fn collect_status(
     if let Some(refusal) = index.collision() {
         return Err(refusal);
     }
-    let patterns: Vec<PatternParts<'_>> = if patterns.is_empty() {
-        // A glob never matches the workspace, so it is named beside the glob.
-        [EVERY_SERVICE, WORKSPACE_SCOPE]
-            .map(PatternParts::of)
-            .into()
-    } else {
-        patterns.iter().map(|p| PatternParts::of(p)).collect()
-    };
+    let patterns = parts(patterns);
     let planned = plan(ports, diagnostics, index, &patterns, &registry)?;
     let answers = call(ports, diagnostics.log, &planned);
 
@@ -135,6 +181,174 @@ pub fn collect_status(
         cells,
         interrupted: ports.interrupts.pending(),
     })
+}
+
+/// Polls [`collect_status`] until a poll passes `rule`, or `timeout` has elapsed since the first poll began;
+/// at least one poll runs, and one second passes between a poll and the next.
+///
+/// The selected services are those the declarations of `index` name that `patterns` select, each half of a
+/// pattern matched on its own, however many providers are active; no pattern selects every one. A poll passes
+/// when every status call succeeded, the document lists every selected service, and none of them falls short
+/// of `rule`. An entry of `index` whose declarations are unread or failed selects nothing, so `index` is one
+/// read with [`ReadDeclared::Always`](super::ReadDeclared::Always); no poll reads them again.
+///
+/// An interrupt pending after a poll or a wait is [`Readiness::Interrupted`], and no later poll is made. The
+/// time is that of the host of `ports`. Each poll writes what [`collect_status`] writes; the shortfall of a
+/// wait is the caller's to report. Errors are those of [`collect_status`].
+///
+/// Precondition: `index` is the one of the active providers of `ports`.
+pub fn await_ready(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    index: &ProviderIndex<'_>,
+    patterns: &[String],
+    rule: ReadyRule,
+    timeout: Duration,
+) -> Result<Readiness, DispatchError> {
+    if index.entries.is_empty() {
+        return Ok(Readiness::NoProvider);
+    }
+    let selected = selected_services(ports, index, &parts(patterns))?;
+    let began = ports.host.monotonic();
+    loop {
+        let Collected::Ran {
+            document, cells, ..
+        } = collect_status(ports, diagnostics, index, patterns)?
+        else {
+            return Ok(Readiness::NoProvider);
+        };
+        if ports.interrupts.pending() {
+            return Ok(Readiness::Interrupted);
+        }
+        let Shortfall {
+            unhealthy,
+            not_running,
+            absent,
+            failed_status,
+        } = shortfall(&selected, &document, &cells, rule);
+        if unhealthy.is_empty()
+            && not_running.is_empty()
+            && absent.is_empty()
+            && failed_status.is_empty()
+        {
+            return Ok(Readiness::Ready);
+        }
+        if ports.host.monotonic().saturating_sub(began) >= timeout {
+            return Ok(Readiness::TimedOut {
+                timeout,
+                unhealthy,
+                not_running,
+                absent,
+                failed_status,
+            });
+        }
+        ports.host.sleep(POLL_INTERVAL);
+        if ports.interrupts.pending() {
+            return Ok(Readiness::Interrupted);
+        }
+    }
+}
+
+/// `patterns` split into their halves; none stands for every service of every scope.
+fn parts(patterns: &[String]) -> Vec<PatternParts<'_>> {
+    if patterns.is_empty() {
+        // A glob never matches the workspace, so it is named beside the glob.
+        [EVERY_SERVICE, WORKSPACE_SCOPE]
+            .map(PatternParts::of)
+            .into()
+    } else {
+        patterns.iter().map(|p| PatternParts::of(p)).collect()
+    }
+}
+
+/// Whether some pattern names the service `service` of the scope `scope`, each half matched on its own.
+fn named(patterns: &[PatternParts<'_>], scope: &str, service: &str) -> bool {
+    patterns.iter().any(|pattern| {
+        pattern.matches(scope)
+            && pattern
+                .service
+                .is_none_or(|glob| fnmatchcase(service, glob))
+    })
+}
+
+/// The declared services of `index` that `patterns` name in the scopes they select, each once, in scope order.
+fn selected_services(
+    ports: &DispatchPorts<'_>,
+    index: &ProviderIndex<'_>,
+    patterns: &[PatternParts<'_>],
+) -> Result<Vec<Selected>, DispatchError> {
+    let registry = state_registry::read_in_order(ports.files, &ports.workspace.root)?;
+    let mut selected = Vec::new();
+    for scope in selected_scopes(ports, &registry, patterns)? {
+        let kind = if scope == WORKSPACE_SCOPE {
+            DeclaredScope::Workspace
+        } else {
+            DeclaredScope::Env
+        };
+        let declared = index
+            .entries
+            .iter()
+            .filter_map(|entry| entry.declared.as_ref()?.as_ref().ok())
+            .flatten();
+        for service in declared {
+            if service.scope != kind || !named(patterns, &scope, &service.name) {
+                continue;
+            }
+            let held = Selected {
+                scope: scope.clone(),
+                service: service.name.clone(),
+            };
+            if !selected.contains(&held) {
+                selected.push(held);
+            }
+        }
+    }
+    Ok(selected)
+}
+
+/// How the poll that answered `document` and `cells` falls short of `rule` for the `selected` services.
+fn shortfall(
+    selected: &[Selected],
+    document: &StatusDocument,
+    cells: &[CellOutcome],
+    rule: ReadyRule,
+) -> Shortfall {
+    let failed: BTreeSet<Backend> = cells
+        .iter()
+        .filter(|cell| !matches!(cell.result, CellResult::Ok))
+        .map(|cell| cell.backend)
+        .collect();
+    let mut short = Shortfall {
+        failed_status: failed.into_iter().collect(),
+        ..Shortfall::default()
+    };
+    for Selected { scope, service } in selected {
+        // A document may list a service more than once, and every listing has to pass.
+        let listed: Vec<_> = document
+            .envs
+            .iter()
+            .filter(|env| env.env == *scope)
+            .flat_map(|env| &env.services)
+            .filter(|status| status.name == *service)
+            .collect();
+        let shown = || format!("{scope}/{service}");
+        if listed.is_empty() {
+            short.absent.push(shown());
+            continue;
+        }
+        if listed
+            .iter()
+            .any(|status| status.health == Health::Unhealthy)
+        {
+            short.unhealthy.push(shown());
+        }
+        if rule == ReadyRule::RunningAndHealth
+            && listed.iter().any(|status| status.state != State::Running)
+        {
+            short.not_running.push(shown());
+        }
+    }
+    short
 }
 
 /// The cells `patterns` select, in cell order, with the variables of each scope computed once.
@@ -233,14 +447,8 @@ fn call(ports: &DispatchPorts<'_>, log: Log, cells: &[Cell<'_>]) -> Vec<Option<A
 fn narrow(document: &mut StatusDocument, patterns: &[PatternParts<'_>]) {
     for env in &mut document.envs {
         let scope = &env.env;
-        env.services.retain(|service| {
-            patterns.iter().any(|pattern| {
-                pattern.matches(scope)
-                    && pattern
-                        .service
-                        .is_none_or(|glob| fnmatchcase(&service.name, glob))
-            })
-        });
+        env.services
+            .retain(|service| named(patterns, scope, &service.name));
     }
 }
 
@@ -262,9 +470,9 @@ fn merge(document: &mut StatusDocument, answered: StatusDocument) {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
 
-    use super::super::provider::{Backend, EnvStatus, Health, ServiceStatus, State};
+    use super::super::host::ProviderHost;
+    use super::super::provider::{Declared, EnvStatus, ServiceStatus};
     use super::super::testing::{
         Fixture, Gate, LOOKUP, Lookup, Pair, Recorded, STATE, Script, StatusHook, declaring,
         env_service, failure, owned, shown, workspace_service,
@@ -272,6 +480,7 @@ mod tests {
     use super::super::{IndexEntry, ProviderIndex};
     use super::*;
     use crate::logging::Level;
+    use crate::process::Interrupts;
     use crate::programs::RunPrograms;
 
     /// Twelve recorded envs, so a status of every env has more cells than may run at once.
@@ -897,5 +1106,364 @@ mod tests {
         let (answer, _) = collect(&fixture, &index, &Lookup::default(), &[]);
 
         assert!(matches!(answer, Ok(Collected::NoProvider)), "{answer:?}");
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn service_status(name: &str, state: State, health: Health) -> ServiceStatus {
+        ServiceStatus {
+            name: name.to_owned(),
+            state,
+            health,
+            ports: Vec::new(),
+            handle: None,
+            log_path: None,
+            since: None,
+        }
+    }
+
+    /// The document of `alpha` whose one service `api` is in `state` with `health`.
+    fn api(state: State, health: Health) -> StatusDocument {
+        let mut env = env_status("alpha", None, None, &[]);
+        env.services.push(service_status("api", state, health));
+        document(vec![env])
+    }
+
+    fn healthy() -> StatusDocument {
+        api(State::Running, Health::Healthy)
+    }
+
+    fn unhealthy() -> StatusDocument {
+        api(State::Running, Health::Unhealthy)
+    }
+
+    /// A fixture whose successive `status` calls for `alpha/*` answer `answers`.
+    fn polled(answers: Vec<Result<StatusDocument, ProviderFailure>>) -> Fixture {
+        let script = Script {
+            status: answers
+                .into_iter()
+                .map(|answer| (parsed("alpha/*"), answer))
+                .collect(),
+            ..Script::default()
+        };
+        Fixture::new(LOOKUP, STATE, script)
+    }
+
+    /// The index of the one provider of `fixture`, declaring `declared`.
+    fn declared_as(fixture: &Fixture, declared: Vec<Declared>) -> ProviderIndex<'_> {
+        ProviderIndex {
+            entries: vec![IndexEntry {
+                provider: &fixture.provider,
+                declared: Some(Ok(declared)),
+            }],
+        }
+    }
+
+    fn wait_with(
+        ports: &DispatchPorts<'_>,
+        index: &ProviderIndex<'_>,
+        patterns: &[&str],
+        rule: ReadyRule,
+        timeout: Duration,
+    ) -> Result<Readiness, DispatchError> {
+        let mut err = Vec::new();
+        await_ready(
+            ports,
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            index,
+            &owned(patterns),
+            rule,
+            timeout,
+        )
+    }
+
+    /// The wait for `alpha`, whose provider declares the env service `api`.
+    fn wait(fixture: &Fixture, rule: ReadyRule, timeout: Duration) -> Readiness {
+        wait_with(
+            &fixture.ports(&Lookup::default()),
+            &declared_as(fixture, vec![env_service("api")]),
+            &["alpha"],
+            rule,
+            timeout,
+        )
+        .expect("a wait")
+    }
+
+    fn timed_out(
+        timeout: Duration,
+        unhealthy: &[&str],
+        not_running: &[&str],
+        absent: &[&str],
+        failed_status: &[Backend],
+    ) -> Readiness {
+        Readiness::TimedOut {
+            timeout,
+            unhealthy: owned(unhealthy),
+            not_running: owned(not_running),
+            absent: owned(absent),
+            failed_status: failed_status.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_first_poll_listing_every_selected_service_healthy_is_ready() {
+        let fixture = polled(vec![Ok(healthy())]);
+
+        assert_eq!(wait(&fixture, ReadyRule::Health, MINUTE), Readiness::Ready);
+
+        assert_eq!(status_calls(&fixture.script), ["alpha/*"]);
+        assert_eq!(fixture.host.monotonic(), Duration::ZERO);
+    }
+
+    #[test]
+    fn unknown_health_is_ready() {
+        let fixture = polled(vec![Ok(api(State::Unknown, Health::Unknown))]);
+
+        assert_eq!(wait(&fixture, ReadyRule::Health, MINUTE), Readiness::Ready);
+    }
+
+    #[test]
+    fn successive_polls_begin_a_second_apart_until_one_passes() {
+        let mut fixture = polled(vec![Ok(unhealthy()), Ok(unhealthy()), Ok(healthy())]);
+        let began = Arc::new(Mutex::new(Vec::new()));
+        let hooked = Arc::clone(&began);
+        fixture.provider.status_hook = Some(Box::new(move |call, _| {
+            hooked.lock().unwrap().push(call.host.monotonic());
+        }));
+
+        assert_eq!(wait(&fixture, ReadyRule::Health, MINUTE), Readiness::Ready);
+
+        assert_eq!(*began.lock().unwrap(), [0, 1, 2].map(Duration::from_secs));
+    }
+
+    #[test]
+    fn a_service_still_unhealthy_when_the_timeout_has_elapsed_is_named() {
+        let fixture = polled(vec![Ok(unhealthy()), Ok(unhealthy()), Ok(unhealthy())]);
+        let timeout = Duration::from_secs(2);
+
+        assert_eq!(
+            wait(&fixture, ReadyRule::Health, timeout),
+            timed_out(timeout, &["alpha/api"], &[], &[], &[])
+        );
+        assert_eq!(status_calls(&fixture.script).len(), 3);
+    }
+
+    #[test]
+    fn a_selected_service_absent_from_every_answer_is_named() {
+        let fixture = polled(vec![Ok(nothing()), Ok(nothing())]);
+        let timeout = Duration::from_secs(1);
+
+        assert_eq!(
+            wait(&fixture, ReadyRule::Health, timeout),
+            timed_out(timeout, &[], &[], &["alpha/api"], &[])
+        );
+    }
+
+    #[test]
+    fn a_failing_status_call_is_named_by_its_provider() {
+        let fixture = polled(vec![Err(failure()), Err(failure())]);
+        let timeout = Duration::from_secs(1);
+
+        assert_eq!(
+            wait(&fixture, ReadyRule::Health, timeout),
+            timed_out(timeout, &[], &[], &["alpha/api"], &[Backend::Tmux])
+        );
+    }
+
+    #[test]
+    fn a_failed_call_keeps_a_wait_from_passing_though_every_selected_service_is_listed() {
+        let pair = Pair::new(
+            Script {
+                status: vec![(parsed("alpha/*"), Err(failure()))],
+                ..declaring(Err(failure()))
+            },
+            Script {
+                status: vec![(parsed("alpha/*"), Ok(healthy()))],
+                ..declaring(Ok(vec![env_service("api")]))
+            },
+        );
+        let (index, _) = pair.index();
+
+        let answer = wait_with(
+            &pair.tmux.ports(&Lookup::default()),
+            &index,
+            &["alpha"],
+            ReadyRule::Health,
+            Duration::ZERO,
+        );
+
+        assert_eq!(
+            answer.expect("a wait"),
+            timed_out(Duration::ZERO, &[], &[], &[], &[Backend::Docker])
+        );
+    }
+
+    #[test]
+    fn a_zero_timeout_still_runs_one_poll() {
+        let passing = polled(vec![Ok(healthy())]);
+        let failing = polled(vec![Ok(unhealthy())]);
+
+        assert_eq!(
+            wait(&passing, ReadyRule::Health, Duration::ZERO),
+            Readiness::Ready
+        );
+        assert_eq!(
+            wait(&failing, ReadyRule::Health, Duration::ZERO),
+            timed_out(Duration::ZERO, &["alpha/api"], &[], &[], &[])
+        );
+        assert_eq!(status_calls(&failing.script), ["alpha/*"]);
+    }
+
+    #[test]
+    fn only_running_and_health_asks_for_the_state() {
+        let stopped = || Ok(api(State::Stopped, Health::Healthy));
+
+        assert_eq!(
+            wait(
+                &polled(vec![stopped()]),
+                ReadyRule::RunningAndHealth,
+                Duration::ZERO
+            ),
+            timed_out(Duration::ZERO, &[], &["alpha/api"], &[], &[])
+        );
+        assert_eq!(
+            wait(&polled(vec![stopped()]), ReadyRule::Health, Duration::ZERO),
+            Readiness::Ready
+        );
+    }
+
+    #[test]
+    fn every_listing_of_a_selected_service_has_to_pass() {
+        let mut listed = healthy();
+        merge(&mut listed, unhealthy());
+
+        assert_eq!(
+            wait(&polled(vec![Ok(listed)]), ReadyRule::Health, Duration::ZERO),
+            timed_out(Duration::ZERO, &["alpha/api"], &[], &[], &[])
+        );
+    }
+
+    #[test]
+    fn the_selected_services_are_the_declared_ones_each_half_of_a_pattern_names() {
+        let absent = |patterns: &[&str], targets: &[&str]| {
+            let fixture = Fixture::new(LOOKUP, STATE, answering(targets));
+            let index = declared_as(
+                &fixture,
+                vec![
+                    env_service("api"),
+                    env_service("web"),
+                    env_service("api"),
+                    workspace_service("db"),
+                ],
+            );
+            let answer = wait_with(
+                &fixture.ports(&Lookup::default()),
+                &index,
+                patterns,
+                ReadyRule::Health,
+                Duration::ZERO,
+            );
+            match answer.expect("a wait") {
+                Readiness::TimedOut { absent, .. } => absent,
+                other => panic!("not timed out: {other:?}"),
+            }
+        };
+
+        assert_eq!(
+            absent(&[], &["alpha/*", "beta/*", "workspace/*"]),
+            [
+                "alpha/api",
+                "alpha/web",
+                "beta/api",
+                "beta/web",
+                "workspace/db"
+            ]
+        );
+        assert_eq!(absent(&["a*/a*"], &["alpha/a*"]), ["alpha/api"]);
+        assert_eq!(
+            absent(&["alpha/web", "workspace"], &["alpha/web", "workspace/*"]),
+            ["alpha/web", "workspace/db"]
+        );
+    }
+
+    #[test]
+    fn a_wait_refuses_a_name_two_providers_declare_and_makes_no_poll() {
+        let pair = Pair::new(
+            declaring(Ok(vec![env_service("api")])),
+            declaring(Ok(vec![env_service("api")])),
+        );
+        let (index, _) = pair.index();
+
+        let answer = wait_with(
+            &pair.tmux.ports(&Lookup::default()),
+            &index,
+            &["alpha"],
+            ReadyRule::Health,
+            MINUTE,
+        );
+
+        assert!(
+            matches!(&answer, Err(DispatchError::Collision { service, .. }) if service == "api"),
+            "{answer:?}"
+        );
+        assert_eq!(status_calls(&pair.docker.script), [""; 0]);
+        assert_eq!(status_calls(&pair.tmux.script), [""; 0]);
+    }
+
+    #[test]
+    fn an_interrupt_noted_during_a_poll_ends_the_wait() {
+        let mut fixture = polled(vec![Ok(healthy())]);
+        fixture.provider.status_hook = Some(Box::new(|call, _| call.interrupts.note()));
+
+        assert_eq!(
+            wait(&fixture, ReadyRule::Health, MINUTE),
+            Readiness::Interrupted
+        );
+        assert_eq!(status_calls(&fixture.script), ["alpha/*"]);
+        assert_eq!(fixture.host.monotonic(), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_interrupt_noted_during_the_wait_between_polls_ends_the_wait() {
+        static INTERRUPTS: Interrupts = Interrupts::new();
+        let fixture = polled(vec![Ok(unhealthy())]);
+        fixture.host.state.lock().unwrap().on_sleep = Some(Box::new(|| INTERRUPTS.note()));
+        let programs = Lookup::default();
+        let ports = DispatchPorts {
+            interrupts: &INTERRUPTS,
+            ..fixture.ports(&programs)
+        };
+
+        let answer = wait_with(
+            &ports,
+            &declared_as(&fixture, vec![env_service("api")]),
+            &["alpha"],
+            ReadyRule::Health,
+            MINUTE,
+        );
+
+        assert_eq!(answer.expect("a wait"), Readiness::Interrupted);
+        assert_eq!(status_calls(&fixture.script), ["alpha/*"]);
+    }
+
+    #[test]
+    fn a_wait_over_an_empty_index_is_no_provider() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+        let index = ProviderIndex {
+            entries: Vec::new(),
+        };
+
+        let answer = wait_with(
+            &fixture.ports(&Lookup::default()),
+            &index,
+            &[],
+            ReadyRule::Health,
+            MINUTE,
+        );
+
+        assert_eq!(answer.expect("a wait"), Readiness::NoProvider);
     }
 }

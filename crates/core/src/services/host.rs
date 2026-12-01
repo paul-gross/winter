@@ -116,6 +116,8 @@ pub(crate) struct MemoryState {
         std::collections::BTreeMap<(u32, Signal), Script<Result<(), SignalError>>>,
     pub(crate) uid: u32,
     pub(crate) os: &'static str,
+    /// Run by each `sleep`, after the clocks have advanced.
+    pub(crate) on_sleep: Option<Box<dyn Fn() + Send>>,
     now: OffsetDateTime,
     monotonic: Duration,
     next_inode: u64,
@@ -136,6 +138,7 @@ impl Default for MemoryState {
             signal_results: Default::default(),
             uid: 1000,
             os: "linux",
+            on_sleep: None,
             now: OffsetDateTime::UNIX_EPOCH,
             monotonic: Duration::ZERO,
             next_inode: 1,
@@ -372,6 +375,9 @@ impl ProviderHost for MemoryHost {
         let mut state = self.state.lock().expect("host state");
         state.now += duration;
         state.monotonic += duration;
+        if let Some(hook) = &state.on_sleep {
+            hook();
+        }
     }
 
     fn os(&self) -> &'static str {
