@@ -1,0 +1,15 @@
+summary = "A destroy runs the destroy command of each handler of the stage."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--destroy"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--destroy", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

@@ -1,0 +1,7 @@
+{"action":"apply","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"apply","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"apply","exit_status":0,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"apply","exit_status":0,"name":"db","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":0}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

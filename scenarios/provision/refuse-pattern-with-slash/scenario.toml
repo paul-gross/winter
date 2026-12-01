@@ -1,0 +1,8 @@
+summary = "Refusal: a pattern with a slash, with nothing run."
+
+[[step]]
+args = ["provision", "alpha/api"]
+
+[[step]]
+args = ["provision", "alpha/api", "--json"]
+stdout = "json"

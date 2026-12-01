@@ -1,0 +1,8 @@
+Destroying 'alpha': resource
+
+[resource]
+  [destroy] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource destroy env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✓ project/resource[feature-environment] → exit 0
+
+Done.

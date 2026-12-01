@@ -1,0 +1,16 @@
+summary = "A dry run of a reset shows its legs and runs nothing."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--reset", "--dry-run"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--reset", "--dry-run", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+  "decision:running-environments/resource-provisioning/preview-disclosure",
+]

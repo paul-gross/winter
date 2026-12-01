@@ -1,0 +1,8 @@
+summary = "Refusal: --reset with neither --stage nor --name, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--reset"]
+
+[[step]]
+args = ["provision", "alpha", "--reset", "--json"]
+stdout = "json"

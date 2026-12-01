@@ -1,0 +1,4 @@
+{"action":"clean","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"message":"no clean command declared — skipping","name":"db","notice":"no_clean","scope":"feature-environment","source":"project","subtarget":"resource","type":"handler_warn"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

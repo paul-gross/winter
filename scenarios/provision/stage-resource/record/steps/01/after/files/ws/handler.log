@@ -1,0 +1,1 @@
+resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent

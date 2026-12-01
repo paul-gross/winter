@@ -1,0 +1,8 @@
+summary = "Refusal: a selector of an unknown scope, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--name", "region.db"]
+
+[[step]]
+args = ["provision", "alpha", "--name", "region.db", "--json"]
+stdout = "json"

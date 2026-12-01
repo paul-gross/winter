@@ -1,0 +1,16 @@
+summary = "A dry run shows the plan and runs nothing."
+
+[[step]]
+args = ["provision", "alpha", "--dry-run"]
+
+[[step]]
+args = ["provision", "alpha", "--dry-run", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+  "decision:running-environments/resource-provisioning/preview-disclosure",
+]

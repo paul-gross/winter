@@ -1,0 +1,8 @@
+{"action":"reset","env":"alpha","subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"message":"no reset or destroy command declared — degrading to apply","scope":"feature-environment","source":"project","subtarget":"resource","type":"handler_warn"}
+{"action":"apply","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"apply","exit_status":0,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"apply","exit_status":0,"runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":0}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"aborted_at":null,"status":"ok","type":"finished"}

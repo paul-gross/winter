@@ -1,0 +1,11 @@
+[[provision.resource]]
+name = "db"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource clean fail"
+
+[[provision.resource]]
+name = "cache"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource clean"

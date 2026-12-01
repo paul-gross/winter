@@ -1,0 +1,8 @@
+summary = "Refusal: a selector without a dot, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature"]
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature", "--json"]
+stdout = "json"

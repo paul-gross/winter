@@ -1,0 +1,4 @@
+{"action":"reset","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"reset","commands":["sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource reset"],"cwd":"<ROOT>/ws/alpha","cwds":["<ROOT>/ws/alpha"],"name":"db","project":null,"required_services":[],"scope":"feature-environment","service_check_preview":null,"shared":false,"source":"project","subtarget":"resource","type":"plan_handler","unverified":["scope_environment"],"would_run":true}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

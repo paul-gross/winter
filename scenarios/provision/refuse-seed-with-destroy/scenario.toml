@@ -1,0 +1,8 @@
+summary = "Refusal: --seed with --destroy, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--destroy"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--destroy", "--json"]
+stdout = "json"

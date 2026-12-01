@@ -1,0 +1,11 @@
+→ alpha
+[alpha] provision_teardown_started data
+[alpha] provision_subtarget_started
+[project/data[feature-environment]] $ destroy
+[project/data[feature-environment]] data destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[alpha] provision_handler_done destroy
+[alpha] provision_subtarget_started
+[project/resource[feature-environment]] $ destroy
+[project/resource[feature-environment]] resource destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[alpha] provision_handler_done destroy
+[alpha] provision_teardown_finished error

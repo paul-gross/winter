@@ -1,0 +1,9 @@
+Resetting 'alpha': resource
+
+[resource]
+  ! project/resource[feature-environment] — no reset or destroy command declared — degrading to apply
+  [apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✓ project/resource[feature-environment] → exit 0
+
+Done.

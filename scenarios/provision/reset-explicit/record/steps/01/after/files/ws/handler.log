@@ -1,0 +1,1 @@
+resource reset env=alpha pwd=<ROOT>/ws/alpha worktree=absent

@@ -1,0 +1,21 @@
+summary = "No handler runs under --no-provision-teardown."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["ws", "init", "alpha"]
+
+[[step]]
+args = ["ws", "destroy", "alpha", "--no-provision-teardown"]

@@ -1,0 +1,4 @@
+{"type": "started", "env": "alpha", "subtargets": ["resource"], "action": "clean"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "handler_warn", "subtarget": "resource", "scope": "feature-environment", "source": "project", "message": "no clean command declared \u2014 skipping"}
+{"type": "finished", "status": "ok", "aborted_at": null}

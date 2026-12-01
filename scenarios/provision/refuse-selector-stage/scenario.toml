@@ -1,0 +1,8 @@
+summary = "Refusal: a selector whose handler is in another stage than --stage, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.db", "--stage", "data"]
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.db", "--stage", "data", "--json"]
+stdout = "json"
