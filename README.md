@@ -232,6 +232,13 @@ that of the first failing provider. No runtime values are loaded again unless th
 `winter env SCOPE --resolve`, and no readiness is checked. This version has no provider built in, so in a workspace
 that loads it always exits 1. Read `winter-workspace context service/restart`.
 
+`service logs PATTERNS...` prints the log backlog of the matched services, the last 200 lines unless `--tail N` or
+`--tail all` says otherwise, taken over every provider together. `--since` and `--until` bound the timestamped records,
+and `--timestamps` opens each line with its time. A pattern that matches nothing is warned about and the others are
+still served. A failed provider is one line on stderr, the others are still read, and the exit code is that of the first
+failing provider. It does not follow a live stream. This version has no provider built in, so in a workspace that loads
+it always exits 1. Read `winter-workspace context service/logs`.
+
 ## Tracing, exit codes, and logging
 
 ### Tracing
@@ -284,13 +291,14 @@ and it is off unless the environment switches it on.
 | `0`     | Success              | A command completed; `--help`; `--version`.                                                                                                              |
 | `1`     | Failure              | A command failed; a configuration error; a failed git call; a stdout that cannot be written; an internal failure; a declined confirmation; an interrupt. |
 | `2`     | Usage error          | An unknown command or option, a missing or unexpected argument, or no command: the bare root or a bare group.                                            |
-| `130`   | Interrupted          | An interrupt while the status calls of `service status` run.                                                                                             |
-| `1–255` | Provider passthrough | `service status`, `service down`, or `service restart` with a failing provider: that provider's exit code, the first of several.                         |
+| `130`   | Interrupted          | An interrupt while the calls of `service status` or `service logs` run.                                                                                  |
+| `1–255` | Provider passthrough | `service status`, `down`, `restart`, or `logs` with a failing provider: that provider's exit code, the first of several.                                 |
 
 An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
 the status calls of `service status` run, it instead waits for them, prints no result, and exits 130. While the stop
-calls of `service down` run, it waits for the running one, makes no later one, and exits 1. While a call of
-`service restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1. This
+calls of `service down` run, it waits for the running one, makes no later one, and exits 1. While a call of `service
+restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1. While a call
+of `service logs` runs, it waits for that call, calls no further provider, prints nothing more, and exits 130. This
 version has no provider built in, so none of these calls runs and no interrupt gives 130. A process that was started
 with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
 

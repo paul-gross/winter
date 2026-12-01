@@ -146,8 +146,9 @@ the command's behalf, which is how a command defers around a lookup's child; the
 the call, and ends the invocation when it is true. `service_status` of `services/commands.rs`, which a command file
 calls as `crate::service_status`, likewise defers on its command's behalf, around the collection of status, and reads
 `pending()` itself: its command file converts the answer and touches no `Interrupts`. `service_down` does the same
-around its dispatch, and so does `restart` of `services/restart.rs`, called as `crate::service_restart`, around its
-provider calls; its command file maps the answer and touches no `Interrupts`.
+around its dispatch, and so do `restart` of `services/restart.rs`, called as `crate::service_restart`, and `logs` of
+`services/logs.rs`, called as `crate::service_logs`, around their provider calls; their command files map the answer and
+touch no `Interrupts`.
 
 A command file names none of these:
 
@@ -227,13 +228,16 @@ write and the flush of its question, the one write to stdout outside `output.rs`
 | Fails with any other error                  | `Termination::Internal(InternalError::Unexpected { .. })`, with the error as source |
 
 A domain entry of a `service` command answers a `ServiceEnd`, which the command file converts into its `Termination`
-and nothing more; `restart` of `services/restart.rs` alone answers its own `Restarted`, which its command file maps. The
+and nothing more; `restart` of `services/restart.rs` and `logs` of `services/logs.rs` alone answer their own
+`Restarted` and `LogsEnd`, which their command files map. The
 one `From<ServiceEnd>` beside the entries maps `Refused` to `Termination::Reported`, `Failed` to `Termination::Provider`,
 `Aborted` to `Termination::Aborted { interrupted: true }`, and `Interrupted`, `BrokenPipe`, and `Success` to the ending
 of the same name. An entry with a result writes it itself: `service_status` and
 `service_catalog` of `services/commands.rs` are handed the stdout handle and write their document through `output`.
 `ServiceEnd` has no internal failure, so here a write that fails with an error other than a broken pipe is the one
-exception to the table: the entry writes the internal failure's error line and answers `Refused`.
+exception to the table: the entry writes the internal failure's error line and answers `Refused`. `logs` writes its lines
+through `output` too, and `LogsEnd` holds no internal failure either: after any failed write it answers `closed`, so the
+exit is 1, and writes the internal failure's error line when the error is not a broken pipe.
 
 A document that cannot be encoded was never handed to the handle. `output::document` ends it as the same internal
 failure, built through `InternalError::unexpected` with the encoder's error as source.
