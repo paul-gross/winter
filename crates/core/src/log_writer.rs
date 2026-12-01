@@ -28,19 +28,39 @@ pub(crate) enum WriterError {
     Input(#[source] io::Error),
     #[error("could not echo a captured line: {0}")]
     Echo(#[source] io::Error),
-    #[error("could not write the log file {}: {source}", path.display())]
+    /// `path` is what the failed step was on: the log file, a segment of it, or the directory made for it.
+    #[error("could not capture the log at {}: {source}", path.display())]
     LogFile {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
+    #[error("could not rotate the log file {} to {}: {source}", from.display(), to.display())]
+    Rotate {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl WriterError {
+    /// The [`WriterError::LogFile`] of a failure on `path`.
+    fn at(path: &Path) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::LogFile {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
 }
 
 impl From<WriterError> for Termination {
     fn from(error: WriterError) -> Self {
         match error {
             WriterError::Echo(source) => Self::from_write_error(source),
-            error @ (WriterError::Input(_) | WriterError::LogFile { .. }) => {
+            error @ (WriterError::Input(_)
+            | WriterError::LogFile { .. }
+            | WriterError::Rotate { .. }) => {
                 Self::Internal(Box::new(InternalError::unexpected(error)))
             }
         }
@@ -76,21 +96,23 @@ pub(crate) fn run_writer(
     now: &dyn Fn() -> OffsetDateTime,
 ) -> Result<(), WriterError> {
     let path = args.log_file.as_path();
-    let failed = |source| WriterError::LogFile {
-        path: path.to_path_buf(),
-        source,
-    };
     let rotates = args.max_rotations > 0;
     let exceeds = |bytes: u64| i128::from(bytes) > i128::from(args.rotate_size);
 
     if let Some(parent) = path.parent() {
-        files.create_dir_all(parent).map_err(failed)?;
+        files
+            .create_dir_all(parent)
+            .map_err(WriterError::at(parent))?;
     }
-    if rotates && files.len(path).map_err(failed)?.is_some_and(|len| len > 0) {
-        rotate(files, path, args.max_rotations).map_err(failed)?;
+    if rotates
+        && files
+            .len(path)
+            .map_err(WriterError::at(path))?
+            .is_some_and(|len| len > 0)
+    {
+        rotate(files, path, args.max_rotations)?;
     }
-    let mut file = files.open_append(path).map_err(failed)?;
-    let mut size = files.len(path).map_err(failed)?.unwrap_or(0);
+    let mut log = ActiveLog::open(files, path)?;
 
     let mut line = Vec::new();
     loop {
@@ -108,22 +130,43 @@ pub(crate) fn run_writer(
 
         let entry = entry(now(), &line);
         let length = entry.len() as u64;
-        if rotates && size > 0 && exceeds(size.saturating_add(length)) {
-            drop(file);
-            rotate(files, path, args.max_rotations).map_err(failed)?;
-            file = files.open_append(path).map_err(failed)?;
-            size = 0;
+        if rotates && log.size > 0 && exceeds(log.size.saturating_add(length)) {
+            log = log.rotated(files, path, args.max_rotations)?;
         }
-        file.write_all(entry.as_bytes())
-            .and_then(|()| file.flush())
-            .map_err(failed)?;
-        size = size.saturating_add(length);
-        if rotates && exceeds(size) {
-            drop(file);
-            rotate(files, path, args.max_rotations).map_err(failed)?;
-            file = files.open_append(path).map_err(failed)?;
-            size = 0;
+        log.append(entry.as_bytes())
+            .map_err(WriterError::at(path))?;
+        if rotates && exceeds(log.size) {
+            log = log.rotated(files, path, args.max_rotations)?;
         }
+    }
+}
+
+/// The log file that is open for appending, with the bytes it holds.
+struct ActiveLog {
+    file: Box<dyn Write>,
+    size: u64,
+}
+
+impl ActiveLog {
+    fn open(files: &dyn LogFiles, path: &Path) -> Result<Self, WriterError> {
+        let file = files.open_append(path).map_err(WriterError::at(path))?;
+        let size = files.len(path).map_err(WriterError::at(path))?.unwrap_or(0);
+        Ok(Self { file, size })
+    }
+
+    /// Appends `entry` and flushes it.
+    fn append(&mut self, entry: &[u8]) -> io::Result<()> {
+        self.file.write_all(entry)?;
+        self.file.flush()?;
+        self.size = self.size.saturating_add(entry.len() as u64);
+        Ok(())
+    }
+
+    /// Closes the file, rotates it, and opens the fresh one.
+    fn rotated(self, files: &dyn LogFiles, path: &Path, max: i64) -> Result<Self, WriterError> {
+        drop(self);
+        rotate(files, path, max)?;
+        Self::open(files, path)
     }
 }
 
@@ -144,15 +187,28 @@ fn entry(at: OffsetDateTime, line: &[u8]) -> String {
 }
 
 /// Moves the file at `path` to its first segment, each segment one number up, and drops the one numbered `max`.
-fn rotate(files: &dyn LogFiles, path: &Path, max: i64) -> io::Result<()> {
-    files.remove(&segment(path, max))?;
+/// A file or segment that is not there is passed over.
+fn rotate(files: &dyn LogFiles, path: &Path, max: i64) -> Result<(), WriterError> {
+    let oldest = segment(path, max);
+    files.remove(&oldest).map_err(WriterError::at(&oldest))?;
     for number in (1..max).rev() {
-        let from = segment(path, number);
-        if files.len(&from)?.is_some() {
-            files.rename(&from, &segment(path, number + 1))?;
-        }
+        shift(files, &segment(path, number), &segment(path, number + 1))?;
     }
-    files.rename(path, &segment(path, 1))
+    shift(files, path, &segment(path, 1))
+}
+
+/// Renames `from` to `to` when there is a file at `from`.
+fn shift(files: &dyn LogFiles, from: &Path, to: &Path) -> Result<(), WriterError> {
+    if files.len(from).map_err(WriterError::at(from))?.is_none() {
+        return Ok(());
+    }
+    files
+        .rename(from, to)
+        .map_err(|source| WriterError::Rotate {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            source,
+        })
 }
 
 /// The segment `number` of the log at `path`: `api.log.1` for `api.log`.
@@ -183,8 +239,11 @@ mod tests {
         directories: Vec<PathBuf>,
         open: usize,
         flushes: usize,
+        fail_create: bool,
         fail_open: bool,
         fail_write: bool,
+        fail_remove: bool,
+        fail_rename: bool,
     }
 
     /// Log files in memory, which count the handles that are open.
@@ -255,6 +314,9 @@ mod tests {
 
     impl LogFiles for MemoryLogs {
         fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            if self.0.borrow().fail_create {
+                return Err(io::Error::from(io::ErrorKind::NotADirectory));
+            }
             self.0.borrow_mut().directories.push(path.to_path_buf());
             Ok(())
         }
@@ -284,6 +346,9 @@ mod tests {
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
             let mut state = self.0.borrow_mut();
             assert_eq!(state.open, 0, "renamed while a handle was open");
+            if state.fail_rename {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
             let bytes = state
                 .files
                 .remove(from)
@@ -293,6 +358,9 @@ mod tests {
         }
 
         fn remove(&self, path: &Path) -> io::Result<()> {
+            if self.0.borrow().fail_remove {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
             self.0.borrow_mut().files.remove(path);
             Ok(())
         }
@@ -592,20 +660,129 @@ mod tests {
     }
 
     #[test]
-    fn a_log_file_failure_names_the_file_closes_it_and_ends_with_exit_1() {
-        for (fail_open, fail_write) in [(true, false), (false, true)] {
-            let logs = MemoryLogs::default();
-            logs.0.borrow_mut().fail_open = fail_open;
-            logs.0.borrow_mut().fail_write = fail_write;
+    fn a_log_failure_names_what_it_was_on_closes_the_file_and_ends_with_exit_1() {
+        type Fault = fn(&mut State);
+        let cases: [(Fault, String); 4] = [
+            (|state| state.fail_create = true, "/ws/logs".to_owned()),
+            (|state| state.fail_open = true, LOG.to_owned()),
+            (|state| state.fail_write = true, LOG.to_owned()),
+            (|state| state.fail_remove = true, format!("{LOG}.5")),
+        ];
+        for (fault, named) in cases {
+            // A file that holds bytes is rotated at the start, which reaches the removal.
+            let logs = MemoryLogs::holding(LOG, b"earlier\n");
+            fault(&mut logs.0.borrow_mut());
 
             let error = run(&logs, &args(1000, 5), b"a\n").0.expect_err("fails");
 
             assert!(
-                matches!(&error, WriterError::LogFile { path, .. } if path == Path::new(LOG)),
-                "{error:?}"
+                matches!(&error, WriterError::LogFile { path, .. } if path == Path::new(&named)),
+                "{named}: {error:?}"
             );
-            assert!(error.to_string().contains(LOG), "{error}");
+            assert!(error.to_string().contains(&named), "{error}");
             assert_eq!(Termination::from(error).exit_code(), 1);
         }
+    }
+
+    #[test]
+    fn a_failed_rename_in_a_rotation_ends_the_run_naming_both_files() {
+        // At the start, and from the loop once an entry passes the size.
+        for held in [&b"earlier\n"[..], b""] {
+            let logs = MemoryLogs::holding(LOG, held);
+            logs.0.borrow_mut().fail_rename = true;
+
+            let (result, echo) = run(&logs, &args(room_for(1), 5), b"a\nb\n");
+
+            let error = result.expect_err("fails");
+            let first = format!("{LOG}.1");
+            assert!(
+                matches!(&error, WriterError::Rotate { from, to, .. }
+                    if from == Path::new(LOG) && to == Path::new(&first)),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains(&first), "{error}");
+            assert_eq!(echo, if held.is_empty() { "a\nb\n" } else { "" });
+            assert_eq!(Termination::from(error).exit_code(), 1);
+        }
+    }
+
+    /// Input of one line and then a failure to read.
+    struct FailingInput(&'static [u8]);
+
+    impl Read for FailingInput {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            unreachable!("the writer reads through the buffer")
+        }
+    }
+
+    impl BufRead for FailingInput {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.0.is_empty() {
+                return Err(io::Error::from(io::ErrorKind::IsADirectory));
+            }
+            Ok(self.0)
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.0 = &self.0[amount..];
+        }
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_lines_before_it_closes_the_file_and_ends_with_exit_1() {
+        let logs = MemoryLogs::default();
+
+        let error = run_writer(
+            &args(1000, 5),
+            &logs,
+            &mut FailingInput(b"a\n"),
+            &mut Vec::new(),
+            &at,
+        )
+        .expect_err("the read fails");
+
+        assert!(matches!(error, WriterError::Input(_)), "{error:?}");
+        assert_eq!(logs.0.borrow().open, 0);
+        assert_eq!(logs.lines(), [(LOG.to_owned(), vec!["a".into()])]);
+        assert_eq!(Termination::from(error).exit_code(), 1);
+    }
+
+    /// An echo that removes the log file as the line `at_line` passes through it.
+    struct RemovingEcho {
+        state: Rc<RefCell<State>>,
+        at_line: &'static [u8],
+    }
+
+    impl Write for RemovingEcho {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes == self.at_line {
+                self.state.borrow_mut().files.remove(Path::new(LOG));
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_log_file_removed_during_the_run_is_passed_over_and_the_capture_goes_on() {
+        let logs = MemoryLogs::default();
+        let mut echo = RemovingEcho {
+            state: Rc::clone(&logs.0),
+            at_line: b"b\n",
+        };
+        let mut input: &[u8] = b"a\nb\nc\n";
+
+        run_writer(&args(room_for(1), 5), &logs, &mut input, &mut echo, &at).expect("captured");
+
+        assert_eq!(
+            logs.lines(),
+            [
+                (LOG.to_owned(), vec!["c".into()]),
+                (format!("{LOG}.1"), vec!["b".into()]),
+            ]
+        );
     }
 }
