@@ -307,11 +307,15 @@ owned-child fixture: an absolute executable path, a working directory inside its
 populated only from its pinned environment. It may run `/bin/sh`, base utilities on the pinned `PATH`, or stand-ins
 written inside the tree. This permits no arbitrary host program or inherited stdin.
 
-To test the host's post-reap existence probe without risking a reused host PID, an ignored, guarded child-test fixture
-may run through `invoke` under `unshare` in a fresh user and PID namespace. The fixture is the namespace's sole
-supervisor: it starts and reaps one owned child, starts no other process before probing that child's namespace PID, and
-then exits. Thus no process can acquire that PID before the probe. This test needs unprivileged user and PID namespaces;
-failure to create them is a test failure, not a skipped assertion. All other process tests keep the owned-child rule.
+To test the host's post-reap existence probe without risking a reused host PID, a Linux component test may retain the
+child's process group through a second owned child. It starts the leader in a new group and the sibling in that group
+while the leader is alive, and confirms both children have stopped themselves and belong to the expected group. It kills
+and reaps the leader, then directly probes the leader's positive PID while the stopped sibling remains owned and
+unreaped. Linux retains a numeric PID while it is still used as a process-group ID: the probe finds no process, but no
+new process can acquire that PID. The sibling is a direct child with no competing waiter, and is never waited on before
+the probe: even if it exits, its unreaped group membership still reserves the ID. Both children have unwind-safe
+kill-and-reap guards; the sibling is released only after the probe, and the leader's PID is never used afterwards.
+This needs no user or PID namespace. All other process tests keep the owned-child rule.
 
 Descendants are witnessed through a FIFO in the isolated tree, held open for reading by the test: after readiness,
 EOF establishes that every writer is gone, within a bounded deadline. Tests do not inspect descendant `/proc` files
