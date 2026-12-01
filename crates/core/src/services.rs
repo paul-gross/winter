@@ -2,6 +2,7 @@
 
 pub(crate) mod commands;
 pub(crate) mod dispatch;
+pub(crate) mod docker;
 pub(crate) mod host;
 pub(crate) mod logs;
 pub(crate) mod observe;
