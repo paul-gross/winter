@@ -1,0 +1,15 @@
+[[provision.resource]]
+name = "db"
+scope = "workspace"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"
+destroy = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource destroy"
+reset = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource reset"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource clean"
+
+[[provision.data]]
+name = "seed"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data apply"
+destroy = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data destroy"
+reset = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data reset"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data clean"

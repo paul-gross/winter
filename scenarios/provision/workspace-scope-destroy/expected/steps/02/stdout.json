@@ -1,0 +1,12 @@
+{"action":"destroy","env":"workspace","envs":["alpha","beta"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"message":"workspace-scope handler shared by every environment — skipped; select it with --name workspace.db","name":"db","notice":"shared_skipped","scope":"workspace","source":"project","subtarget":"resource","type":"handler_warn"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}
+{"action":"destroy","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"subtarget":"resource","type":"no_handlers"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}
+{"action":"destroy","env":"beta","envs":["beta"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"subtarget":"resource","type":"no_handlers"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

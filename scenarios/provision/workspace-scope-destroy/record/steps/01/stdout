@@ -1,0 +1,16 @@
+Destroying 'alpha': resource
+
+[resource]
+  [destroy] project/resource[workspace] (cwd=<ROOT>/ws)
+    resource destroy env=unset pwd=<ROOT>/ws worktree=absent
+  ✓ project/resource[workspace] → exit 0
+
+Done.
+Destroying 'beta': resource
+
+[resource]
+  [destroy] project/resource[workspace] (cwd=<ROOT>/ws)
+    resource destroy env=unset pwd=<ROOT>/ws worktree=absent
+  ✓ project/resource[workspace] → exit 0
+
+Done.

@@ -1,0 +1,4 @@
+resource apply env=unset pwd=<ROOT>/ws worktree=absent
+data apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+resource apply env=unset pwd=<ROOT>/ws worktree=absent
+data apply env=beta pwd=<ROOT>/ws/beta worktree=absent

@@ -1,0 +1,18 @@
+{"type": "started", "env": "alpha", "subtargets": ["dependency", "resource", "data"], "action": "apply"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "execution_started", "label": "project/resource[feature-environment]", "action": "apply", "cwd": "<ROOT>/ws/alpha"}
+{"type": "execution_output_line", "label": "project/resource[feature-environment]", "line": "resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent"}
+{"type": "execution_completed", "label": "project/resource[feature-environment]", "action": "apply", "exit_status": 3}
+{"type": "handler_result", "subtarget": "resource", "scope": "feature-environment", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/alpha", "exit_status": 3}], "exit_status": 1}
+{"type": "finished", "status": "aborted", "aborted_at": "resource"}
+{"type": "started", "env": "beta", "subtargets": ["dependency", "resource", "data"], "action": "apply"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "execution_started", "label": "project/resource[feature-environment]", "action": "apply", "cwd": "<ROOT>/ws/beta"}
+{"type": "execution_output_line", "label": "project/resource[feature-environment]", "line": "resource apply env=beta pwd=<ROOT>/ws/beta worktree=absent"}
+{"type": "execution_completed", "label": "project/resource[feature-environment]", "action": "apply", "exit_status": 3}
+{"type": "handler_result", "subtarget": "resource", "scope": "feature-environment", "source": "project", "action": "apply", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/beta", "exit_status": 3}], "exit_status": 1}
+{"type": "finished", "status": "aborted", "aborted_at": "resource"}

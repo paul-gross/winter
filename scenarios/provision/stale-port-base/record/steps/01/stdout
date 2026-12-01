@@ -1,0 +1,14 @@
+Provisioning 'alpha': dependency → resource → data
+
+[dependency]
+  (no handlers declared for 'dependency')
+
+[resource]
+  [apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    band env=alpha BAND_KEY=unset WINTER_PORT_BASE=5010
+  ✓ project/resource[feature-environment] → exit 0
+
+[data]
+  (no handlers declared for 'data')
+
+Done.

@@ -1,0 +1,18 @@
+Provisioning 'alpha': dependency → resource → data
+
+[dependency]
+  (no handlers declared for 'dependency')
+
+[resource]
+  [apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✗ project/resource[feature-environment] → exit 3
+Provisioning 'beta': dependency → resource → data
+
+[dependency]
+  (no handlers declared for 'dependency')
+
+[resource]
+  [apply] project/resource[feature-environment] (cwd=<ROOT>/ws/beta)
+    resource apply env=beta pwd=<ROOT>/ws/beta worktree=absent
+  ✗ project/resource[feature-environment] → exit 3

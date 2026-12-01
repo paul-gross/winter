@@ -1,0 +1,15 @@
+summary = "Two unnamed handlers of one stage and scope share a label; the events name them."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]
