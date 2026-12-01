@@ -3,6 +3,9 @@
 Which tier a behaviour is tested at, what `winter-workspace-test-support` gives a test, and what a test never does. The
 command that runs each tier is in [the verifiability matrix](../verification/matrix.md).
 
+Before you plan the scaffolding of a test, read the [architecture index](../architecture/index.md): it routes to the
+modules the code is divided into, the ports they are handed, and what may depend on what.
+
 ## Tiers
 
 | Tier       | Lives in                         | Starts a process             | Proves                                                             |
