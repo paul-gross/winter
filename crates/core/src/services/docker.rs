@@ -4817,22 +4817,17 @@ mod tests {
         (programs, answer)
     }
 
-    /// A sink that closes at the first record of the `until` message and counts the `busy` ones before it.
+    /// A sink that closes at the first record of the `until` message.
     struct CloseAt {
         until: &'static str,
-        busy: usize,
         seen: bool,
     }
 
     impl LogSink for CloseAt {
         fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
-            match record.msg.as_str() {
-                "busy" => self.busy += 1,
-                msg if msg == self.until => {
-                    self.seen = true;
-                    return Err(Closed);
-                }
-                _ => {}
+            if record.msg == self.until {
+                self.seen = true;
+                return Err(Closed);
             }
             Ok(())
         }
@@ -4842,13 +4837,13 @@ mod tests {
     fn follow_delivers_a_quiet_reader_while_a_busy_one_runs() {
         let mut sink = CloseAt {
             until: "quiet",
-            busy: 0,
             seen: false,
         };
         let (programs, answer) = followed(&["busy", "quiet"], &mut sink);
         assert_eq!(answer, Ok(()));
         assert!(sink.seen);
-        assert!(sink.busy <= FOLLOW_CHANNEL_BOUND, "{}", sink.busy);
+        // The busy reader never ends by itself, so the quiet line arriving at all is the delivery; the std channel
+        // does not promise the order in which blocked senders wake, so no count of busy records is asserted.
         assert_eq!(programs.started.load(Ordering::SeqCst), 2);
         assert_eq!(programs.reaped.load(Ordering::SeqCst), 2);
     }
