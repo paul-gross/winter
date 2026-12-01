@@ -1053,11 +1053,21 @@ mod tests {
 
     #[test]
     fn an_interrupted_down_is_aborted_after_the_failures_of_the_calls_made() {
-        let (fixture, script) = running(Script {
-            interrupting: true,
-            down: [Err(failure())].into(),
-            ..Script::default()
-        });
+        let deferred = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&deferred);
+        let mut provider = RecordingProvider::new(
+            Backend::Tmux,
+            Script {
+                down: [Err(failure())].into(),
+                ..Script::default()
+            },
+        );
+        provider.down_hook = Some(Box::new(move |call, _| {
+            *seen.lock().expect("seen") = Some(call.interrupts.is_deferred());
+            call.interrupts.note();
+        }));
+        let script = Arc::clone(&provider.script);
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
 
         let (end, err) = down(&fixture, &["alpha", "beta"]);
 
@@ -1067,7 +1077,25 @@ mod tests {
             "error: tmux service provider — alpha: exit 3: it failed\n"
         );
         assert_eq!(stopped(&script), ["alpha"]);
+        assert_eq!(*deferred.lock().expect("seen"), Some(true));
         assert!(!fixture.interrupts.is_deferred());
+    }
+
+    #[test]
+    fn a_down_over_a_removed_layout_is_refused_with_no_call() {
+        let (mut fixture, script) = running(succeeding());
+        fixture.files = std::mem::take(&mut fixture.files)
+            .with("/ws/.winter/config/winter-service-docker/config.toml", b"");
+
+        let (end, err) = down(&fixture, &["alpha"]);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        for name in ["winter-service-docker", "service-docker"] {
+            let path = format!("/ws/.winter/config/{name}/config.toml");
+            assert!(err.contains(&path), "{err}");
+        }
+        assert_eq!(stopped(&script), [""; 0]);
     }
 
     #[test]

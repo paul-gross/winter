@@ -112,15 +112,17 @@ impl<S> Gate<S> {
     }
 }
 
-/// Run inside a `status` call, with the call's invocation and target.
-pub(crate) type StatusHook = Box<dyn Fn(&mut Invocation<'_, '_>, &Target) + Send + Sync>;
+/// Run inside a `down` or `status` call, with the call's invocation and target.
+pub(crate) type CallHook = Box<dyn Fn(&mut Invocation<'_, '_>, &Target) + Send + Sync>;
 
 pub(crate) struct RecordingProvider {
     pub backend: Backend,
     /// Shared, so a test that boxes the provider keeps a handle on what it recorded.
     pub script: Arc<Mutex<Script>>,
     /// Run after a `status` call is recorded and before it returns, without holding the mutex.
-    pub status_hook: Option<StatusHook>,
+    pub status_hook: Option<CallHook>,
+    /// As `status_hook`, for a `down` call.
+    pub down_hook: Option<CallHook>,
 }
 
 impl RecordingProvider {
@@ -129,6 +131,7 @@ impl RecordingProvider {
             backend,
             script: Arc::new(Mutex::new(script)),
             status_hook: None,
+            down_hook: None,
         }
     }
 }
@@ -180,7 +183,12 @@ impl ServiceProvider for RecordingProvider {
         if script.interrupting {
             call.interrupts.note();
         }
-        script.down.pop_front().expect("scripted down")
+        let result = script.down.pop_front().expect("scripted down");
+        drop(script);
+        if let Some(hook) = &self.down_hook {
+            hook(call, target);
+        }
+        result
     }
 
     fn status(

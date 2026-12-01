@@ -472,7 +472,7 @@ mod tests {
     use super::super::host::ProviderHost;
     use super::super::provider::{Declared, EnvStatus, ServiceStatus};
     use super::super::testing::{
-        Fixture, Gate, LOOKUP, Lookup, Pair, Recorded, STATE, Script, StatusHook, declaring,
+        CallHook, Fixture, Gate, LOOKUP, Lookup, Pair, Recorded, STATE, Script, declaring,
         env_service, failure, owned, shown, workspace_service,
     };
     use super::super::{IndexEntry, ProviderIndex};
@@ -889,7 +889,7 @@ mod tests {
         let mut fixture = Fixture::new(LOOKUP, TWELVE, answering(&targets));
         let flight = Arc::new(Gate::<Flight>::default());
         let hooked = Arc::clone(&flight);
-        let hook: StatusHook = Box::new(move |_, _| {
+        let hook: CallHook = Box::new(move |_, _| {
             hooked.change(|flight| {
                 flight.entered += 1;
                 flight.running += 1;

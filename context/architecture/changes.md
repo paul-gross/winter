@@ -145,8 +145,8 @@ handler, and there `pending` stays false. A program-port call given `interrupts`
 the command's behalf, which is how a command defers around a lookup's child; the command still reads `pending()` after
 the call, and ends the invocation when it is true. `service_status` of `services/commands.rs`, which a command file
 calls as `crate::service_status`, likewise defers on its command's behalf, around the collection of status, and reads
-`pending()` itself: its command file maps the answer and touches no `Interrupts`. `service_down` does the same around
-its dispatch.
+`pending()` itself: its command file converts the answer and touches no `Interrupts`. `service_down` does the same
+around its dispatch.
 
 A command file names none of these:
 

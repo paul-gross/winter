@@ -43,7 +43,8 @@ pub enum Termination {
     Repo(Box<RepoError>),
     /// The variables of a scope could not be computed.
     Env(Box<EnvError>),
-    /// A confirmation was declined or could not be answered; `interrupted` tells an interrupt from an answer.
+    /// The invocation was given up: a confirmation was declined or could not be answered, or an interrupt ended
+    /// the work. `interrupted` tells an interrupt from an answer.
     Aborted {
         interrupted: bool,
     },
