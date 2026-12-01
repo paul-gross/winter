@@ -233,12 +233,12 @@ that of the first failing provider. No runtime values are loaded again unless th
 that loads it always exits 1. Read `winter-workspace context service/restart`.
 
 `service logs PATTERNS...` prints the log backlog of the matched services, the last 200 lines unless `--tail N` or
-`--tail all` says otherwise, taken over every provider together. `--since` and `--until` bound the timestamped records,
+`--tail all` says otherwise, taken over every provider of a backlog together. `--since` and `--until` bound the timestamped records,
 and `--timestamps` opens each line with its time. With more than one active provider, a pattern that matches nothing is
 warned about and the others are still served. A failed provider is one line on stderr, the others are still read, and
 the exit code is that of the first failing provider. `-f` or `--follow` follows every provider at once and prints the
-lines in the order they arrive, without applying the tail again; one provider's end does not end the others, and the
-first failure is the first in the order they ended. This version has no provider built in, so in a workspace that loads
+lines in the order they arrive; each provider applies the tail itself, and it is not applied again to the combined
+lines. One provider's end does not end the others, and the first failure is the first in the order they ended. This version has no provider built in, so in a workspace that loads
 it always exits 1. Read `winter-workspace context service/logs`.
 
 ## Tracing, exit codes, and logging

@@ -20,7 +20,7 @@ use super::route::{Routed, Routing, route};
 use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::logging::Log;
-use crate::output;
+use crate::output::{self, Results};
 use crate::pattern_match::{fnmatchcase, is_glob};
 use crate::process::Interrupts;
 use crate::termination::repr;
@@ -303,6 +303,7 @@ fn follow(
     let closed = AtomicBool::new(false);
     let mut failures = Vec::new();
     let mut warned = false;
+    let mut results = Results::new(out);
     std::thread::scope(|threads| {
         // Made inside the scope, so that an unwind of this thread releases the senders before they are joined.
         let (send, receive) = mpsc::sync_channel(FOLLOW_CAPACITY);
@@ -327,8 +328,8 @@ fn follow(
                         warned = true;
                         warn_untimed(diagnostics, options);
                     }
-                    let written = output::line(out, &line.text);
-                    if ended(diagnostics, written) != ServiceEnd::Success {
+                    if let Err(failed) = results.line(&line.text) {
+                        ended(diagnostics, failed);
                         closed.store(true, Ordering::SeqCst);
                     }
                 }
@@ -1560,6 +1561,71 @@ mod tests {
         assert_eq!(
             active.script(Backend::Tmux).lock().unwrap().deferred,
             [true]
+        );
+    }
+
+    #[test]
+    fn a_record_still_queued_when_the_interrupt_arrives_is_not_printed() {
+        /// Whether the calling thread is in its first write, and whether the interrupt is noted.
+        #[derive(Default)]
+        struct Held {
+            writing: bool,
+            noted: bool,
+        }
+
+        let seen = Arc::new(Gate::<Seen>::default());
+        let held = Arc::new(Gate::<Held>::default());
+        let hook: LogsHook = {
+            let held = Arc::clone(&held);
+            Box::new(move |call, sink| {
+                sink.record(api("written")).expect("open");
+                drop(held.wait_until(|held| held.writing));
+                sink.record(api("queued")).expect("open");
+                call.interrupts.note();
+                held.change(|held| held.noted = true);
+            })
+        };
+        let active = Active::of(vec![hooked(Backend::Tmux, "api", hook)]);
+        let mut out = Observed::new(&seen, Stream::Out);
+        let holding = Arc::clone(&held);
+        out.before = Some(Box::new(move || {
+            holding.change(|held| held.writing = true);
+            drop(holding.wait_until(|held| held.noted));
+        }));
+
+        let (answer, err) = active.run_to(&["alpha/*"], following(), &mut out);
+
+        assert_eq!(ran(answer), (Vec::new(), Vec::new(), true, false));
+        assert_eq!(err, "");
+        assert_eq!(seen.read().text(Stream::Out), "alpha/api | written\n");
+    }
+
+    #[test]
+    fn the_failures_of_a_follow_are_in_the_order_the_providers_ended() {
+        let seen = Arc::new(Gate::<Seen>::default());
+        let failing = |service: &str, exit| Script {
+            declared: [Ok(vec![env_service(service)])].into(),
+            ..answering((Vec::new(), Err(ProviderFailure { exit, ..failure() })))
+        };
+        let mut docker = RecordingProvider::new(Backend::Docker, failing("db", 3));
+        let told = Arc::clone(&seen);
+        // Docker ends only once the failure of tmux is written.
+        docker.logs_hook = Some(Box::new(move |_, _| {
+            drop(told.wait_until(|seen| seen.text(Stream::Err).contains("exit 7")));
+        }));
+        let tmux = RecordingProvider::new(Backend::Tmux, failing("api", 7));
+        let active = Active::of(vec![docker, tmux]);
+
+        let answer = active.follow(&["alpha/*"], following(), &seen);
+
+        assert_eq!(
+            ran(answer),
+            (
+                vec![(Backend::Tmux, 7), (Backend::Docker, 3)],
+                Vec::new(),
+                false,
+                false
+            )
         );
     }
 
