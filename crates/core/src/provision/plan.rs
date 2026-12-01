@@ -2,6 +2,8 @@
 //!
 //! Preview and execution read the one [`Plan`], built from the declared handlers and the request alone.
 
+use std::fmt;
+
 use crate::provision::{Action, CHAIN, CheckMode, Handler, HandlerScope, Request, Stage};
 use crate::scope_env::WORKSPACE_SCOPE;
 use crate::termination::{ProvisionCommandError, TokenFault};
@@ -58,6 +60,13 @@ fn text(selector: &Selector) -> String {
 pub struct ServiceToken {
     pub scope: String,
     pub service: String,
+}
+
+/// `<scope>/<service>`, as the token is declared.
+impl fmt::Display for ServiceToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.scope, self.service)
+    }
 }
 
 /// Splits a declared token at its first `/`. A token with none is the service whole, under an empty scope, so it reads

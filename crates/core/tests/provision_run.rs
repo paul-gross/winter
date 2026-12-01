@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use winter_workspace_core::{
-    CheckMode, Diagnostics, Executed, Interrupts, Log, NoTrace, OsFiles, OsPrograms, PinPorts,
-    Precondition, ProcessEnv, ProvisionAction, ProvisionEvent, ProvisionStop, Request, Scopes,
-    Shared, Status, build_plan, load_workspace, parse_handlers, run_provision,
+    CheckMode, Diagnostics, DispatchPorts, Executed, Interrupts, Log, NoTrace, OsFiles, OsPrograms,
+    OsProviderHost, PinPorts, Precondition, ProcessEnv, ProvisionAction, ProvisionEvent,
+    ProvisionStop, Request, Scopes, Shared, Status, build_plan, load_workspace, parse_handlers,
+    run_provision,
 };
 use winter_workspace_test_support::TempTree;
 
@@ -74,6 +75,17 @@ fn a_chain_runs_up_to_the_first_missing_project_worktree() {
         programs: &programs,
         tracer: &NoTrace,
     };
+    let snapshot = ProcessEnv::from_vars([]);
+    let interrupts = Interrupts::new();
+    let dispatch = DispatchPorts {
+        providers: &[],
+        workspace: &workspace,
+        snapshot: &snapshot,
+        files: &OsFiles,
+        host: &OsProviderHost::new(),
+        programs: &programs,
+        interrupts: &interrupts,
+    };
     let mut sent = Vec::new();
     let mut err = Vec::new();
 
@@ -85,7 +97,7 @@ fn a_chain_runs_up_to_the_first_missing_project_worktree() {
         },
         &workspace,
         &plan,
-        &Interrupts::new(),
+        &dispatch,
         &mut Scopes::new(BTreeMap::from([("alpha".to_owned(), 1)])),
         &mut |event, _| {
             sent.push(match event {

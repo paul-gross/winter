@@ -161,25 +161,36 @@ impl ScopeEnvs for PerDispatch {
             .iter()
             .position(|(name, kept, _)| name == scope && *kept == consumer);
         let at = held.unwrap_or_else(|| {
-            let computed = compute(
-                &Ports {
-                    files: ports.files,
-                    writer: &NoWrites,
-                    programs: ports.programs,
-                    tracer: &NoTrace,
-                },
-                ports.interrupts,
-                ports.workspace,
-                &self.registry,
-                scope,
-                consumer,
-                diagnostics,
-            );
+            let computed = computed_for(ports, &self.registry, scope, consumer, diagnostics);
             self.computed.push((scope.to_owned(), consumer, computed));
             self.computed.len() - 1
         });
         &self.computed[at].2
     }
+}
+
+/// [`compute`] of the scope named `scope` for `consumer`, from the inputs `ports` gives it.
+pub(crate) fn computed_for(
+    ports: &DispatchPorts<'_>,
+    registry: &BTreeMap<String, i64>,
+    scope: &str,
+    consumer: Consumer,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Result<Computed, EnvError> {
+    compute(
+        &Ports {
+            files: ports.files,
+            writer: &NoWrites,
+            programs: ports.programs,
+            tracer: &NoTrace,
+        },
+        ports.interrupts,
+        ports.workspace,
+        registry,
+        scope,
+        consumer,
+        diagnostics,
+    )
 }
 
 /// The writer handed to [`compute`], which writes nothing: dispatch has no authority to write a file.
