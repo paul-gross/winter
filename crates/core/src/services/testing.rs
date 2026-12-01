@@ -309,7 +309,7 @@ pub(crate) fn files(bands: &str, state: &str) -> MemoryFiles {
         .dir("/ws/gamma")
 }
 
-/// One dispatch's ports over an in-memory workspace and one recording provider.
+/// One dispatch's ports over an in-memory workspace, with the recording provider its index holds.
 pub(crate) struct Fixture {
     pub(crate) files: MemoryFiles,
     pub(crate) workspace: Workspace,
@@ -318,6 +318,8 @@ pub(crate) struct Fixture {
     pub(crate) interrupts: Interrupts,
     pub(crate) provider: RecordingProvider,
     pub(crate) script: Arc<Mutex<Script>>,
+    /// The providers [`Fixture::ports`] hands out; none until [`Fixture::activating`] adds one.
+    providers: Vec<Box<dyn ServiceProvider>>,
 }
 
 impl Fixture {
@@ -337,7 +339,19 @@ impl Fixture {
             interrupts: Interrupts::new(),
             provider,
             script,
+            providers: Vec::new(),
         }
+    }
+
+    /// The fixture with `provider` among the providers of its ports, and its configuration file present.
+    pub(crate) fn activating(mut self, provider: RecordingProvider) -> Self {
+        let config = format!(
+            "/ws/.winter/config/service-{}/config.toml",
+            provider.backend.name()
+        );
+        self.files = std::mem::take(&mut self.files).with(&config, b"");
+        self.providers.push(Box::new(provider));
+        self
     }
 
     /// A fixture of one command entry whose `up` and `down` calls all succeed.
@@ -347,7 +361,7 @@ impl Fixture {
 
     pub(crate) fn ports<'a>(&'a self, programs: &'a dyn RunPrograms) -> DispatchPorts<'a> {
         DispatchPorts {
-            providers: &[],
+            providers: &self.providers,
             workspace: &self.workspace,
             snapshot: &self.snapshot,
             files: &self.files,

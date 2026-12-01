@@ -1,5 +1,6 @@
 //! The service domain: which providers are active, what they declare, and what `winter doctor` takes from them.
 
+pub(crate) mod commands;
 pub(crate) mod dispatch;
 pub(crate) mod host;
 pub(crate) mod observe;
@@ -62,6 +63,11 @@ pub enum ReadDeclared {
     Always,
     /// Only when two or more providers are active: one alone owns every service.
     WhenSeveral,
+}
+
+/// The providers built into this binary, a fresh list on each call; none is built in yet.
+pub(crate) fn builtin() -> Vec<Box<dyn ServiceProvider>> {
+    Vec::new()
 }
 
 /// What the configuration files of one backend say.
@@ -411,6 +417,12 @@ mod tests {
                 .collect();
             (entries, String::from_utf8(err).expect("UTF-8"))
         }
+    }
+
+    #[test]
+    fn builtin_answers_no_provider_on_each_call() {
+        assert!(builtin().is_empty());
+        assert!(builtin().is_empty());
     }
 
     type Entry = Option<Result<Vec<Declared>, ProviderFailure>>;

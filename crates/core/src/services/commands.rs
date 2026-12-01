@@ -1,0 +1,644 @@
+//! The domain entries of the `service` commands, and what they write: each refusal and failed cell as a
+//! diagnostic on stderr, and the status document on stdout.
+
+use std::io::Write;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::dispatch::{CellOutcome, CellResult, DispatchError, DispatchPorts};
+use super::observe::{Collected, collect_status};
+use super::provider::{Backend, Health, ServiceStatus, State, StatusDocument, Target};
+use super::{ReadDeclared, active, declared_index};
+use crate::diagnostics::{self, Diagnostics};
+use crate::output;
+use crate::termination::Termination;
+use crate::workspace_files::provider_configs;
+
+/// How a `service` command's domain entry ended. Whatever there is to say about it is already written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceEnd {
+    Success,
+    /// Refused before a result, or a result that could not be written; one diagnostic is written.
+    Refused,
+    /// The first failure's code in cell order, 1 for a scope whose variables could not be computed.
+    Failed(u8),
+    /// An interrupt was noted during the collection; nothing is written to stdout.
+    Interrupted,
+    /// The reader closed stdout while the result was written.
+    BrokenPipe,
+}
+
+/// Reports the status of the services `patterns` select, every one when there is none: the document on `out`,
+/// as JSON when `json` is set and as text otherwise, then one diagnostic for each failed cell.
+///
+/// The interrupt is deferred while the status calls run, so that each running call returns; one noted by then
+/// is [`ServiceEnd::Interrupted`], with nothing written to `out`.
+pub fn service_status(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    patterns: &[String],
+    json: bool,
+    out: &mut dyn Write,
+) -> ServiceEnd {
+    let providers = match active(ports) {
+        Ok(providers) => providers,
+        Err(error) => return refused(diagnostics, &error),
+    };
+    if providers.is_empty() {
+        return no_provider(diagnostics, &ports.workspace.root);
+    }
+    let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
+
+    ports.interrupts.defer();
+    let collected = collect_status(ports, diagnostics, &index, patterns);
+    ports.interrupts.release();
+    if ports.interrupts.pending() {
+        return ServiceEnd::Interrupted;
+    }
+
+    let (document, cells) = match collected {
+        Ok(Collected::Ran {
+            document, cells, ..
+        }) => (document, cells),
+        Ok(Collected::NoProvider) => return no_provider(diagnostics, &ports.workspace.root),
+        Err(error) => return refused(diagnostics, &error),
+    };
+    let written = if json {
+        output::document(out, &as_json(&document))
+    } else {
+        output::text(out, &as_text(&document))
+    };
+    match written {
+        Termination::Success => failed_cells(diagnostics, &cells),
+        Termination::BrokenPipe => ServiceEnd::BrokenPipe,
+        failed => {
+            if let Some(line) = failed.diagnostic() {
+                diagnostics::notice(diagnostics.err, &line);
+            }
+            ServiceEnd::Refused
+        }
+    }
+}
+
+/// Writes the diagnostic of a refused dispatch or collection.
+fn refused(diagnostics: &mut Diagnostics<'_>, error: &DispatchError) -> ServiceEnd {
+    diagnostics::notice(diagnostics.err, &format!("error: {error}"));
+    ServiceEnd::Refused
+}
+
+/// Writes the diagnostic of a workspace with no active provider, naming where each would be configured.
+fn no_provider(diagnostics: &mut Diagnostics<'_>, root: &Path) -> ServiceEnd {
+    let paths = Backend::ALL.map(|backend| {
+        let [current, _] = provider_configs(root, backend.name());
+        current.display().to_string()
+    });
+    let line = format!(
+        "error: no service provider is active; to activate one, create its configuration: {}",
+        paths.join(", ")
+    );
+    diagnostics::notice(diagnostics.err, &line);
+    ServiceEnd::Refused
+}
+
+/// Writes one diagnostic for each cell that failed, in cell order, and answers the ending of the first;
+/// success when none failed. A cell that was not made says nothing.
+fn failed_cells(diagnostics: &mut Diagnostics<'_>, cells: &[CellOutcome]) -> ServiceEnd {
+    let mut first = None;
+    for cell in cells {
+        if let Some((line, code)) = failure(cell) {
+            diagnostics::notice(diagnostics.err, &line);
+            first.get_or_insert(code);
+        }
+    }
+    first.map_or(ServiceEnd::Success, ServiceEnd::Failed)
+}
+
+/// The diagnostic of a cell that failed and the code it ends with, which is never 0.
+fn failure(cell: &CellOutcome) -> Option<(String, u8)> {
+    match &cell.result {
+        CellResult::Failed(failure) => {
+            let code = failure.exit.max(1);
+            let line = format!(
+                "error: {} service provider — {}: exit {}: {}",
+                cell.backend.name(),
+                shown(&cell.target),
+                failure.exit,
+                failure.message
+            );
+            Some((line, code))
+        }
+        CellResult::Scope(error) => {
+            let line = format!("error: scope {}: {}", cell.target.scope, error.detailed());
+            Some((line, 1))
+        }
+        CellResult::Ok | CellResult::NotMade => None,
+    }
+}
+
+fn shown(target: &Target) -> String {
+    match &target.service {
+        Some(service) => format!("{}/{service}", target.scope),
+        None => target.scope.clone(),
+    }
+}
+
+/// The document of `service status --json`: every field of every env and service, an unknown one `null` or
+/// empty.
+fn as_json(document: &StatusDocument) -> Value {
+    let envs: Vec<Value> = document
+        .envs
+        .iter()
+        .map(|env| {
+            let services: Vec<Value> = env.services.iter().map(service_json).collect();
+            json!({
+                "env": env.env,
+                "session": env.session,
+                "port_base": env.port_base,
+                "services": services,
+            })
+        })
+        .collect();
+    json!({ "envs": envs })
+}
+
+fn service_json(service: &ServiceStatus) -> Value {
+    json!({
+        "name": service.name,
+        "state": state(service.state),
+        "health": health(service.health),
+        "ports": service.ports,
+        "handle": service.handle,
+        "log_path": service.log_path,
+        "since": service.since,
+    })
+}
+
+/// The document as text: each env's header line and a table of its services, a blank line between envs.
+fn as_text(document: &StatusDocument) -> String {
+    if document.envs.is_empty() {
+        return "no services\n".to_owned();
+    }
+    let or_dash = |value: &Option<String>| value.clone().unwrap_or_else(|| "-".to_owned());
+    let blocks: Vec<String> = document
+        .envs
+        .iter()
+        .map(|env| {
+            let port_base = env
+                .port_base
+                .map_or_else(|| "-".to_owned(), |base| base.to_string());
+            let mut rows = vec![
+                ["SERVICE", "STATE", "HEALTH", "PORTS", "SINCE", "HANDLE"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ];
+            rows.extend(env.services.iter().map(|service| {
+                let ports: Vec<String> = service.ports.iter().map(u16::to_string).collect();
+                vec![
+                    service.name.clone(),
+                    state(service.state).to_owned(),
+                    health(service.health).to_owned(),
+                    if ports.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        ports.join(", ")
+                    },
+                    or_dash(&service.since),
+                    or_dash(&service.handle),
+                ]
+            }));
+            format!(
+                "{}  session={}  port_base={port_base}\n{}",
+                env.env,
+                or_dash(&env.session),
+                output::table(&rows)
+            )
+        })
+        .collect();
+    blocks.join("\n")
+}
+
+fn state(state: State) -> &'static str {
+    match state {
+        State::Running => "running",
+        State::Stopped => "stopped",
+        State::Unknown => "unknown",
+    }
+}
+
+fn health(health: Health) -> &'static str {
+    match health {
+        Health::Healthy => "healthy",
+        Health::Unhealthy => "unhealthy",
+        Health::Unknown => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use super::super::provider::{EnvStatus, ProviderFailure};
+    use super::super::testing::{
+        Fixture, LOOKUP, NoLookup, RecordingProvider, STATE, Script, env_service, failure, owned,
+    };
+    use super::*;
+    use crate::logging::Log;
+    use crate::termination::EnvError;
+
+    /// A fixture with a tmux provider active, answering `status` for each target of `status`.
+    fn active_fixture(status: Vec<(Target, Result<StatusDocument, ProviderFailure>)>) -> Fixture {
+        Fixture::new(LOOKUP, STATE, Script::default()).activating(RecordingProvider::new(
+            Backend::Tmux,
+            Script {
+                status,
+                ..Script::default()
+            },
+        ))
+    }
+
+    fn target(scope: &str) -> Target {
+        Target {
+            scope: scope.to_owned(),
+            service: Some("*".to_owned()),
+        }
+    }
+
+    fn one_service(env: &str) -> StatusDocument {
+        StatusDocument {
+            envs: vec![EnvStatus {
+                env: env.to_owned(),
+                session: None,
+                port_base: None,
+                services: vec![bare_service("api")],
+            }],
+        }
+    }
+
+    fn bare_service(name: &str) -> ServiceStatus {
+        ServiceStatus {
+            name: name.to_owned(),
+            state: State::Unknown,
+            health: Health::Unknown,
+            ports: Vec::new(),
+            handle: None,
+            log_path: None,
+            since: None,
+        }
+    }
+
+    /// The ending, stdout, and stderr of one `service status` over `fixture`.
+    fn run(fixture: &Fixture, patterns: &[&str], json: bool) -> (ServiceEnd, String, String) {
+        let mut out = Vec::new();
+        let (end, err) = run_to(fixture, patterns, json, &mut out);
+        (end, String::from_utf8(out).expect("UTF-8"), err)
+    }
+
+    fn run_to(
+        fixture: &Fixture,
+        patterns: &[&str],
+        json: bool,
+        out: &mut dyn Write,
+    ) -> (ServiceEnd, String) {
+        let mut err = Vec::new();
+        let end = service_status(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &owned(patterns),
+            json,
+            out,
+        );
+        (end, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    #[test]
+    fn a_collection_that_succeeds_writes_the_document_alone() {
+        let fixture = active_fixture(vec![(target("alpha"), Ok(one_service("alpha")))]);
+
+        let (end, out, err) = run(&fixture, &["alpha"], true);
+
+        assert_eq!(end, ServiceEnd::Success);
+        let written: Value = serde_json::from_str(&out).expect("a JSON document");
+        assert_eq!(written, as_json(&one_service("alpha")));
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn a_failing_cell_answers_its_code_after_the_document_with_one_diagnostic() {
+        let fixture = active_fixture(vec![
+            (target("alpha"), Err(failure())),
+            (target("beta"), Ok(one_service("beta"))),
+        ]);
+
+        let (end, out, err) = run(&fixture, &["alpha", "beta"], false);
+
+        assert_eq!(end, ServiceEnd::Failed(3));
+        assert_eq!(out, as_text(&one_service("beta")));
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha/*: exit 3: it failed\n"
+        );
+    }
+
+    #[test]
+    fn the_first_failure_in_cell_order_gives_the_code_and_each_failure_its_line() {
+        let failed = |exit| {
+            Err(ProviderFailure {
+                exit,
+                message: format!("code {exit}"),
+            })
+        };
+        let fixture = active_fixture(vec![
+            (target("alpha"), failed(7)),
+            (target("beta"), failed(2)),
+        ]);
+
+        let (end, _, err) = run(&fixture, &["beta", "alpha"], false);
+
+        assert_eq!(end, ServiceEnd::Failed(7));
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha/*: exit 7: code 7\n\
+             error: tmux service provider — beta/*: exit 2: code 2\n"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_carries_exit_0_still_ends_non_zero() {
+        let fixture = active_fixture(vec![(
+            target("alpha"),
+            Err(ProviderFailure {
+                exit: 0,
+                message: "it failed".to_owned(),
+            }),
+        )]);
+
+        let (end, _, _) = run(&fixture, &["alpha"], false);
+
+        assert_eq!(end, ServiceEnd::Failed(1));
+    }
+
+    #[test]
+    fn a_scope_cell_names_the_scope_and_the_env_error_and_ends_as_1() {
+        let mut err = Vec::new();
+        let cells = [
+            CellOutcome {
+                backend: Backend::Tmux,
+                target: target("alpha"),
+                result: CellResult::Scope(EnvError::UnknownScope {
+                    scope: "alpha".to_owned(),
+                }),
+            },
+            CellOutcome {
+                backend: Backend::Docker,
+                target: target("alpha"),
+                result: CellResult::NotMade,
+            },
+            CellOutcome {
+                backend: Backend::Tmux,
+                target: target("beta"),
+                result: CellResult::Failed(failure()),
+            },
+        ];
+
+        let end = failed_cells(
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &cells,
+        );
+
+        assert_eq!(end, ServiceEnd::Failed(1));
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8"),
+            "error: scope alpha: unknown scope 'alpha': no env by that name is registered\n\
+             error: tmux service provider — beta/*: exit 3: it failed\n"
+        );
+    }
+
+    #[test]
+    fn no_active_provider_is_refused_with_one_diagnostic_naming_each_configuration() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+
+        let (end, out, err) = run(&fixture, &[], false);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(out, "");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        for backend in ["docker", "process-compose", "tmux"] {
+            let path = format!("/ws/.winter/config/service-{backend}/config.toml");
+            assert!(err.contains(&path), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_removed_layout_is_refused_with_one_diagnostic() {
+        let mut fixture = Fixture::new(LOOKUP, STATE, Script::default());
+        fixture.files = std::mem::take(&mut fixture.files)
+            .with("/ws/.winter/config/winter-service-tmux/config.toml", b"");
+
+        let (end, out, err) = run(&fixture, &[], false);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(out, "");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.starts_with("error: "), "{err}");
+        for path in [
+            "/ws/.winter/config/winter-service-tmux/config.toml",
+            "/ws/.winter/config/service-tmux/config.toml",
+        ] {
+            assert!(err.contains(path), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_interrupted_collection_writes_nothing_and_releases_the_interrupt() {
+        let deferred = Arc::new(Mutex::new(None));
+        let seen = Arc::clone(&deferred);
+        let mut provider = RecordingProvider::new(
+            Backend::Tmux,
+            Script {
+                status: vec![(target("alpha"), Err(failure()))],
+                ..Script::default()
+            },
+        );
+        provider.status_hook = Some(Box::new(move |call, _| {
+            *seen.lock().expect("seen") = Some(call.interrupts.is_deferred());
+            call.interrupts.note();
+        }));
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
+
+        let (end, out, err) = run(&fixture, &["alpha"], true);
+
+        assert_eq!(end, ServiceEnd::Interrupted);
+        assert_eq!(out, "");
+        assert_eq!(err, "");
+        assert_eq!(*deferred.lock().expect("seen"), Some(true));
+        assert!(!fixture.interrupts.is_deferred());
+    }
+
+    /// A handle whose every write fails with an error of one kind.
+    struct Failing(io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "the handle refuses the write"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_stdout_is_a_broken_pipe_and_says_nothing() {
+        let fixture = active_fixture(vec![(target("alpha"), Err(failure()))]);
+
+        let (end, err) = run_to(
+            &fixture,
+            &["alpha"],
+            false,
+            &mut Failing(io::ErrorKind::BrokenPipe),
+        );
+
+        assert_eq!(end, ServiceEnd::BrokenPipe);
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn another_failed_write_is_refused_with_the_internal_failures_line() {
+        let fixture = active_fixture(vec![(target("alpha"), Ok(one_service("alpha")))]);
+
+        let (end, err) = run_to(
+            &fixture,
+            &["alpha"],
+            false,
+            &mut Failing(io::ErrorKind::Other),
+        );
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert!(err.starts_with("error: "), "{err}");
+        assert!(err.contains("the handle refuses the write"), "{err}");
+    }
+
+    #[test]
+    fn a_name_two_providers_declare_is_refused_with_one_diagnostic() {
+        let declaring = || Script {
+            declared: [Ok(vec![env_service("api")])].into(),
+            ..Script::default()
+        };
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(RecordingProvider::new(Backend::Docker, declaring()))
+            .activating(RecordingProvider::new(Backend::Tmux, declaring()));
+
+        let (end, out, err) = run(&fixture, &[], false);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(out, "");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("error: the service 'api' is declared"),
+            "{err}"
+        );
+    }
+
+    /// The example document of the provider contract.
+    fn example() -> StatusDocument {
+        StatusDocument {
+            envs: vec![EnvStatus {
+                env: "alpha".to_owned(),
+                session: Some("winter-alpha".to_owned()),
+                port_base: Some(4020),
+                services: vec![ServiceStatus {
+                    name: "api".to_owned(),
+                    state: State::Running,
+                    health: Health::Healthy,
+                    ports: vec![4021],
+                    handle: Some("winter-alpha:api".to_owned()),
+                    log_path: Some(PathBuf::from("/abs/api.log").display().to_string()),
+                    since: Some("2026-01-01T00:00:00Z".to_owned()),
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn the_json_of_the_example_document_is_that_document() {
+        let expected: Value = serde_json::from_str(
+            r#"{"envs": [{"env": "alpha", "session": "winter-alpha", "port_base": 4020,
+                "services": [{"name": "api", "state": "running", "health": "healthy", "ports": [4021],
+                "handle": "winter-alpha:api", "log_path": "/abs/api.log",
+                "since": "2026-01-01T00:00:00Z"}]}]}"#,
+        )
+        .expect("JSON");
+
+        assert_eq!(as_json(&example()), expected);
+    }
+
+    #[test]
+    fn a_service_with_nothing_known_renders_empty_ports_and_nulls() {
+        let document = one_service("alpha");
+
+        assert_eq!(
+            as_json(&document),
+            json!({"envs": [{"env": "alpha", "session": null, "port_base": null, "services": [{
+                "name": "api", "state": "unknown", "health": "unknown", "ports": [],
+                "handle": null, "log_path": null, "since": null,
+            }]}]})
+        );
+    }
+
+    #[test]
+    fn every_state_and_health_is_its_lowercase_name() {
+        assert_eq!(
+            [State::Running, State::Stopped, State::Unknown].map(state),
+            ["running", "stopped", "unknown"]
+        );
+        assert_eq!(
+            [Health::Healthy, Health::Unhealthy, Health::Unknown].map(health),
+            ["healthy", "unhealthy", "unknown"]
+        );
+    }
+
+    #[test]
+    fn the_text_of_two_envs_is_two_headers_and_tables_with_a_blank_line_between() {
+        let mut document = example();
+        let mut second = one_service("beta").envs.remove(0);
+        second.services[0].ports = Vec::new();
+        let mut stopped = bare_service("database");
+        stopped.state = State::Stopped;
+        stopped.ports = vec![5432, 5433];
+        second.services.push(stopped);
+        document.envs.push(second);
+
+        assert_eq!(
+            as_text(&document),
+            "alpha  session=winter-alpha  port_base=4020\n\
+             SERVICE  STATE    HEALTH   PORTS  SINCE                 HANDLE\n\
+             api      running  healthy  4021   2026-01-01T00:00:00Z  winter-alpha:api\n\
+             \n\
+             beta  session=-  port_base=-\n\
+             SERVICE   STATE    HEALTH   PORTS       SINCE  HANDLE\n\
+             api       unknown  unknown  -           -      -\n\
+             database  stopped  unknown  5432, 5433  -      -\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_document_is_no_services() {
+        assert_eq!(
+            as_text(&StatusDocument { envs: Vec::new() }),
+            "no services\n"
+        );
+        assert_eq!(
+            as_json(&StatusDocument { envs: Vec::new() }),
+            json!({"envs": []})
+        );
+    }
+}

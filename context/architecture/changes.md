@@ -91,10 +91,11 @@ Logic that two commands share lives in a domain module, never under `commands/`.
 - one call into a domain module, which is handed `cx.files`, `cx.file_writer`, and `cx.cwd` as they are, and
   `cx.programs` as well when it starts a program, and `cx.tracer` when it opens an operation span. For services it
   builds `DispatchPorts` from the context, including `cx.host`; it constructs no OS adapter and calls no host method
-  itself. For a domain entry
-  that reports on stderr, the file builds a `Diagnostics` from `cx.err` and `cx.log` and hands it to that call. The
-  entry writes its notices and records through it, and the command file writes none, except through the event sink
-  described below;
+  itself. `DispatchPorts` borrows the loaded workspace and the providers, so such a file also loads the workspace with
+  the crate-root `load_workspace`, mapping its `ConfigError` to `Termination::Config`, and takes the providers from
+  `services::builtin`. For a domain entry that reports on stderr, the file builds a `Diagnostics` from `cx.err` and
+  `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
+  none, except through the event sink described below;
 - the mapping of that call's typed outcome to a `Termination`;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
@@ -142,7 +143,9 @@ interrupt always ends the invocation, and nothing clears `pending` within one. E
 alone, and the handler of the binary ends the process at once. A process that started with SIGINT ignored has no
 handler, and there `pending` stays false. A program-port call given `interrupts` defers and releases around its child on
 the command's behalf, which is how a command defers around a lookup's child; the command still reads `pending()` after
-the call, and ends the invocation when it is true.
+the call, and ends the invocation when it is true. `services::service_status` likewise defers on its command's behalf,
+around the collection of status, and reads `pending()` itself: its command file maps the answer and touches no
+`Interrupts`.
 
 A command file names none of these:
 
@@ -220,6 +223,13 @@ write and the flush of its question, the one write to stdout outside `output.rs`
 | Succeeds                                    | `Termination::Success`                                                              |
 | Fails with `std::io::ErrorKind::BrokenPipe` | `Termination::BrokenPipe`: exit 1 and no diagnostic, since the reader closed stdout |
 | Fails with any other error                  | `Termination::Internal(InternalError::Unexpected { .. })`, with the error as source |
+
+A domain entry of a `service` command writes its command's result itself: `services::service_status` is handed the
+stdout handle, writes the document through `output`, and answers a `ServiceEnd`, which the command file maps and nothing
+more: `Refused` to `Termination::Reported`, `Failed` to `Termination::Provider`, and `Interrupted`, `BrokenPipe`, and
+`Success` to the ending of the same name. `ServiceEnd` has no internal failure, so here a write that fails with an error
+other than a broken pipe is the one exception to the table: the entry writes the internal failure's error line and
+answers `Refused`.
 
 A document that cannot be encoded was never handed to the handle. `output::document` ends it as the same internal
 failure, built through `InternalError::unexpected` with the encoder's error as source.
