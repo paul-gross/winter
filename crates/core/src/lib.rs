@@ -200,6 +200,7 @@ pub use services::provider::{
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};
+pub use services::tmux::Tmux;
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
 };
