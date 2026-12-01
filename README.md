@@ -219,12 +219,12 @@ environment, running the `[provision]` handlers of the configuration stage by st
 `--stage` runs one stage, `--destroy` and `--reset`, each with `--stage` or `--name`, run the other commands, `--seed`
 runs resource and then data, `--name SCOPE.NAME` runs one handler, `--dry-run` runs nothing, and `--json` prints one
 event per line. Nothing asks for confirmation: a destructive command of a workspace-scope handler runs only under
-`--name workspace.<name>`. Each command is a fresh `sh -c` with the caller's permissions. A stage whose handlers
-require services checks them first and starts only the ones not running; this version has no provider built in, so such a
-stage fails unless `--no-service-check` is given. `clean PATTERNS...` runs only the declared `clean` commands and takes
+`--name workspace.<name>`. Each command is a fresh `sh -c` with the caller's permissions. A stage whose handlers require
+services checks them first and starts only the ones not running; this version has no provider built in, so such a stage
+fails unless `--no-service-check` is given. `clean PATTERNS...` runs only the declared `clean` commands and takes
 `--stage`, `--name`, `--no-service-check`, `--dry-run`, and `--json`; it is not `ws clean`. Both exit 0 when everything
-succeeded or only globs matched nothing, and 1 otherwise. Read `winter-workspace context provision` and
-`winter-workspace context clean`.
+succeeded or only globs matched nothing, 1 on a failure, a refusal, or an interrupt, and 2 on a usage error. Read
+`winter-workspace context provision` and `winter-workspace context clean`.
 
 `service status [PATTERNS]...` reports the state of the matched services, every one when no pattern is given, as the
 service providers answer it, and changes nothing; `--json` prints one document. Each failure is one line on stderr, the

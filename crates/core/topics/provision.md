@@ -47,11 +47,11 @@ running, waits for them, and leaves them running. This version has no service pr
 
 ## Results and interrupts
 
-The exit code is 0 when every stage succeeded and no selected feature env is missing, and 1 otherwise. A failed command
-ends the run of its feature env, and the others still run. A failed workspace-scope handler leaves every feature env
-unattempted. A missing `project` directory, or scope variables that cannot be computed, also stops what comes after.
-Nothing a handler did is undone. Ctrl-C waits for the running command, starts nothing more, reports what was not
-attempted, and exits 1. Under `--dry-run` it ends the command at once.
+The exit code is 0 when every stage succeeded and no selected feature env is missing, 1 on a failure or a refusal, and 2
+on a usage error. A failed command ends the run of its feature env, and the others still run. A failed workspace-scope
+handler leaves every feature env unattempted. A missing `project` directory, or scope variables that cannot be computed,
+also stops what comes after. Nothing a handler did is undone. Ctrl-C waits for the running command, starts nothing more,
+reports what was not attempted, and exits 1. Under `--dry-run` it ends the command at once.
 
 Read `winter-workspace context clean` for the commands that undo what handlers left behind, and
 `winter-workspace context safety` before you use `--destroy` or `--reset`.
