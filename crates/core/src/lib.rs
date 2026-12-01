@@ -205,7 +205,12 @@ pub use services::provider::{
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};
-pub use services::tmux::Tmux;
+pub use services::tmux::{
+    OsProcessTable as TmuxOsProcessTable, ProcessError as TmuxProcessError,
+    ProcessTable as TmuxProcessTable, Terminated as TmuxTerminated,
+    TerminationFailure as TmuxTerminationFailure, Tmux, base_environment as tmux_base_environment,
+    terminate as tmux_terminate,
+};
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
 };
