@@ -694,6 +694,58 @@ Run the steps in order.
 `run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
 "$base"/manual-service-logs.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 
+### `workspace:manual-service-tmux-log-writer`
+
+Exercises the hidden `service tmux-log-writer` through the built binary. Use it when changing that command or the
+capture writer, `log_writer.rs`, or the log-file port. No service or remote is needed. It shows what no automated tier
+does: lines echoed as a slow producer sends them through real pipes, what SIGINT and SIGTERM do to the running writer,
+and an echo into a closed pipe. Complete the feature environment's provision step before building there.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
+from the checkout after bootstrap, in one Bash shell on Linux without `set -e`, since the expected failures need
+captured statuses. Never substitute a live workspace for the fixture.
+
+```bash
+cargo build --workspace --locked || exit 1
+B=$(realpath target/debug/winter-workspace)
+root=$(realpath "${BLIZZARD_TMPDIR:-${TMPDIR:-/tmp}}") || exit 1
+p=$root
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+base=$(mktemp -d "$root/manual-service-tmux-log-writer.XXXXXX") || exit 1
+mkdir -p "$base/workspace/.winter" && : >"$base/workspace/.winter/config.toml" || exit 1
+cd "$base/workspace" || exit 1
+export OTEL_SDK_DISABLED=true
+```
+
+Run the cases in order. `<time>` stands for a UTC time such as `2026-01-02T03:04:05.000006Z`, followed by one tab.
+
+| Case                        | Run                                                                                                                                      | Expected                                                                                                                                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Live echo                | `(for i in 1 2 3; do echo "line $i"; sleep 1; done) \| "$B" service tmux-log-writer logs/api.log`                                        | Each line appears about 1 s after the one before, not all at the end. Exit 0. `logs/` was made, and `logs/api.log` holds `<time>line 1` to `<time>line 3`.                                    |
+| 2. New segment per launch   | `echo again \| "$B" service tmux-log-writer logs/api.log`                                                                                | Exit 0. `logs/api.log.1` holds case 1's three entries; `logs/api.log` holds one `again` entry.                                                                                                |
+| 3. Rotation bound           | `seq 1 50 \| "$B" service tmux-log-writer logs/rot.log --rotate-size 200 --max-rotations 2`                                              | Exit 0. Of `rot.log*`, only `rot.log`, `rot.log.1`, and `rot.log.2` exist, each at most 200 bytes; `cat logs/rot.log.2 logs/rot.log.1 logs/rot.log` gives consecutive numbers ending at `50`. |
+| 4. Rotation off             | `printf 'a\nb\n' \| "$B" service tmux-log-writer logs/keep.log --rotate-size 10 --max-rotations 0`, twice                                | Each exits 0. One `keep.log` with four entries and no `keep.log.*`.                                                                                                                           |
+| 5. SIGINT                   | `set -m; (echo a; echo b; exec sleep 30) \| "$B" service tmux-log-writer logs/int.log 2>notice & set +m`, then the steps below the table | Exit 1; `notice` holds `aborted`; both entries are in `logs/int.log`.                                                                                                                         |
+| 6. SIGTERM                  | As case 5 with `logs/term.log` and `kill -TERM`                                                                                          | Exit 143; `notice` is empty; both entries are in `logs/term.log`.                                                                                                                             |
+| 7. Echo into a closed pipe  | `{ sleep 1; echo a; } \| "$B" service tmux-log-writer logs/pipe.log \| true`, then `echo "${PIPESTATUS[1]}"`                             | `1`. `logs/pipe.log` exists and is empty: the echo comes before the write.                                                                                                                    |
+| 8. Usage and help           | `"$B" service tmux-log-writer`, then `"$B" service --help`                                                                               | The first exits 2. The second exits 0 and does not list `tmux-log-writer`.                                                                                                                    |
+
+In cases 5 and 6, wait until the log holds two lines, send the signal to the writer's process id, `$!`, alone, and read
+the exit code from `wait $!`. `wait` returns only once the producer's `sleep` has ended too, since it waits for the job,
+so the producer needs no cleanup.
+
+**Success.** Every case ends as stated, and nothing outside `$base` changed. Retain each case's command, exit code,
+`ls logs/`, and file contents outside `$base`, then remove only the exact fresh directory: `cd "$root"`, then
+`case "$base" in "$root"/manual-service-tmux-log-writer.*) rm -rf -- "$base";; *) echo 'Refusing cleanup';; esac`.
+
 ### `workspace:manual-interrupt`
 
 Exercises what the built binary does with SIGINT: that `main` calls the installer of `crates/cli/src/interrupt.rs`, and
@@ -701,7 +753,8 @@ what an interrupt then does to the process. Use it when a change touches that fi
 
 Nothing automatic shows this. The unit tests of `interrupt.rs` prove the installer and the handler in a test process
 that raises the signal on itself, no test sends SIGINT to the binary, by the rule on signals of
-[testing.md](../standards/testing.md#what-a-test-never-does), and no command runs long enough to be interrupted.
+[testing.md](../standards/testing.md#what-a-test-never-does), and the one command that waits on its input, `service tmux-log-writer`, is
+interrupted by hand in `workspace:manual-service-tmux-log-writer`.
 
 **Setup.** Make a scratch copy of the checkout under a temporary directory, where no directory at or above the copy
 holds a `.winter/config.toml`, as the built-binary rule of [AGENTS.md](../../AGENTS.md#standing-rules) has it, and work

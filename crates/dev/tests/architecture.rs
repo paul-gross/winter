@@ -255,6 +255,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-service-status",
             "workspace:manual-service-restart",
             "workspace:manual-service-logs",
+            "workspace:manual-service-tmux-log-writer",
             "workspace:manual-interrupt",
             "workspace:manual-repo-add",
             "workspace:manual-repo-remove",
@@ -292,6 +293,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             || id == "workspace:manual-service-status"
             || id == "workspace:manual-service-restart"
             || id == "workspace:manual-service-logs"
+            || id == "workspace:manual-service-tmux-log-writer"
             || id.starts_with("workspace:manual-repo-")
             || id.starts_with("workspace:manual-ws-")
         {

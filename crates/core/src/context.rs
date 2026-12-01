@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-use crate::files::{ReadFiles, ScratchFiles, WriteFiles};
+use crate::files::{LogFiles, ReadFiles, ScratchFiles, WriteFiles};
 use crate::logging::Log;
 use crate::process::{Identity, Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
@@ -11,9 +11,9 @@ use crate::services::host::ProviderHost;
 use crate::termination::Usage;
 use crate::trace::CommandTracer;
 
-/// The working directory, environment, identity, and stream handles of one invocation, its file, scratch-file, and
-/// program ports, the tracer, the node being run, the root option values, what is logged, and the interrupt state of the
-/// process.
+/// The working directory, environment, identity, and stream handles of one invocation, its file, scratch-file,
+/// log-file, and program ports, the tracer, the node being run, the root option values, what is logged, and the
+/// interrupt state of the process.
 #[allow(
     dead_code,
     reason = "the command contract: a field stays whether or not a present command reads it"
@@ -30,6 +30,7 @@ pub(crate) struct Context<'a> {
     pub files: &'a dyn ReadFiles,
     pub file_writer: &'a dyn WriteFiles,
     pub scratch: &'a dyn ScratchFiles,
+    pub log_files: &'a dyn LogFiles,
     pub programs: &'a dyn RunPrograms,
     pub host: &'a dyn ProviderHost,
     pub tracer: &'a dyn CommandTracer,
