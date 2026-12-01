@@ -10,6 +10,7 @@ pub(crate) mod restart;
 pub(crate) mod route;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod tmux;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
