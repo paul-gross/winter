@@ -117,6 +117,20 @@ pub enum Action {
     ServicesStopped,
     /// The location is the removed state path.
     ServiceStateRemoved,
+    /// `detail`: the stages, `data → resource`. The location is the environment.
+    ProvisionTeardownStarted,
+    /// The location is the stage.
+    ProvisionSubtargetStarted,
+    /// The location is the stage.
+    ProvisionNoHandlers,
+    /// `detail`: the handler's action. The location is `<source>/<stage>[<scope>]`.
+    ProvisionHandlerDone,
+    /// `detail`: the warning. The location is as [`Action::ProvisionHandlerDone`] gives.
+    ProvisionHandlerWarn,
+    /// `detail`: `<action>: <commands joined ' && '>`. The location is as [`Action::ProvisionHandlerDone`] gives.
+    WouldProvisionTeardown,
+    /// `detail`: `ok` or `error`. The location is the environment.
+    ProvisionTeardownFinished,
 }
 
 impl Action {
@@ -151,6 +165,13 @@ impl Action {
             Self::NestedServicesStopped => "nested_workspace_services_stopped",
             Self::ServicesStopped => "services_stopped",
             Self::ServiceStateRemoved => "service_state_removed",
+            Self::ProvisionTeardownStarted => "provision_teardown_started",
+            Self::ProvisionSubtargetStarted => "provision_subtarget_started",
+            Self::ProvisionNoHandlers => "provision_no_handlers",
+            Self::ProvisionHandlerDone => "provision_handler_done",
+            Self::ProvisionHandlerWarn => "provision_handler_warn",
+            Self::WouldProvisionTeardown => "would_provision_teardown",
+            Self::ProvisionTeardownFinished => "provision_teardown_finished",
         }
     }
 }
@@ -298,6 +319,16 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::WouldStopNestedServices => (
                     Stdout,
                     format!("would stop nested workspace services at {location}"),
+                ),
+                Action::ProvisionTeardownStarted
+                | Action::ProvisionSubtargetStarted
+                | Action::ProvisionNoHandlers
+                | Action::ProvisionHandlerDone
+                | Action::ProvisionHandlerWarn
+                | Action::WouldProvisionTeardown
+                | Action::ProvisionTeardownFinished => (
+                    Stdout,
+                    format!("{} {detail}", action.wire_name()).trim().to_owned(),
                 ),
             };
             (stream, format!("[{repo}] {row}"))
@@ -796,6 +827,22 @@ mod tests {
             ),
             (Action::ServicesStopped, "services_stopped"),
             (Action::ServiceStateRemoved, "service_state_removed"),
+            (
+                Action::ProvisionTeardownStarted,
+                "provision_teardown_started",
+            ),
+            (
+                Action::ProvisionSubtargetStarted,
+                "provision_subtarget_started",
+            ),
+            (Action::ProvisionNoHandlers, "provision_no_handlers"),
+            (Action::ProvisionHandlerDone, "provision_handler_done"),
+            (Action::ProvisionHandlerWarn, "provision_handler_warn"),
+            (Action::WouldProvisionTeardown, "would_provision_teardown"),
+            (
+                Action::ProvisionTeardownFinished,
+                "provision_teardown_finished",
+            ),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -832,6 +879,13 @@ mod tests {
             Action::NestedServicesStopped,
             Action::ServicesStopped,
             Action::ServiceStateRemoved,
+            Action::ProvisionTeardownStarted,
+            Action::ProvisionSubtargetStarted,
+            Action::ProvisionNoHandlers,
+            Action::ProvisionHandlerDone,
+            Action::ProvisionHandlerWarn,
+            Action::WouldProvisionTeardown,
+            Action::ProvisionTeardownFinished,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -961,6 +1015,41 @@ mod tests {
                 Stdout,
                 "service state removed at /w/alpha/api",
             ),
+            (
+                Action::ProvisionTeardownStarted,
+                Stdout,
+                "provision_teardown_started d",
+            ),
+            (
+                Action::ProvisionSubtargetStarted,
+                Stdout,
+                "provision_subtarget_started d",
+            ),
+            (
+                Action::ProvisionNoHandlers,
+                Stdout,
+                "provision_no_handlers d",
+            ),
+            (
+                Action::ProvisionHandlerDone,
+                Stdout,
+                "provision_handler_done d",
+            ),
+            (
+                Action::ProvisionHandlerWarn,
+                Stdout,
+                "provision_handler_warn d",
+            ),
+            (
+                Action::WouldProvisionTeardown,
+                Stdout,
+                "would_provision_teardown d",
+            ),
+            (
+                Action::ProvisionTeardownFinished,
+                Stdout,
+                "provision_teardown_finished d",
+            ),
         ] {
             let event = InitEvent::RepoAction {
                 repo: "api".into(),
@@ -970,6 +1059,16 @@ mod tests {
             };
             assert_eq!(text(&event), Some((stream, format!("[api] {row}"))));
         }
+        let bare = InitEvent::RepoAction {
+            repo: "api".into(),
+            location: "api".into(),
+            action: Action::ProvisionNoHandlers,
+            detail: String::new(),
+        };
+        assert_eq!(
+            text(&bare),
+            Some((Stdout, "[api] provision_no_handlers".to_owned()))
+        );
     }
 
     #[test]

@@ -1337,6 +1337,16 @@ pub enum RepoMessage {
         listed(.entries)
     )]
     NestedUnpushed { env: String, entries: Vec<String> },
+    /// `phase` is the one whose failure `--strict` made the end of the destroy.
+    #[error("aborting destroy — {phase} failed and --strict was set")]
+    StrictAbort { env: String, phase: StrictPhase },
+    /// `stage` is `data` or `resource`.
+    #[error("provision teardown of {stage}: {cause}")]
+    ProvisionTeardown {
+        env: String,
+        stage: String,
+        cause: ProvisionCause,
+    },
     #[error("aborting destroy — a nested env could not be destroyed; keeping the env.")]
     NestedEnvNotDestroyed { env: String },
     #[error(
@@ -1457,6 +1467,27 @@ fn origin(found: &Option<String>) -> String {
         Some(url) => format!("its remote.origin.url is {url}"),
         None => "no remote.origin.url is set".to_owned(),
     }
+}
+
+/// The phase of a destroy whose failure `--strict` turns into the end of the destroy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StrictPhase {
+    #[error("provision teardown")]
+    ProvisionTeardown,
+}
+
+/// Why a stage of a provision teardown failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProvisionCause {
+    /// `[provision]`, or what the run read, could not be used.
+    #[error("config error: {0}")]
+    Config(String),
+    /// The stage's phase did not end `ok`; `stop` is why it ended before its plan did.
+    #[error("failed with status '{status}'{}", stop.as_ref().map(|stop| format!(": {stop}")).unwrap_or_default())]
+    Status {
+        status: String,
+        stop: Option<String>,
+    },
 }
 
 /// Why a location is refused for a clone.
@@ -3510,6 +3541,43 @@ mod tests {
                     env: "alpha".into(),
                 },
                 "aborting destroy — a nested workspace's services could not be stopped; keeping the env.",
+            ),
+            (
+                RepoMessage::StrictAbort {
+                    env: "alpha".into(),
+                    phase: StrictPhase::ProvisionTeardown,
+                },
+                "aborting destroy — provision teardown failed and --strict was set",
+            ),
+            (
+                RepoMessage::ProvisionTeardown {
+                    env: "alpha".into(),
+                    stage: "data".into(),
+                    cause: ProvisionCause::Config("bad".into()),
+                },
+                "provision teardown of data: config error: bad",
+            ),
+            (
+                RepoMessage::ProvisionTeardown {
+                    env: "alpha".into(),
+                    stage: "data".into(),
+                    cause: ProvisionCause::Status {
+                        status: "error".into(),
+                        stop: None,
+                    },
+                },
+                "provision teardown of data: failed with status 'error'",
+            ),
+            (
+                RepoMessage::ProvisionTeardown {
+                    env: "alpha".into(),
+                    stage: "resource".into(),
+                    cause: ProvisionCause::Status {
+                        status: "aborted".into(),
+                        stop: Some("interrupted: x".into()),
+                    },
+                },
+                "provision teardown of resource: failed with status 'aborted': interrupted: x",
             ),
         ];
         for (message, text) in cases {

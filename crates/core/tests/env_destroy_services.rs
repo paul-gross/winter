@@ -6,15 +6,13 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use winter_workspace_core::{
-    Action, Backend, Call, DeclaredScope, DeclaredService, Diagnostics, DispatchPorts, DoctorCheck,
-    Exit, Finished, InitEvent, Interrupts, LaunchEnvironment, Log, LogOptions, LogSink, Options,
-    OsFiles, OsPrograms, PinPorts, ProcessEnv, ProviderFailure, ProviderInvocation, ReadDeclared,
-    ReadFiles, RunEnd, RunPrograms, ServiceProvider, StatusDocument, Target, Termination,
-    WriteFiles, active, declared_index, destroy, load_workspace,
+    Action, Backend, Call, DeclaredScope, Diagnostics, DispatchPorts, Exit, Finished, InitEvent,
+    Interrupts, Log, Options, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadDeclared, ReadFiles,
+    RunEnd, RunPrograms, ServiceProvider, Termination, WriteFiles, active, declared_index, destroy,
+    load_workspace,
 };
 use winter_workspace_test_support::{CommitSpec, TempTree, WorkspaceBuilder, snapshot};
 
@@ -29,141 +27,9 @@ mod programs;
 mod hosts;
 use hosts::ScriptedHost;
 
-/// The calls of the providers and the arguments of the programs, in the order they were made.
-type Calls = Arc<Mutex<Vec<String>>>;
-
-fn note(calls: &Calls, line: String) {
-    calls.lock().expect("the calls").push(line);
-}
-
-/// A provider that declares one service of each of its scopes, and whose `down` answers what it was given.
-struct StandIn {
-    backend: Backend,
-    declared: Vec<(&'static str, DeclaredScope)>,
-    down: Result<(), ProviderFailure>,
-    /// Whether `down` leaves an interrupt pending, as a program call that deferred one does.
-    interrupting: bool,
-    /// The state paths, relative to the environment directory, in place of the provider's own.
-    state: Option<Vec<&'static str>>,
-    calls: Calls,
-}
-
-impl StandIn {
-    /// A provider of `backend` that declares the env service `service` and stops it.
-    fn new(backend: Backend, service: &'static str, calls: &Calls) -> Self {
-        Self {
-            backend,
-            declared: vec![(service, DeclaredScope::Env)],
-            down: Ok(()),
-            interrupting: false,
-            state: None,
-            calls: Arc::clone(calls),
-        }
-    }
-
-    fn failing(mut self, message: &str) -> Self {
-        self.down = Err(ProviderFailure {
-            exit: 1,
-            message: message.to_owned(),
-        });
-        self
-    }
-}
-
-/// The name of the state directory of a provider.
-fn state_name(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Docker => "docker",
-        Backend::ProcessCompose => "process-compose",
-        Backend::Tmux => "tmux",
-    }
-}
-
-impl ServiceProvider for StandIn {
-    fn backend(&self) -> Backend {
-        self.backend
-    }
-
-    fn declared(
-        &self,
-        _: &mut ProviderInvocation<'_, '_>,
-    ) -> Result<Vec<DeclaredService>, ProviderFailure> {
-        Ok(self
-            .declared
-            .iter()
-            .map(|&(name, scope)| DeclaredService {
-                name: name.to_owned(),
-                scope,
-            })
-            .collect())
-    }
-
-    fn down(
-        &self,
-        call: &mut ProviderInvocation<'_, '_>,
-        target: &Target,
-        _: &LaunchEnvironment,
-    ) -> Result<(), ProviderFailure> {
-        let service = target.service.as_deref().unwrap_or("*");
-        let name = state_name(self.backend);
-        note(
-            &self.calls,
-            format!("down {name} {}/{service}", target.scope),
-        );
-        if self.interrupting {
-            call.interrupts.note();
-        }
-        self.down.clone()
-    }
-
-    /// The state directory of the provider, and a second path nothing is ever at.
-    fn env_state(&self, root: &Path, env: &str) -> Vec<PathBuf> {
-        if let Some(state) = &self.state {
-            let directory = root.join(env);
-            return state.iter().map(|path| directory.join(path)).collect();
-        }
-        let holder = root.join(env).join(".winter");
-        let name = state_name(self.backend);
-        vec![holder.join(name), holder.join(format!("{name}-absent"))]
-    }
-
-    fn up(
-        &self,
-        _: &mut ProviderInvocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
-        _: Duration,
-    ) -> Result<(), ProviderFailure> {
-        unimplemented!()
-    }
-    fn status(
-        &self,
-        _: &mut ProviderInvocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
-    ) -> Result<StatusDocument, ProviderFailure> {
-        unimplemented!()
-    }
-    fn restart(
-        &self,
-        _: &mut ProviderInvocation<'_, '_>,
-        _: &[String],
-    ) -> Result<(), ProviderFailure> {
-        unimplemented!()
-    }
-    fn logs(
-        &self,
-        _: &mut ProviderInvocation<'_, '_>,
-        _: &[String],
-        _: &LogOptions,
-        _: &mut dyn LogSink,
-    ) -> Result<(), ProviderFailure> {
-        unimplemented!()
-    }
-    fn doctor(&self, _: &mut ProviderInvocation<'_, '_>) -> Vec<DoctorCheck> {
-        unimplemented!()
-    }
-}
+#[path = "support/stand_in_provider.rs"]
+mod stand_in_provider;
+use stand_in_provider::{Calls, StandIn, note};
 
 /// Notes the arguments of every program call among the provider calls.
 struct Recording(OsPrograms, Calls);
@@ -362,6 +228,8 @@ impl Fixture {
                 Options {
                     force: true,
                     dry_run,
+                    strict: false,
+                    provision_teardown: true,
                 },
                 &dispatch,
                 &index,
@@ -425,7 +293,7 @@ fn services_are_stopped_before_any_worktree_goes_and_the_state_is_removed() {
         .position(|call| call.starts_with("worktree remove"));
     assert!(removal.is_some() && down < removal, "{calls:?}");
     assert_eq!(
-        ran.events[1..5],
+        ran.events[7..11],
         [
             stopped("service-tmux"),
             f.action("alpha", "alpha/.winter/tmux", Action::ServiceStateRemoved),
@@ -776,7 +644,13 @@ fn a_registry_that_cannot_be_read_at_the_stop_is_a_warning_that_names_no_provide
         ran.stderr
     );
     assert_eq!(f.downs(), [""; 0]);
-    assert_eq!(service_events(&ran).len(), 1, "the release alone fails");
+    // The unreadable registry fails each stage of the provision teardown, and then the release.
+    let errors = service_events(&ran);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        matches!(&errors[2], InitEvent::RepoError { error, .. } if error.contains("state.toml")),
+        "{errors:?}"
+    );
     assert!(f.path("alpha/.winter/docker/log").is_file());
     assert!(!f.path("alpha/api").exists());
 }

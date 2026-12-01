@@ -74,12 +74,30 @@ fn record_git(tree: &TempTree) -> PathBuf {
 }
 
 /// The human stdout of the teardown of one clean environment of the fixture.
+/// The rows of a provision teardown of `env` that finds no handler.
+fn provisioned(env: &str) -> String {
+    format!(
+        "[{env}] provision_teardown_started data → resource\n\
+         [{env}] provision_subtarget_started\n[{env}] provision_no_handlers\n\
+         [{env}] provision_subtarget_started\n[{env}] provision_no_handlers\n\
+         [{env}] provision_teardown_finished ok\n"
+    )
+}
+
 fn destroyed(tree: &TempTree, env: &str) -> String {
     format!(
-        "→ {env}\n[api] worktree removed at {}\n[{env}] env directory removed at {}\n✓ {env} done\n",
+        "→ {env}\n{}[api] worktree removed at {}\n[{env}] env directory removed at {}\n✓ {env} done\n",
+        provisioned(env),
         path(tree, &format!("{env}/api")).display(),
         path(tree, env).display(),
     )
+}
+
+fn provision(env: &str, location: impl std::fmt::Display, action: &str, detail: &str) -> Value {
+    json!({
+        "type": "repo_action", "repo": env, "location": location.to_string(),
+        "action": action, "detail": detail,
+    })
 }
 
 fn question(names: &str, count: usize) -> String {
@@ -358,6 +376,22 @@ fn json_writes_shape_c_events_alone_on_stdout() {
         ended.events(0, "one literal"),
         [
             json!({"type": "target_started", "target": "beta"}),
+            provision(
+                "beta",
+                path(&tree, "beta").display(),
+                "provision_teardown_started",
+                "data → resource"
+            ),
+            provision("beta", "data", "provision_subtarget_started", ""),
+            provision("beta", "data", "provision_no_handlers", ""),
+            provision("beta", "resource", "provision_subtarget_started", ""),
+            provision("beta", "resource", "provision_no_handlers", ""),
+            provision(
+                "beta",
+                path(&tree, "beta").display(),
+                "provision_teardown_finished",
+                "ok"
+            ),
             json!({
                 "type": "repo_action", "repo": "api", "location": path(&tree, "beta/api"),
                 "action": "worktree_removed", "detail": "",
@@ -387,8 +421,9 @@ fn failure_and_warning_rows_of_a_run_go_to_stderr_and_the_others_to_stdout() {
     assert_eq!(
         ended.stdout,
         format!(
-            "{}→ alpha\n→ beta\n[api] worktree removed at {}\n✓ beta done\n",
+            "{}→ alpha\n→ beta\n{}[api] worktree removed at {}\n✓ beta done\n",
             question("alpha, beta", 2),
+            provisioned("beta"),
             path(&tree, "beta/api").display()
         )
     );

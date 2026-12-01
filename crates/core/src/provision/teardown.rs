@@ -15,7 +15,7 @@ use crate::services::dispatch::DispatchPorts;
 use crate::termination::Termination;
 
 /// The stages torn down, in order. Dependency is never destroyed.
-const STAGES: [Stage; 2] = [Stage::Data, Stage::Resource];
+pub(crate) const STAGES: [Stage; 2] = [Stage::Data, Stage::Resource];
 
 /// What [`teardown`] hands back.
 #[derive(Debug)]

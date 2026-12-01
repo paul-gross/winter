@@ -130,6 +130,8 @@ impl Fixture {
         let options = Options {
             force,
             dry_run: true,
+            strict: false,
+            provision_teardown: true,
         };
         self.run(options, &OsFiles, &ReadOnly, &mut |_| Ok(()))
     }
@@ -145,6 +147,8 @@ impl Fixture {
         let options = Options {
             force,
             dry_run: false,
+            strict: false,
+            provision_teardown: true,
         };
         self.run(options, files, writer, on)
     }
@@ -211,6 +215,36 @@ impl Fixture {
     fn would_remove(&self, project: &str) -> InitEvent {
         let relative = format!("alpha/{project}");
         self.action(project, &relative, Action::WouldRemoveWorktree, "")
+    }
+
+    /// `rest`, behind the events of a provision teardown of `alpha` that finds no handler.
+    fn after_provision(&self, rest: Vec<InitEvent>) -> Vec<InitEvent> {
+        let mut events = vec![self.action(
+            "alpha",
+            "alpha",
+            Action::ProvisionTeardownStarted,
+            "data → resource",
+        )];
+        for stage in ["data", "resource"] {
+            for action in [
+                Action::ProvisionSubtargetStarted,
+                Action::ProvisionNoHandlers,
+            ] {
+                events.push(self.stage(action, stage));
+            }
+        }
+        events.push(self.action("alpha", "alpha", Action::ProvisionTeardownFinished, "ok"));
+        events.extend(rest);
+        events
+    }
+
+    fn stage(&self, action: Action, stage: &str) -> InitEvent {
+        InitEvent::RepoAction {
+            repo: "alpha".to_owned(),
+            location: stage.to_owned(),
+            action,
+            detail: String::new(),
+        }
     }
 
     fn would_strip(&self) -> InitEvent {
@@ -318,12 +352,12 @@ fn a_clean_environment_is_removed_with_its_block_and_index_and_nothing_else() {
         ran.events,
         target(
             true,
-            vec![
+            f.after_provision(vec![
                 f.removed("api"),
                 f.removed("web"),
                 f.action("alpha", "alpha", Action::EnvRemoved, ""),
                 f.stripped(),
-            ]
+            ])
         )
     );
     assert_eq!(ran.stderr, "");
@@ -441,11 +475,11 @@ fn what_winter_did_not_create_is_kept_and_named_with_and_without_force() {
             ran.events,
             target(
                 true,
-                vec![
+                f.after_provision(vec![
                     f.removed("api"),
                     f.action("alpha", "alpha", Action::EnvKept, "notes, old, web"),
                     f.stripped(),
-                ]
+                ])
             ),
             "force {force}"
         );
@@ -758,9 +792,20 @@ fn a_state_file_that_cannot_be_edited_fails_the_target_after_the_removals() {
     let ran = f.destroy(false);
 
     assert_ended(&ran, false);
+    // The unreadable registry fails the provision teardown of each stage, and the teardown goes on.
     let failed = errors(&ran);
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert!(failed[0].1.contains("state.toml"), "{failed:?}");
+    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert!(
+        failed[0]
+            .1
+            .starts_with("provision teardown of data: config error:")
+    );
+    assert!(
+        failed[1]
+            .1
+            .starts_with("provision teardown of resource: config error:")
+    );
+    assert!(failed[2].1.contains("state.toml"), "{failed:?}");
     assert!(!f.path("alpha").exists());
     assert_eq!(f.exclude(), STRIPPED);
 }
@@ -922,11 +967,11 @@ fn a_workspace_without_an_exclude_file_gets_none() {
             ran.events,
             target(
                 true,
-                vec![
+                f.after_provision(vec![
                     f.removed("api"),
                     f.removed("web"),
                     f.action("alpha", "alpha", Action::EnvRemoved, ""),
-                ]
+                ])
             ),
             "{absent}"
         );
@@ -1121,12 +1166,12 @@ fn the_preview_of_a_clean_environment_lists_the_removals_and_changes_nothing() {
         ran.events,
         target(
             true,
-            vec![
+            f.after_provision(vec![
                 f.would_remove("api"),
                 f.would_remove("web"),
                 f.action("alpha", "alpha", Action::WouldRemoveEnv, ""),
                 f.would_strip(),
-            ]
+            ])
         )
     );
     assert_eq!(ran.stderr, "");
@@ -1157,12 +1202,12 @@ fn the_preview_of_an_environment_with_a_stray_file_names_what_would_keep_it() {
         ran.events,
         target(
             true,
-            vec![
+            f.after_provision(vec![
                 f.would_remove("api"),
                 f.would_remove("web"),
                 f.action("alpha", "alpha", Action::WouldKeepEnv, ".cache, notes"),
                 f.would_strip(),
-            ]
+            ])
         )
     );
 }
@@ -1275,11 +1320,11 @@ fn the_preview_names_what_stands_at_a_project_location_and_is_no_worktree_as_kep
         ran.events,
         target(
             true,
-            vec![
+            f.after_provision(vec![
                 f.would_remove("api"),
                 f.action("alpha", "alpha", Action::WouldKeepEnv, "web"),
                 f.would_strip(),
-            ]
+            ])
         )
     );
 }
@@ -1327,11 +1372,11 @@ fn a_preview_names_no_strip_where_there_is_no_block() {
             ran.events,
             target(
                 true,
-                vec![
+                f.after_provision(vec![
                     f.would_remove("api"),
                     f.would_remove("web"),
                     f.action("alpha", "alpha", Action::WouldRemoveEnv, ""),
-                ]
+                ])
             ),
             "{absent}"
         );
@@ -1345,6 +1390,8 @@ fn an_env_directory_that_cannot_be_listed_for_the_leftovers_fails_the_preview() 
     let options = Options {
         force: false,
         dry_run: true,
+        strict: false,
+        provision_teardown: true,
     };
 
     let ran = f.run(options, &files, &ReadOnly, &mut |_| Ok(()));

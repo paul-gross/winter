@@ -19,7 +19,7 @@ use crate::scope_env::WORKSPACE_SCOPE;
 use crate::termination::{ProvisionCommandError, Termination};
 
 /// The `source` of every handler: the workspace configuration declares them all.
-const SOURCE: &str = "project";
+pub(crate) const SOURCE: &str = "project";
 
 /// One thing a provision run reports.
 #[derive(Debug)]
@@ -536,7 +536,7 @@ fn notice_name(notice: &WarnKind) -> &'static str {
 }
 
 /// The wording of a warning to the handler named `name`.
-fn warning(notice: &WarnKind, name: Option<&str>) -> String {
+pub(crate) fn warning(notice: &WarnKind, name: Option<&str>) -> String {
     match notice {
         WarnKind::Notice(notice) => notice.message(name),
         WarnKind::ProjectMissing { project, path } => missing_worktree(project, path),
@@ -557,7 +557,7 @@ fn unverified_name(unverified: &Unverified) -> &'static str {
     }
 }
 
-fn status_name(status: Status) -> &'static str {
+pub(crate) fn status_name(status: Status) -> &'static str {
     match status {
         Status::Ok => "ok",
         Status::Aborted => "aborted",

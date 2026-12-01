@@ -230,10 +230,10 @@ pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
     ConfigError, ConfigFileName, ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault,
     FileCause, GitOperation, InternalError, MergedTable, ModelTierFault, NestedExcludedKey,
-    NestedOnlyKey, ParseFault, PathField, ProvisionCommandError, ProvisionEntryError, RemovedKey,
-    RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault, ReservedLocation, SelectionError,
-    StatusCollectionError, Termination, TokenFault, TomlParseError, TypedKey, UnsafeReason, Usage,
-    UsageError, UsageRule, ValueType,
+    NestedOnlyKey, ParseFault, PathField, ProvisionCause, ProvisionCommandError,
+    ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
+    ReservedLocation, SelectionError, StatusCollectionError, StrictPhase, Termination, TokenFault,
+    TomlParseError, TypedKey, UnsafeReason, Usage, UsageError, UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
