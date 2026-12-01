@@ -120,12 +120,13 @@ impl<'a> Translation<'a> {
 
     fn token(&mut self, next: char) -> Result<(), LogPatternError> {
         if self.flags.verbose && matches!(next, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
-            self.out.push(next);
+            // `fancy-regex` reads a vertical tab and a form feed as literals.
+            let skipped = matches!(next, '\x0b' | '\x0c');
+            self.out.push(if skipped { ' ' } else { next });
             return Ok(());
         }
         if self.flags.verbose && next == '#' {
-            self.line_comment();
-            return Ok(());
+            return self.line_comment();
         }
         if next == '(' {
             return self.group();
@@ -147,14 +148,25 @@ impl<'a> Translation<'a> {
         Ok(())
     }
 
-    fn line_comment(&mut self) {
+    /// Copies a `#` comment of verbose mode through the newline that ends it.
+    fn line_comment(&mut self) -> Result<(), LogPatternError> {
         self.out.push('#');
-        for next in self.rest.by_ref() {
+        while let Some(next) = self.rest.next() {
+            if next == '\\' {
+                match self.rest.next() {
+                    // The comment goes on past an escaped newline, which `fancy-regex` would end it at.
+                    Some('\n') => {}
+                    Some(escaped) => self.out.extend([next, escaped]),
+                    None => return Err(LogPatternError::Escape { letter: next }),
+                }
+                continue;
+            }
             self.out.push(next);
             if next == '\n' {
                 break;
             }
         }
+        Ok(())
     }
 
     /// Copies a `(?#` comment, whose `(?` is already written, through its first unescaped `)`.
@@ -193,16 +205,7 @@ impl<'a> Translation<'a> {
                 Some('=') => self.named_backreference()?,
                 _ => return Err(unknown_group("(?P")),
             },
-            '(' => {
-                // The `)` that ends the condition does not close the group.
-                self.open("(?(", self.flags);
-                for next in self.rest.by_ref() {
-                    self.out.push(next);
-                    if next == ')' {
-                        break;
-                    }
-                }
-            }
+            '(' => self.conditional()?,
             first if first.is_ascii_alphabetic() || first == '-' => self.flag_group(first)?,
             other => return Err(unknown_group(&format!("(?{other}"))),
         }
@@ -217,18 +220,42 @@ impl<'a> Translation<'a> {
         self.flags = flags;
     }
 
+    /// Reads `group)` after `(?(`, the group by its name or its number.
+    fn conditional(&mut self) -> Result<(), LogPatternError> {
+        let mut condition = String::new();
+        let closed = loop {
+            match self.rest.next() {
+                Some(')') => break true,
+                Some(next) => condition.push(next),
+                None => break false,
+            }
+        };
+        let reference = if condition.chars().all(|next| next.is_ascii_digit()) {
+            let number = condition.parse::<u32>().ok().filter(|number| *number > 0);
+            number.map(|number| number.to_string())
+        } else {
+            // `fancy-regex` reads a bare name as an expression to match, not as a group.
+            is_name(&condition).then(|| format!("<{condition}>"))
+        };
+        match reference {
+            Some(reference) if closed => {
+                // The `)` that ends the condition does not close the group. The empty lookahead keeps
+                // `fancy-regex` from reading a conditional with empty branches as a test of the group.
+                self.open(&format!("(?({reference})(?=)"), self.flags);
+                Ok(())
+            }
+            _ => Err(unknown_group(&format!("(?({condition}"))),
+        }
+    }
+
     /// Reads `name)` after `(?P=`.
     fn named_backreference(&mut self) -> Result<(), LogPatternError> {
         self.at_start = false;
         let mut name = String::new();
-        while let Some(next) = self
-            .rest
-            .next_if(|next| *next == '_' || next.is_alphanumeric())
-        {
+        while let Some(next) = self.rest.next_if(|next| in_a_name(*next)) {
             name.push(next);
         }
-        let starts_a_name = name.starts_with(|first: char| !first.is_numeric());
-        if !starts_a_name || self.rest.next_if_eq(&')').is_none() {
+        if !is_name(&name) || self.rest.next_if_eq(&')').is_none() {
             return Err(unknown_group(&format!("(?P={name}")));
         }
         self.out.push_str(&format!(r"\k<{name}>"));
@@ -271,6 +298,7 @@ impl<'a> Translation<'a> {
             // `fancy-regex` reads these two as word boundaries.
             Some(literal @ ('<' | '>')) => self.out.push(literal),
             Some('Z') => self.out.push_str(r"\z"),
+            Some(digit) if digit.is_ascii_digit() => self.numeric_escape(digit)?,
             Some(letter) if letter.is_ascii_alphabetic() => {
                 let escape = self.letter_escape(letter, "AbBdDsSwWzafnrtvxuUN")?;
                 self.out.push_str(&escape);
@@ -281,6 +309,48 @@ impl<'a> Translation<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Reads an escape outside a class that starts with a digit: as Python does, a character code after a `0` or
+    /// as three octal digits, and otherwise a reference to a group of one or two digits.
+    fn numeric_escape(&mut self, first: char) -> Result<(), LogPatternError> {
+        if first == '0' {
+            let code = self.octal_code(first)?;
+            self.out.push_str(&code);
+            return Ok(());
+        }
+        let mut number = String::from(first);
+        if let Some(second) = self.rest.next_if(char::is_ascii_digit) {
+            number.push(second);
+            if is_octal(first)
+                && is_octal(second)
+                && let Some(third) = self.rest.next_if(|next| is_octal(*next))
+            {
+                number.push(third);
+                self.out.push_str(&character_code(&number, first)?);
+                return Ok(());
+            }
+        }
+        // A digit that follows is a literal, which `fancy-regex` would read into the reference.
+        if self.rest.peek().is_some_and(char::is_ascii_digit) {
+            self.out.push_str(&format!(r"(?:\{number})"));
+        } else {
+            self.out.push('\\');
+            self.out.push_str(&number);
+        }
+        Ok(())
+    }
+
+    /// The character whose code is `first` and up to two more octal digits.
+    fn octal_code(&mut self, first: char) -> Result<String, LogPatternError> {
+        let mut digits = String::from(first);
+        while digits.len() < 3 {
+            let Some(digit) = self.rest.next_if(|next| is_octal(*next)) else {
+                break;
+            };
+            digits.push(digit);
+        }
+        character_code(&digits, first)
     }
 
     /// The escape of `letter`, one of `known`, with the digits of a character code.
@@ -345,6 +415,11 @@ impl<'a> Translation<'a> {
                 Some(letter) if letter.is_ascii_alphabetic() => {
                     self.letter_escape(letter, "bdDsSwWafnrtvxuUN")?
                 }
+                // A class holds no reference: every digit escape in it is a character code.
+                Some(digit) if is_octal(digit) => self.octal_code(digit)?,
+                Some(digit) if digit.is_ascii_digit() => {
+                    return Err(LogPatternError::Escape { letter: digit });
+                }
                 other => std::iter::once('\\').chain(other).collect(),
             },
             '[' | ']' | '&' | '~' | '-' => format!("\\{next}"),
@@ -377,6 +452,26 @@ impl<'a> Translation<'a> {
         self.out.push_str(&body);
         self.out.push('}');
     }
+}
+
+fn is_octal(digit: char) -> bool {
+    digit.is_digit(8)
+}
+
+/// The escape of the character with the octal code `digits`, which Python bounds at `377`.
+fn character_code(digits: &str, first: char) -> Result<String, LogPatternError> {
+    match u8::from_str_radix(digits, 8) {
+        Ok(code) => Ok(format!(r"\x{{{code:x}}}")),
+        Err(_) => Err(LogPatternError::Escape { letter: first }),
+    }
+}
+
+fn in_a_name(next: char) -> bool {
+    next == '_' || next.is_alphanumeric()
+}
+
+fn is_name(name: &str) -> bool {
+    name.starts_with(|first: char| !first.is_numeric()) && name.chars().all(in_a_name)
 }
 
 fn unknown_group(group: &str) -> LogPatternError {
@@ -493,6 +588,79 @@ mod tests {
     }
 
     #[test]
+    fn verbose_mode_skips_every_whitespace_python_skips() {
+        for space in [' ', '\t', '\n', '\r', '\x0b', '\x0c'] {
+            assert_search(&format!("(?x)a{space}b"), &["ab"], &[&format!("a{space}b")]);
+            assert_search(&format!("(?x)^a{space}{{2}}$"), &["aa"], &["a"]);
+            assert_search(&format!("(?x)^[{space}]$"), &[&space.to_string()], &["a"]);
+        }
+        assert_search("a\x0bb", &["a\x0bb"], &["ab"]);
+    }
+
+    #[test]
+    fn a_verbose_comment_goes_on_past_an_escaped_newline() {
+        assert_search("(?x)^a#\\\nb", &["a", "ac"], &["b"]);
+        assert_search("(?x)^a#\\\nb\nc$", &["ac"], &["abc"]);
+        assert_search("(?x)^a#\\\\\nb$", &["ab"], &["a"]);
+        let error = refusal("(?x)a#\\");
+        assert!(matches!(error, LogPatternError::Escape { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_condition_names_a_group() {
+        for pattern in [
+            "^(?P<n>a)?(?(n)b|c)$",
+            "^(a)?(?(1)b|c)$",
+            "^(a)?(?(01)b|c)$",
+        ] {
+            assert_search(pattern, &["ab", "c"], &["nb", "b", "a"]);
+        }
+        for pattern in [
+            "(a)(?(0)b)",
+            "(a)(?((?=a))b)",
+            "(a)(?(+1)b)",
+            "(a)(?()b)",
+            "(a)(?(1",
+        ] {
+            let error = refusal(pattern);
+            assert!(
+                matches!(error, LogPatternError::Group { .. }),
+                "{pattern:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_condition_with_empty_branches_always_matches() {
+        for pattern in ["^(a)?(?(1))$", "^(a)?(?(1)|)$", "^(?P<n>a)?(?(n)(?#c))$"] {
+            assert_search(pattern, &["", "a"], &["b"]);
+        }
+        assert_search("^(a)?(?(1)|c)$", &["a", "c"], &["", "ac"]);
+        assert_search("^(a)?(?(1)b)$", &["ab", ""], &["a", "b"]);
+    }
+
+    #[test]
+    fn digit_escapes_are_read_as_codes_or_references_as_python_reads_them() {
+        assert_search(r"(a)\01", &["a\x01"], &["aa"]);
+        assert_search(r"(a)\001", &["a\x01"], &["aa"]);
+        assert_search(r"^\0\0128$", &["\x00\n8"], &["\x00128"]);
+        assert_search(r"^\101\1011$", &["AA1"], &["A"]);
+        assert_search(r"^[\1][\0][\101-\103]$", &["\x01\0B"], &["10B"]);
+        assert_search(
+            r"^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\108$",
+            &["abcdefghijj8"],
+            &["abcdefghija08"],
+        );
+        for pattern in [r"\400", r"[\777]", r"[\8]"] {
+            let error = refusal(pattern);
+            assert!(
+                matches!(error, LogPatternError::Escape { .. }),
+                "{pattern:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_flags_without_an_equivalent_are_refused_in_every_group() {
         for (pattern, flag) in [
             (r"(?a)\w", 'a'),
@@ -563,8 +731,11 @@ mod tests {
             "[a--]",
             "a\\",
             r"\N{DASH}",
-            r"\012",
-            r"[\1]",
+            r"\1",
+            r"(a)\2",
+            "(?(a)b|c)",
+            "(?(n)b)(?P<n>a)",
+            "(?x:a#c\\\n)b",
         ] {
             let error = refusal(pattern);
             assert!(
