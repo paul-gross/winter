@@ -29,7 +29,8 @@ directory from the `Context`. A domain module starts a program through the progr
 
 `programs.rs` is the one library source that reads the monotonic clock, sleeps, and draws a random number, for the
 deadline and the pacing of a remote call. A module that needs one takes it as a parameter the program port supplies, and
-reads no clock of its own. The library otherwise reads no clock.
+reads no clock of its own; a service module takes the clock and the sleep from the `ProviderHost` of
+`crates/core/src/services/host.rs`. The library otherwise reads no clock.
 
 The architecture test checks the token table by scanning each source as text. Nothing is exempt: a test module inside
 the library is checked like the rest, and so is a comment. A failure names the file, the line, and the token.
