@@ -165,7 +165,8 @@ fn compose_environment(
         .rfind(|(name, _)| name == "WINTER_PORT_BASE")
         .and_then(|(_, value)| value.parse::<i64>().ok());
     if let Some(base) = base {
-        for (port, service) in (base..).zip(config.services(compose.kind)) {
+        // Wider than the base, so that no position added to it overflows.
+        for (port, service) in (i128::from(base)..).zip(config.services(compose.kind)) {
             let name = format!("WSD_PORT_{}", service.to_uppercase());
             lay(&mut vars, name, port.to_string());
         }
@@ -1174,6 +1175,8 @@ mod tests {
                 file: PathBuf::from(ENV_FILE),
             })
         );
+        let compose = compose_scope(&config, "", "alpha", &host).expect("a compose scope");
+        assert_eq!(compose.project, "app-alpha");
 
         let config = loaded(BOTH_FILES);
         assert_eq!(
@@ -1260,6 +1263,19 @@ mod tests {
         assert_eq!(
             answer.env[2..],
             pairs(&[("WSD_PORT_DB", "4020"), ("WSD_PORT_API", "4021")])
+        );
+    }
+
+    #[test]
+    fn the_port_of_a_later_position_does_not_overflow_the_largest_base() {
+        let base = i64::MAX.to_string();
+        let answer = environment_of(&two_services(), "alpha", &[("WINTER_PORT_BASE", &base)]);
+        assert_eq!(
+            answer.env[2..],
+            pairs(&[
+                ("WSD_PORT_API", "9223372036854775807"),
+                ("WSD_PORT_DB", "9223372036854775808"),
+            ])
         );
     }
 
@@ -1380,16 +1396,15 @@ mod tests {
 
     #[test]
     fn matched_services_are_started_in_declaration_order() {
-        let upped = up(
-            &two_services(),
-            "alpha",
-            Some("[bad]*"),
-            Recording::exiting(0),
+        let config = format!(
+            "{BOTH_FILES}{}",
+            services(&[("db", "project"), ("api", "project")])
         );
+        let upped = up(&config, "alpha", Some("[ad]*"), Recording::exiting(0));
         let [call] = &upped.calls[..] else {
             panic!("one call: {:?}", upped.calls);
         };
-        assert_eq!(call.args, argv(&["up", "-d", "api", "db"]));
+        assert_eq!(call.args, argv(&["up", "-d", "db", "api"]));
     }
 
     #[test]
@@ -1403,6 +1418,15 @@ mod tests {
     #[test]
     fn a_scope_with_a_compose_file_and_no_declared_service_starts_nothing() {
         let upped = up(BOTH_FILES, "alpha", None, Recording::exiting(0));
+        assert_eq!(upped.answer, Ok(()));
+        assert_eq!(upped.err, "no alpha services declared, nothing started\n");
+        assert_eq!(upped.calls, []);
+    }
+
+    #[test]
+    fn no_declared_service_is_answered_before_the_compose_file_is_checked() {
+        let config = "environment_compose_file = \"gone.yml\"\n";
+        let upped = up(config, "alpha", None, Recording::exiting(0));
         assert_eq!(upped.answer, Ok(()));
         assert_eq!(upped.err, "no alpha services declared, nothing started\n");
         assert_eq!(upped.calls, []);
