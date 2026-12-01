@@ -7,13 +7,13 @@ use crate::diagnostics::Diagnostics;
 use crate::ports::Ports;
 use crate::provision::events::{PlannedLeg, ProvisionEvent, ProvisionSink, WarnKind};
 use crate::provision::execute::{
-    Executed, NotAttempted, PhaseOutcome, Precondition, Progress, Stop, absent_project, commands,
-    env_missing, holds_back, scope_name, started, unstarted, working_directories,
+    Executed, NotAttempted, PhaseOutcome, Progress, Stop, absent_project, commands, env_missing,
+    holds_back, scope_name, started, unstarted, working_directories,
 };
 use crate::provision::plan::{Phase, PhaseScope, Plan, StagePlan, Step};
 use crate::provision::services::{CheckFailure, CheckOutcome, catalogued};
 use crate::provision::{Action, CheckMode, Handler, HandlerScope};
-use crate::scope_env::identity;
+use crate::scope_env::{identity, index_refusal};
 use crate::services::dispatch::DispatchPorts;
 use crate::services::{ReadDeclared, active, declared_index};
 use crate::termination::{EnvError, Termination};
@@ -214,7 +214,7 @@ impl Preview<'_, '_, '_, '_> {
             let Some((project, path)) =
                 absent_project(self.ports, self.workspace, &phase.scope, handler)
             else {
-                previewed.progress.started.insert(at);
+                previewed.progress.start(at);
                 continue;
             };
             self.warn(
@@ -224,16 +224,12 @@ impl Preview<'_, '_, '_, '_> {
                     path: path.clone(),
                 },
             )?;
-            if leg == Action::Clean {
+            if previewed
+                .progress
+                .absent_worktree(leg, handler, project, path)
+                .is_some()
+            {
                 previewed.progress.fail(leg, handler.stage);
-            } else {
-                previewed.progress.stop =
-                    Some(Stop::Precondition(Precondition::ProjectWorktreeMissing {
-                        label: handler.label(),
-                        name: handler.name.clone(),
-                        project,
-                        path,
-                    }));
             }
             return Ok(());
         }
@@ -243,14 +239,7 @@ impl Preview<'_, '_, '_, '_> {
     /// The refusal a launch under the scope named `scope` would meet before any band entry.
     fn identify(&self, scope: &str) -> Result<(), EnvError> {
         let identity = identity(self.workspace, self.registry, scope)?;
-        match identity.index_fault {
-            None => Ok(()),
-            Some(fault) => Err(EnvError::RecordedIndex {
-                scope: scope.to_owned(),
-                index: identity.index,
-                fault,
-            }),
-        }
+        index_refusal(scope, &identity).map_or(Ok(()), Err)
     }
 
     fn warn(&mut self, handler: &Handler, notice: WarnKind) -> Result<(), Termination> {
@@ -333,7 +322,7 @@ mod tests {
     use crate::process::{Interrupts, ProcessEnv};
     use crate::programs::{Call, Exit, Finished, RunPrograms};
     use crate::provision::events::json;
-    use crate::provision::execute::{self, Scopes, Status};
+    use crate::provision::execute::{self, Precondition, Scopes, Status};
     use crate::provision::plan::{self, Shared};
     use crate::provision::{Request, parse_handlers};
     use crate::services::host::MemoryHost;
@@ -422,6 +411,12 @@ mod tests {
         declared: Option<Vec<Vec<Declared>>>,
         /// The type of the first event the sink refuses.
         refuse: Option<&'static str>,
+        /// A deferred interrupt is pending from the start.
+        interrupted: bool,
+        /// The active provider's configuration lies under the old directory name alone.
+        removed_layout: bool,
+        /// What a second active provider, docker, declares.
+        docker: Option<Vec<Declared>>,
     }
 
     impl Default for Setup {
@@ -436,6 +431,9 @@ mod tests {
                 registry: &[("alpha", 1), ("beta", 2)],
                 declared: None,
                 refuse: None,
+                interrupted: false,
+                removed_layout: false,
+                docker: None,
             }
         }
     }
@@ -475,7 +473,15 @@ mod tests {
         let mut providers: Vec<Box<dyn ServiceProvider>> = Vec::new();
         let mut script = None;
         if let Some(declared) = &setup.declared {
-            files = files.with("/ws/.winter/config/service-tmux/config.toml", b"");
+            let prefix = if setup.removed_layout {
+                "winter-service"
+            } else {
+                "service"
+            };
+            files = files.with(
+                &format!("/ws/.winter/config/{prefix}-tmux/config.toml"),
+                b"",
+            );
             let provider = RecordingProvider::new(
                 Backend::Tmux,
                 Script {
@@ -485,6 +491,13 @@ mod tests {
             );
             script = Some(Arc::clone(&provider.script));
             providers.push(Box::new(provider));
+        }
+        if let Some(declared) = &setup.docker {
+            files = files.with("/ws/.winter/config/service-docker/config.toml", b"");
+            providers.push(Box::new(RecordingProvider::new(
+                Backend::Docker,
+                declaring(Ok(declared.clone())),
+            )));
         }
         let workspace = config_load::load(&files, Path::new("/ws")).expect("a workspace");
         let handlers = parse_handlers(
@@ -532,6 +545,10 @@ mod tests {
         let snapshot = ProcessEnv::from_vars([]);
         let host = MemoryHost::default();
         let interrupts = Interrupts::new();
+        if setup.interrupted {
+            interrupts.defer();
+            interrupts.note();
+        }
         let dispatch = DispatchPorts {
             providers: &providers,
             workspace: &workspace,
@@ -760,6 +777,12 @@ mod tests {
                 expected!(["scope_environment", "service_state"])
             );
             assert!(ran.of("service_check").is_empty(), "{check:?}");
+            // Only a checked run asks the providers anything.
+            assert_eq!(
+                ran.provider.is_empty(),
+                check != CheckMode::Run,
+                "{check:?}"
+            );
             assert_eq!(ran.outcomes()[0].status, Status::Ok);
         }
     }
@@ -914,6 +937,29 @@ mod tests {
         );
         assert_eq!(unstarted_names(&applied.outcomes()[0]), ["db", "load"]);
 
+        for (action, leg) in [(Action::Destroy, "destroy"), (Action::Reset, "reset")] {
+            let entries = applying(
+                "resource",
+                "db",
+                "project = \"api\"\ndestroy = \"d\"\nreset = \"r\"",
+            );
+            let ran = previewed(Setup {
+                entries,
+                ..setup(action)
+            });
+
+            assert_eq!(
+                without_stages(&ran),
+                [
+                    "started alpha".to_owned(),
+                    format!("plan_handler db {leg}"),
+                    "handler_warn project_missing".to_owned(),
+                    "finished error precondition".to_owned(),
+                ]
+            );
+            assert_eq!(unstarted_names(&ran.outcomes()[0]), ["db"]);
+        }
+
         let cleaned = previewed(setup(Action::Clean));
         assert_eq!(
             without_stages(&cleaned),
@@ -1002,6 +1048,82 @@ mod tests {
         let last = without_stages(&ran).split_off(3);
         assert_eq!(last, ["started gamma", "finished error precondition"]);
         assert_eq!(ran.outcomes().len(), 1);
+    }
+
+    #[test]
+    fn each_stage_is_said_and_one_with_no_handler_says_so() {
+        let entries = [
+            applying("dependency", "fetch", ""),
+            applying("data", "load", ""),
+        ]
+        .concat();
+
+        let ran = previewed(Setup {
+            entries,
+            ..Setup::default()
+        });
+
+        assert_eq!(
+            brief(&ran.events),
+            [
+                "started alpha",
+                "subtarget_started dependency",
+                "plan_handler fetch apply",
+                "subtarget_started resource",
+                "no_handlers resource",
+                "subtarget_started data",
+                "plan_handler load apply",
+                "finished ok",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refusal_before_any_provider_acts_fails_the_check() {
+        let entries = applying("resource", "seed", "required_services = [\"alpha/db\"]");
+        let setups = [
+            Setup {
+                entries: entries.clone(),
+                declared: Some(vec![vec![env_service("db")]]),
+                docker: Some(vec![env_service("db")]),
+                ..Setup::default()
+            },
+            Setup {
+                entries,
+                declared: Some(Vec::new()),
+                removed_layout: true,
+                ..Setup::default()
+            },
+        ];
+
+        for setup in setups {
+            let ran = previewed(setup);
+
+            let check = ran.of("service_check");
+            assert_eq!(check[0]["status"], "failed");
+            assert_eq!(check[0]["failure"]["kind"], "dispatch");
+            assert_eq!(ran.of("finished")[0]["status"], "aborted");
+            assert!(ran.of("plan_handler").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pending_interrupt_is_not_read() {
+        let entries = [
+            applying("resource", "seed", "required_services = [\"alpha/db\"]"),
+            applying("data", "load", ""),
+        ]
+        .concat();
+
+        let ran = previewed(Setup {
+            entries,
+            declared: Some(vec![vec![env_service("db")]]),
+            interrupted: true,
+            ..Setup::default()
+        });
+
+        assert_eq!(ran.of("plan_handler").len(), 2);
+        assert_eq!(ran.outcomes()[0].status, Status::Ok);
     }
 
     #[test]

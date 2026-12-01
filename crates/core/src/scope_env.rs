@@ -97,6 +97,15 @@ pub fn identity(
     })
 }
 
+/// The refusal of the recorded index of `identity`, that of the scope named `scope`, when it has a fault.
+pub(crate) fn index_refusal(scope: &str, identity: &Identity) -> Option<EnvError> {
+    identity.index_fault.map(|fault| EnvError::RecordedIndex {
+        scope: scope.to_owned(),
+        index: identity.index,
+        fault,
+    })
+}
+
 /// The port base of index 0, which is `base_port`.
 fn workspace_port_base(ports: &Ports) -> i64 {
     ports.base_port
@@ -213,12 +222,7 @@ pub fn compute(
     diagnostics: &mut Diagnostics<'_>,
 ) -> Result<Computed, EnvError> {
     let identity = identity(workspace, registry, scope)?;
-    if let Some(fault) = identity.index_fault {
-        let refusal = EnvError::RecordedIndex {
-            scope: scope.to_owned(),
-            index: identity.index,
-            fault,
-        };
+    if let Some(refusal) = index_refusal(scope, &identity) {
         if consumer != Consumer::Observe {
             return Err(refusal);
         }
