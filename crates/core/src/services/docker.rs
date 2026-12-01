@@ -1,5 +1,5 @@
 //! The built-in docker provider: its configuration, the services it declares, the compose identity of a scope,
-//! and `up`.
+//! `up`, and `down`.
 //!
 //! `<root>/.winter/config/service-docker/config.toml` is the only file read, once per [`Docker`] value; the compose
 //! files it names are left to `docker compose`.
@@ -248,11 +248,13 @@ fn stream_to_stderr(
     }
 }
 
-/// `docker compose -p <project> -f <file> up -d [services…]` in the compose environment.
-fn start(
+/// `docker compose -p <project> -f <file> <subcommand…> [services…]` in the compose environment, streamed to
+/// stderr.
+fn compose_call(
     call: &mut Invocation<'_, '_>,
     compose: &ComposeScope,
     environment: &LaunchEnvironment,
+    subcommand: &[&str],
     services: &[String],
 ) -> Result<(), ProviderFailure> {
     let mut args: Vec<&OsStr> = vec![
@@ -262,9 +264,8 @@ fn start(
         OsStr::new(&compose.project),
         OsStr::new("-f"),
         compose.file.as_os_str(),
-        OsStr::new("up"),
-        OsStr::new("-d"),
     ];
+    args.extend(subcommand.iter().map(OsStr::new));
     args.extend(services.iter().map(OsStr::new));
     let env: Vec<(&OsStr, &OsStr)> = environment
         .env
@@ -646,16 +647,44 @@ impl ServiceProvider for Docker {
             }
         };
         let environment = compose_environment(env, &compose, config);
-        start(call, &compose, &environment, &services)
+        compose_call(call, &compose, &environment, &["up", "-d"], &services)
     }
 
     fn down(
         &self,
         call: &mut Invocation<'_, '_>,
-        _target: &Target,
-        _env: &LaunchEnvironment,
+        target: &Target,
+        env: &LaunchEnvironment,
     ) -> Result<(), ProviderFailure> {
-        self.unbuilt(call, "down")
+        let config = self.config(call)?;
+        let scope = target.scope.as_str();
+        // A scope with a file and no declared service has an identity: an earlier `up` may have started the
+        // file's services.
+        let compose = match compose_scope(config, call.service_prefix, scope, call.host) {
+            Err(Precondition::Empty) => {
+                let note = format!("no {scope} services declared, nothing stopped");
+                diagnostics::notice(call.diagnostics.err, &note);
+                return Ok(());
+            }
+            compose => compose.map_err(|precondition| failure(1, precondition.to_string()))?,
+        };
+        let environment = compose_environment(env, &compose, config);
+        let segment = target.service.as_deref();
+        match Selection::of(segment, config.services(compose.kind)) {
+            // No flag, so every volume stays.
+            Selection::Whole => compose_call(call, &compose, &environment, &["down"], &[]),
+            Selection::Partial(services) if services.is_empty() => {
+                let pattern = segment.unwrap_or_default();
+                let note = format!("no service matched {scope}/{pattern}, nothing stopped");
+                diagnostics::notice(call.diagnostics.err, &note);
+                Ok(())
+            }
+            // Not `compose down`, which would also remove the project's network.
+            Selection::Partial(services) => {
+                compose_call(call, &compose, &environment, &["stop"], &services)?;
+                compose_call(call, &compose, &environment, &["rm", "-f"], &services)
+            }
+        }
     }
 
     fn status(
@@ -790,7 +819,7 @@ mod tests {
 
     impl RunPrograms for Recording {
         fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
-            panic!("every docker call of `up` is streamed")
+            panic!("every docker call of `up` and `down` is streamed")
         }
 
         fn stream_until(
@@ -799,7 +828,7 @@ mod tests {
             stop: &(dyn Fn() -> bool + Sync),
             line: &mut dyn FnMut(&[u8]),
         ) -> io::Result<Ended> {
-            assert!(!stop(), "the start is followed to its end");
+            assert!(!stop(), "the call is followed to its end");
             self.calls.lock().expect("calls").push(Recorded {
                 program: call.program,
                 args: call.args.iter().map(|word| text(word)).collect(),
@@ -1171,8 +1200,8 @@ mod tests {
         let (answers, _) = invoke(&files(""), 20, |call| actions(&docker, call));
         for (answer, action) in answers
             .into_iter()
-            .skip(1)
-            .zip(["down", "status", "restart", "logs"])
+            .skip(2)
+            .zip(["status", "restart", "logs"])
         {
             let failure = answer.expect_err("a failure");
             assert_eq!(failure.exit, 1);
@@ -1388,15 +1417,23 @@ mod tests {
         );
     }
 
-    /// What `up` of one target did: its answer, stderr, the calls it made, and the address of its interrupts.
-    struct Upped {
+    /// What an action on one target did: its answer, stderr, the calls it made, and the address of its
+    /// interrupts.
+    struct Acted {
         answer: Result<(), ProviderFailure>,
         err: String,
         calls: Vec<Recorded>,
         interrupts: usize,
     }
 
-    fn up(config: &str, scope: &str, service: Option<&str>, programs: Recording) -> Upped {
+    /// Runs `action` on one target, with both compose files on the host.
+    fn act(
+        config: &str,
+        scope: &str,
+        service: Option<&str>,
+        programs: Recording,
+        action: impl FnOnce(&mut Invocation<'_, '_>, &Target) -> Result<(), ProviderFailure>,
+    ) -> Acted {
         let target = Target {
             scope: scope.to_owned(),
             service: service.map(str::to_owned),
@@ -1404,16 +1441,33 @@ mod tests {
         let host = host(&[ENV_FILE, WORKSPACE_FILE]);
         let ((answer, interrupts), err) =
             invoke_with(&files(config), 20, "winter", &host, &programs, |call| {
-                let env = launch(&[("WINTER_PORT_BASE", "4020")]);
-                let answer = Docker::default().up(call, &target, &env, Duration::ZERO);
+                let answer = action(call, &target);
                 (answer, address(call.interrupts))
             });
-        Upped {
+        Acted {
             answer,
             err,
             calls: programs.calls(),
             interrupts,
         }
+    }
+
+    fn up(config: &str, scope: &str, service: Option<&str>, programs: Recording) -> Acted {
+        act(config, scope, service, programs, |call, target| {
+            let env = launch(&[("WINTER_PORT_BASE", "4020")]);
+            Docker::default().up(call, target, &env, Duration::ZERO)
+        })
+    }
+
+    fn down(config: &str, scope: &str, service: Option<&str>, programs: Recording) -> Acted {
+        act(config, scope, service, programs, |call, target| {
+            let env = launch(&[("WINTER_PORT_BASE", "4020")]);
+            Docker::default().down(call, target, &env)
+        })
+    }
+
+    fn args_of(calls: &[Recorded]) -> Vec<Vec<String>> {
+        calls.iter().map(|call| call.args.clone()).collect()
     }
 
     fn argv(tail: &[&str]) -> Vec<String> {
@@ -1540,6 +1594,152 @@ mod tests {
         let upped = up(&two_services(), "alpha", None, programs);
         assert_eq!(upped.answer, Err(interrupted()));
         assert_eq!(upped.calls.len(), 1);
+    }
+
+    #[test]
+    fn a_whole_down_takes_the_compose_project_down() {
+        for service in [None, Some("*")] {
+            let downed = down(&two_services(), "alpha", service, Recording::exiting(0));
+            assert_eq!(downed.answer, Ok(()));
+            assert_eq!(downed.err, "");
+            assert_eq!(args_of(&downed.calls), [argv(&["down"])], "{service:?}");
+        }
+    }
+
+    #[test]
+    fn a_partial_down_stops_then_removes_the_matched_services() {
+        let downed = down(&two_services(), "alpha", Some("api"), Recording::exiting(0));
+        assert_eq!(downed.answer, Ok(()));
+        assert_eq!(
+            args_of(&downed.calls),
+            [argv(&["stop", "api"]), argv(&["rm", "-f", "api"])]
+        );
+    }
+
+    #[test]
+    fn a_down_call_carries_the_compose_environment_and_streams_to_stderr_alone() {
+        let mut programs = Recording::exiting(0);
+        programs.lines = &[b"Container api  Removed"];
+        let downed = down(&two_services(), "alpha", None, programs);
+        assert_eq!(downed.err, "Container api  Removed\n");
+        let expected = Recorded {
+            program: Program::Argv,
+            args: argv(&["down"]),
+            cwd: PathBuf::from("/ws"),
+            timeout: None,
+            env: pairs(&[
+                ("WINTER_PORT_BASE", "4020"),
+                ("COMPOSE_PROJECT_NAME", "winter-alpha"),
+                ("WSD_PORT_API", "4020"),
+                ("WSD_PORT_DB", "4021"),
+            ]),
+            remove: vec!["WINTER_ENV".to_owned()],
+            stdin: Stdin::Inherit,
+            group: Group::Shared,
+            interrupts: Some(downed.interrupts),
+        };
+        assert_eq!(downed.calls, [expected]);
+    }
+
+    #[test]
+    fn a_failed_stop_answers_its_code_and_removes_nothing() {
+        let downed = down(&two_services(), "alpha", Some("api"), Recording::exiting(1));
+        assert_eq!(downed.answer.expect_err("a failure").exit, 1);
+        assert_eq!(args_of(&downed.calls), [argv(&["stop", "api"])]);
+    }
+
+    #[test]
+    fn an_interrupt_during_the_stop_answers_interrupted_and_removes_nothing() {
+        let programs = Recording::new(Script::Interrupted);
+        let downed = down(&two_services(), "alpha", Some("api"), programs);
+        assert_eq!(downed.answer, Err(interrupted()));
+        assert_eq!(args_of(&downed.calls), [argv(&["stop", "api"])]);
+    }
+
+    #[test]
+    fn a_scope_with_a_compose_file_and_no_declared_service_is_taken_down() {
+        let downed = down(BOTH_FILES, "alpha", None, Recording::exiting(0));
+        assert_eq!(downed.answer, Ok(()));
+        assert_eq!(args_of(&downed.calls), [argv(&["down"])]);
+    }
+
+    #[test]
+    fn an_empty_scope_stops_nothing() {
+        let downed = down("", "alpha", None, Recording::exiting(0));
+        assert_eq!(downed.answer, Ok(()));
+        assert_eq!(downed.err, "no alpha services declared, nothing stopped\n");
+        assert_eq!(downed.calls, []);
+    }
+
+    #[test]
+    fn a_pattern_that_matches_no_service_stops_nothing() {
+        let downed = down(&two_services(), "alpha", Some("zz"), Recording::exiting(0));
+        assert_eq!(downed.answer, Ok(()));
+        assert_eq!(downed.err, "no service matched alpha/zz, nothing stopped\n");
+        assert_eq!(downed.calls, []);
+    }
+
+    #[test]
+    fn a_precondition_fails_down_with_no_call() {
+        let unfiled = services(&[("api", "project")]);
+        let gone = "environment_compose_file = \"gone.yml\"\n";
+        let path = PathBuf::from(format!("{DIRECTORY}/gone.yml"));
+        for (config, precondition) in [
+            (unfiled.as_str(), Precondition::NoComposeFile),
+            (gone, Precondition::ComposeFileMissing { path }),
+        ] {
+            let downed = down(config, "alpha", None, Recording::exiting(0));
+            assert_eq!(downed.answer, Err(failure(1, precondition.to_string())));
+            assert_eq!(downed.calls, []);
+        }
+
+        let (answer, _) = invoke_with(
+            &files(&two_services()),
+            20,
+            "",
+            &host(&[ENV_FILE]),
+            &NoPrograms,
+            |call| Docker::default().down(call, &target(), &environment()),
+        );
+        let expected = failure(1, Precondition::NoPrefix.to_string());
+        assert_eq!(answer, Err(expected));
+    }
+
+    #[test]
+    fn a_down_without_a_port_base_sets_no_port_and_retries_nothing() {
+        let env = [
+            ("WINTER_ENV", "alpha"),
+            ("WINTER_WORKSPACE_PORT_BASE", "4000"),
+            ("WINTER_SERVICE_PREFIX", "winter"),
+        ];
+        // Compose exits 1 on a `${WSD_PORT_API:?}` form it cannot fill.
+        let programs = Recording::exiting(1);
+        let downed = act(&two_services(), "alpha", None, programs, |call, target| {
+            Docker::default().down(call, target, &launch(&env))
+        });
+        assert_eq!(downed.answer.expect_err("a failure").exit, 1);
+        let [call] = &downed.calls[..] else {
+            panic!("one call: {:?}", downed.calls);
+        };
+        assert_eq!(call.args, argv(&["down"]));
+        let mut expected = pairs(&env);
+        expected.extend(pairs(&[("COMPOSE_PROJECT_NAME", "winter-alpha")]));
+        assert_eq!(call.env, expected);
+    }
+
+    #[test]
+    fn no_down_call_removes_a_volume_or_an_image() {
+        for service in [None, Some("*"), Some("api"), Some("*b*")] {
+            let downed = down(&two_services(), "alpha", service, Recording::exiting(0));
+            assert!(!downed.calls.is_empty(), "{service:?}");
+            for word in downed.calls.iter().flat_map(|call| &call.args) {
+                let removing = ["-v", "--volumes", "--rmi"];
+                assert!(
+                    !removing.iter().any(|flag| word.starts_with(flag)),
+                    "{service:?}: {word}"
+                );
+            }
+        }
     }
 
     /// Files that count their reads.
