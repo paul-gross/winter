@@ -105,78 +105,8 @@ mod tests {
     use std::time::Duration;
 
     use super::Tmux;
-    use crate::diagnostics::Diagnostics;
-    use crate::files::MemoryFiles;
-    use crate::logging::Log;
-    use crate::process::{Interrupts, ProcessEnv};
-    use crate::scope_env::LaunchEnvironment;
-    use crate::services::host::MemoryHost;
     use crate::services::provider::*;
-    use crate::services::testing::Lookup;
-
-    struct Unread;
-
-    impl LogSink for Unread {
-        fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
-            panic!("no record is expected: {record:?}")
-        }
-    }
-
-    /// Runs `act` with an invocation over in-memory ports, and checks that it started no program and wrote
-    /// no diagnostic.
-    fn calling<T>(act: impl FnOnce(&dyn ServiceProvider, &mut Invocation<'_, '_>) -> T) -> T {
-        let files = MemoryFiles::default();
-        let host = MemoryHost::default();
-        let programs = Lookup::default();
-        let snapshot = ProcessEnv::from_vars([]);
-        let interrupts = Interrupts::new();
-        let mut err = Vec::new();
-        let answer = {
-            let mut diagnostics = Diagnostics {
-                err: &mut err,
-                log: Log::DEFAULT,
-            };
-            let mut call = Invocation {
-                root: Path::new("/ws"),
-                service_prefix: "acme",
-                ports_per_env: 10,
-                snapshot: &snapshot,
-                files: &files,
-                host: &host,
-                programs: &programs,
-                interrupts: &interrupts,
-                diagnostics: &mut diagnostics,
-            };
-            act(&Tmux, &mut call)
-        };
-        assert_eq!(programs.count(), 0);
-        assert_eq!(err, b"");
-        answer
-    }
-
-    fn assert_unbuilt<T: std::fmt::Debug>(answer: Result<T, ProviderFailure>, action: &str) {
-        let failure = answer.expect_err(action);
-        assert_eq!(failure.exit, 1, "{action}");
-        assert!(
-            failure.message.contains(&format!("`{action}`")),
-            "{}",
-            failure.message
-        );
-    }
-
-    fn target() -> Target {
-        Target {
-            scope: "alpha".to_owned(),
-            service: None,
-        }
-    }
-
-    fn environment() -> LaunchEnvironment {
-        LaunchEnvironment {
-            remove: Vec::new(),
-            env: Vec::new(),
-        }
-    }
+    use crate::services::testing::{Unread, assert_unbuilt, calling, environment, target};
 
     #[test]
     fn backend_is_tmux() {
@@ -194,31 +124,38 @@ mod tests {
 
     #[test]
     fn declared_fails_naming_the_action() {
-        assert_unbuilt(calling(|tmux, call| tmux.declared(call)), "declared");
+        assert_unbuilt(calling(&Tmux, |tmux, call| tmux.declared(call)), "declared");
     }
 
     #[test]
     fn up_fails_naming_the_action() {
-        let answer =
-            calling(|tmux, call| tmux.up(call, &target(), &environment(), Duration::from_secs(1)));
+        let answer = calling(&Tmux, |tmux, call| {
+            tmux.up(call, &target(), &environment(), Duration::from_secs(1))
+        });
         assert_unbuilt(answer, "up");
     }
 
     #[test]
     fn down_fails_naming_the_action() {
-        let answer = calling(|tmux, call| tmux.down(call, &target(), &environment()));
+        let answer = calling(&Tmux, |tmux, call| {
+            tmux.down(call, &target(), &environment())
+        });
         assert_unbuilt(answer, "down");
     }
 
     #[test]
     fn status_fails_naming_the_action() {
-        let answer = calling(|tmux, call| tmux.status(call, &target(), &environment()));
+        let answer = calling(&Tmux, |tmux, call| {
+            tmux.status(call, &target(), &environment())
+        });
         assert_unbuilt(answer, "status");
     }
 
     #[test]
     fn restart_fails_naming_the_action() {
-        let answer = calling(|tmux, call| tmux.restart(call, &["alpha/api".to_owned()]));
+        let answer = calling(&Tmux, |tmux, call| {
+            tmux.restart(call, &["alpha/api".to_owned()])
+        });
         assert_unbuilt(answer, "restart");
     }
 
@@ -231,13 +168,14 @@ mod tests {
             follow: false,
             timestamps: false,
         };
-        let answer =
-            calling(|tmux, call| tmux.logs(call, &["alpha/api".to_owned()], &options, &mut Unread));
+        let answer = calling(&Tmux, |tmux, call| {
+            tmux.logs(call, &["alpha/api".to_owned()], &options, &mut Unread)
+        });
         assert_unbuilt(answer, "logs");
     }
 
     #[test]
     fn doctor_answers_no_check() {
-        assert_eq!(calling(|tmux, call| tmux.doctor(call)), []);
+        assert_eq!(calling(&Tmux, |tmux, call| tmux.doctor(call)), []);
     }
 }
