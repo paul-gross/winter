@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::dispatch::{
-    CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, Verb, dispatch,
+    CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PatternParts, Verb, dispatch,
 };
 use super::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 use super::provider::{
@@ -95,14 +95,18 @@ pub fn service_up(
     }
 
     let mut workspace = ServiceEnd::Success;
-    if !patterns.iter().any(|pattern| names_workspace(pattern)) {
+    let names_workspace = patterns
+        .iter()
+        .any(|pattern| PatternParts::of(pattern).matches(WORKSPACE_SCOPE));
+    let up = Verb::Up { budget: timeout };
+    if !names_workspace {
         let implicit = [WORKSPACE_SCOPE.to_owned()];
-        workspace = started(ports, diagnostics, &index, &implicit, timeout);
+        workspace = dispatched(ports, diagnostics, &index, up, &implicit);
         if workspace == ServiceEnd::Aborted {
             return workspace;
         }
     }
-    let given = started(ports, diagnostics, &index, patterns, timeout);
+    let given = dispatched(ports, diagnostics, &index, up, patterns);
     if given == ServiceEnd::Aborted {
         return given;
     }
@@ -113,43 +117,6 @@ pub fn service_up(
         return given;
     }
     waited(ports, diagnostics, &index, patterns, timeout)
-}
-
-/// Whether `pattern` names the workspace scope by its literal name, which no glob does.
-fn names_workspace(pattern: &str) -> bool {
-    pattern
-        .strip_prefix(WORKSPACE_SCOPE)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// One dispatch of `up` over `patterns`, with its diagnostics written; [`ServiceEnd::Aborted`] when an
-/// interrupt was noted by its end.
-fn started(
-    ports: &DispatchPorts<'_>,
-    diagnostics: &mut Diagnostics<'_>,
-    index: &ProviderIndex<'_>,
-    patterns: &[String],
-    budget: Duration,
-) -> ServiceEnd {
-    ports.interrupts.defer();
-    let dispatched = dispatch(ports, diagnostics, index, Verb::Up { budget }, patterns);
-    ports.interrupts.release();
-    let mut aborted = ports.interrupts.pending();
-
-    let end = match dispatched {
-        Ok(Dispatched::Ran { cells, interrupted }) => {
-            aborted |= interrupted;
-            let end = failed_cells(diagnostics, &cells);
-            if !aborted {
-                not_made(diagnostics, &cells);
-            }
-            end
-        }
-        Ok(Dispatched::NoCell) => no_cell(diagnostics, patterns),
-        Ok(Dispatched::NoProvider) => no_provider(diagnostics, &ports.workspace.root),
-        Err(error) => refused(diagnostics, &error),
-    };
-    if aborted { ServiceEnd::Aborted } else { end }
 }
 
 /// Waits for the services `patterns` select to be ready, and writes the diagnostic of a wait that did not pass
@@ -227,21 +194,38 @@ pub fn service_down(
     }
     let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
 
+    dispatched(ports, diagnostics, &index, Verb::Down, patterns)
+}
+
+/// One dispatch of `verb` over `patterns`, the interrupt deferred around it, with its diagnostics written: one
+/// for each failed cell and, for an `up` that no interrupt ended, one naming the calls not made.
+/// [`ServiceEnd::Aborted`] when an interrupt was noted by its end.
+fn dispatched(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    index: &ProviderIndex<'_>,
+    verb: Verb,
+    patterns: &[String],
+) -> ServiceEnd {
     ports.interrupts.defer();
-    let dispatched = dispatch(ports, diagnostics, &index, Verb::Down, patterns);
+    let dispatched = dispatch(ports, diagnostics, index, verb, patterns);
     ports.interrupts.release();
+    let mut aborted = ports.interrupts.pending();
 
     let end = match dispatched {
-        Ok(Dispatched::Ran { cells, .. }) => failed_cells(diagnostics, &cells),
+        Ok(Dispatched::Ran { cells, interrupted }) => {
+            aborted |= interrupted;
+            let end = failed_cells(diagnostics, &cells);
+            if matches!(verb, Verb::Up { .. }) && !aborted {
+                not_made(diagnostics, &cells);
+            }
+            end
+        }
         Ok(Dispatched::NoCell) => no_cell(diagnostics, patterns),
         Ok(Dispatched::NoProvider) => no_provider(diagnostics, &ports.workspace.root),
         Err(error) => refused(diagnostics, &error),
     };
-    if ports.interrupts.pending() {
-        ServiceEnd::Aborted
-    } else {
-        end
-    }
+    if aborted { ServiceEnd::Aborted } else { end }
 }
 
 /// Reports the status of the services `patterns` select, every one when there is none: the document on `out`,
@@ -714,6 +698,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_only_begins_as_the_workspaces_does_not_name_it() {
+        let (fixture, script) = running(succeeding());
+
+        up(&fixture, &["workspace-x"], false, LONG);
+
+        assert_eq!(made(&script), ["up workspace"]);
+    }
+
+    #[test]
     fn every_start_call_is_given_the_timeout_as_its_budget() {
         for wait in [false, true] {
             let timeout = Duration::from_secs(7);
@@ -862,6 +855,63 @@ mod tests {
 
         assert_eq!(end, ServiceEnd::Failed(4));
         assert_eq!(made(&script), ["up workspace", "up alpha"]);
+    }
+
+    #[test]
+    fn a_failed_workspace_start_runs_no_poll() {
+        let (fixture, script) = running(starting(
+            vec![up_failing(7), Ok(())],
+            vec![env_service("api")],
+            vec![],
+        ));
+
+        let (end, _) = up(&fixture, &["alpha"], true, LONG);
+
+        assert_eq!(end, ServiceEnd::Failed(7));
+        assert_eq!(made(&script), ["up workspace", "up alpha"]);
+    }
+
+    #[test]
+    fn an_interrupt_noted_by_the_end_of_a_start_outranks_what_the_start_came_to() {
+        let docker = RecordingProvider::new(Backend::Docker, declaring(Ok(vec![])));
+        let tmux = RecordingProvider::new(Backend::Tmux, declaring(Ok(vec![env_service("api")])));
+        let script = Arc::clone(&tmux.script);
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(docker)
+            .activating(tmux);
+        fixture.interrupts.defer();
+        fixture.interrupts.note();
+
+        // Named, so the one dispatch selects nothing and has no later one to see the interrupt.
+        let (end, _) = up(&fixture, &["workspace"], false, LONG);
+
+        assert_eq!(end, ServiceEnd::Aborted);
+        assert_eq!(made(&script), [""; 0]);
+    }
+
+    #[test]
+    fn an_interrupt_noted_by_the_end_of_a_wait_outranks_what_the_wait_came_to() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+        fixture.interrupts.defer();
+        fixture.interrupts.note();
+        let index = ProviderIndex {
+            entries: Vec::new(),
+        };
+        let mut err = Vec::new();
+
+        let end = waited(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &index,
+            &owned(&["alpha"]),
+            LONG,
+        );
+
+        assert_eq!(end, ServiceEnd::Interrupted);
+        assert_eq!(err, b"");
     }
 
     #[test]

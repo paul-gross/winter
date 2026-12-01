@@ -13,12 +13,15 @@ of it. At least one pattern is required. Either half may be a glob, but a glob n
 the shell does not expand it.
 
 When no pattern is `workspace` or starts with `workspace/`, the workspace's shared services are started first, then the
-given patterns. Both are attempted, whatever the first came to.
+given patterns. Both are attempted, whatever the first came to. So patterns that select nothing still start the
+workspace. With several providers, none of which declares a workspace service, the workspace start selects nothing: the
+patterns are still started, but the command exits 1, naming `'workspace'`, and no wait runs.
 
 ## Failures
 
 Calls are made one at a time, and the first that fails ends the start it belongs to: one line on stderr names the
-failure, and one more names the calls not attempted, when there are any. What had started stays started. No provision
+failure, and one more names the calls not attempted, when there are any; an interrupted start writes no such line.
+What had started stays started. No provision
 state is read: `up` does not require an earlier `provision`.
 
 ## Waiting
