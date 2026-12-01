@@ -216,7 +216,7 @@ impl Fixture {
             workspace: &workspace,
             snapshot: &env,
             files: &OsFiles,
-            host: &ScriptedHost,
+            host: &ScriptedHost::default(),
             programs: &programs,
             interrupts: &interrupts,
         };

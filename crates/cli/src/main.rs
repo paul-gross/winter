@@ -1,9 +1,8 @@
 //! The process boundary: the file that names the process streams and snapshots the process environment, and
 //! that ends every invocation an interrupt does not, which the handler of `interrupt.rs` ends itself. Outside a
 //! test module no other file of the binary names a stream, and one other names the environment: `trace.rs`
-//! removes from it the variables this file tells it to hide. A test of the handler or of the tracer reads the
-//! path of its own test executable to start its fixture, and the fixture reads the variable that names it and
-//! writes its lines to stdout.
+//! removes from it the variables this file tells it to hide. Tests of the handler, tracer, and HTTP adapter start
+//! guarded fixtures using their own test executable; those fixtures read their pinned environment.
 //!
 //! `main` snapshots what the process supplies, detects whether the process has a controlling terminal, builds the
 //! tracer, and hands all of it to the run; [`conclude`] turns what the run answers, a panic included, into the last
@@ -25,8 +24,27 @@ use winter_workspace_core::{
     Identity, InternalError, Invocation, ProcessEnv, Termination, TraceSettings, run, settings,
 };
 
+mod http;
 mod interrupt;
 mod trace;
+
+// The tracer's in-memory invocations never make HTTP requests.
+#[cfg(test)]
+struct RefusingHttp;
+
+#[cfg(test)]
+impl winter_workspace_core::HttpGet for RefusingHttp {
+    fn get(
+        &self,
+        _: &str,
+        _: std::time::Duration,
+        _: &winter_workspace_core::Proxies,
+    ) -> Result<u16, winter_workspace_core::HttpError> {
+        Err(winter_workspace_core::HttpError::Connect(
+            "HTTP is not configured".into(),
+        ))
+    }
+}
 
 fn main() -> ExitCode {
     interrupt::install(&interrupt::INTERRUPTS);
@@ -68,6 +86,7 @@ fn main() -> ExitCode {
                 has_controlling_terminal,
                 interrupts: &interrupt::INTERRUPTS,
                 tracer: &tracer,
+                http: &http::Http,
             })
         },
         || io::stdout().flush(),

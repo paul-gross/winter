@@ -23,7 +23,7 @@ pub fn destroy_without_services(
         workspace,
         snapshot: env,
         files: ports.files,
-        host: &hosts::ScriptedHost,
+        host: &hosts::ScriptedHost::default(),
         programs: ports.programs,
         interrupts: &Interrupts::new(),
     };

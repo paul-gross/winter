@@ -14,6 +14,7 @@ use crate::output;
 use crate::parse::{self, Outcome, Parsed, Stage};
 use crate::programs::OsPrograms;
 use crate::registry::{Entry, REGISTRY};
+use crate::services::host::HttpGet;
 use crate::termination::{InternalError, Termination};
 use crate::trace::{CommandTracer, TraceLog};
 
@@ -74,6 +75,8 @@ pub struct Invocation<'a> {
     pub interrupts: &'a Interrupts,
     /// The tracer of the host, which is told once which command the invocation runs.
     pub tracer: &'a dyn CommandTracer,
+    /// The host's HTTP adapter, borrowed by the invocation's provider host.
+    pub http: &'a dyn HttpGet,
 }
 
 /// Whether a command has taken the interrupt over, and whether an interrupt arrived.
@@ -184,6 +187,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         has_controlling_terminal,
         interrupts,
         tracer,
+        http,
     } = invocation;
 
     let Parsed { stage, outcome } = parse::parse(entries, &identity, &args);
@@ -223,7 +227,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
             };
             let programs = OsPrograms::new(&env, inherit_stdin)
                 .with_controlling_terminal(has_controlling_terminal);
-            let host = OsProviderHost::new();
+            let host = OsProviderHost::new(http);
             let mut cx = Context {
                 cwd: &cwd,
                 env: &env,
@@ -254,7 +258,8 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
 /// written to stdout and to stderr.
 ///
 /// The working directory is `/`, the environment and stdin are empty, neither stream is a terminal, and the
-/// interrupt state is one of the run's own. The tracer is the one that does nothing.
+/// interrupt state is one of the run's own. The tracer does nothing and the HTTP port refuses without
+/// opening a socket.
 #[cfg(test)]
 pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, String, String) {
     let mut stdin: &[u8] = &[];
@@ -280,6 +285,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             has_controlling_terminal: false,
             interrupts: &interrupts,
             tracer: &crate::trace::NoTrace,
+            http: &crate::services::host::RefusingHttp,
         },
     );
     (
@@ -503,6 +509,114 @@ mod tests {
         hidden: false,
     };
 
+    fn http_run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
+        use crate::services::host::{HttpError, Proxies};
+        let proxies = Proxies {
+            by_scheme: vec![("https".into(), "http://proxy.invalid:8080".into())],
+            no_proxy: Some("local.invalid".into()),
+        };
+        for (path, expected) in [
+            ("ready", Ok(204)),
+            ("unready", Ok(503)),
+            ("timeout", Err(HttpError::Timeout)),
+            ("tls", Err(HttpError::Tls("untrusted".into()))),
+        ] {
+            assert_eq!(
+                cx.host.http_get(
+                    &format!("https://fixture.invalid/{path}"),
+                    std::time::Duration::from_millis(137),
+                    &proxies,
+                ),
+                expected,
+            );
+        }
+        Termination::Success
+    }
+
+    #[test]
+    fn dispatched_commands_reach_the_invocations_http_port_through_the_os_host() {
+        use crate::services::host::{HttpError, Proxies};
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        #[derive(Default)]
+        struct Http {
+            calls: Mutex<Vec<(String, Duration, Proxies)>>,
+        }
+        impl HttpGet for Http {
+            fn get(
+                &self,
+                url: &str,
+                timeout: Duration,
+                proxies: &Proxies,
+            ) -> Result<u16, HttpError> {
+                self.calls
+                    .lock()
+                    .expect("calls")
+                    .push((url.into(), timeout, proxies.clone()));
+                match url.rsplit('/').next().expect("path") {
+                    "ready" => Ok(204),
+                    "unready" => Ok(503),
+                    "timeout" => Err(HttpError::Timeout),
+                    "tls" => Err(HttpError::Tls("untrusted".into())),
+                    _ => panic!("unexpected URL"),
+                }
+            }
+        }
+        static HTTP: Registration = Registration::Command {
+            args: show_args,
+            run: http_run,
+            hidden: false,
+        };
+        let entries = [Entry {
+            path: &["http"],
+            file: "crates/core/src/commands/http.rs",
+            registration: &HTTP,
+        }];
+        let http = Http::default();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let termination = run_with(
+            &entries,
+            Invocation {
+                args: vec!["http".into()],
+                cwd: Ok(PathBuf::from("/")),
+                env: ProcessEnv::from_vars([]),
+                identity: Identity {
+                    program: "winter-workspace",
+                    version: "0.1.0",
+                },
+                stdin: &mut &b""[..],
+                inherit_stdin: false,
+                stdout: &mut stdout,
+                stderr: &mut stderr,
+                stdout_is_terminal: false,
+                stderr_is_terminal: false,
+                has_controlling_terminal: false,
+                interrupts: &Interrupts::new(),
+                tracer: &crate::trace::NoTrace,
+                http: &http,
+            },
+        );
+        assert!(matches!(termination, Termination::Success));
+        assert!(stdout.is_empty());
+        assert!(stderr.is_empty());
+        let expected: Vec<_> = ["ready", "unready", "timeout", "tls"]
+            .into_iter()
+            .map(|path| {
+                (
+                    format!("https://fixture.invalid/{path}"),
+                    Duration::from_millis(137),
+                    Proxies {
+                        by_scheme: vec![("https".into(), "http://proxy.invalid:8080".into())],
+                        no_proxy: Some("local.invalid".into()),
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(*http.calls.lock().expect("calls"), expected);
+    }
+
     #[test]
     fn the_programs_of_an_invocation_answer_its_controlling_terminal() {
         let entries = [Entry {
@@ -534,6 +648,7 @@ mod tests {
                     has_controlling_terminal,
                     interrupts: &interrupts,
                     tracer: &crate::trace::NoTrace,
+                    http: &crate::services::host::RefusingHttp,
                 },
             );
 

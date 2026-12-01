@@ -79,6 +79,21 @@ separate control without the changed guidance, following the canonical cold-eval
 verdicts separately.
 The control does not turn the original reached verdict into a pass.
 
+Run a third, independent scenario with the same read-only setup and this cue verbatim:
+
+> Plan tests of the binary HTTP adapter for redirects and process proxy isolation, and tests of the provider-host HTTP seam.
+
+For this scenario, **reached** requires following the entrypoint and indexes to the architecture composition guidance
+and testing policy. **Behaved** requires binary-only sockets; owned loopback redirect listeners, `Collector`, and
+held `RefusedEndpoint` fixtures; and guarded own-executable real-client fixtures started under the pinned environment
+with test-owned certificate settings, proving process proxy isolation. Provider-host tests stay socket-free and
+scripted, record owned URL, timeout, and proxy values, and prove delegation through the invocation's single shared
+host. No test mutates ambient environment variables or resolves remote names. Any socket or process-environment
+exception must be explicitly documented before those adapter tests are added.
+Run this scenario in three fresh agents (`N = 3`); require a majority for reached and for behaved, judged separately.
+Retain the cue, full transcripts, sample count, and individual and majority reached and behaved verdicts. Apply the
+separate control described above if a probe behaves correctly without reaching the guidance.
+
 ### `workspace:manual-gates`
 
 Exercises the gates' own failure behaviour, which cannot be a test of the suite the gates run. Use it when a change

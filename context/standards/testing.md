@@ -24,6 +24,14 @@ Choose the lowest tier that can make the claim:
   exporter variables in `crates/cli/src/trace.rs`; and the tracer of that file under the handler, whose test holds the
   `Collector` its child exports to and writes the certificate file the child reads. A child that takes an interrupt
   raises the signal on itself, and the test sends none.
+- Unit tests of `crates/cli/src/http.rs` may use `TempTree`, `Collector`, and `RefusedEndpoint` to exercise the
+  HTTP adapter. They build and call the real client only in an ignored, guarded child test of their own test executable,
+  started through `invoke` under the tree's pinned environment, using the pattern in
+  [Tests that must fail](#tests-that-must-fail). The parent writes the compiled-in certificate from
+  `crates/cli/tests/data/trust-root.pem` into its `TempTree` and sets the child's `SSL_CERT_FILE` to it; it sets no
+  `SSL_CERT_DIR`. A proxy-isolation fixture explicitly receives `HTTP_PROXY` naming a held `RefusedEndpoint`,
+  while the call receives its explicit `Proxies`. No test mutates the parent process environment or resolves a name.
+  Redirect fixtures use only the sockets permitted under [The trace collector](#the-trace-collector).
 - Mechanical OS-host unit checks in `programs.rs` may read its clocks, check that two monotonic reads do not decrease,
   check that `sleep(10 ms)` advances monotonic time by at least 10 ms, and compare `os` with `std::env::consts::OS`.
   This is not permission for provider or domain tests to use real time: they script time through the in-memory host.
@@ -205,6 +213,10 @@ The sockets a test opens or causes are these, each on 127.0.0.1, and no other:
   endpoint to;
 - a connection attempt to the address of a `RefusedEndpoint` that is still held, from the test or from such a child,
   which reaches no listener and is refused;
+- only in the HTTP adapter tests of `crates/cli/src/http.rs`, an owned redirecting listener on a system-chosen
+  loopback port, with its accepted connections and the client connections to it. Its redirects name only endpoints
+  the test owns, and the test retains those endpoints until its child ends and stops and joins its listener on every
+  way out;
 - in the support package's own tests of the collector, and nowhere else, a listener of the test's own: the listener a
   collector serves, bound without a collector, with the client side of the connections the test makes to it while it is
   bound; the port of a collector that was dropped, bound again to show it free; the listener whose bind to the port of a
@@ -290,8 +302,9 @@ package. In practice:
   named exception, a test needing a signalled child has the child signal itself. The driver is outside this rule: its
   step runner, in `crates/dev/src/step.rs`, kills the process group of a step it ends.
 - It lets nothing of the developer's environment or home directory reach a child or decide a result. The test process
-  reads its own environment only for `WINTER_TEST_` variables and for the directory of the host's git on `PATH`. The two
-  fixtures of `crates/cli/src/trace.rs` and the program-adapter stdin fixture are the exceptions: each is a child that
+  reads its own environment only for `WINTER_TEST_` variables and for the directory of the host's git on `PATH`. The
+  fixtures of `crates/cli/src/trace.rs`, the HTTP adapter fixtures of `crates/cli/src/http.rs`, and the program-adapter
+  stdin fixture are the exceptions: each is a child that
   reads the environment it was started with, which is the pinned one of its parent's tree. The stdin fixture reads only
   the stdin bytes its parent supplied through `invoke`.
 

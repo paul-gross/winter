@@ -12,28 +12,30 @@ use std::time::Duration;
 use time::OffsetDateTime;
 
 use crate::programs::ProviderSystem;
-use crate::services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
+use crate::services::host::{
+    FileId, HttpError, HttpGet, ProcStat, ProviderHost, Proxies, Signal, SignalError,
+};
 
 /// The operating system's provider host, with one monotonic origin per invocation.
-pub struct OsProviderHost {
+pub struct OsProviderHost<'a> {
     system: ProviderSystem,
+    http: &'a dyn HttpGet,
 }
 
-impl OsProviderHost {
-    pub fn new() -> Self {
+impl<'a> OsProviderHost<'a> {
+    pub fn new(http: &'a dyn HttpGet) -> Self {
         Self {
             system: ProviderSystem::new(),
+            http,
         }
     }
 }
 
-impl Default for OsProviderHost {
-    fn default() -> Self {
-        Self::new()
+impl ProviderHost for OsProviderHost<'_> {
+    fn http_get(&self, url: &str, timeout: Duration, proxies: &Proxies) -> Result<u16, HttpError> {
+        self.http.get(url, timeout, proxies)
     }
-}
 
-impl ProviderHost for OsProviderHost {
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
     }
