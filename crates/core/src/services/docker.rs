@@ -1218,8 +1218,6 @@ impl ServiceProvider for Docker {
         }
         let compose = compose_scope(config, call.service_prefix, scope, call.host)
             .map_err(|precondition| failure(1, precondition.to_string()))?;
-        let environment = compose_environment(env, &compose, config);
-        check_ownership(call, &compose, &environment)?;
         let segment = target.service.as_deref();
         let services = match Selection::of(segment, declared) {
             Selection::Whole => Vec::new(),
@@ -1229,16 +1227,19 @@ impl ServiceProvider for Docker {
                 diagnostics::notice(call.diagnostics.err, &note);
                 return Ok(());
             }
-            Selection::Partial(services) => {
-                let note = format!(
-                    "starting {} in project {}",
-                    services.join(", "),
-                    compose.project
-                );
-                diagnostics::notice(call.diagnostics.err, &note);
-                services
-            }
+            Selection::Partial(services) => services,
         };
+        // Only a call that starts something checks the project, and it does so before it reports.
+        let environment = compose_environment(env, &compose, config);
+        check_ownership(call, &compose, &environment)?;
+        if !services.is_empty() {
+            let note = format!(
+                "starting {} in project {}",
+                services.join(", "),
+                compose.project
+            );
+            diagnostics::notice(call.diagnostics.err, &note);
+        }
         compose_call(call, &compose, &environment, &["up", "-d"], &services)?;
         let covered = if services.is_empty() {
             declared
@@ -1489,7 +1490,7 @@ mod tests {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
             if call.args.iter().any(|word| *word == "--no-trunc") {
                 self.checks.lock().expect("checks").push(recorded(call));
-                return Ok(finished(Exit::Code(0), self.labels, ""));
+                return finished(Exit::Code(0), self.labels, "");
             }
             self.polled.lock().expect("polled").push(recorded(call));
             let mut polls = self.polls.lock().expect("polls");
@@ -3710,6 +3711,16 @@ mod tests {
             assert_eq!(acted.checks.len(), 1);
             assert_eq!(acted.calls.len(), 1);
         }
+    }
+
+    #[test]
+    fn a_selection_that_matches_no_service_records_no_project_check_even_of_a_foreign_project() {
+        let mut programs = Recording::exiting(0);
+        programs.labels = "\"/elsewhere/a.yml\"\n";
+        let upped = up(&two_services(), "alpha", Some("zz"), programs);
+        assert_eq!(upped.answer, Ok(()));
+        assert_eq!(upped.checks, []);
+        assert_eq!(upped.calls, []);
     }
 
     #[test]
