@@ -214,13 +214,16 @@ event per line as it happens.
 `service status [PATTERNS]...` reports the state of the matched services, every one when no pattern is given, as the
 service providers answer it, and changes nothing; `--json` prints one document. Each failure is one line on stderr, the
 document printed then is incomplete, and the exit code is that of the first: a failing provider's own, or 1 when the
-variables of a scope cannot be computed. This version has no provider built in, so it reports that none is active,
-naming the configuration files that would activate one, and exits 1. Read `winter-workspace context service/status`.
+variables of a scope cannot be computed. A provider configuration under the old `winter-service-<backend>/` directory
+alone is refused, naming where to move it. This version has no provider built in, so otherwise it reports that none is
+active, naming the configuration files that would activate one, and exits 1. Read
+`winter-workspace context service/status`.
 
 `service down PATTERNS...`, also `service stop`, stops the matched services. Every call is made whatever the earlier ones
 returned, each failure is one line on stderr, and the exit code is that of the first, as for `service status`. A glob
-never matches `workspace`, so the shared services stop only when it is named. This version has no provider built in, so
-it reports that none is active and exits 1. Read `winter-workspace context service/down`.
+never matches `workspace`, so the shared services stop only when it is named. A configuration under the old directory
+name is refused as for `service status`. This version has no provider built in, so otherwise it reports that none is
+active and exits 1. Read `winter-workspace context service/down`.
 
 ## Tracing, exit codes, and logging
 
@@ -280,8 +283,8 @@ and it is off unless the environment switches it on.
 An interrupt, Ctrl-C, ends the invocation at once with the notice `aborted` on stderr and exit code 1, not 130. While
 the status calls of `service status` run, it instead waits for them, prints no result, and exits 130. While the stop
 calls of `service down` run, it waits for the running one, makes no later one, and exits 1. This version has no provider
-built in, so none of these calls runs and no interrupt gives 130. A process that was started with the interrupt signal ignored
-leaves it ignored, and an interrupt does nothing to it.
+built in, so none of these calls runs and no interrupt gives 130. A process that was started with the interrupt signal
+ignored leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 

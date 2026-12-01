@@ -552,11 +552,11 @@ Run the steps in order.
    and `stop`. `run topic context service`, `run status-topic context service/status`, and `run down-topic context
    service/down` exit 0. `run bare service` exits 2 with the help of the group, and `run bogus service status --bogus`,
    `run bare-down service down`, and `run bare-stop service stop` exit 2. Neither help lists `catalog`.
-2. With no provider configuration, `run none service status`, `run none-json service status --json`, and `run
-   none-pattern service status alpha/api`, `run none-down service down alpha`, and `run none-stop service stop alpha`
-   each exit 1 with no stdout byte and one diagnostic that names the three `.winter/config/service-<backend>/config.toml`
-   paths. `run none-catalog service catalog` exits 0 with no stderr byte and one line of JSON whose `services` is empty
-   and whose `error` names the same three paths.
+2. With no provider configuration, `run none service status`, `run none-json service status --json`,
+   `run none-pattern service status alpha/api`, `run none-down service down alpha`, and
+   `run none-stop service stop alpha` each exit 1 with no stdout byte and one diagnostic that names the three
+   `.winter/config/service-<backend>/config.toml` paths. `run none-catalog service catalog` exits 0 with no stderr
+   byte and one line of JSON whose `services` is empty and whose `error` names the same three paths.
 3. `mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"`, then
    `run old service status`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move the
    directory. `run old-catalog service catalog` ends the same way. Then

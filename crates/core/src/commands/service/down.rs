@@ -7,7 +7,7 @@ use crate::context::Context;
 use crate::diagnostics::Diagnostics;
 use crate::registry::Registration;
 use crate::termination::Termination;
-use crate::{DispatchPorts, ServiceEnd, load_workspace, service_down, services};
+use crate::{DispatchPorts, load_workspace, service_down, services};
 
 pub(crate) const REGISTRATION: Registration = Registration::Command {
     args,
@@ -62,19 +62,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         err: &mut *cx.err,
         log: cx.log,
     };
-    ending(service_down(&ports, &mut diagnostics, &params.patterns))
-}
-
-/// How the invocation ends on what the domain entry answered; the entry has written all there is to say.
-fn ending(end: ServiceEnd) -> Termination {
-    match end {
-        ServiceEnd::Success => Termination::Success,
-        ServiceEnd::Refused => Termination::Reported,
-        ServiceEnd::Failed(code) => Termination::Provider(code),
-        ServiceEnd::Aborted => Termination::Aborted { interrupted: true },
-        ServiceEnd::Interrupted => Termination::Interrupted,
-        ServiceEnd::BrokenPipe => Termination::BrokenPipe,
-    }
+    service_down(&ports, &mut diagnostics, &params.patterns).into()
 }
 
 #[cfg(test)]
@@ -106,19 +94,5 @@ mod tests {
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
-    }
-
-    #[test]
-    fn each_answer_of_the_entry_is_its_ending() {
-        assert!(matches!(ending(ServiceEnd::Success), Termination::Success));
-        assert!(matches!(ending(ServiceEnd::Refused), Termination::Reported));
-        assert!(matches!(
-            ending(ServiceEnd::Failed(3)),
-            Termination::Provider(3)
-        ));
-        assert!(matches!(
-            ending(ServiceEnd::Aborted),
-            Termination::Aborted { interrupted: true }
-        ));
     }
 }

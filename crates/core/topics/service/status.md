@@ -21,5 +21,7 @@ for each failure; the document printed then is incomplete. The exit code is that
 own code, or 1 for a scope's variables.
 
 An interrupt while the status calls run ends it with exit 130 and prints no result; one at any other time ends it at
-once with exit 1. With no active provider it exits 1 and names the configuration files that would activate one. This
-version has no provider built in, so it always does that in a workspace that loads.
+once with exit 1. With no active provider it exits 1 and names the configuration files that would activate one. A
+configuration under the old `winter-service-<backend>/` directory alone also exits 1, naming where to move it. This
+version has no provider built in, so in a workspace that loads and has no such directory it always reports that none is
+active.

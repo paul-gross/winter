@@ -276,7 +276,7 @@ pub fn dispatch(
 /// names a service, only when one of those services matches; one whose declarations failed gets no scope of an
 /// `up` and every scope of a `down`. A name two of them declare is [`DispatchError::Collision`], answered before
 /// any call. An `up` makes no call after the first that fails; a `down` makes every call. No
-/// call is made after one that returns with an interrupt pending.
+/// call is made once an interrupt is pending.
 ///
 /// With no provider in `index`, nothing is read. Nothing is written to stdout, and dispatch itself writes to
 /// stderr only the warnings of the variables of a scope; the failure of a call is the caller's to report.
@@ -500,6 +500,12 @@ fn fan_out(
                             ended = interrupted || matches!(verb, Verb::Up { .. });
                             CellResult::Scope(error.clone())
                         }
+                        // Noted since the last call returned, or while the variables were computed.
+                        Ok(_) if ports.interrupts.pending() => {
+                            interrupted = true;
+                            ended = true;
+                            CellResult::NotMade
+                        }
                         Ok(env) => {
                             let call = &mut ports.invocation(diagnostics);
                             let made = match verb {
@@ -712,6 +718,20 @@ mod tests {
             .iter()
             .map(|cell| (cell.backend, shown(&cell.target)))
             .collect()
+    }
+
+    #[test]
+    fn an_interrupt_pending_before_a_call_leaves_it_and_every_later_one_unmade() {
+        let fixture = Fixture::succeeding();
+        fixture.interrupts.note();
+
+        let answer = fixture.run(Verb::Down, &["alpha", "beta"]);
+
+        assert_eq!(
+            outcomes(&answer),
+            (cells(&[("alpha", "not made"), ("beta", "not made")]), true)
+        );
+        assert_eq!(fixture.called(), [""; 0]);
     }
 
     #[test]
