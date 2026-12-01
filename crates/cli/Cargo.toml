@@ -16,6 +16,9 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
     "reqwest-blocking-client",
     "reqwest-rustls",
 ] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+rustls = { version = "0.23", default-features = false }
+thiserror = "2"
 winter-workspace-core = { workspace = true }
 
 [dev-dependencies]

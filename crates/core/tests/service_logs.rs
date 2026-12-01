@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use winter_workspace_core::{
     Backend, Call, ConfigError, DeclaredService, Diagnostics, DispatchPorts, DoctorCheck,
-    Ended as Streamed, Exit, Interrupts, LaunchEnvironment, Log, LogOptions, LogRequest, LogSink,
-    LogsEnd, OsFiles, OsPrograms, ProcessEnv, ProcessGroup, Program, ProviderFailure,
-    ProviderInvocation, RemovedKey, RunPrograms, ServiceProvider, StatusDocument, Stdin, Tail,
-    Target, Termination, load_workspace, service_logs,
+    Ended as Streamed, Exit, HttpError, Interrupts, LaunchEnvironment, Log, LogOptions, LogRequest,
+    LogSink, LogsEnd, OsFiles, OsPrograms, ProcessEnv, ProcessGroup, Program, ProviderFailure,
+    ProviderHost, ProviderInvocation, Proxies, RemovedKey, RunPrograms, ServiceProvider,
+    StatusDocument, Stdin, Tail, Target, Termination, load_workspace, service_logs,
 };
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
@@ -279,7 +279,7 @@ fn an_interrupt_during_a_follow_leaves_no_writer_of_the_followed_childs_fifo() {
             workspace: &workspace,
             snapshot: &snapshot,
             files: &OsFiles,
-            host: &ScriptedHost,
+            host: &ScriptedHost::default(),
             programs: &programs,
             interrupts: &interrupts,
         },
@@ -319,4 +319,49 @@ fn an_interrupt_during_a_follow_leaves_no_writer_of_the_followed_childs_fifo() {
         assert!(Instant::now() < deadline, "a writer of the witness is left");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn scripted_http_keeps_owned_calls_and_repeats_statuses_and_errors() {
+    let mut host = ScriptedHost::default();
+    let replies = [
+        Ok(200),
+        Ok(503),
+        Err(HttpError::Scheme),
+        Err(HttpError::Connect("refused".into())),
+        Err(HttpError::Tls("untrusted".into())),
+        Err(HttpError::Timeout),
+        Err(HttpError::TooManyRedirects),
+    ];
+    let timeout = Duration::from_secs(3);
+    let proxies = Proxies {
+        by_scheme: vec![("http".into(), "http://proxy.invalid".into())],
+        no_proxy: Some("local.invalid".into()),
+    };
+    let mut expected = Vec::new();
+    for (index, reply) in replies.into_iter().enumerate() {
+        let url = format!("http://fixture.invalid/{index}");
+        host.http_results.insert(url.clone(), reply.clone());
+        for _ in 0..2 {
+            let mut supplied = proxies.clone();
+            assert_eq!(host.http_get(&url, timeout, &supplied), reply);
+            supplied.by_scheme.clear();
+            supplied.no_proxy = None;
+            expected.push((url.clone(), timeout, proxies.clone()));
+        }
+    }
+    assert!(matches!(
+        host.http_get(
+            "http://missing.invalid",
+            Duration::ZERO,
+            &Proxies::default()
+        ),
+        Err(HttpError::Connect(_))
+    ));
+    expected.push((
+        "http://missing.invalid".into(),
+        Duration::ZERO,
+        Proxies::default(),
+    ));
+    assert_eq!(*host.http_calls.lock().expect("calls"), expected);
 }

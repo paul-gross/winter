@@ -870,6 +870,7 @@ mod tests {
             has_controlling_terminal: false,
             interrupts: &interrupts,
             tracer,
+            http: &crate::RefusingHttp,
         });
     }
 

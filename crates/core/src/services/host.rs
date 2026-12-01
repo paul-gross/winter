@@ -1,4 +1,4 @@
-//! The provider's filesystem, process-observation, signal, and clock port.
+//! The provider's filesystem, process-observation, signal, clock, and HTTP ports.
 
 use std::ffi::OsString;
 use std::io;
@@ -9,11 +9,58 @@ use time::OffsetDateTime;
 
 use crate::files::LockGuard;
 
+/// The binary-owned HTTP port. The library never opens a socket.
+pub trait HttpGet: Sync {
+    /// Returns the final response status for HTTP or HTTPS, using the platform trust store.
+    ///
+    /// The timeout covers the whole request, including up to ten redirects (301, 302, 303, 307,
+    /// and 308). Only the supplied proxies apply; the adapter must not read process proxy variables.
+    fn get(&self, url: &str, timeout: Duration, proxies: &Proxies) -> Result<u16, HttpError>;
+}
+
+/// Explicit proxy settings; no process environment is consulted by the HTTP adapter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proxies {
+    /// Proxy addresses keyed by the request URL's scheme.
+    pub by_scheme: Vec<(String, String)>,
+    /// Comma-separated hosts that bypass the configured proxies, when supplied.
+    pub no_proxy: Option<String>,
+}
+
+/// Why an HTTP health request did not return a status.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HttpError {
+    #[error("unsupported URL scheme")]
+    Scheme,
+    #[error("connection failed: {0}")]
+    Connect(String),
+    #[error("TLS failed: {0}")]
+    Tls(String),
+    #[error("HTTP request timed out")]
+    Timeout,
+    #[error("too many HTTP redirects")]
+    TooManyRedirects,
+}
+
+/// A socket-free port for in-memory invocations that do not script HTTP.
+#[cfg(test)]
+pub(crate) struct RefusingHttp;
+
+#[cfg(test)]
+impl HttpGet for RefusingHttp {
+    fn get(&self, _: &str, _: Duration, _: &Proxies) -> Result<u16, HttpError> {
+        Err(HttpError::Connect("HTTP is not scripted".into()))
+    }
+}
+
 /// Host operations beyond the read-file and program ports.
 ///
 /// One shared reference serves concurrent provider calls. Tests substitute the in-memory host below;
-/// file operations belong to the file adapter, and system operations to the program adapter.
+/// file operations belong to the file adapter, system operations to the program adapter, and HTTP to
+/// the binary-owned port.
 pub trait ProviderHost: Sync {
+    /// Delegates to the invocation's HTTP port without changing the request or its result.
+    fn http_get(&self, url: &str, timeout: Duration, proxies: &Proxies) -> Result<u16, HttpError>;
     fn is_dir(&self, path: &Path) -> bool;
     /// Whether a regular file exists, following links.
     fn is_file(&self, path: &Path) -> bool;
@@ -108,6 +155,8 @@ type Script<T> = Box<dyn Fn() -> T + Send>;
 
 #[cfg(test)]
 pub(crate) struct MemoryState {
+    pub(crate) http_results: std::collections::BTreeMap<String, Result<u16, HttpError>>,
+    pub(crate) http_calls: Vec<(String, Duration, Proxies)>,
     files: std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, FileId)>,
     directories: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) executable: std::collections::BTreeSet<std::path::PathBuf>,
@@ -135,6 +184,8 @@ pub(crate) struct MemoryState {
 impl Default for MemoryState {
     fn default() -> Self {
         Self {
+            http_results: Default::default(),
+            http_calls: Vec::new(),
             files: Default::default(),
             directories: [std::path::PathBuf::from("/")].into(),
             executable: Default::default(),
@@ -179,6 +230,18 @@ impl MemoryState {
 
 #[cfg(test)]
 impl ProviderHost for MemoryHost {
+    fn http_get(&self, url: &str, timeout: Duration, proxies: &Proxies) -> Result<u16, HttpError> {
+        let mut state = self.state.lock().expect("host state");
+        state
+            .http_calls
+            .push((url.to_owned(), timeout, proxies.clone()));
+        state
+            .http_results
+            .get(url)
+            .cloned()
+            .unwrap_or_else(|| Err(HttpError::Connect("HTTP is not scripted".into())))
+    }
+
     fn is_dir(&self, path: &Path) -> bool {
         let state = self.state.lock().expect("host state");
         state.check("is_dir", path).is_ok() && state.directories.contains(path)
@@ -398,6 +461,48 @@ impl ProviderHost for MemoryHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_replies_are_scripted_by_url_and_calls_own_their_inputs() {
+        let host = MemoryHost::default();
+        let replies = [
+            Ok(204),
+            Ok(503),
+            Err(HttpError::Scheme),
+            Err(HttpError::Connect("refused".into())),
+            Err(HttpError::Tls("untrusted".into())),
+            Err(HttpError::Timeout),
+            Err(HttpError::TooManyRedirects),
+        ];
+        let proxies = Proxies {
+            by_scheme: vec![("https".into(), "http://proxy.invalid:80".into())],
+            no_proxy: Some("local.invalid".into()),
+        };
+        let timeout = Duration::from_millis(125);
+        let mut expected = Vec::new();
+        for (index, reply) in replies.into_iter().enumerate() {
+            let url = format!("https://fixture.invalid/{index}");
+            host.state
+                .lock()
+                .expect("state")
+                .http_results
+                .insert(url.clone(), reply.clone());
+            for _ in 0..2 {
+                let mut supplied = proxies.clone();
+                assert_eq!(host.http_get(&url, timeout, &supplied), reply);
+                supplied.by_scheme.clear();
+                supplied.no_proxy = None;
+                expected.push((url.clone(), timeout, proxies.clone()));
+            }
+        }
+        let url = "http://unscripted.invalid";
+        assert!(matches!(
+            host.http_get(url, Duration::ZERO, &Proxies::default()),
+            Err(HttpError::Connect(_))
+        ));
+        expected.push((url.into(), Duration::ZERO, Proxies::default()));
+        assert_eq!(host.state.lock().expect("state").http_calls, expected);
+    }
 
     #[test]
     fn create_dir_normalizes_existing_files_and_scripted_already_exists() {

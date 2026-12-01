@@ -16,6 +16,22 @@ use winter_workspace_core::{
 };
 use winter_workspace_test_support::{PinnedEnv, TempTree};
 
+/// No in-process invocation makes a network request unless it supplies a scripted port.
+pub struct RefusingHttp;
+
+impl winter_workspace_core::HttpGet for RefusingHttp {
+    fn get(
+        &self,
+        _: &str,
+        _: std::time::Duration,
+        _: &winter_workspace_core::Proxies,
+    ) -> Result<u16, winter_workspace_core::HttpError> {
+        Err(winter_workspace_core::HttpError::Connect(
+            "HTTP is not scripted".into(),
+        ))
+    }
+}
+
 /// One invocation of the library, over handles the scaffold owns.
 pub struct InProcess {
     args: Vec<OsString>,
@@ -145,6 +161,7 @@ impl InProcess {
             has_controlling_terminal: self.has_controlling_terminal,
             interrupts: &self.interrupts,
             tracer: &tracer,
+            http: &RefusingHttp,
         });
         Ended {
             termination,

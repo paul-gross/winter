@@ -10,7 +10,8 @@ workspace.
   matrix. Follow applicable manual exercises as well as automated tests, and report their fixture, safety, and evidence
   approach.
 - A command is one file under `crates/core/src/commands/`; no registry is edited.
-- The library returns values; only the binary package touches process streams, environment, sockets, and exit.
+- The library returns values; only the binary package touches process streams, environment, sockets, and exit,
+  apart from the test sockets permitted by [testing.md](./context/standards/testing.md#the-trace-collector).
 - Tests of the library, the binary, and the support package run in an isolated tree from
   `winter-workspace-test-support`; such a test never touches a real workspace, a real repository, the network, or
   anything else outside its tree; the only host programs it runs are git and the base system utilities on the pinned
