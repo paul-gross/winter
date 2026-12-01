@@ -3,12 +3,14 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rustix::process::getpgrp;
+use rustix::io::Errno;
+use rustix::process::{Pid, WaitOptions, getpgrp, waitpid};
 use winter_workspace_core::{
-    Call, Exit, Finished, Interrupts, OsPrograms, ProcessEnv, ProcessGroup, Program, RunPrograms,
-    Stdin,
+    Call, Ended, Exit, Finished, Interrupts, OsPrograms, ProcessEnv, ProcessGroup, Program,
+    RunPrograms, Stdin,
 };
 use winter_workspace_test_support::TempTree;
 
@@ -1001,4 +1003,212 @@ fn a_stream_refuses_a_group_and_the_interrupt_and_starts_nothing() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{group:?}");
         assert!(!tree.root().join("started").exists(), "{group:?}");
     }
+}
+
+/// Follows `script` in `group` until `stop` answers true or it ends, and answers how it ended with its lines.
+fn followed(
+    tree: &TempTree,
+    programs: &OsPrograms,
+    group: ProcessGroup,
+    script: &str,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> (Ended, Vec<Vec<u8>>) {
+    let args = [OsStr::new(script)];
+    let mut call = shell(tree, &args);
+    call.group = group;
+    let mut lines = Vec::new();
+    let ended = programs
+        .stream_until(&call, stop, &mut |line| lines.push(line.to_vec()))
+        .expect("a followed call");
+    (ended, lines)
+}
+
+/// A `stop` that turns true once `after` has passed from now.
+fn stop_after(after: Duration) -> impl Fn() -> bool + Sync {
+    let started = Instant::now();
+    move || started.elapsed() >= after
+}
+
+#[test]
+fn a_followed_child_that_ends_by_itself_answers_its_exit_after_its_lines() {
+    let (tree, programs) = pinned();
+    for (script, expected) in [
+        (
+            "echo one; echo two >&2; echo three",
+            vec!["one", "two", "three"],
+        ),
+        ("printf 'one\\nlast'", vec!["one", "last"]),
+    ] {
+        let (ended, lines) = followed(&tree, &programs, ProcessGroup::Own, script, &|| false);
+
+        assert_eq!(ended, Ended::Exit(Exit::Code(0)), "{script}");
+        assert_eq!(
+            lines,
+            expected
+                .iter()
+                .map(|line| line.as_bytes().to_vec())
+                .collect::<Vec<_>>(),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn a_followed_line_is_delivered_while_the_child_runs() {
+    let (tree, programs) = pinned();
+    let args = [OsStr::new(
+        "echo first; while [ ! -f acknowledged ]; do sleep 0.01; done; exit 3",
+    )];
+
+    let ended = programs
+        .stream_until(&shell(&tree, &args), &|| false, &mut |_| {
+            std::fs::write(tree.root().join("acknowledged"), b"yes")
+                .expect("acknowledge live output");
+        })
+        .expect("a followed call");
+
+    assert_eq!(ended, Ended::Exit(Exit::Code(3)));
+}
+
+#[test]
+fn a_silent_child_that_is_asked_to_end_is_killed_and_reaped() {
+    let (tree, programs) = pinned();
+    let started = Instant::now();
+
+    let (ended, lines) = followed(
+        &tree,
+        &programs,
+        ProcessGroup::Inherit,
+        "echo $$ > pid; exec sleep 60",
+        &stop_after(Duration::from_millis(300)),
+    );
+
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(ended, Ended::Stopped);
+    assert!(lines.is_empty(), "{lines:?}");
+    let pid = std::fs::read(tree.root().join("pid")).expect("the id of the child");
+    let pid = Pid::from_raw(numbers(&pid)[0]).expect("a process id");
+    // The system knows no child of that id to wait for once it is reaped.
+    assert_eq!(
+        waitpid(Some(pid), WaitOptions::NOHANG).expect_err("reaped"),
+        Errno::CHILD
+    );
+}
+
+#[test]
+fn the_stop_kill_of_a_child_of_its_own_group_leaves_no_writer() {
+    let (tree, programs) = pinned();
+    let (mut witness, _control) = lifetime(&tree, &programs);
+    // The background job holds the FIFO alone, and writes to it once it has it open.
+    let script = "{ printf r; exec sleep 60; } > witness & wait";
+
+    let reader = &witness.0;
+    let ready = || matches!((&*reader).read(&mut [0]), Ok(1));
+    let (ended, _) = followed(&tree, &programs, ProcessGroup::Own, script, &ready);
+
+    assert_eq!(ended, Ended::Stopped);
+    witness.ended();
+}
+
+#[test]
+fn the_stop_kill_of_a_child_of_a_shared_group_ends_the_child_alone() {
+    let (tree, programs) = pinned();
+    let (mut witness, control) = lifetime(&tree, &programs);
+    let ready = tree.root().join("ready");
+
+    let (ended, _) = followed(&tree, &programs, ProcessGroup::Shared, HELD_CHILD, &|| {
+        ready.exists()
+    });
+
+    assert_eq!(ended, Ended::Stopped);
+    witness.ready();
+    witness.held();
+    drop(control);
+    witness.ended();
+}
+
+#[test]
+fn stop_is_called_while_a_followed_child_is_silent() {
+    let (tree, programs) = pinned();
+    // The second child has ended its output, so only its exit is waited for.
+    for script in ["exec sleep 60", "exec >&- 2>&-; exec sleep 60"] {
+        let calls = AtomicUsize::new(0);
+        let done = stop_after(Duration::from_millis(600));
+
+        let (ended, _) = followed(&tree, &programs, ProcessGroup::Own, script, &|| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            done()
+        });
+
+        assert_eq!(ended, Ended::Stopped, "{script}");
+        assert!(calls.load(Ordering::Relaxed) >= 6, "{script}: {calls:?}");
+    }
+}
+
+#[test]
+fn no_line_is_delivered_after_stop_answers_true() {
+    let (tree, programs) = pinned();
+    let args = [OsStr::new("printf 'one\\ntwo\\n'; exec sleep 60")];
+    let delivered = AtomicUsize::new(0);
+
+    let ended = programs
+        .stream_until(
+            &shell(&tree, &args),
+            &|| delivered.load(Ordering::Relaxed) > 0,
+            &mut |line| {
+                assert_eq!(line, b"one");
+                delivered.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .expect("a followed call");
+
+    assert_eq!(ended, Ended::Stopped);
+    assert_eq!(delivered.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_followed_child_past_its_deadline_or_interrupted_ends_by_the_signal() {
+    let (tree, programs) = pinned();
+    let args = [OsStr::new("printf partial; exec sleep 60")];
+    let interrupts = Interrupts::new();
+    interrupts.note();
+    for (timeout, interrupts) in [
+        (Some(Duration::from_millis(300)), None),
+        (None, Some(&interrupts)),
+    ] {
+        let mut call = shell(&tree, &args);
+        call.group = ProcessGroup::Own;
+        call.timeout = timeout;
+        call.interrupts = interrupts;
+        let started = Instant::now();
+
+        let ended = programs
+            .stream_until(&call, &|| false, &mut |line| assert_eq!(line, b"partial"))
+            .expect("a followed call");
+
+        assert_eq!(ended, Ended::Exit(Exit::Signal(9)), "{timeout:?}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{timeout:?}");
+        assert!(interrupts.is_none_or(|interrupts| !interrupts.is_deferred()));
+    }
+}
+
+#[test]
+fn a_followed_call_that_defers_in_the_inherited_group_is_refused_and_starts_nothing() {
+    let (tree, programs) = pinned();
+    let interrupts = Interrupts::new();
+    let args = [OsStr::new(": > started")];
+    let mut call = shell(&tree, &args);
+    call.interrupts = Some(&interrupts);
+
+    let error = programs
+        .stream_until(&call, &|| false, &mut |_| {})
+        .expect_err("refused");
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!tree.root().join("started").exists());
+    assert!(!interrupts.is_deferred());
 }

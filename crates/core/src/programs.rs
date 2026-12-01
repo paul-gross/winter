@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -177,6 +177,16 @@ impl Exit {
     }
 }
 
+/// How a call of [`RunPrograms::stream_until`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The child was not asked to end: it ended by itself, or the port killed it at the deadline of the call or for
+    /// a pending interrupt, which is `Exit::Signal(9)`.
+    Exit(Exit),
+    /// The caller asked for the end, and the child was killed and reaped.
+    Stopped,
+}
+
 /// How a remote call waits between two attempts and draws the jitter of the wait: the real sleep and the real
 /// random draw, which a test replaces.
 #[derive(Clone, Copy)]
@@ -228,6 +238,29 @@ pub trait RunPrograms: Sync {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "streaming programs",
+        ))
+    }
+
+    /// As [`RunPrograms::stream`], for a program that is followed until the caller asks for its end. `stop` is
+    /// called after each line, and at most 100 ms apart while none arrives. Once it answers true, no further line
+    /// is delivered, the child is killed as its [`Group`] says and reaped, and the call answers [`Ended::Stopped`].
+    ///
+    /// [`Call::group`] and [`Call::interrupts`] hold as for [`RunPrograms::run`]. A deadline or a pending
+    /// interrupt delivers the unterminated line already read, kills the child the same way, and answers
+    /// `Exit::Signal(9)`.
+    ///
+    /// An error only when the program cannot be started, which includes what `run` refuses as `InvalidInput`. A
+    /// failure to watch a started child kills it and answers `Exit::Signal(9)`. Implementations without this
+    /// return `Unsupported` without starting a program.
+    fn stream_until(
+        &self,
+        _: &Call<'_>,
+        _: &(dyn Fn() -> bool + Sync),
+        _: &mut dyn FnMut(&[u8]),
+    ) -> io::Result<Ended> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "streaming programs until asked to end",
         ))
     }
 }
@@ -391,11 +424,7 @@ impl RunPrograms for OsPrograms {
     }
 
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
-        if call.interrupts.is_some() && call.group == Group::Inherit {
-            return Err(invalid(
-                "a call that defers the interrupt needs a group of its own or a shared one",
-            ));
-        }
+        refuse_inherited_deferral(call)?;
         let name = call.program.name();
         let mut command = self.command(call)?;
         // Released on every way out, after the child is reaped.
@@ -443,15 +472,11 @@ impl RunPrograms for OsPrograms {
             });
         }
         let status = child.wait()?;
-        let exit = match (status.code(), status.signal()) {
-            (Some(code), _) => Exit::Code(code),
-            (None, Some(signal)) => Exit::Signal(signal),
-            (None, None) => {
-                return Err(io::Error::other(format!(
-                    "{name} ended with neither an exit code nor a signal"
-                )));
-            }
-        };
+        let exit = exit_of(status).ok_or_else(|| {
+            io::Error::other(format!(
+                "{name} ended with neither an exit code nor a signal"
+            ))
+        })?;
         Ok(Finished {
             exit,
             stdout: pipes.stdout,
@@ -480,20 +505,157 @@ impl RunPrograms for OsPrograms {
             }
         });
         match result {
-            Ok(false) => {
-                let status = child.wait()?;
-                match (status.code(), status.signal()) {
-                    (Some(code), _) => Ok(Exit::Code(code)),
-                    (_, Some(signal)) => Ok(Exit::Signal(signal)),
-                    _ => Err(io::Error::other("program ended without a code or signal")),
-                }
-            }
+            Ok(false) => exit_of(child.wait()?)
+                .ok_or_else(|| io::Error::other("program ended without a code or signal")),
             result => {
                 self.kill_tree(&mut child, call.cwd);
                 let _ = child.wait();
                 result.map(|_| Exit::Signal(9))
             }
         }
+    }
+
+    fn stream_until(
+        &self,
+        call: &Call<'_>,
+        stop: &(dyn Fn() -> bool + Sync),
+        line: &mut dyn FnMut(&[u8]),
+    ) -> io::Result<Ended> {
+        refuse_inherited_deferral(call)?;
+        let (reader, writer) = io::pipe()?;
+        // Released on every way out, after the child is reaped.
+        let _deferral = call.interrupts.map(Deferral::of);
+        // The command is a temporary: it is gone, and with it the writers of this process, before the first read.
+        let mut child = self
+            .command(call)?
+            .stdout(writer.try_clone()?)
+            .stderr(writer)
+            .spawn()?;
+        let deadline = call.timeout.map(|timeout| Instant::now() + timeout);
+        let ended = match follow(reader, &mut child, deadline, call.interrupts, stop, line) {
+            Followed::Reaped(exit) => return Ok(Ended::Exit(exit)),
+            Followed::Stopped => Ended::Stopped,
+            Followed::Cut => Ended::Exit(Exit::Signal(9)),
+        };
+        self.kill(&mut child, call);
+        let _ = child.wait();
+        Ok(ended)
+    }
+}
+
+/// Refuses a call that defers the interrupt without a group that says what a pending one kills.
+fn refuse_inherited_deferral(call: &Call<'_>) -> io::Result<()> {
+    if call.interrupts.is_some() && call.group == Group::Inherit {
+        return Err(invalid(
+            "a call that defers the interrupt needs a group of its own or a shared one",
+        ));
+    }
+    Ok(())
+}
+
+/// The exit a status holds: `None` when it holds neither a code nor a signal.
+fn exit_of(status: ExitStatus) -> Option<Exit> {
+    status
+        .code()
+        .map(Exit::Code)
+        .or_else(|| status.signal().map(Exit::Signal))
+}
+
+/// The longest [`follow`] waits between two calls of `stop`: half the bound the port gives, so that the time the
+/// rest of a turn takes stays inside it.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Why [`follow`] returned.
+enum Followed {
+    /// The child ended by itself and is reaped.
+    Reaped(Exit),
+    /// `stop` answered true. The child is not reaped.
+    Stopped,
+    /// The deadline passed, an interrupt is pending, or the child cannot be watched. It is not reaped.
+    Cut,
+}
+
+/// Hands each line of `reader` to `line` until its end, then waits for `child`, calling `stop` throughout.
+fn follow(
+    reader: io::PipeReader,
+    child: &mut Child,
+    deadline: Option<Instant>,
+    interrupts: Option<&Interrupts>,
+    stop: &(dyn Fn() -> bool + Sync),
+    line: &mut dyn FnMut(&[u8]),
+) -> Followed {
+    let mut hand = |bytes: &[u8]| {
+        line(bytes);
+        stop()
+    };
+    // `None` once the output has ended.
+    let mut reader = Some(reader);
+    let mut pending_line = Vec::new();
+    loop {
+        if stop() {
+            return Followed::Stopped;
+        }
+        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if pending(interrupts) || remaining.is_some_and(|remaining| remaining.is_zero()) {
+            return if !pending_line.is_empty() && hand(&pending_line) {
+                Followed::Stopped
+            } else {
+                Followed::Cut
+            };
+        }
+        let wait = remaining.map_or(STOP_POLL, |remaining| STOP_POLL.min(remaining));
+        if let Some(open) = reader.as_mut() {
+            // A pipe that cannot be polled or read is taken as ended.
+            let ended = read_within(open, wait, &mut pending_line).unwrap_or(true);
+            let mut consumed = 0;
+            for (index, byte) in pending_line.iter().enumerate() {
+                if *byte == b'\n' {
+                    if hand(&pending_line[consumed..index]) {
+                        return Followed::Stopped;
+                    }
+                    consumed = index + 1;
+                }
+            }
+            pending_line.drain(..consumed);
+            if ended {
+                reader = None;
+                if !pending_line.is_empty() && hand(&pending_line) {
+                    return Followed::Stopped;
+                }
+                pending_line.clear();
+            }
+        } else {
+            match child.try_wait() {
+                // The child is reaped here, so nothing of it may be killed any more.
+                Ok(Some(status)) => {
+                    return Followed::Reaped(exit_of(status).unwrap_or(Exit::Signal(9)));
+                }
+                Ok(None) => std::thread::sleep(EXIT_POLL.min(wait)),
+                Err(_) => return Followed::Cut,
+            }
+        }
+    }
+}
+
+/// Reads into `into` what `reader` has ready within `wait`: `true` when the stream ended. A wait that passes, or
+/// is interrupted, reads nothing.
+fn read_within(
+    reader: &mut io::PipeReader,
+    wait: Duration,
+    into: &mut Vec<u8>,
+) -> io::Result<bool> {
+    let ready = {
+        let mut fds = [PollFd::new(&*reader, PollFlags::IN)];
+        match poll(&mut fds, Some(&timespec(wait))) {
+            Ok(count) => count > 0,
+            Err(Errno::INTR) => false,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    if ready {
+        read_some(Some(reader), into)
+    } else {
+        Ok(false)
     }
 }
 
@@ -1145,6 +1307,15 @@ mod tests {
         assert_eq!(
             CaptureOnly
                 .stream(&call, &mut |_| unreachable!("no output"))
+                .expect_err("unsupported")
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            CaptureOnly
+                .stream_until(&call, &|| unreachable!("nothing started"), &mut |_| {
+                    unreachable!("no output")
+                })
                 .expect_err("unsupported")
                 .kind(),
             io::ErrorKind::Unsupported
