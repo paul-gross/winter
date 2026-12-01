@@ -19,6 +19,7 @@ fastrand = "2"
 rustix = { version = "1.1", features = ["event", "fs", "process"] }
 unicode-normalization = "0.1"
 caseless = "0.2"
+fancy-regex = "0.17"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 
 [build-dependencies]
