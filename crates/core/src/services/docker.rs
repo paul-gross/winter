@@ -9,7 +9,8 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, OnceLock, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use serde_json::Value as Json;
@@ -19,15 +20,15 @@ use toml::{Table, Value};
 
 use super::host::ProviderHost;
 use super::provider::{
-    Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, EnvStatus, Health, Invocation,
-    LogOptions, LogRecord, LogSink, ProviderFailure, ServiceProvider, ServiceStatus, State,
-    StatusDocument, Tail, Target, helper_call,
+    Backend, CheckStatus, Closed, Declared, DeclaredScope, DoctorCheck, EnvStatus, Health,
+    Invocation, LogOptions, LogRecord, LogSink, ProviderFailure, ServiceProvider, ServiceStatus,
+    State, StatusDocument, Tail, Target, helper_call,
 };
 use crate::config_model::is_empty_form;
 use crate::diagnostics::{self, Diagnostics};
 use crate::pattern_match::fnmatchcase;
 use crate::process::Interrupts;
-use crate::programs::{Call, Ended, Exit, Finished, Group, Program, Stdin};
+use crate::programs::{Call, Ended, Exit, Finished, Group, Program, RunPrograms, Stdin};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::workspace_files::{provider_configs, without_dot_parts};
 
@@ -1419,14 +1420,24 @@ fn log_record(line: &[u8], scope: &str, service: &str) -> LogRecord {
     }
 }
 
-/// Reads the backlog of container `id` of `pair` into `sink`: `docker logs --timestamps --tail <N|all>
-/// [--since T] [--until T] ID`.
+/// What a log reader runs through, shared by the readers of a follow.
+#[derive(Clone, Copy)]
+struct Ports<'a> {
+    programs: &'a dyn RunPrograms,
+    interrupts: &'a Interrupts,
+    root: &'a Path,
+}
+
+/// Reads container `id` of `pair`: `docker logs --timestamps --tail <N|all> [--since T] [--until T] [--follow] ID`,
+/// handing each record to `emit` until it answers `Closed`, which sets `closed`; the reader stops, like on an
+/// interrupt, once `closed` is set, whoever sets it.
 fn read_logs(
-    call: &mut Invocation<'_, '_>,
+    ports: Ports<'_>,
     options: &LogOptions,
     id: &str,
     pair: (&str, &str),
-    sink: &mut dyn LogSink,
+    closed: &AtomicBool,
+    emit: &mut dyn FnMut(LogRecord) -> Result<(), Closed>,
 ) -> Reading {
     let tail = match options.tail {
         Tail::Last(count) => count.to_string(),
@@ -1442,20 +1453,26 @@ fn read_logs(
             words.push(docker_time(bound));
         }
     }
+    if options.follow {
+        words.push("--follow".to_owned());
+    }
     words.push(id.to_owned());
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let Ports {
+        programs,
+        interrupts,
+        root,
+    } = ports;
     let docker = Call {
         group: Group::Own,
-        ..helper_call(&args, call.root)
+        ..helper_call(&args, root)
     };
-    let closed = AtomicBool::new(false);
-    let interrupts = call.interrupts;
     let stop = || closed.load(Ordering::Relaxed) || interrupts.pending();
-    let ended = call.programs.stream_until(&docker, &stop, &mut |line| {
+    let ended = programs.stream_until(&docker, &stop, &mut |line| {
         if closed.load(Ordering::Relaxed) {
             return;
         }
-        if sink.record(log_record(line, pair.0, pair.1)).is_err() {
+        if emit(log_record(line, pair.0, pair.1)).is_err() {
             closed.store(true, Ordering::Relaxed);
         }
     });
@@ -1473,6 +1490,56 @@ fn read_logs(
             format!("docker was ended by signal {signal}"),
         ),
     }
+}
+
+/// How many records the follow channel holds before a reader waits for the calling thread.
+const FOLLOW_CHANNEL_BOUND: usize = 256;
+
+/// Follows every container of `readers` at once: each reader runs on its own scoped thread and sends its records
+/// into one bounded channel, which this thread alone drains into `sink`, in arrival order. A closed sink or an
+/// interrupt ends every reader: the receiver is dropped first, so a reader blocked on a full channel fails its
+/// send and is stopped like the rest, and every thread is joined before this returns. A reader that ends by
+/// itself ends only its own stream. The answer holds each reader's non-zero ending, in reader order.
+fn follow_logs(
+    call: &Invocation<'_, '_>,
+    options: &LogOptions,
+    readers: &[(&str, &str, &str)],
+    sink: &mut dyn LogSink,
+) -> Vec<(usize, Reading)> {
+    let ports = Ports {
+        programs: call.programs,
+        interrupts: call.interrupts,
+        root: call.root,
+    };
+    let (sender, receiver) = mpsc::sync_channel::<LogRecord>(FOLLOW_CHANNEL_BOUND);
+    let closed = AtomicBool::new(false);
+    let closed = &closed;
+    thread::scope(|scope| {
+        let handles: Vec<_> = readers
+            .iter()
+            .map(|&(env, service, id)| {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    read_logs(ports, options, id, (env, service), closed, &mut |record| {
+                        sender.send(record).map_err(|_| Closed)
+                    })
+                })
+            })
+            .collect();
+        drop(sender);
+        for record in &receiver {
+            if sink.record(record).is_err() {
+                break;
+            }
+        }
+        closed.store(true, Ordering::Relaxed);
+        drop(receiver);
+        handles
+            .into_iter()
+            .enumerate()
+            .map(|(index, handle)| (index, handle.join().expect("a log reader does not panic")))
+            .collect()
+    })
 }
 
 impl Docker {
@@ -1667,6 +1734,8 @@ impl ServiceProvider for Docker {
         let (collected, mut code, mut failures) =
             collect_pairs(call, config, pairs, "no logs are read")?;
 
+        let mut readers: Vec<(&str, &str, &str)> = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
         'pairs: for (scope, service, _, found) in &collected {
             if found.is_empty() {
                 let note = format!("no container of {scope}/{service}, no logs read");
@@ -1677,7 +1746,25 @@ impl ServiceProvider for Docker {
                 if call.interrupts.pending() {
                     break 'pairs;
                 }
-                match read_logs(call, options, &container.id, (scope, service), sink) {
+                if options.follow {
+                    readers.push((scope, service, container.id.as_str()));
+                    labels.push(format!("{scope}/{service}"));
+                    continue;
+                }
+                let ports = Ports {
+                    programs: call.programs,
+                    interrupts: call.interrupts,
+                    root: call.root,
+                };
+                let read = read_logs(
+                    ports,
+                    options,
+                    &container.id,
+                    (scope, service),
+                    &AtomicBool::new(false),
+                    &mut |record| sink.record(record),
+                );
+                match read {
                     Reading::Stopped => break 'pairs,
                     Reading::Done(0, _) => {}
                     Reading::Done(exit, cause) => {
@@ -1685,6 +1772,12 @@ impl ServiceProvider for Docker {
                         code = code.max(exit);
                     }
                 }
+            }
+        }
+        for (index, read) in follow_logs(call, options, &readers, sink) {
+            if let Reading::Done(exit @ 1.., cause) = read {
+                failures.push(format!("{}: {cause}", labels[index]));
+                code = code.max(exit);
             }
         }
         if code == 0 {
@@ -4619,5 +4712,181 @@ mod tests {
         assert_eq!(answer, Ok(()));
         assert_eq!(restart_args(&programs).len(), 1);
         assert_eq!(sink.records.len(), 1);
+    }
+
+    /// A port whose readers of `docker logs --follow` behave by the name of their container: `busy` writes lines
+    /// without end, `quiet` writes one line and ends, `fail` writes one line and ends with code 3, and `hang` writes
+    /// one line and waits to be stopped; `hang-note` also notes an interrupt. Container listings answer as `inner`.
+    struct Follow {
+        inner: Restarts,
+        started: AtomicUsize,
+        reaped: AtomicUsize,
+    }
+
+    impl Follow {
+        fn new(ids: &[&str]) -> Self {
+            let numbered: Vec<(&str, String)> = ids
+                .iter()
+                .enumerate()
+                .map(|(number, id)| (*id, (number + 1).to_string()))
+                .collect();
+            let listing: Vec<(&str, &str)> = numbered
+                .iter()
+                .map(|(id, number)| (*id, number.as_str()))
+                .collect();
+            Self {
+                inner: Restarts::new(vec![("winter-alpha", "api", lines(&listing))]),
+                started: AtomicUsize::new(0),
+                reaped: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl RunPrograms for Follow {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            self.inner.run(call)
+        }
+
+        fn stream_until(
+            &self,
+            call: &Call<'_>,
+            stop: &(dyn Fn() -> bool + Sync),
+            line: &mut dyn FnMut(&[u8]),
+        ) -> io::Result<Ended> {
+            assert!(call.args.iter().any(|word| *word == "--follow"));
+            let id = text(call.args.last().expect("a container"));
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let ended = if id.starts_with("busy") {
+                loop {
+                    line(b"busy");
+                    if stop() {
+                        break Ended::Stopped;
+                    }
+                }
+            } else if id.starts_with("quiet") {
+                line(b"quiet");
+                Ended::Exit(Exit::Code(0))
+            } else if id.starts_with("fail") {
+                line(b"fail");
+                Ended::Exit(Exit::Code(3))
+            } else {
+                line(b"hang");
+                if id == "hang-note" {
+                    self.inner.interrupts.note();
+                }
+                while !stop() {
+                    std::thread::yield_now();
+                }
+                Ended::Stopped
+            };
+            self.reaped.fetch_add(1, Ordering::SeqCst);
+            Ok(ended)
+        }
+    }
+
+    fn followed(ids: &[&str], sink: &mut dyn LogSink) -> (Follow, Result<(), ProviderFailure>) {
+        let programs = Follow::new(ids);
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let snapshot = ProcessEnv::from_vars([]);
+        let files = files(&two_services());
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let options = LogOptions {
+            follow: true,
+            ..backlog(Tail::All)
+        };
+        let answer = Docker::default().logs(
+            &mut Invocation {
+                root: Path::new("/ws"),
+                service_prefix: "winter",
+                ports_per_env: 20,
+                snapshot: &snapshot,
+                files: &files,
+                host: &host,
+                programs: &programs,
+                interrupts: &programs.inner.interrupts,
+                diagnostics: &mut diagnostics,
+            },
+            &["alpha/api".to_owned()],
+            &options,
+            sink,
+        );
+        (programs, answer)
+    }
+
+    /// A sink that closes at the first record of the `until` message and counts the `busy` ones before it.
+    struct CloseAt {
+        until: &'static str,
+        busy: usize,
+        seen: bool,
+    }
+
+    impl LogSink for CloseAt {
+        fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
+            match record.msg.as_str() {
+                "busy" => self.busy += 1,
+                msg if msg == self.until => {
+                    self.seen = true;
+                    return Err(Closed);
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn follow_delivers_a_quiet_reader_while_a_busy_one_runs() {
+        let mut sink = CloseAt {
+            until: "quiet",
+            busy: 0,
+            seen: false,
+        };
+        let (programs, answer) = followed(&["busy", "quiet"], &mut sink);
+        assert_eq!(answer, Ok(()));
+        assert!(sink.seen);
+        assert!(sink.busy <= FOLLOW_CHANNEL_BOUND, "{}", sink.busy);
+        assert_eq!(programs.started.load(Ordering::SeqCst), 2);
+        assert_eq!(programs.reaped.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn follow_stops_and_reaps_every_reader_on_an_interrupt() {
+        let (programs, answer) = followed(&["busy", "hang", "hang-note"], &mut Collect::default());
+        assert_eq!(answer, Ok(()));
+        assert_eq!(programs.started.load(Ordering::SeqCst), 3);
+        assert_eq!(programs.reaped.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn follow_stops_every_reader_on_a_closed_sink_a_blocked_one_included() {
+        let mut sink = Collect {
+            limit: Some(1),
+            ..Collect::default()
+        };
+        let (programs, answer) = followed(&["busy", "busy-two", "hang"], &mut sink);
+        assert_eq!(answer, Ok(()));
+        assert_eq!(programs.started.load(Ordering::SeqCst), 3);
+        assert_eq!(programs.reaped.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn follow_ends_one_reader_alone_and_carries_only_non_zero_codes() {
+        let mut sink = Collect {
+            limit: Some(3 * FOLLOW_CHANNEL_BOUND),
+            ..Collect::default()
+        };
+        let (programs, answer) = followed(&["busy", "quiet", "fail"], &mut sink);
+        let failed = answer.expect_err("a reader failed");
+        assert_eq!(failed.exit, 3);
+        assert!(failed.message.contains("alpha/api"), "{}", failed.message);
+        assert!(!failed.message.contains("code 0"), "{}", failed.message);
+        let messages: Vec<&str> = sink.records.iter().map(|r| r.msg.as_str()).collect();
+        assert!(messages.contains(&"quiet") && messages.contains(&"fail"));
+        assert_eq!(sink.records.len(), 3 * FOLLOW_CHANNEL_BOUND);
+        assert_eq!(programs.reaped.load(Ordering::SeqCst), 3);
     }
 }
