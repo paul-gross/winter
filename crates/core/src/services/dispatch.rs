@@ -410,7 +410,7 @@ pub(super) fn targets(scope: &str, patterns: &[PatternParts<'_>]) -> Vec<Target>
 }
 
 /// The kind of declared service the scope named `scope` holds.
-pub(super) fn declared_scope(scope: &str) -> DeclaredScope {
+pub(crate) fn declared_scope(scope: &str) -> DeclaredScope {
     if scope == WORKSPACE_SCOPE {
         DeclaredScope::Workspace
     } else {
