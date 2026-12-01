@@ -207,6 +207,20 @@ impl Ended {
         assert_eq!(self.termination.exit_code(), 1, "{subject}: exit code");
     }
 
+    /// A run refused with one diagnostic: asserts `Termination::Reported`, which exits 1, an empty stdout, and
+    /// one line on stderr that starts with `error: `.
+    #[track_caller]
+    pub fn assert_refused(&self, subject: &str) {
+        self.assert_reported(subject);
+        assert_eq!(self.stdout, "", "{subject}: stdout");
+        assert_eq!(self.stderr.lines().count(), 1, "{subject}: {}", self.stderr);
+        assert!(
+            self.stderr.starts_with("error: "),
+            "{subject}: {}",
+            self.stderr
+        );
+    }
+
     /// A success that wrote one JSON document and nothing else: asserts `Termination::Success` and an empty
     /// stderr, and answers stdout parsed as JSON.
     #[track_caller]

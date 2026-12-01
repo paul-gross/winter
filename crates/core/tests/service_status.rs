@@ -33,26 +33,12 @@ fn status(files: &[&str], args: &[&str]) -> (Ended, String) {
     status_of("", files, args)
 }
 
-/// The run was refused: exit 1, nothing on stdout, and one diagnostic on stderr.
-#[track_caller]
-fn refused(ended: &Ended) {
-    assert!(
-        matches!(ended.termination, Termination::Reported),
-        "{:?}",
-        ended.termination
-    );
-    assert_eq!(ended.termination.exit_code(), 1);
-    assert_eq!(ended.stdout, "");
-    assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
-    assert!(ended.stderr.starts_with("error: "), "{}", ended.stderr);
-}
-
 #[test]
 fn with_no_provider_configuration_it_names_the_three_paths() {
     for args in [&[][..], &["--json"], &["alpha/api"]] {
         let (ended, root) = status(&[], args);
 
-        refused(&ended);
+        ended.assert_refused("status");
         for backend in ["docker", "process-compose", "tmux"] {
             let path = format!("{root}/.winter/config/service-{backend}/config.toml");
             assert!(ended.stderr.contains(&path), "{args:?}: {}", ended.stderr);
@@ -64,7 +50,7 @@ fn with_no_provider_configuration_it_names_the_three_paths() {
 fn a_configuration_under_the_old_name_alone_names_both_paths() {
     let (ended, root) = status(&[".winter/config/winter-service-tmux/config.toml"], &[]);
 
-    refused(&ended);
+    ended.assert_refused("status");
     for name in ["winter-service-tmux", "service-tmux"] {
         let path = format!("{root}/.winter/config/{name}/config.toml");
         assert!(ended.stderr.contains(&path), "{}", ended.stderr);

@@ -367,20 +367,14 @@ mod tests {
 
     #[test]
     fn a_bare_pattern_no_provider_owns_is_passed_over() {
-        let docker_only = || {
-            Active::new(
-                [Backend::Docker, Backend::Tmux]
-                    .map(|backend| {
-                        let script = Script {
-                            declared: [Ok(Vec::new())].into(),
-                            ..Script::default()
-                        };
-                        (backend, script)
-                    })
-                    .into(),
-            )
+        let declaring_nothing = || Script {
+            declared: [Ok(Vec::new())].into(),
+            ..Script::default()
         };
-        let active = docker_only();
+        let active = Active::new(vec![
+            (Backend::Docker, declaring_nothing()),
+            (Backend::Tmux, declaring_nothing()),
+        ]);
 
         let (answer, err) = active.restart(&["alpha"]);
 
@@ -393,18 +387,23 @@ mod tests {
     fn a_failed_call_is_written_and_the_later_provider_is_still_called() {
         let active = split(answering(Err(failure())), answering(Ok(())));
 
-        let (answer, err) = active.restart(&["workspace/db", "alpha/api", "al*/api"]);
+        let (answer, err) =
+            active.restart(&["workspace/db", "alpha/api", "al*/api", "workspace/d*"]);
 
         assert_eq!(
             ran(answer).0,
             [
-                (Backend::Docker, owned(&["workspace/db"]), false),
+                (
+                    Backend::Docker,
+                    owned(&["workspace/db", "workspace/d*"]),
+                    false
+                ),
                 (Backend::Tmux, owned(&["alpha/api", "al*/api"]), true),
             ]
         );
         assert_eq!(
             err,
-            "error: docker service provider — workspace/db: exit 3: it failed\n"
+            "error: docker service provider — workspace/db, workspace/d*: exit 3: it failed\n"
         );
     }
 

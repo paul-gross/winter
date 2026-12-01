@@ -28,20 +28,6 @@ fn restart_of(config: &str, files: &[&str], args: &[&str]) -> (Ended, String) {
     (ended, root.display().to_string())
 }
 
-/// The run was refused: exit 1, nothing on stdout, and one diagnostic on stderr.
-#[track_caller]
-fn refused(ended: &Ended) {
-    assert!(
-        matches!(ended.termination, Termination::Reported),
-        "{:?}",
-        ended.termination
-    );
-    assert_eq!(ended.termination.exit_code(), 1);
-    assert_eq!(ended.stdout, "");
-    assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
-    assert!(ended.stderr.starts_with("error: "), "{}", ended.stderr);
-}
-
 #[test]
 fn with_no_pattern_it_is_a_usage_error() {
     let (ended, _) = restart_of("", &[], &[]);
@@ -54,7 +40,7 @@ fn with_no_pattern_it_is_a_usage_error() {
 fn with_no_provider_configuration_it_names_the_three_paths() {
     let (ended, root) = restart_of("", &[], &["alpha/api"]);
 
-    refused(&ended);
+    ended.assert_refused("restart");
     for backend in ["docker", "process-compose", "tmux"] {
         let path = format!("{root}/.winter/config/service-{backend}/config.toml");
         assert!(ended.stderr.contains(&path), "{}", ended.stderr);
@@ -66,7 +52,7 @@ fn a_configuration_under_the_old_name_alone_names_both_paths() {
     let old = ".winter/config/winter-service-tmux/config.toml";
     let (ended, root) = restart_of("", &[old], &["alpha/api"]);
 
-    refused(&ended);
+    ended.assert_refused("restart");
     for name in ["winter-service-tmux", "service-tmux"] {
         let path = format!("{root}/.winter/config/{name}/config.toml");
         assert!(ended.stderr.contains(&path), "{}", ended.stderr);

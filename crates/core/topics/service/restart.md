@@ -15,18 +15,22 @@ A pattern is `<scope>/<service>`; a scope is a feature environment or `workspace
 of it. Either half may be a glob, but a glob never matches `workspace`: name it. Quote a glob so the shell does not
 expand it.
 
-Every pattern is checked before anything is restarted. A pattern whose scope names no environment is refused, and so,
-with more than one active provider, is a `<scope>/<service>` that matches no declared service. A bare pattern that
-matches no declared service restarts nothing.
+Every pattern is checked before anything is restarted. A pattern is refused when its scope is neither `workspace` nor
+`*` and names no environment, and so, with more than one active provider, is a `<scope>/<service>` that matches no
+declared service. A bare pattern that matches no declared service restarts nothing.
 
 Each provider is called at most once, with its patterns as given. One that fails does not keep the others from being
 called.
 
 ## Exit code
 
-It exits 0 when no call fails. A failed call is one line on stderr, and the exit code is that of the first failure: the
-provider's own code. A refused pattern exits 1 with one line naming each, and nothing is restarted.
+It exits 0 when no pattern is refused, every call made succeeds, and no interrupt arrives, even when the patterns leave
+nothing to call. A failed call is one line on stderr, and the exit code is that of the first failure: the provider's own
+code.
 
-An interrupt while a call runs lets that call return, calls no further provider, and exits 1 with `aborted`. With no
-active provider it exits 1 and names the configuration files that would activate one. This version has no provider
-built in, so it always does that in a workspace that loads.
+It exits 1 and restarts nothing, saying why on stderr, when a pattern is refused, naming each such one; when no provider
+is active, naming the configuration files that would activate one; when a provider's configuration is under its old
+directory name; when two providers declare one name; and when what the patterns are matched against cannot be read.
+
+An interrupt while a call runs lets that call return, calls no further provider, and exits 1 with `aborted`. This
+version has no provider built in, so in a workspace that loads it always exits 1.

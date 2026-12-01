@@ -1,5 +1,6 @@
-//! The domain entries of the `service` commands, and what they write: each refusal and failed cell as a
-//! diagnostic on stderr, and the status and catalog documents on stdout.
+//! The domain entries of `service status`, `service catalog`, and `service down`, and what they write: each
+//! refusal and failed cell as a diagnostic on stderr, and the status and catalog documents on stdout. The
+//! diagnostics `service restart` writes too are rendered here.
 
 use std::collections::BTreeSet;
 use std::io::Write;
