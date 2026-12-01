@@ -4,7 +4,7 @@
 //! files it names are left to `docker compose`.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use super::provider::{
 use crate::config_model::is_empty_form;
 use crate::diagnostics;
 use crate::scope_env::LaunchEnvironment;
-use crate::workspace_files::provider_configs;
+use crate::workspace_files::{provider_configs, without_dot_parts};
 
 /// The docker provider of one command; the first action on a value loads its configuration, and every later
 /// one, on any thread, reuses that result.
@@ -189,32 +189,9 @@ fn compose_file(
     match table.get(key) {
         None => Ok(None),
         Some(value) if is_empty_form(value) => Ok(None),
-        Some(Value::String(file)) => Ok(Some(clean(&directory.join(file)))),
+        Some(Value::String(file)) => Ok(Some(without_dot_parts(&directory.join(file)))),
         Some(_) => Err(ConfigFault::NotString { key }),
     }
-}
-
-/// `path` cleaned by its text alone, as Go's `filepath.Clean` does: `.` parts dropped, `x/..` collapsed, `..`
-/// above the root dropped, and repeated and trailing `/` removed. No link is resolved.
-fn clean(path: &Path) -> PathBuf {
-    let mut cleaned = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => match cleaned.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    cleaned.pop();
-                }
-                Some(Component::RootDir) => {}
-                _ => cleaned.push(part),
-            },
-            _ => cleaned.push(part),
-        }
-    }
-    if cleaned.as_os_str().is_empty() {
-        cleaned.push(".");
-    }
-    cleaned
 }
 
 /// The `[[service]]` tables, in declaration order.
@@ -640,19 +617,6 @@ mod tests {
             config.environment_compose_file.expect("a file").as_os_str(),
             "/srv/compose.yml"
         );
-    }
-
-    #[test]
-    fn cleaning_follows_the_text_of_a_path_alone() {
-        for (path, cleaned) in [
-            ("/..", "/"),
-            ("/../../a", "/a"),
-            ("a/..", "."),
-            ("../../a/../b", "../../b"),
-            ("./a/.", "a"),
-        ] {
-            assert_eq!(clean(Path::new(path)).as_os_str(), cleaned, "{path}");
-        }
     }
 
     #[test]
