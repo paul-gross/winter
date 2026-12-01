@@ -47,7 +47,12 @@ each checkout. Removing it later does not remove it from checkouts that already 
 Run `winter-workspace ws init` to clone what is missing and apply the identity, excludes, and commands.
 `winter-workspace context ws/init` states what it does and what a repeat runs again.
 
-## 5. Write the project documents (optional)
+## 5. Record the application's services (optional)
+
+Ask whether the application has services to run, such as a database or a web server. If it does, read
+`winter-workspace context setup/service-discovery`.
+
+## 6. Write the project documents (optional)
 
 Offer each of these when its file is missing:
 
