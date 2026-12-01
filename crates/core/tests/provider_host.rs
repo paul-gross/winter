@@ -176,7 +176,7 @@ fn process_observation_and_signals_are_confined_to_an_owned_child() {
     };
     assert_eq!(ended.signal(), Some(15));
     // Never probe after reaping: another process may now own this PID.
-    // The separate private-namespace fixture safely exercises a post-reap probe.
+    // The separate process-group fixture safely exercises a post-reap probe.
 }
 
 #[test]
@@ -239,76 +239,64 @@ fn stat_accepts_non_utf8_comm_and_preserves_each_field() {
 }
 
 #[test]
-fn probe_reports_no_such_process_after_reaping_in_a_private_pid_namespace() {
+fn probe_reports_no_such_process_after_reaping_with_its_process_group_held() {
     let tree = TempTree::new().expect("isolated tree");
-    let mut invocation = tree.invocation(std::path::Path::new("/usr/bin/unshare"));
-    invocation.args = [
-        "--user",
-        "--map-root-user",
-        "--pid",
-        "--fork",
-        "--kill-child=KILL",
-    ]
-    .map(Into::into)
-    .to_vec();
-    invocation
-        .args
-        .push(std::env::current_exe().expect("test binary").into());
-    invocation.args.extend(
-        [
-            "--ignored",
-            "--exact",
-            "reaped_probe_fixture",
-            "--test-threads=1",
-        ]
-        .map(Into::into),
-    );
-    invocation
-        .env
-        .set("WINTER_TEST_FIXTURE", "reaped_probe_fixture");
-    invocation.env.set(
-        "WINTER_TEST_TMPDIR",
-        tree.root().join("tmp").to_str().expect("tree path"),
-    );
-    invocation.timeout = Duration::from_secs(10);
-    let observed =
-        winter_workspace_test_support::invoke(invocation).expect("bounded PID namespace fixture");
-    assert_eq!(
-        observed.exit,
-        winter_workspace_test_support::Exit::Code(0),
-        "requires unprivileged user/PID namespaces: {observed:?}"
-    );
-}
-
-#[test]
-#[ignore]
-fn reaped_probe_fixture() {
-    if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok("reaped_probe_fixture") {
-        return;
-    }
-    assert_eq!(std::process::id(), 1, "must be private namespace init");
-    let tree = TempTree::new().expect("isolated tree");
-    let mut child = OwnedChild(
-        Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .current_dir(tree.root().join("ws"))
-            .env_clear()
-            .envs(tree.env().variables())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("sole namespace child"),
-    );
-    let pid = child.0.id();
-    assert!(child.0.wait().expect("reap sole child").success());
-    // Only this test binary remains in the namespace, and it starts no more
-    // processes. Outside processes cannot acquire this namespace-local PID.
-    // No /proc reads: the inherited mount describes the outer namespace.
+    let host = OsProviderHost::new();
+    let stopped_child = |group: u32| {
+        let child = OwnedChild(
+            Command::new("/bin/sh")
+                .args(["-c", "kill -STOP $$; exit 0"])
+                .current_dir(tree.root().join("ws"))
+                .env_clear()
+                .envs(tree.env().variables())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(group.try_into().expect("process-group ID fits pid_t"))
+                .spawn()
+                .expect("owned process-group member"),
+        );
+        let pid = child.0.id();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let stat = host.stat(pid).expect("owned child's stat");
+            assert_eq!(stat.ppid, std::process::id());
+            assert_eq!(stat.pgrp, if group == 0 { pid } else { group });
+            if stat.state == 'T' {
+                break;
+            }
+            assert!(Instant::now() < deadline, "child must stop itself");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
+    };
+    let mut leader = stopped_child(0);
+    let pid = leader.0.id();
+    let holder = stopped_child(pid);
+    leader.0.kill().expect("kill owned stopped leader");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let ended = loop {
+        if let Some(ended) = leader.0.try_wait().expect("reap owned leader") {
+            break ended;
+        }
+        assert!(Instant::now() < deadline, "leader termination deadline");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(ended.signal(), Some(9));
+    // Linux retains the numeric PID while any PIDTYPE still uses it: the live,
+    // stopped sibling holds PIDTYPE_PGID after the leader's PIDTYPE_PID is gone.
+    // A positive-PID probe therefore finds no process, but cannot hit a reused
+    // PID. Keep the holder owned and unreaped until after that direct probe.
+    // It is our direct child, with no competing waiter; even if it exits, its
+    // unreaped group membership reserves the ID. Never wait on it before probing.
+    let stat = host.stat(holder.0.id()).expect("owned group holder");
+    assert_eq!(stat.state, 'T');
+    assert_eq!(stat.pgrp, pid);
     assert!(matches!(
-        OsProviderHost::new().signal(pid, Signal::Probe),
+        host.signal(pid, Signal::Probe),
         Err(SignalError::NoSuchProcess)
     ));
+    drop(holder);
 }
 
 struct OwnedChild(Child);
