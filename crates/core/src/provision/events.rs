@@ -487,7 +487,7 @@ fn finished(outcome: &PhaseOutcome) -> (TextStream, String) {
         (Status::Aborted, None) | (Status::Error, _) => (TextStream::Stderr, "\nError.".to_owned()),
     };
     if let Some(stop) = &outcome.stop {
-        rows.push_str(&format!("\n  {}: {}", stop_kind(stop), stop_message(stop)));
+        rows.push_str(&format!("\n  {}", stop_row(stop)));
     }
     if !outcome.not_attempted.is_empty() {
         let steps: Vec<String> = outcome.not_attempted.iter().map(unstarted).collect();
@@ -563,6 +563,11 @@ fn status_name(status: Status) -> &'static str {
         Status::Aborted => "aborted",
         Status::Error => "error",
     }
+}
+
+/// `stop` as `<kind>: <message>`.
+pub(crate) fn stop_row(stop: &Stop) -> String {
+    format!("{}: {}", stop_kind(stop), stop_message(stop))
 }
 
 fn stop_kind(stop: &Stop) -> &'static str {
