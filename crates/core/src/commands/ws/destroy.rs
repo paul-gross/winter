@@ -31,6 +31,8 @@ struct Params {
     patterns: Vec<String>,
     force: bool,
     dry_run: bool,
+    strict: bool,
+    provision_teardown: bool,
     json: bool,
 }
 
@@ -57,6 +59,18 @@ fn args(command: clap::Command) -> clap::Command {
                 .help("Report what would be removed and kept, and remove nothing"),
         )
         .arg(
+            Arg::new("strict")
+                .long("strict")
+                .action(ArgAction::SetTrue)
+                .help("Keep the environment when a provision teardown fails"),
+        )
+        .arg(
+            Arg::new("no-provision-teardown")
+                .long("no-provision-teardown")
+                .action(ArgAction::SetTrue)
+                .help("Skip the provision handlers' destroy; services are still stopped"),
+        )
+        .arg(
             Arg::new("json")
                 .long("json")
                 .action(ArgAction::SetTrue)
@@ -72,6 +86,8 @@ fn params(matches: &ArgMatches) -> Result<Params, Termination> {
             .collect(),
         force: matches.get_flag("force"),
         dry_run: matches.get_flag("dry-run"),
+        strict: matches.get_flag("strict"),
+        provision_teardown: !matches.get_flag("no-provision-teardown"),
         json: matches.get_flag("json"),
     })
 }
@@ -94,8 +110,8 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let options = Options {
         force: params.force,
         dry_run: params.dry_run,
-        strict: false,
-        provision_teardown: true,
+        strict: params.strict,
+        provision_teardown: params.provision_teardown,
     };
     // The question and the events share stdout, and each borrows it only while it writes.
     let out = RefCell::new(&mut *cx.out);
@@ -172,6 +188,8 @@ mod tests {
                 patterns: ["beta", "a*", "beta"].map(str::to_owned).to_vec(),
                 force: false,
                 dry_run: false,
+                strict: false,
+                provision_teardown: true,
                 json: false,
             }
         );
@@ -181,9 +199,14 @@ mod tests {
                 patterns: vec!["alpha".to_owned()],
                 force: true,
                 dry_run: true,
+                strict: false,
+                provision_teardown: true,
                 json: true,
             }
         );
+        let both = read(&["alpha", "--strict", "--no-provision-teardown"]);
+        assert!(both.strict);
+        assert!(!both.provision_teardown);
     }
 
     #[test]
@@ -192,14 +215,11 @@ mod tests {
             parsed(&[]).expect_err("no pattern").kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
-        for option in ["--strict", "--no-provision-teardown"] {
-            assert_eq!(
-                parsed(&["alpha", option])
-                    .expect_err("unsupported option")
-                    .kind(),
-                clap::error::ErrorKind::UnknownArgument,
-                "{option}"
-            );
-        }
+        assert_eq!(
+            parsed(&["alpha", "--unknown"])
+                .expect_err("unsupported option")
+                .kind(),
+            clap::error::ErrorKind::UnknownArgument
+        );
     }
 }

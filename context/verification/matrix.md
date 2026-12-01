@@ -1878,8 +1878,8 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-destroy`
 
 Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
-nested audit, nested preview, nested retirement, and service stop. Use it when changing the selection, the confirmation,
-the teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this
+nested audit, nested preview, nested retirement, provision teardown, and service stop. Use it when changing the
+selection, the confirmation, the teardown, its provision teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this
 exercise checks the built binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -2042,7 +2042,7 @@ rewrite them.
     kept retire-service
     echo 0 >"$tree/service.exit"
     : >"$evidence/winter.calls"
-    run retire ws destroy eta --json </dev/null
+    run retire ws destroy eta --json --strict --no-provision-teardown </dev/null
     cp "$evidence/winter.calls" "$evidence/retire.calls"
     ```
 
@@ -2054,7 +2054,8 @@ rewrite them.
     - `retire-service`: exit 1; stderr says `aborting destroy — a nested workspace's services could not be stopped;
       keeping the env.`; its calls end with `ws destroy beta --force` and `service down workspace`.
     - `retire-env.kept` and `retire-service.kept` each hold the lines `worktree`, `block`, and `index`.
-    - `retire`: exit 0; its calls end with `ws destroy beta` and `service down workspace`; its stdout, read with
+    - `retire`: exit 0; its calls end with `ws destroy beta --strict --no-provision-teardown` and
+      `service down workspace`, so both flags are forwarded; `retire-env` and `retire-service` forward neither; its stdout, read with
       `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
       `worktree_removed`; `eta/` is gone.
 
@@ -2080,6 +2081,65 @@ rewrite them.
     - `svc-removed`: exit 0; its stderr is exactly two lines that start `stopping services — service-tmux:`, one for
       each environment, each naming the old and the new configuration file; neither action is on stdout; `iota/` and
       `kappa/` are gone, and `.winter/config/winter-service-tmux/config.toml` is still there.
+
+13. **Provision teardown.** Remove the removed layout that step 12 left, so stderr carries no stop warning, create
+    four environments, and declare three handlers:
+
+    ```bash
+    rm -rf "$ws/.winter/config/winter-service-tmux"
+    for env in lambda mu nu xi; do run "init-$env" ws init "$env" </dev/null; done
+    cat >>"$ws/.winter/config.toml" <<EOF
+    [[provision.data]]
+    name = "db"
+    scope = "feature-environment"
+    apply = "true"
+    destroy = "test ! -e $tree/fail-data && echo \"data \$WINTER_ENV\" >>$evidence/provision.log"
+    [[provision.resource]]
+    name = "bucket"
+    scope = "feature-environment"
+    apply = "true"
+    destroy = "echo \"resource \$WINTER_ENV\" >>$evidence/provision.log"
+    [[provision.resource]]
+    name = "shared"
+    scope = "workspace"
+    apply = "true"
+    destroy = "echo shared >>$evidence/provision.log"
+    EOF
+    run prov-dry ws destroy lambda --dry-run --json </dev/null
+    run prov-dry-skip ws destroy lambda --dry-run --no-provision-teardown --json </dev/null
+    run prov ws destroy lambda --json </dev/null
+    cp "$evidence/provision.log" "$evidence/prov.log"
+    run prov-skip ws destroy mu --no-provision-teardown </dev/null
+    : >"$tree/fail-data"
+    run prov-fail ws destroy nu </dev/null
+    run prov-strict ws destroy xi --strict </dev/null
+    kept() {
+      {
+        test -d "$ws/$2" && echo worktree
+        grep -qx "# >>> winter-dir/$2 (managed by winter)" "$ws/.git/info/exclude" && echo block
+        grep -q "^$2 = " "$ws/.winter/state.toml" && echo index
+      } >"$evidence/$1.kept"
+    }
+    kept prov-strict xi
+    cp "$evidence/provision.log" "$evidence/prov-strict.log"
+    run prov-both ws destroy xi --strict --no-provision-teardown </dev/null
+    ```
+
+    Expect every `init-*` to exit 0, and:
+
+    - `prov-dry`: exit 0; `would_provision_teardown` for `db` and for `bucket`, each with a detail that starts
+      `destroy: `; a `provision_handler_warn` for `shared`; `provision_teardown_finished` with detail `ok`. There is no
+      `provision.log`, and `lambda/` is kept.
+    - `prov-dry-skip`: exit 0, and no action with `provision` in its name.
+    - `prov`: exit 0; `prov.log` is exactly `data lambda` and `resource lambda`, with no `shared`; every `provision_`
+      action comes before the first `worktree_removed`; `lambda/` is gone.
+    - `prov-skip`: exit 0, `provision.log` unchanged, `mu/` gone.
+    - `prov-fail`: exit 1; stderr names the data provision teardown with `failed with status 'error'`; `provision.log`
+      gains `resource nu`; `nu/` is gone.
+    - `prov-strict`: exit 1; stderr shows the data provision teardown failure and then `aborting destroy — provision
+      teardown failed and --strict was set`; `prov-strict.log` gains `resource xi`; `prov-strict.kept` holds `worktree`,
+      `block`, and `index`.
+    - `prov-both`: exit 0, `provision.log` unchanged since `prov-strict.log`, `xi/` gone.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
 environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp -

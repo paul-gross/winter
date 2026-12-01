@@ -543,3 +543,149 @@ fn a_dry_run_reports_no_service_stop_and_no_warning_of_one() {
         ended.stdout
     );
 }
+
+/// A workspace like [`fixture`] that also declares a data and a resource handler of the feature-environment scope,
+/// each appending to `provision.log` beside the workspace, and a resource handler of the workspace scope.
+fn with_handlers() -> TempTree {
+    let tree = TempTree::new().expect("an isolated tree");
+    let log = tree.root().join("provision.log");
+    let seed = CommitSpec {
+        message: "seed".into(),
+        files: vec![("README".into(), b"fixture\n".to_vec())],
+        ..CommitSpec::default()
+    };
+    let config = format!(
+        "[[project_repository]]\nname = 'api'\nurl = 'https://fixture.invalid/api.git'\n\
+         [[provision.data]]\nname = 'db'\nscope = 'feature-environment'\napply = 'true'\n\
+         destroy = 'echo data $WINTER_ENV >>{log}'\n\
+         [[provision.resource]]\nname = 'bucket'\nscope = 'feature-environment'\napply = 'true'\n\
+         destroy = 'echo resource $WINTER_ENV >>{log}'\n\
+         [[provision.resource]]\nname = 'shared'\nscope = 'workspace'\napply = 'true'\n\
+         destroy = 'echo shared >>{log}'\n",
+        log = log.display()
+    );
+    WorkspaceBuilder::new(&tree)
+        .config(&config)
+        .state("[env_index]\nalpha = 1\n")
+        .root_repository("")
+        .remote("api", vec![seed])
+        .project("api")
+        .env_worktree("alpha", "api")
+        .build()
+        .expect("a workspace");
+    tree
+}
+
+fn provision_log(tree: &TempTree) -> String {
+    fs::read_to_string(tree.root().join("provision.log")).unwrap_or_default()
+}
+
+fn actions(ended: &Ended) -> Vec<String> {
+    ended
+        .stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|event| event["action"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_forced_destroy_runs_the_data_and_then_the_resource_destroys_before_the_worktrees_go() {
+    let tree = with_handlers();
+
+    let ended = destroy(&tree, &["alpha", "--force", "--json"], "");
+
+    ended.assert_success("a provision teardown");
+    assert_eq!(provision_log(&tree), "data alpha\nresource alpha\n");
+    let actions = actions(&ended);
+    let removed = actions
+        .iter()
+        .position(|action| action == "worktree_removed")
+        .expect("a removal");
+    let finished = actions
+        .iter()
+        .position(|action| action == "provision_teardown_finished")
+        .expect("a finish");
+    assert!(finished < removed, "{actions:?}");
+    assert!(!path(&tree, "alpha/api").exists());
+}
+
+#[test]
+fn no_provision_teardown_runs_no_handler() {
+    let tree = with_handlers();
+
+    let ended = destroy(
+        &tree,
+        &["alpha", "--force", "--no-provision-teardown", "--json"],
+        "",
+    );
+
+    ended.assert_success("a skipped provision teardown");
+    assert_eq!(provision_log(&tree), "");
+    assert!(
+        actions(&ended)
+            .iter()
+            .all(|action| !action.contains("provision")),
+        "{}",
+        ended.stdout
+    );
+    assert!(!path(&tree, "alpha/api").exists());
+}
+
+#[test]
+fn a_dry_run_lists_each_handler_that_would_run_runs_none_and_finishes_ok() {
+    let tree = with_handlers();
+
+    let ended = destroy(&tree, &["alpha", "--dry-run", "--json"], "");
+
+    ended.assert_success("a dry run");
+    assert_eq!(provision_log(&tree), "");
+    let would: Vec<Value> = ended
+        .stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["action"] == "would_provision_teardown")
+        .collect();
+    assert_eq!(would.len(), 2, "{}", ended.stdout);
+    for event in &would {
+        let detail = event["detail"].as_str().expect("a detail");
+        assert!(detail.starts_with("destroy: "), "{detail}");
+    }
+    assert!(
+        ended
+            .stdout
+            .lines()
+            .any(|line| line.contains("provision_teardown_finished") && line.contains("\"ok\"")),
+        "{}",
+        ended.stdout
+    );
+    assert!(path(&tree, "alpha/api").exists());
+
+    let skipped = destroy(
+        &tree,
+        &["alpha", "--dry-run", "--no-provision-teardown", "--json"],
+        "",
+    );
+    skipped.assert_success("a skipped dry run");
+    assert!(
+        actions(&skipped)
+            .iter()
+            .all(|action| !action.contains("provision")),
+        "{}",
+        skipped.stdout
+    );
+}
+
+#[test]
+fn both_flags_are_accepted_together() {
+    let tree = with_handlers();
+
+    let ended = destroy(
+        &tree,
+        &["alpha", "--force", "--strict", "--no-provision-teardown"],
+        "",
+    );
+
+    ended.assert_success("both flags");
+    assert_eq!(provision_log(&tree), "");
+}
