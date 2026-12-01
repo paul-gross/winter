@@ -62,10 +62,14 @@ pub struct ServiceToken {
     pub service: String,
 }
 
-/// `<scope>/<service>`, as the token is declared.
+/// `<scope>/<service>`, and the service alone under an empty scope, so that a token declared with no `/` is shown
+/// as declared. One that begins with `/` reads the same, and is shown without it.
 impl fmt::Display for ServiceToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.scope, self.service)
+        if !self.scope.is_empty() {
+            write!(f, "{}/", self.scope)?;
+        }
+        f.write_str(&self.service)
     }
 }
 
@@ -989,6 +993,13 @@ mod tests {
         .expect("a plan");
 
         assert_eq!(required(&plan.missing[0]), [("alpha", "db")]);
+    }
+
+    #[test]
+    fn a_token_is_shown_as_declared_with_or_without_a_scope() {
+        for declared in ["alpha/db", "db", "alpha/", "alpha/db/replica"] {
+            assert_eq!(token(declared).to_string(), declared);
+        }
     }
 
     #[test]

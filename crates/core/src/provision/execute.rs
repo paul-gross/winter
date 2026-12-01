@@ -456,7 +456,7 @@ struct Run<'r, 'p, 'd, 's> {
 struct Progress {
     /// The stage and step positions of the steps that [`run_leg`] was called for.
     started: BTreeSet<(usize, usize)>,
-    /// A handler of the phase failed.
+    /// A handler or a service check of the phase failed.
     failed: bool,
     aborted_at: Option<Stage>,
     stop: Option<Stop>,
@@ -489,10 +489,11 @@ impl Progress {
             || (self.failed && action != Action::Clean)
     }
 
-    /// Ends the phase on an interrupt that arrived during the leg `leg` of a handler of `stage`.
-    fn interrupt(&mut self, leg: Action, stage: Stage) {
+    /// Ends the phase on an interrupt that arrived at `stage` under `action`: that of the leg of a handler, or
+    /// the run's during a service check.
+    fn interrupt(&mut self, action: Action, stage: Stage) {
         self.stop = Some(Stop::Interrupted);
-        self.aborted_at = (leg == Action::Apply).then_some(stage);
+        self.aborted_at = (action == Action::Apply).then_some(stage);
     }
 }
 
@@ -3083,6 +3084,41 @@ mod tests {
             *programs.lookups.lock().expect("the lookups"),
             ["read-shared", "read-token"]
         );
+    }
+
+    #[test]
+    fn a_check_interrupted_under_destroy_reset_or_clean_ends_its_phase_in_error() {
+        for action in [Action::Destroy, Action::Reset, Action::Clean] {
+            let programs = Recording::default();
+            programs.interrupts.defer();
+            let mut script = db("alpha", 1, &[State::Stopped]);
+            script.interrupting = true;
+            let (providers, _) = provider(script);
+            let entries = entry(
+                "resource",
+                "feature-environment",
+                "one",
+                "apply = \"up\"\ndestroy = \"down\"\nreset = \"again\"\nclean = \"sweep\"\n\
+                 required_services = [\"alpha/db\"]",
+            );
+            let setup = Setup {
+                action,
+                ..checking(entries, providers)
+            };
+
+            let (outcomes, _) = match ran(&programs, setup) {
+                (Executed::Interrupted(outcomes), events) => (outcomes, events),
+                (executed, _) => panic!("not interrupted: {executed:?}"),
+            };
+
+            assert_eq!(outcomes[0].status, Status::Error, "{action:?}");
+            assert_eq!(outcomes[0].aborted_at, None, "{action:?}");
+            assert!(
+                matches!(outcomes[0].stop, Some(Stop::Interrupted)),
+                "{action:?}"
+            );
+            assert_eq!(commands(&programs), Vec::<String>::new(), "{action:?}");
+        }
     }
 
     #[test]

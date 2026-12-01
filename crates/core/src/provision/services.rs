@@ -697,6 +697,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_interrupt_outranks_the_failed_declarations_of_the_call_it_arrived_in() {
+        let provider = RecordingProvider::new(
+            Backend::Tmux,
+            Script {
+                declared: [Err(failure())].into(),
+                interrupting_declared: true,
+                ..Script::default()
+            },
+        );
+        let recorded = Arc::clone(&provider.script);
+
+        let outcome = checked(&fixture(provider), &["alpha/db"]);
+
+        assert!(
+            matches!(outcome.failure, Some(CheckFailure::Interrupted)),
+            "{outcome:?}"
+        );
+        assert_eq!(calls(&recorded), Vec::<String>::new());
+    }
+
     /// A check of a stopped `alpha/db` whose one `up` notes an interrupt and answers `up`.
     fn interrupted_start(up: Result<(), ProviderFailure>) -> (CheckOutcome, Vec<String>) {
         let mut stopped_db = script(&["db"], vec![(target("alpha", "db"), stopped("db"))], &[up]);
