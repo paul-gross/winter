@@ -72,3 +72,57 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         Err(error) => Termination::from(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn read(arguments: &[&str]) -> Result<WriterArgs, ErrorKind> {
+        args(clap::Command::new("tmux-log-writer").no_binary_name(true))
+            .try_get_matches_from(arguments)
+            .map(|matches| params(&matches).expect("parameters"))
+            .map_err(|error| error.kind())
+    }
+
+    fn writer(rotate_size: i64, max_rotations: i64) -> WriterArgs {
+        WriterArgs {
+            log_file: PathBuf::from("a.log"),
+            rotate_size,
+            max_rotations,
+        }
+    }
+
+    #[test]
+    fn the_log_file_is_required_and_the_defaults_are_10_mib_and_5_segments() {
+        args(clap::Command::new("tmux-log-writer")).debug_assert();
+
+        assert_eq!(read(&[]), Err(ErrorKind::MissingRequiredArgument));
+        assert_eq!(read(&["a.log"]), Ok(writer(10_485_760, 5)));
+    }
+
+    #[test]
+    fn each_option_sets_its_own_value_one_that_starts_with_a_hyphen_among_them() {
+        assert_eq!(read(&["a.log", "--rotate-size", "200"]), Ok(writer(200, 5)));
+        assert_eq!(
+            read(&["a.log", "--max-rotations", "2"]),
+            Ok(writer(10_485_760, 2))
+        );
+        assert_eq!(
+            read(&["--rotate-size", "-7", "--max-rotations", "-1", "a.log"]),
+            Ok(writer(-7, -1))
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_no_integer_is_refused() {
+        for option in ["--rotate-size", "--max-rotations"] {
+            assert_eq!(
+                read(&["a.log", option, "x"]),
+                Err(ErrorKind::ValueValidation),
+                "{option}"
+            );
+        }
+    }
+}

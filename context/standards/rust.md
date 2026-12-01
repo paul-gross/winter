@@ -23,9 +23,9 @@ may contain any of these tokens:
 | System calls     | `rustix`, in every source except `crates/core/src/programs.rs`                                          |
 
 A command writes its result to the stdout handle of its `Context` through `crates/core/src/output.rs`, as
-[changes.md](../architecture/changes.md#writing-the-result) describes, and reads the environment and the working
-directory from the `Context`. A domain module starts a program through the program port it is handed, `cx.programs`, as
-[structure.md](../architecture/structure.md#modules) describes.
+[changes.md](../architecture/changes.md#writing-the-result) describes with the writes to that handle that lie outside
+the module, and reads the environment and the working directory from the `Context`. A domain module starts a program
+through the program port it is handed, `cx.programs`, as [structure.md](../architecture/structure.md#modules) describes.
 
 `programs.rs` is the one library source that reads the monotonic clock, sleeps, and draws a random number, for the
 deadline and the pacing of a remote call. It also reads the wall clock and supplies monotonic time and sleep for the

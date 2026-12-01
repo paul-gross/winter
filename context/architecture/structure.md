@@ -174,7 +174,8 @@ starts a process itself. Its `host` field is `&dyn ProviderHost`: `run_with` bui
 the files and programs, and a command passes it as `cx.host`, in `DispatchPorts` to services or to `log_writer` for
 its clock, without naming an adapter.
 The file and program ports, `Diagnostics`, `Log`, and the workspace load, as `load_workspace`,
-are re-exported by `lib.rs`, so that an entry test can build them.
+are re-exported by `lib.rs`, so that an entry test can build them; the log-file port `LogFiles` is crate-private, as
+only the unit tests of `log_writer.rs` and `files.rs` use it.
 
 `CommandTracer` also accepts string attributes for its open command span; the binary applies them there and `NoTrace`
 ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are `Sync`, so their references may be

@@ -752,9 +752,9 @@ Exercises what the built binary does with SIGINT: that `main` calls the installe
 what an interrupt then does to the process. Use it when a change touches that file or the start of `main`.
 
 Nothing automatic shows this. The unit tests of `interrupt.rs` prove the installer and the handler in a test process
-that raises the signal on itself, no test sends SIGINT to the binary, by the rule on signals of
-[testing.md](../standards/testing.md#what-a-test-never-does), and the one command that waits on its input, `service tmux-log-writer`, is
-interrupted by hand in `workspace:manual-service-tmux-log-writer`.
+that raises the signal on itself, and no test sends SIGINT to the binary, by the rule on signals of
+[testing.md](../standards/testing.md#what-a-test-never-does). What SIGINT does to a running capture writer is a case of
+`workspace:manual-service-tmux-log-writer`.
 
 **Setup.** Make a scratch copy of the checkout under a temporary directory, where no directory at or above the copy
 holds a `.winter/config.toml`, as the built-binary rule of [AGENTS.md](../../AGENTS.md#standing-rules) has it, and work
