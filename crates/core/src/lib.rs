@@ -157,6 +157,7 @@ pub use provision::preview::{Unverified, run as preview_provision};
 pub use provision::services::{
     CheckFailure, CheckOutcome, Started, check as check_required_services,
 };
+pub use provision::teardown::{StageEnd, Teardown, teardown};
 pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
     Stage, parse_handlers,
