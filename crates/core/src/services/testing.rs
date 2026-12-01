@@ -1,4 +1,4 @@
-//! The in-memory provider double and the dispatch fixture shared by service unit tests.
+//! The in-memory provider double and the dispatch fixture shared by service and provision unit tests.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
@@ -62,6 +62,8 @@ pub(crate) struct Script {
     pub calls: Vec<Recorded>,
     /// Whether each `up`, `down`, `restart`, and `logs` call notes an interrupt while it runs.
     pub interrupting: bool,
+    /// Whether each `declared` call notes an interrupt while it runs.
+    pub interrupting_declared: bool,
     /// Whether the interrupt was deferred during each `restart` and `logs` call, in call order.
     pub deferred: Vec<bool>,
     pub declared: VecDeque<Result<Vec<Declared>, ProviderFailure>>,
@@ -153,6 +155,9 @@ impl ServiceProvider for RecordingProvider {
     fn declared(&self, call: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
         let mut script = self.script.lock().unwrap();
         script.calls.push(Recorded::Declared(Context::from(&*call)));
+        if script.interrupting_declared {
+            call.interrupts.note();
+        }
         script.declared.pop_front().expect("scripted declared")
     }
 
