@@ -506,11 +506,12 @@ tests of the library, under `workspace:unit-test`.
 
 ### `workspace:manual-service-status`
 
-Exercises `service status` through the built binary. Use it when changing the `service` group, `service status`, its
-domain entry, the provider set built into the binary, or its served guidance. No service or remote is needed. No
-provider is built in, so the status document, the failure lines, the provider's exit code, and exit 130 cannot be
-reached through the binary: the unit tests of `services/commands.rs` hold them, and the change that builds a provider in
-extends this method with them. Complete the feature environment's provision step before building there.
+Exercises `service status` and the hidden `service catalog` through the built binary. Use it when changing the
+`service` group, either command, their domain entries, the provider set built into the binary, or their served
+guidance. No service or remote is needed. No provider is built in, so the status document, the catalog of declared
+names, the failure and warning lines, the provider's exit code, and exit 130 cannot be reached through the binary: the
+unit tests of `services/commands.rs` hold them, and the change that builds a provider in extends this method with them.
+Complete the feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
@@ -548,14 +549,17 @@ Run the steps in order.
 
 1. `run help --help` and `run group-help service --help` exit 0, listing `service` and then `status`. `run topic context
    service` and `run status-topic context service/status` exit 0. `run bare service` exits 2 with the help of the group,
-   and `run bogus service status --bogus` exits 2.
+   and `run bogus service status --bogus` exits 2. Neither help lists `catalog`.
 2. With no provider configuration, `run none service status`, `run none-json service status --json`, and `run
    none-pattern service status alpha/api` each exit 1 with no stdout byte and one diagnostic that names the three
-   `.winter/config/service-<backend>/config.toml` paths.
+   `.winter/config/service-<backend>/config.toml` paths. `run none-catalog service catalog` exits 0 with no stderr byte
+   and one line of JSON whose `services` is empty and whose `error` names the same three paths.
 3. `mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"`, then
    `run old service status`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move the
-   directory. Then `mv "$ws/.winter/config/winter-service-tmux" "$ws/.winter/config/service-tmux"` and `run current
-   service status`: exit 1 with the diagnostic of step 2, since no backend is built in.
+   directory. `run old-catalog service catalog` ends the same way. Then
+   `mv "$ws/.winter/config/winter-service-tmux" "$ws/.winter/config/service-tmux"`; `run current service status` exits 1
+   with the diagnostic of step 2, and `run current-catalog service catalog` prints the document of step 2, since no
+   backend is built in.
 4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service status`: exit 1, no stdout
    byte, and the configuration error that names the replacement file.
 
