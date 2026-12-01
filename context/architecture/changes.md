@@ -154,6 +154,11 @@ around its dispatch, `service_up` defers around each dispatch and around the wai
 `crate::service_logs`, defer around their provider calls; their command files map the answer and touch no `Interrupts`.
 `env_destroy` defers nothing around its service stop, and reads `pending()` after the dispatch, since a provider's call
 may have deferred around its own child.
+`provision::run`, which `provision` and `clean` call, defers around the whole run and not only around one child: from
+the first phase until the last closing event is written, and not under `--dry-run`. While it defers, the run reads
+`pending()` after each command, lookup, and service-check call, as well as after it has released, so an interrupted run
+starts nothing more and still closes every phase. A pending interrupt ends the invocation all the same, also where the
+run completed.
 
 A command file names none of these:
 
@@ -320,6 +325,15 @@ and its sink buffers the rows of the text table until the run completes.
 part way completes without success. Its closure asks as that of `ws destroy` does. Its sink takes no `Diagnostics` and
 buffers nothing: each worktree's paths are written as their event arrives, and every text row, those of a stopped run
 included, goes to stdout.
+
+`provision::run` fails with `ProvisionError`, only before the first phase: `Config` and `Internal` become
+`Termination::Config` and `Termination::Internal`, `Command` becomes `Termination::Command` as
+`CommandError::Provision`, and `EnvName` and `Selection` become `Termination::Command`. Otherwise it answers
+`Provisioned`: the command file writes the line `NoMatch` carries, maps the `RunEnd` of `Ran` as for
+`bootstrap::reconcile`, after the closing line of a text preview when the run completed under `--dry-run`, and maps
+`Interrupted` to `Termination::Aborted { interrupted: true }`. The two command files each build the sink, which writes
+`--json` through `Results::event` and a text row through `Results::line` or, for a row of stderr,
+`diagnostics::notice`.
 
 `status::run` fails with `StatusError`, whose variants `Config` and `Collection` become `Termination::Config` and
 `Termination::StatusCollection`, each box as it is; a refusal of the fetch it runs first is among the collection errors.

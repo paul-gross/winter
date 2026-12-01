@@ -31,8 +31,10 @@ Choose the lowest tier that can make the claim:
   Process observations and owned-child fixtures follow the named
   [OS-host/program-port exception](#os-hostprogram-port-exception), not arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
-  of the library reaches yet or that another epic's command calls. The one component test that calls an entry a command
-  does reach is the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception).
+  of the library reaches yet or that another epic's command calls. Two component tests call an entry a command does
+  reach: the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception), and
+  `crates/core/tests/provision_leg.rs`, which calls `run_leg` because its span assertions need a recording tracer that
+  `InProcess` takes no part of.
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's
@@ -77,10 +79,13 @@ Choose the lowest tier that can make the claim:
 - A component test of `run_lookup` runs its command entries through `OsPrograms` with a snapshot built from its tree's
   `PinnedEnv::variables`: base utilities on the pinned `PATH`, `/bin/sh`, and stand-ins of its tree's `bin/`. It notes
   an interrupt in an `Interrupts` of its own.
-- A component test of `run_leg` or `run_provision` runs its handler commands through `OsPrograms` with a snapshot built
-  from its tree's `PinnedEnv::variables`: `/bin/sh` and base utilities on the pinned `PATH`, working directories inside
-  its tree, and stdin not inherited, as `OsPrograms::new` with `false` gives. `run_provision` also runs the command
-  entries of its scopes, as a component test of `run_lookup` does.
+- A component test of `run_leg` runs its handler commands through `OsPrograms` with a snapshot built from its tree's
+  `PinnedEnv::variables`: `/bin/sh` and base utilities on the pinned `PATH`, working directories inside its tree, and
+  stdin not inherited, as `OsPrograms::new` with `false` gives.
+- A component test of `provision` or `clean`, in `crates/core/tests/provision.rs` and `clean.rs`, runs its handler
+  commands through the program port of the library, under `InProcess::pinned`: the same commands, directories, and
+  closed stdin. A handler writes what it did to a file of its tree. The command also runs the command entries of its
+  scopes, as a component test of `run_lookup` does.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no

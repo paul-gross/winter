@@ -27,7 +27,7 @@ pub enum Unverified {
     ServiceState,
 }
 
-/// Reports what [`run`](crate::run_provision) would do with `plan`: its phases in order, then each missing
+/// Reports what [`run`](crate::provision::execute::run) would do with `plan`: its phases in order, then each missing
 /// environment, with one [`ProvisionEvent::PlanHandler`] for each leg a run would make.
 ///
 /// A preview starts no program, runs no lookup, and writes no file. It checks what needs none of those: the

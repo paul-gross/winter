@@ -10,6 +10,8 @@ does. Read `winter-workspace context topics` for every topic this version holds.
 - Read `winter-workspace context init` to create a workspace in the current directory.
 - Read `winter-workspace context setup` to set up a workspace and write its project documents.
 - Read `winter-workspace context env` to inspect or export a scope's environment variables.
+- Read `winter-workspace context provision` to install, create, and load what feature envs need.
+- Read `winter-workspace context clean` to run the declared `clean` commands of feature envs.
 - Read `winter-workspace context ws` for the commands on feature environments and the workspace they are cut from.
 - Read `winter-workspace context repo` for the commands on the repositories a workspace declares.
 - Read `winter-workspace context service` for the commands on the services of a workspace.
