@@ -93,7 +93,7 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   builds `DispatchPorts` from the context, including `cx.host`; it constructs no OS adapter and calls no host method
   itself. `DispatchPorts` borrows the loaded workspace and the providers, so such a file also loads the workspace with
   the crate-root `load_workspace`, mapping its `ConfigError` to `Termination::Config`, and takes the providers from
-  `services::builtin`. A domain entry that loads the workspace itself, as `env_destroy::run` does, is instead handed
+  `services::builtin`. A domain entry that loads the workspace itself, as `env_destroy::run` and `provision::run` do, is instead handed
   `cx.host` and `cx.interrupts`, and builds `DispatchPorts` from them with `services::builtin`; its command file names
   nothing of `services`. For a domain entry that reports on stderr, the file builds a `Diagnostics` from `cx.err` and
   `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
@@ -326,14 +326,14 @@ part way completes without success. Its closure asks as that of `ws destroy` doe
 buffers nothing: each worktree's paths are written as their event arrives, and every text row, those of a stopped run
 included, goes to stdout.
 
-`provision::run` fails with `ProvisionError`, only before the first phase: `Config` and `Internal` become
-`Termination::Config` and `Termination::Internal`, `Command` becomes `Termination::Command` as
-`CommandError::Provision`, and `EnvName` and `Selection` become `Termination::Command`. Otherwise it answers
-`Provisioned`: the command file writes the line `NoMatch` carries, maps the `RunEnd` of `Ran` as for
-`bootstrap::reconcile`, after the closing line of a text preview when the run completed under `--dry-run`, and maps
-`Interrupted` to `Termination::Aborted { interrupted: true }`. The two command files each build the sink, which writes
-`--json` through `Results::event` and a text row through `Results::line` or, for a row of stderr,
-`diagnostics::notice`.
+`provision::run` fails with `ProvisionError`, only before the first phase, which the one `From<ProvisionError>` beside
+it maps: `Config` and `Internal` to `Termination::Config` and `Termination::Internal`, `Command` to
+`Termination::Command` as `CommandError::Provision`, and `EnvName` and `Selection` to `Termination::Command`. Otherwise
+it answers `Provisioned`: the command file writes the line `NoMatch` carries, returns the ending of a stopped `Ran`, and
+maps `Interrupted` to `Termination::Aborted { interrupted: true }`. For a completed run it writes the line
+`provision::closing_line` answers, that of a text preview, and returns what `provision::completed` makes of that write
+and the run's success. The body of the sink of both `provision` and `clean` is `provision::write_event`, as
+`refresh::write_event` is for a fetch, so that the two command files cannot differ.
 
 `status::run` fails with `StatusError`, whose variants `Config` and `Collection` become `Termination::Config` and
 `Termination::StatusCollection`, each box as it is; a refusal of the fetch it runs first is among the collection errors.

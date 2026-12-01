@@ -9,14 +9,15 @@ use toml::{Table, Value};
 
 use crate::config_load;
 use crate::config_model::{ProjectRepository, RawTable, Workspace, config_value, value_type};
-use crate::diagnostics::Diagnostics;
+use crate::diagnostics::{self, Diagnostics};
 use crate::env_name::{self, Reserved};
 use crate::environments::present;
+use crate::output;
 use crate::pattern_match::{bare_name, fnmatchcase, is_glob};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::{Interrupts, ProcessEnv};
-use crate::provision::events::ProvisionSink;
+use crate::provision::events::{ProvisionEvent, ProvisionSink, TextStream};
 use crate::provision::execute::{Executed, Scopes, Status};
 use crate::provision::plan::Shared;
 use crate::services::builtin;
@@ -24,8 +25,8 @@ use crate::services::dispatch::DispatchPorts;
 use crate::services::host::ProviderHost;
 use crate::state_registry;
 use crate::termination::{
-    CommandFault, CommandField, ConfigError, EnvNameError, InternalError, ProvisionCommandError,
-    ProvisionEntryError, SelectionError,
+    CommandError, CommandFault, CommandField, ConfigError, EnvNameError, InternalError,
+    ProvisionCommandError, ProvisionEntryError, SelectionError, Termination,
 };
 
 pub(crate) mod events;
@@ -380,7 +381,7 @@ pub enum CheckMode {
 }
 
 /// What a text preview ends with, on stdout.
-pub(crate) const PREVIEW_DISCLAIMER: &str = "Commands run through sh -c with the caller's permissions; \
+const PREVIEW_DISCLAIMER: &str = "Commands run through sh -c with the caller's permissions; \
     a working directory is where a command starts, not a limit on what it can reach.";
 
 /// What one invocation came to.
@@ -391,15 +392,9 @@ pub(crate) enum Provisioned {
     /// `Completed` once every phase has closed, with `success` when each ended [`Status::Ok`] and no selected
     /// environment is missing; `Stopped` with the ending of a sink that could not write.
     Ran(RunEnd),
-    /// An interrupt was noted while the run deferred it. The invocation ends as an interrupted one, whatever
-    /// the run it holds came to.
-    Interrupted(
-        #[allow(
-            dead_code,
-            reason = "what the run came to, which the interrupt overrides"
-        )]
-        RunEnd,
-    ),
+    /// An interrupt was noted while the run deferred it. The invocation ends as an interrupted one, whatever the
+    /// run came to.
+    Interrupted,
 }
 
 /// Why a run ended before any phase started: nothing ran, and no event was sent.
@@ -415,6 +410,58 @@ pub(crate) enum ProvisionError {
     Selection(#[source] SelectionError),
     #[error("{0}")]
     Internal(#[source] Box<InternalError>),
+}
+
+impl From<ProvisionError> for Termination {
+    fn from(error: ProvisionError) -> Self {
+        match error {
+            ProvisionError::Config(error) => Self::Config(error),
+            ProvisionError::Command(error) => {
+                Self::Command(Box::new(CommandError::Provision(error)))
+            }
+            ProvisionError::EnvName(error) => Self::Command(Box::new(CommandError::EnvName(error))),
+            ProvisionError::Selection(error) => {
+                Self::Command(Box::new(CommandError::Selection(error)))
+            }
+            ProvisionError::Internal(error) => Self::Internal(error),
+        }
+    }
+}
+
+/// Writes one event of a run of `action` as `provision` and `clean` show it: under `json` its line through
+/// `results`, and otherwise its row, through `results` or, for a row of stderr, as a notice.
+pub(crate) fn write_event(
+    results: &mut output::Results<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    json: bool,
+    action: Action,
+    event: &ProvisionEvent,
+) -> Result<(), Termination> {
+    if json {
+        return results.event(&events::json(event));
+    }
+    match events::text(event, action) {
+        Some((TextStream::Stdout, line)) => results.line(&line),
+        Some((TextStream::Stderr, line)) => {
+            diagnostics::notice(diagnostics.err, &line);
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+/// The line a completed run of `request` ends with on stdout, after its events: that of a text preview.
+pub(crate) fn closing_line(request: &Request, json: bool) -> Option<&'static str> {
+    (request.dry_run && !json).then_some(PREVIEW_DISCLAIMER)
+}
+
+/// How a completed run ends, given `success`, once the write of its closing line came to `written`: a failed
+/// write is the ending, and otherwise a run that did not succeed is reported.
+pub(crate) fn completed(success: bool, written: Termination) -> Termination {
+    match written {
+        Termination::Success if !success => Termination::Reported,
+        written => written,
+    }
 }
 
 fn config_error(error: ConfigError) -> ProvisionError {
@@ -527,7 +574,7 @@ pub(crate) fn run(
     interrupts.release();
     let ran = ended(executed, &plan);
     Ok(if interrupts.pending() {
-        Provisioned::Interrupted(ran)
+        Provisioned::Interrupted
     } else {
         Provisioned::Ran(ran)
     })

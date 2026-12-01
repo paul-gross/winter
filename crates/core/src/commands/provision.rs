@@ -5,14 +5,12 @@ use clap::{Arg, ArgAction, ArgMatches};
 
 use crate::arguments;
 use crate::context::Context;
-use crate::diagnostics::{self, Diagnostics};
+use crate::diagnostics::Diagnostics;
 use crate::output;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::provision::events::{self, ProvisionEvent, TextStream};
-use crate::provision::{
-    self, Action, CHAIN, CheckMode, PREVIEW_DISCLAIMER, ProvisionError, Provisioned, Request, Stage,
-};
+use crate::provision::events::ProvisionEvent;
+use crate::provision::{self, Action, CHAIN, CheckMode, Provisioned, Request, Stage};
 use crate::registry::Registration;
 use crate::termination::{CommandError, ProvisionCommandError, Termination};
 
@@ -167,15 +165,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let out = &mut *cx.out;
     let mut sink = |event: &ProvisionEvent, diagnostics: &mut Diagnostics<'_>| {
         let mut results = output::Results::new(&mut *out);
-        if json {
-            return results.event(&events::json(event));
-        }
-        match events::text(event, request.action) {
-            Some((TextStream::Stdout, line)) => results.line(&line)?,
-            Some((TextStream::Stderr, line)) => diagnostics::notice(diagnostics.err, &line),
-            None => {}
-        }
-        Ok(())
+        provision::write_event(&mut results, diagnostics, json, request.action, event)
     };
     let provisioned = provision::run(
         &ports,
@@ -190,29 +180,13 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     match provisioned {
         Ok(Provisioned::NoMatch { line }) => output::line(cx.out, &line),
         Ok(Provisioned::Ran(RunEnd::Completed { success })) => {
-            let written = if request.dry_run && !json {
-                output::line(cx.out, PREVIEW_DISCLAIMER)
-            } else {
-                Termination::Success
-            };
-            match written {
-                Termination::Success if !success => Termination::Reported,
-                written => written,
-            }
+            let written = provision::closing_line(&request, json)
+                .map_or(Termination::Success, |line| output::line(cx.out, line));
+            provision::completed(success, written)
         }
         Ok(Provisioned::Ran(RunEnd::Stopped(ending))) => ending,
-        Ok(Provisioned::Interrupted(_)) => Termination::Aborted { interrupted: true },
-        Err(ProvisionError::Config(error)) => Termination::Config(error),
-        Err(ProvisionError::Command(error)) => {
-            Termination::Command(Box::new(CommandError::Provision(error)))
-        }
-        Err(ProvisionError::EnvName(error)) => {
-            Termination::Command(Box::new(CommandError::EnvName(error)))
-        }
-        Err(ProvisionError::Selection(error)) => {
-            Termination::Command(Box::new(CommandError::Selection(error)))
-        }
-        Err(ProvisionError::Internal(error)) => Termination::Internal(error),
+        Ok(Provisioned::Interrupted) => Termination::Aborted { interrupted: true },
+        Err(error) => error.into(),
     }
 }
 

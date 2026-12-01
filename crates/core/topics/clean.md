@@ -4,15 +4,15 @@ title: Run the clean commands of feature envs
 ---
 
 `winter-workspace clean <PATTERNS>...` runs the `clean` command of each handler of the `[provision]` table, for the
-feature envs the patterns select. It runs only declared `clean` commands: a handler without one is warned about and
-skipped. It is not `ws clean`, which removes the untracked files of worktrees.
+feature envs the patterns select. It runs only declared `clean` commands: a handler without one is left out silently,
+and is warned about only when `--name` selects it. It is not `ws clean`, which removes the untracked files of worktrees.
 
 The stages run in the order `dependency`, `resource`, `data`, and the scopes and working directories are those of
 `provision`. Every command is a fresh `sh -c` with the permissions of the caller; the directory is where it starts, not
 a limit on what it can reach. A failed `clean` command does not hold back the later handlers.
 
 A workspace-scope handler is shared by every feature env, so its `clean` runs only under `--name workspace.<name>`;
-otherwise it is skipped with a warning. Nothing asks for confirmation.
+without it, a workspace-scope handler that declares `clean` is skipped with a warning. Nothing asks for confirmation.
 
 ## Options
 

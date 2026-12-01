@@ -579,6 +579,17 @@ fn a_chain_runs_up_to_the_first_missing_project_worktree() {
     assert_eq!(events[3]["line"], "web alpha");
     let finished = &events[7];
     assert_eq!(finished["status"], "error");
+    let absent = fixture.tree.workspace_dir().join("alpha/api");
+    assert_eq!(
+        finished["stop"],
+        json!({
+            "kind": "precondition",
+            "message": format!(
+                "project/resource[feature-environment]: project worktree api does not exist (expected {})",
+                absent.display()
+            ),
+        })
+    );
     assert_eq!(
         finished["not_attempted"].as_array().expect("a list").len(),
         1,
