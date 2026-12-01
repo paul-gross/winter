@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
+use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -584,9 +585,13 @@ fn follow(
     stop: &(dyn Fn() -> bool + Sync),
     line: &mut dyn FnMut(&[u8]),
 ) -> Followed {
-    let mut hand = |bytes: &[u8]| {
+    let mut take = |bytes: &[u8]| {
         line(bytes);
-        stop()
+        if stop() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     };
     // `None` once the output has ended.
     let mut reader = Some(reader);
@@ -597,32 +602,21 @@ fn follow(
         }
         let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         if pending(interrupts) || remaining.is_some_and(|remaining| remaining.is_zero()) {
-            return if !pending_line.is_empty() && hand(&pending_line) {
-                Followed::Stopped
-            } else {
-                Followed::Cut
+            return match split_lines(&mut pending_line, true, &mut take) {
+                ControlFlow::Break(()) => Followed::Stopped,
+                ControlFlow::Continue(()) => Followed::Cut,
             };
         }
         let wait = remaining.map_or(STOP_POLL, |remaining| STOP_POLL.min(remaining));
         if let Some(open) = reader.as_mut() {
-            // A pipe that cannot be polled or read is taken as ended.
-            let ended = read_within(open, wait, &mut pending_line).unwrap_or(true);
-            let mut consumed = 0;
-            for (index, byte) in pending_line.iter().enumerate() {
-                if *byte == b'\n' {
-                    if hand(&pending_line[consumed..index]) {
-                        return Followed::Stopped;
-                    }
-                    consumed = index + 1;
-                }
+            let Ok(ended) = read_within(open, Some(wait), &mut pending_line) else {
+                return Followed::Cut;
+            };
+            if split_lines(&mut pending_line, ended, &mut take).is_break() {
+                return Followed::Stopped;
             }
-            pending_line.drain(..consumed);
             if ended {
                 reader = None;
-                if !pending_line.is_empty() && hand(&pending_line) {
-                    return Followed::Stopped;
-                }
-                pending_line.clear();
             }
         } else {
             match child.try_wait() {
@@ -637,16 +631,64 @@ fn follow(
     }
 }
 
-/// Reads into `into` what `reader` has ready within `wait`: `true` when the stream ended. A wait that passes, or
-/// is interrupted, reads nothing.
+fn stream_lines(
+    reader: &mut io::PipeReader,
+    deadline: Option<Instant>,
+    line: &mut dyn FnMut(&[u8]),
+) -> io::Result<bool> {
+    let mut take = |bytes: &[u8]| {
+        line(bytes);
+        ControlFlow::Continue(())
+    };
+    let mut pending = Vec::new();
+    loop {
+        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if remaining.is_some_and(|remaining| remaining.is_zero()) {
+            // Nothing is left to stop: `take` never breaks.
+            let _ = split_lines(&mut pending, true, &mut take);
+            return Ok(true);
+        }
+        let ended = read_within(reader, remaining, &mut pending)?;
+        let _ = split_lines(&mut pending, ended, &mut take);
+        if ended {
+            return Ok(false);
+        }
+    }
+}
+
+/// Hands `take` each line of `pending` that a newline ends, without it, and, once the output has `ended`, the
+/// unterminated one too, until `take` breaks. What was handed leaves `pending`, unless `take` broke.
+fn split_lines(
+    pending: &mut Vec<u8>,
+    ended: bool,
+    take: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let mut consumed = 0;
+    for (index, byte) in pending.iter().enumerate() {
+        if *byte == b'\n' {
+            take(&pending[consumed..index])?;
+            consumed = index + 1;
+        }
+    }
+    pending.drain(..consumed);
+    if ended && !pending.is_empty() {
+        take(pending)?;
+        pending.clear();
+    }
+    ControlFlow::Continue(())
+}
+
+/// Reads into `into` what `reader` has ready within `wait`, however long that takes when it is `None`: `true`
+/// when the stream ended. A wait that passes, or is interrupted, reads nothing.
 fn read_within(
     reader: &mut io::PipeReader,
-    wait: Duration,
+    wait: Option<Duration>,
     into: &mut Vec<u8>,
 ) -> io::Result<bool> {
     let ready = {
+        let timeout = wait.map(timespec);
         let mut fds = [PollFd::new(&*reader, PollFlags::IN)];
-        match poll(&mut fds, Some(&timespec(wait))) {
+        match poll(&mut fds, timeout.as_ref()) {
             Ok(count) => count > 0,
             Err(Errno::INTR) => false,
             Err(error) => return Err(error.into()),
@@ -656,46 +698,6 @@ fn read_within(
         read_some(Some(reader), into)
     } else {
         Ok(false)
-    }
-}
-
-fn stream_lines(
-    reader: &mut io::PipeReader,
-    deadline: Option<Instant>,
-    line: &mut dyn FnMut(&[u8]),
-) -> io::Result<bool> {
-    let mut pending = Vec::new();
-    loop {
-        let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if remaining.is_some_and(|remaining| remaining.is_zero()) {
-            if !pending.is_empty() {
-                line(&pending);
-            }
-            return Ok(true);
-        }
-        let timeout = remaining.map(timespec);
-        let mut fds = [PollFd::new(&*reader, PollFlags::IN)];
-        match poll(&mut fds, timeout.as_ref()) {
-            Ok(0) => continue,
-            Ok(_) => {}
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-        let ended = read_some(Some(reader), &mut pending)?;
-        let mut consumed = 0;
-        for (index, byte) in pending.iter().enumerate() {
-            if *byte == b'\n' {
-                line(&pending[consumed..index]);
-                consumed = index + 1;
-            }
-        }
-        pending.drain(..consumed);
-        if ended {
-            if !pending.is_empty() {
-                line(&pending);
-            }
-            return Ok(false);
-        }
     }
 }
 

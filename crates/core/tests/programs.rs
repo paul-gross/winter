@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
@@ -1171,29 +1171,60 @@ fn no_line_is_delivered_after_stop_answers_true() {
 }
 
 #[test]
-fn a_followed_child_past_its_deadline_or_interrupted_ends_by_the_signal() {
+fn a_followed_child_past_its_deadline_ends_by_the_signal_after_its_partial_line() {
     let (tree, programs) = pinned();
     let args = [OsStr::new("printf partial; exec sleep 60")];
+    let mut call = shell(&tree, &args);
+    call.group = ProcessGroup::Own;
+    call.timeout = Some(Duration::from_millis(300));
+    let mut lines = Vec::new();
+
+    let ended = programs
+        .stream_until(&call, &|| false, &mut |line| lines.push(line.to_vec()))
+        .expect("a followed call");
+
+    assert_eq!(ended, Ended::Exit(Exit::Signal(9)));
+    assert_eq!(lines, [b"partial"]);
+}
+
+#[test]
+fn an_interrupt_of_a_followed_child_is_deferred_and_ends_it_after_its_partial_line() {
+    let (tree, programs) = pinned();
     let interrupts = Interrupts::new();
-    interrupts.note();
-    for (timeout, interrupts) in [
-        (Some(Duration::from_millis(300)), None),
-        (None, Some(&interrupts)),
-    ] {
-        let mut call = shell(&tree, &args);
-        call.group = ProcessGroup::Own;
-        call.timeout = timeout;
-        call.interrupts = interrupts;
-        let started = Instant::now();
+    let ready = tree.root().join("ready");
+    let args = [OsStr::new("printf partial; : > ready; exec sleep 60")];
+    let mut call = shell(&tree, &args);
+    call.group = ProcessGroup::Own;
+    call.interrupts = Some(&interrupts);
+    let seen_ready = AtomicUsize::new(0);
+    let deferred = AtomicBool::new(false);
+    // The output is written before `ready` exists, so the turn after the first call that sees it reads the
+    // output, and the second such call notes the interrupt with the partial line already read.
+    let note = || {
+        if ready.exists() && seen_ready.fetch_add(1, Ordering::Relaxed) == 1 {
+            deferred.store(interrupts.is_deferred(), Ordering::Relaxed);
+            interrupts.note();
+        }
+        false
+    };
+    let mut lines = Vec::new();
+    let started = Instant::now();
 
-        let ended = programs
-            .stream_until(&call, &|| false, &mut |line| assert_eq!(line, b"partial"))
-            .expect("a followed call");
+    let ended = programs
+        .stream_until(&call, &note, &mut |line| lines.push(line.to_vec()))
+        .expect("a followed call");
 
-        assert_eq!(ended, Ended::Exit(Exit::Signal(9)), "{timeout:?}");
-        assert!(started.elapsed() < Duration::from_secs(3), "{timeout:?}");
-        assert!(interrupts.is_none_or(|interrupts| !interrupts.is_deferred()));
-    }
+    assert_eq!(ended, Ended::Exit(Exit::Signal(9)));
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "before the deadline"
+    );
+    assert!(
+        deferred.load(Ordering::Relaxed),
+        "the call defers while the child runs"
+    );
+    assert!(!interrupts.is_deferred());
+    assert_eq!(lines, [b"partial"]);
 }
 
 #[test]
