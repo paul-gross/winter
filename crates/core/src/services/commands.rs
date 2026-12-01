@@ -7,7 +7,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::dispatch::{CellOutcome, CellResult, DispatchError, DispatchPorts};
+use super::dispatch::{
+    CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, Verb, dispatch,
+};
 use super::observe::{Collected, collect_status};
 use super::provider::{
     Backend, DeclaredScope, Health, ServiceStatus, State, StatusDocument, Target,
@@ -15,7 +17,7 @@ use super::provider::{
 use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
-use crate::termination::Termination;
+use crate::termination::{Termination, repr};
 use crate::workspace_files::provider_configs;
 
 /// How a `service` command's domain entry ended. Whatever there is to say about it is already written.
@@ -26,6 +28,8 @@ pub enum ServiceEnd {
     Refused,
     /// The first failure's code in cell order, 1 for a scope whose variables could not be computed.
     Failed(u8),
+    /// An interrupt was noted during an `up` or `down` dispatch; the failures of the calls made are written.
+    Aborted,
     /// An interrupt was noted during the collection; nothing is written to stdout.
     Interrupted,
     /// The reader closed stdout while the result was written.
@@ -39,9 +43,46 @@ impl From<ServiceEnd> for Termination {
             ServiceEnd::Success => Self::Success,
             ServiceEnd::Refused => Self::Reported,
             ServiceEnd::Failed(code) => Self::Provider(code),
+            ServiceEnd::Aborted => Self::Aborted { interrupted: true },
             ServiceEnd::Interrupted => Self::Interrupted,
             ServiceEnd::BrokenPipe => Self::BrokenPipe,
         }
+    }
+}
+
+/// Stops the services `patterns` select, making every call whatever the earlier ones returned, then writes
+/// one diagnostic for each failed cell. Nothing is written to stdout.
+///
+/// The interrupt is deferred while the calls run, so that the running one returns and no later one is made;
+/// one noted by then is [`ServiceEnd::Aborted`].
+pub fn service_down(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    patterns: &[String],
+) -> ServiceEnd {
+    let providers = match active(ports) {
+        Ok(providers) => providers,
+        Err(error) => return refused(diagnostics, &error),
+    };
+    if providers.is_empty() {
+        return no_provider(diagnostics, &ports.workspace.root);
+    }
+    let index = declared_index(ports, diagnostics, &providers, ReadDeclared::WhenSeveral);
+
+    ports.interrupts.defer();
+    let dispatched = dispatch(ports, diagnostics, &index, Verb::Down, patterns);
+    ports.interrupts.release();
+
+    let end = match dispatched {
+        Ok(Dispatched::Ran { cells, .. }) => failed_cells(diagnostics, &cells),
+        Ok(Dispatched::NoCell) => no_cell(diagnostics, patterns),
+        Ok(Dispatched::NoProvider) => no_provider(diagnostics, &ports.workspace.root),
+        Err(error) => refused(diagnostics, &error),
+    };
+    if ports.interrupts.pending() {
+        ServiceEnd::Aborted
+    } else {
+        end
     }
 }
 
@@ -187,6 +228,17 @@ fn no_provider_message(root: &Path) -> String {
     )
 }
 
+/// Writes the diagnostic of patterns that select no cell, naming each.
+fn no_cell(diagnostics: &mut Diagnostics<'_>, patterns: &[String]) -> ServiceEnd {
+    let named: Vec<String> = patterns.iter().map(|pattern| repr(pattern)).collect();
+    let line = format!(
+        "error: the patterns select no service: {}",
+        named.join(", ")
+    );
+    diagnostics::notice(diagnostics.err, &line);
+    ServiceEnd::Refused
+}
+
 /// Writes one diagnostic for each cell that failed, in cell order, and answers the ending of the first;
 /// success when none failed. A cell that was not made says nothing.
 fn failed_cells(diagnostics: &mut Diagnostics<'_>, cells: &[CellOutcome]) -> ServiceEnd {
@@ -329,7 +381,7 @@ mod tests {
     use super::super::provider::{Declared, EnvStatus, ProviderFailure};
     use super::super::testing::{
         Fixture, LOOKUP, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
-        env_service, failure, owned, workspace_service,
+        env_service, failure, owned, shown, succeeding, workspace_service,
     };
     use super::*;
     use crate::logging::Log;
@@ -798,6 +850,10 @@ mod tests {
             Termination::Provider(3)
         ));
         assert!(matches!(
+            ending(ServiceEnd::Aborted),
+            Termination::Aborted { interrupted: true }
+        ));
+        assert!(matches!(
             ending(ServiceEnd::Interrupted),
             Termination::Interrupted
         ));
@@ -870,6 +926,185 @@ mod tests {
             err.starts_with("error: the service 'api' is declared"),
             "{err}"
         );
+    }
+
+    /// A fixture with a tmux provider active, running `script`.
+    fn running(script: Script) -> (Fixture, Arc<Mutex<Script>>) {
+        let provider = RecordingProvider::new(Backend::Tmux, script);
+        let script = Arc::clone(&provider.script);
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(provider);
+        (fixture, script)
+    }
+
+    /// The ending and stderr of one `service down` over `fixture`.
+    fn down(fixture: &Fixture, patterns: &[&str]) -> (ServiceEnd, String) {
+        let mut err = Vec::new();
+        let end = service_down(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &owned(patterns),
+        );
+        (end, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    /// The target of each `down` call, in call order.
+    fn stopped(script: &Mutex<Script>) -> Vec<String> {
+        let script = script.lock().expect("script");
+        script
+            .calls
+            .iter()
+            .filter_map(|call| match call {
+                Recorded::Down(_, target, _) => Some(shown(target)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_down_that_succeeds_writes_nothing() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, err) = down(&fixture, &["alpha"]);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(err, "");
+        assert_eq!(stopped(&script), ["alpha"]);
+    }
+
+    #[test]
+    fn every_down_call_is_made_and_each_failure_written_in_cell_order_with_the_firsts_code() {
+        let failed = |exit| {
+            Err(ProviderFailure {
+                exit,
+                message: format!("code {exit}"),
+            })
+        };
+        let (fixture, script) = running(Script {
+            down: [failed(7), failed(2), Ok(())].into(),
+            ..Script::default()
+        });
+
+        let (end, err) = down(&fixture, &["workspace", "beta", "alpha"]);
+
+        assert_eq!(end, ServiceEnd::Failed(7));
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha: exit 7: code 7\n\
+             error: tmux service provider — beta: exit 2: code 2\n"
+        );
+        assert_eq!(stopped(&script), ["alpha", "beta", "workspace"]);
+    }
+
+    #[test]
+    fn patterns_that_select_no_cell_are_refused_naming_each_with_no_call() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, err) = down(&fixture, &["ghost"]);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err, "error: the patterns select no service: 'ghost'\n");
+        assert_eq!(stopped(&script), [""; 0]);
+    }
+
+    #[test]
+    fn the_no_cell_diagnostic_names_every_pattern() {
+        let mut err = Vec::new();
+
+        let end = no_cell(
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &owned(&["ghost", "x/y"]),
+        );
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8"),
+            "error: the patterns select no service: 'ghost', 'x/y'\n"
+        );
+    }
+
+    #[test]
+    fn a_glob_never_stops_the_workspace() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, _) = down(&fixture, &["*"]);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(stopped(&script), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn an_env_that_is_only_a_directory_is_stopped_after_one_warning() {
+        let (fixture, script) = running(succeeding());
+
+        let (end, err) = down(&fixture, &["gamma"]);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.starts_with("warning: "), "{err}");
+        assert!(err.contains("'gamma'"), "{err}");
+        assert_eq!(stopped(&script), ["gamma"]);
+    }
+
+    #[test]
+    fn an_interrupted_down_is_aborted_after_the_failures_of_the_calls_made() {
+        let (fixture, script) = running(Script {
+            interrupting: true,
+            down: [Err(failure())].into(),
+            ..Script::default()
+        });
+
+        let (end, err) = down(&fixture, &["alpha", "beta"]);
+
+        assert_eq!(end, ServiceEnd::Aborted);
+        assert_eq!(
+            err,
+            "error: tmux service provider — alpha: exit 3: it failed\n"
+        );
+        assert_eq!(stopped(&script), ["alpha"]);
+        assert!(!fixture.interrupts.is_deferred());
+    }
+
+    #[test]
+    fn a_down_with_no_active_provider_is_refused_with_one_diagnostic() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default());
+
+        let (end, err) = down(&fixture, &["alpha"]);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("no service provider is active"), "{err}");
+    }
+
+    #[test]
+    fn a_down_over_a_name_two_providers_declare_is_refused_with_no_call() {
+        let declaring = || Script {
+            declared: [Ok(vec![env_service("api")])].into(),
+            ..succeeding()
+        };
+        let docker = RecordingProvider::new(Backend::Docker, declaring());
+        let tmux = RecordingProvider::new(Backend::Tmux, declaring());
+        let scripts = [Arc::clone(&docker.script), Arc::clone(&tmux.script)];
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(docker)
+            .activating(tmux);
+
+        let (end, err) = down(&fixture, &["alpha"]);
+
+        assert_eq!(end, ServiceEnd::Refused);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("error: the service 'api' is declared"),
+            "{err}"
+        );
+        for script in &scripts {
+            assert_eq!(stopped(script), [""; 0]);
+        }
     }
 
     /// The example document of the provider contract.
