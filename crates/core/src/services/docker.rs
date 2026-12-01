@@ -8,17 +8,20 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value as Json;
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use toml::{Table, Value};
 
 use super::host::ProviderHost;
 use super::provider::{
     Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, EnvStatus, Health, Invocation,
-    LogOptions, LogSink, ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument,
-    Target, helper_call,
+    LogOptions, LogRecord, LogSink, ProviderFailure, ServiceProvider, ServiceStatus, State,
+    StatusDocument, Tail, Target, helper_call,
 };
 use crate::config_model::is_empty_form;
 use crate::diagnostics::{self, Diagnostics};
@@ -1284,25 +1287,200 @@ fn restart_pairs(
     Ok(pairs)
 }
 
+/// The pairs `patterns` select for `action`, or the refusal: no prefix, a wildcard scope, or no match.
+fn selected_pairs(
+    call: &Invocation<'_, '_>,
+    config: &DockerConfig,
+    patterns: &[String],
+    action: &str,
+) -> Result<Vec<(String, String)>, ProviderFailure> {
+    let prefix = config
+        .project_prefix
+        .as_deref()
+        .unwrap_or(call.service_prefix);
+    if prefix.is_empty() {
+        return Err(failure(1, Precondition::NoPrefix.to_string()));
+    }
+    match restart_pairs(config, patterns) {
+        Ok(pairs) if pairs.is_empty() => {
+            let message = format!("no service matched {}", patterns.join(" "));
+            Err(failure(1, message))
+        }
+        Ok(pairs) => Ok(pairs),
+        Err(wild) => {
+            let message = format!(
+                "the scope of a {action} pattern is no glob: {}",
+                wild.join(" ")
+            );
+            Err(failure(1, message))
+        }
+    }
+}
+
+/// A pair with its compose scope and the containers collected for it.
+type CollectedPair = (String, String, ComposeScope, Vec<Collected>);
+
+/// The containers of every pair, each pair's failure noted on stderr, with the largest failure code and the
+/// failures named by pair; `Err` for an interrupt, or when a collected container belongs to another workspace's
+/// compose file, in which case `nothing` is what the call then does not do.
+fn collect_pairs(
+    call: &mut Invocation<'_, '_>,
+    config: &DockerConfig,
+    pairs: Vec<(String, String)>,
+    nothing: &str,
+) -> Result<(Vec<CollectedPair>, u8, Vec<String>), ProviderFailure> {
+    let mut code = 0_u8;
+    let mut failures = Vec::new();
+    let mut collected = Vec::new();
+    for (scope, service) in pairs {
+        let compose = compose_scope(config, call.service_prefix, &scope, call.host)
+            .map_err(|precondition| failure(1, precondition.to_string()));
+        let found = compose.and_then(|compose| {
+            collect_containers(call, &compose, &service).map(|found| (compose, found))
+        });
+        match found {
+            Ok((compose, found)) => collected.push((scope, service, compose, found)),
+            Err(_) if call.interrupts.pending() => return Err(interrupted()),
+            Err(failed) => {
+                let note = format!("{scope}/{service}: {}", failed.message);
+                diagnostics::notice(call.diagnostics.err, &note);
+                failures.push(note);
+                code = code.max(failed.exit);
+            }
+        }
+    }
+
+    let mut foreign = Vec::new();
+    for (_, _, compose, found) in &collected {
+        let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
+        // Every label was read as a JSON string when the line was.
+        if let Ok(Ownership::Foreign { project, .. }) = ownership_of(&labels.join("\n"), compose)
+            && !foreign.contains(&project)
+        {
+            foreign.push(project);
+        }
+    }
+    if !foreign.is_empty() {
+        let message = format!(
+            "compose project {} holds a container created from another compose file, so it is not \
+             this workspace's; {nothing}",
+            foreign.join(", ")
+        );
+        return Err(failure(1, message));
+    }
+    Ok((collected, code, failures))
+}
+
+/// How one `docker logs` reader ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    /// An interrupt or the closed sink ended it, or ended the call: no code, and no later reader.
+    Stopped,
+    /// It ended with this code, 0 for success, and the cause of a failure.
+    Done(u8, String),
+}
+
+/// `timestamp` as RFC 3339 in UTC with nanoseconds, the form `docker logs --since` and `--until` take.
+fn docker_time(timestamp: OffsetDateTime) -> String {
+    let utc = timestamp.to_offset(UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second(),
+        utc.nanosecond()
+    )
+}
+
+/// The record of one output line of a reader of `scope`/`service`: lossy UTF-8, a leading RFC 3339 UTC
+/// timestamp read as `ts` and the rest as `msg`, any other line whole with no `ts`.
+fn log_record(line: &[u8], scope: &str, service: &str) -> LogRecord {
+    static STAMPED: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
+        fancy_regex::Regex::new(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z)\s+(.*)$")
+            .expect("the timestamp pattern is valid")
+    });
+    let text = String::from_utf8_lossy(line);
+    let stamped = STAMPED.captures(&text).ok().flatten().and_then(|found| {
+        let ts = OffsetDateTime::parse(found.get(1)?.as_str(), &Rfc3339).ok()?;
+        Some((ts, found.get(3)?.as_str().to_owned()))
+    });
+    let (ts, msg) = match stamped {
+        Some((ts, msg)) => (Some(ts), msg),
+        None => (None, text.into_owned()),
+    };
+    LogRecord {
+        ts,
+        env: scope.to_owned(),
+        svc: service.to_owned(),
+        msg,
+    }
+}
+
+/// Reads the backlog of container `id` of `pair` into `sink`: `docker logs --timestamps --tail <N|all>
+/// [--since T] [--until T] ID`.
+fn read_logs(
+    call: &mut Invocation<'_, '_>,
+    options: &LogOptions,
+    id: &str,
+    pair: (&str, &str),
+    sink: &mut dyn LogSink,
+) -> Reading {
+    let tail = match options.tail {
+        Tail::Last(count) => count.to_string(),
+        Tail::All => "all".to_owned(),
+    };
+    let mut words: Vec<String> = ["docker", "logs", "--timestamps", "--tail"]
+        .map(str::to_owned)
+        .into();
+    words.push(tail);
+    for (flag, bound) in [("--since", options.since), ("--until", options.until)] {
+        if let Some(bound) = bound {
+            words.push(flag.to_owned());
+            words.push(docker_time(bound));
+        }
+    }
+    words.push(id.to_owned());
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let docker = Call {
+        group: Group::Own,
+        ..helper_call(&args, call.root)
+    };
+    let closed = AtomicBool::new(false);
+    let interrupts = call.interrupts;
+    let stop = || closed.load(Ordering::Relaxed) || interrupts.pending();
+    let ended = call.programs.stream_until(&docker, &stop, &mut |line| {
+        if closed.load(Ordering::Relaxed) {
+            return;
+        }
+        if sink.record(log_record(line, pair.0, pair.1)).is_err() {
+            closed.store(true, Ordering::Relaxed);
+        }
+    });
+    match ended {
+        Ok(Ended::Stopped) => Reading::Stopped,
+        _ if interrupts.pending() => Reading::Stopped,
+        Err(error) => Reading::Done(1, format!("docker cannot be started: {error}")),
+        Ok(Ended::Exit(Exit::Code(0))) => Reading::Done(0, String::new()),
+        Ok(Ended::Exit(Exit::Code(code))) => Reading::Done(
+            u8::try_from(code).unwrap_or(1),
+            format!("docker exited with code {code}"),
+        ),
+        Ok(Ended::Exit(Exit::Signal(signal))) => Reading::Done(
+            u8::try_from(256_i32.saturating_sub(signal)).unwrap_or(1),
+            format!("docker was ended by signal {signal}"),
+        ),
+    }
+}
+
 impl Docker {
     fn config(&self, call: &mut Invocation<'_, '_>) -> Result<&DockerConfig, ProviderFailure> {
         self.config
             .get_or_init(|| load(call))
             .as_ref()
             .map_err(|fault| load_failure(call.root, fault))
-    }
-
-    /// The ending of an action that is not built: the load failure if there is one, else a failure naming it.
-    fn unbuilt<T>(
-        &self,
-        call: &mut Invocation<'_, '_>,
-        action: &str,
-    ) -> Result<T, ProviderFailure> {
-        self.config(call)?;
-        Err(ProviderFailure {
-            exit: 1,
-            message: format!("the docker provider does not support `{action}` yet"),
-        })
     }
 }
 
@@ -1453,66 +1631,8 @@ impl ServiceProvider for Docker {
         patterns: &[String],
     ) -> Result<(), ProviderFailure> {
         let config = self.config(call)?;
-        let prefix = config
-            .project_prefix
-            .as_deref()
-            .unwrap_or(call.service_prefix);
-        if prefix.is_empty() {
-            return Err(failure(1, Precondition::NoPrefix.to_string()));
-        }
-        let pairs = match restart_pairs(config, patterns) {
-            Ok(pairs) if pairs.is_empty() => {
-                let message = format!("no service matched {}", patterns.join(" "));
-                return Err(failure(1, message));
-            }
-            Ok(pairs) => pairs,
-            Err(wild) => {
-                let message = format!(
-                    "the scope of a restart pattern is no glob: {}",
-                    wild.join(" ")
-                );
-                return Err(failure(1, message));
-            }
-        };
-
-        let mut code = 0_u8;
-        let mut collected = Vec::new();
-        for (scope, service) in pairs {
-            let compose = compose_scope(config, call.service_prefix, &scope, call.host)
-                .map_err(|precondition| failure(1, precondition.to_string()));
-            let found = compose.and_then(|compose| {
-                collect_containers(call, &compose, &service).map(|found| (compose, found))
-            });
-            match found {
-                Ok((compose, found)) => collected.push((scope, service, compose, found)),
-                Err(_) if call.interrupts.pending() => return Err(interrupted()),
-                Err(failed) => {
-                    let note = format!("{scope}/{service}: {}", failed.message);
-                    diagnostics::notice(call.diagnostics.err, &note);
-                    code = code.max(failed.exit);
-                }
-            }
-        }
-
-        let mut foreign = Vec::new();
-        for (_, _, compose, found) in &collected {
-            let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
-            // Every label was read as a JSON string when the line was.
-            if let Ok(Ownership::Foreign { project, .. }) =
-                ownership_of(&labels.join("\n"), compose)
-                && !foreign.contains(&project)
-            {
-                foreign.push(project);
-            }
-        }
-        if !foreign.is_empty() {
-            let message = format!(
-                "compose project {} holds a container created from another compose file, so it is not \
-                 this workspace's; nothing is restarted",
-                foreign.join(", ")
-            );
-            return Err(failure(1, message));
-        }
+        let pairs = selected_pairs(call, config, patterns, "restart")?;
+        let (collected, mut code, _) = collect_pairs(call, config, pairs, "nothing is restarted")?;
 
         for (scope, service, _, found) in &collected {
             if found.is_empty() {
@@ -1538,11 +1658,45 @@ impl ServiceProvider for Docker {
     fn logs(
         &self,
         call: &mut Invocation<'_, '_>,
-        _patterns: &[String],
-        _options: &LogOptions,
-        _sink: &mut dyn LogSink,
+        patterns: &[String],
+        options: &LogOptions,
+        sink: &mut dyn LogSink,
     ) -> Result<(), ProviderFailure> {
-        self.unbuilt(call, "logs")
+        let config = self.config(call)?;
+        let pairs = selected_pairs(call, config, patterns, "logs")?;
+        let (collected, mut code, mut failures) =
+            collect_pairs(call, config, pairs, "no logs are read")?;
+
+        'pairs: for (scope, service, _, found) in &collected {
+            if found.is_empty() {
+                let note = format!("no container of {scope}/{service}, no logs read");
+                diagnostics::notice(call.diagnostics.err, &note);
+                continue;
+            }
+            for container in found {
+                if call.interrupts.pending() {
+                    break 'pairs;
+                }
+                match read_logs(call, options, &container.id, (scope, service), sink) {
+                    Reading::Stopped => break 'pairs,
+                    Reading::Done(0, _) => {}
+                    Reading::Done(exit, cause) => {
+                        failures.push(format!("{scope}/{service}: {cause}"));
+                        code = code.max(exit);
+                    }
+                }
+            }
+        }
+        if code == 0 {
+            Ok(())
+        } else {
+            let message = if failures.is_empty() {
+                "logs did not succeed".to_owned()
+            } else {
+                format!("logs did not succeed: {}", failures.join("; "))
+            };
+            Err(failure(code, message))
+        }
     }
 
     /// The daemon check, then the compose check, whatever the first answers; the configuration is not read.
@@ -1598,6 +1752,10 @@ mod tests {
         Unstartable,
         /// An interrupt arrives while the call runs, and the port kills the child.
         Interrupted,
+        /// The call prints these lines, stopping when asked to, then ends as the exit.
+        Prints(&'static [&'static [u8]], Exit),
+        /// The call notes an interrupt after the first line it prints and is then killed.
+        PrintsThenInterrupted(&'static [u8]),
     }
 
     /// What one call asked of the port.
@@ -1726,6 +1884,9 @@ mod tests {
             let first = self.first.lock().expect("endings").pop_front();
             match first.unwrap_or(self.script) {
                 Script::Exit(exit) => Ok(Ended::Exit(exit)),
+                Script::Prints(..) | Script::PrintsThenInterrupted(_) => {
+                    unreachable!("only the restarts port prints")
+                }
                 Script::Unstartable => Err(io::Error::other("no such program")),
                 Script::Interrupted => {
                     call.interrupts.expect("interrupts").note();
@@ -2074,13 +2235,8 @@ mod tests {
     }
 
     #[test]
-    fn an_action_that_is_not_built_fails_naming_itself() {
+    fn the_docker_provider_has_its_backend_and_no_env_state() {
         let docker = Docker::default();
-        let (answers, _) = invoke(&files(""), 20, |call| actions(&docker, call));
-        let [_, _, _, _, logs] = answers;
-        let failure = logs.expect_err("a failure");
-        assert_eq!(failure.exit, 1);
-        assert!(failure.message.contains("`logs`"), "{failure}");
         assert_eq!(
             docker.env_state(Path::new("/ws"), "alpha"),
             Vec::<PathBuf>::new()
@@ -3964,6 +4120,8 @@ mod tests {
         endings: Mutex<VecDeque<Script>>,
         runs: Mutex<Vec<Recorded>>,
         restarts: Mutex<Vec<Recorded>>,
+        /// The interrupts of the calls of `logged`, which a script notes.
+        interrupts: Interrupts,
     }
 
     impl Restarts {
@@ -3973,6 +4131,7 @@ mod tests {
                 endings: Mutex::default(),
                 runs: Mutex::default(),
                 restarts: Mutex::default(),
+                interrupts: Interrupts::new(),
             }
         }
 
@@ -4002,13 +4161,31 @@ mod tests {
         fn stream_until(
             &self,
             call: &Call<'_>,
-            _: &(dyn Fn() -> bool + Sync),
-            _: &mut dyn FnMut(&[u8]),
+            stop: &(dyn Fn() -> bool + Sync),
+            line: &mut dyn FnMut(&[u8]),
         ) -> io::Result<Ended> {
             self.restarts.lock().expect("restarts").push(recorded(call));
             let ending = self.endings.lock().expect("endings").pop_front();
             match ending.unwrap_or(Script::Exit(Exit::Code(0))) {
                 Script::Exit(exit) => Ok(Ended::Exit(exit)),
+                Script::Prints(lines, exit) => {
+                    for printed in lines {
+                        line(printed);
+                        if stop() {
+                            return Ok(Ended::Stopped);
+                        }
+                    }
+                    Ok(Ended::Exit(exit))
+                }
+                Script::PrintsThenInterrupted(printed) => {
+                    line(printed);
+                    self.interrupts.note();
+                    Ok(if stop() {
+                        Ended::Stopped
+                    } else {
+                        Ended::Exit(Exit::Signal(9))
+                    })
+                }
                 Script::Unstartable => Err(io::Error::other("no such program")),
                 Script::Interrupted => {
                     call.interrupts.expect("interrupts").note();
@@ -4173,5 +4350,274 @@ mod tests {
         assert_eq!(failed.exit, 1);
         assert!(failed.message.contains("winter-beta"), "{}", failed.message);
         assert_eq!(restart_args(&programs), Vec::<Vec<String>>::new());
+    }
+
+    /// A sink that keeps what it is given and answers `Closed` from its `limit`-th record on.
+    #[derive(Default)]
+    struct Collect {
+        records: Vec<LogRecord>,
+        limit: Option<usize>,
+    }
+
+    impl LogSink for Collect {
+        fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
+            self.records.push(record);
+            match self.limit {
+                Some(limit) if self.records.len() >= limit => Err(Closed),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn backlog(tail: Tail) -> LogOptions {
+        LogOptions {
+            tail,
+            since: None,
+            until: None,
+            follow: false,
+            timestamps: false,
+        }
+    }
+
+    fn logged(
+        config: &str,
+        patterns: &[&str],
+        options: &LogOptions,
+        programs: &Restarts,
+        sink: &mut Collect,
+    ) -> Result<(), ProviderFailure> {
+        let host = host(&[ENV_FILE, WORKSPACE_FILE]);
+        let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        let snapshot = ProcessEnv::from_vars([]);
+        let files = files(config);
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        Docker::default().logs(
+            &mut Invocation {
+                root: Path::new("/ws"),
+                service_prefix: "winter",
+                ports_per_env: 20,
+                snapshot: &snapshot,
+                files: &files,
+                host: &host,
+                programs,
+                interrupts: &programs.interrupts,
+                diagnostics: &mut diagnostics,
+            },
+            &patterns,
+            options,
+            sink,
+        )
+    }
+
+    fn log_args(ids: &[&str], middle: &[&str]) -> Vec<String> {
+        ["docker", "logs", "--timestamps", "--tail"]
+            .into_iter()
+            .chain(middle.iter().copied())
+            .chain(ids.iter().copied())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn logs_read_each_container_with_the_tail_and_time_bounds() {
+        let since =
+            OffsetDateTime::from_unix_timestamp_nanos(1_767_225_600_123_456_789).expect("time");
+        let until = since + time::Duration::seconds(60);
+        let options = LogOptions {
+            since: Some(since),
+            until: Some(until),
+            timestamps: true,
+            ..backlog(Tail::Last(50))
+        };
+        let programs = Restarts::new(all_containers());
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &options,
+            &programs,
+            &mut Collect::default(),
+        );
+        assert_eq!(answer, Ok(()));
+        assert_eq!(
+            restart_args(&programs),
+            [log_args(
+                &["alpha-api"],
+                &[
+                    "50",
+                    "--since",
+                    "2026-01-01T00:00:00.123456789Z",
+                    "--until",
+                    "2026-01-01T00:01:00.123456789Z"
+                ]
+            )]
+        );
+
+        let programs = Restarts::new(all_containers());
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut Collect::default(),
+        );
+        assert_eq!(answer, Ok(()));
+        let calls = restart_args(&programs);
+        assert_eq!(calls, [log_args(&["alpha-api"], &["all"])]);
+        assert!(
+            calls
+                .iter()
+                .flatten()
+                .all(|word| word != "--follow" && word != "compose")
+        );
+        let restarts = programs.restarts.lock().expect("restarts");
+        assert_eq!(restarts[0].stdin, Stdin::Null);
+        assert_eq!(restarts[0].group, Group::Own);
+        assert_eq!(restarts[0].interrupts, None);
+        assert!(restarts[0].env.is_empty());
+    }
+
+    #[test]
+    fn logs_read_lines_as_records_of_the_reader() {
+        let programs = Restarts::new(all_containers()).ending(&[Script::Prints(
+            &[
+                b"2026-01-01T00:00:00.123456789Z hello",
+                b"hello",
+                b"bad \xff byte",
+            ],
+            Exit::Code(0),
+        )]);
+        let mut sink = Collect::default();
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut sink,
+        );
+        assert_eq!(answer, Ok(()));
+        let stamped =
+            OffsetDateTime::from_unix_timestamp_nanos(1_767_225_600_123_456_789).expect("time");
+        let messages: Vec<(Option<OffsetDateTime>, &str)> = sink
+            .records
+            .iter()
+            .map(|record| (record.ts, record.msg.as_str()))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                (Some(stamped), "hello"),
+                (None, "hello"),
+                (None, "bad \u{fffd} byte")
+            ]
+        );
+        assert!(
+            sink.records
+                .iter()
+                .all(|r| r.env == "alpha" && r.svc == "api")
+        );
+    }
+
+    #[test]
+    fn logs_read_containers_in_number_order_and_stop_on_a_closed_sink() {
+        let out = lines(&[("b", "2"), ("a", "1")]);
+        let programs = Restarts::new(vec![("winter-alpha", "api", out.clone())]);
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut Collect::default(),
+        );
+        assert_eq!(answer, Ok(()));
+        assert_eq!(
+            restart_args(&programs),
+            [log_args(&["a"], &["all"]), log_args(&["b"], &["all"])]
+        );
+
+        let programs = Restarts::new(vec![("winter-alpha", "api", out)])
+            .ending(&[Script::Prints(&[b"one", b"two"], Exit::Code(0))]);
+        let mut sink = Collect {
+            limit: Some(1),
+            ..Collect::default()
+        };
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut sink,
+        );
+        assert_eq!(answer, Ok(()));
+        assert_eq!(restart_args(&programs).len(), 1);
+        assert_eq!(sink.records.len(), 1);
+    }
+
+    #[test]
+    fn logs_answer_the_failure_of_a_reader_naming_its_pair() {
+        let cases = [
+            (Script::Exit(Exit::Code(1)), 1, "alpha/api"),
+            (Script::Exit(Exit::Signal(15)), 241, "alpha/api"),
+            (Script::Unstartable, 1, "docker cannot be started"),
+        ];
+        for (script, code, named) in cases {
+            let programs = Restarts::new(all_containers()).ending(&[script]);
+            let answer = logged(
+                &two_services(),
+                &["alpha/api"],
+                &backlog(Tail::All),
+                &programs,
+                &mut Collect::default(),
+            );
+            let failed = answer.expect_err("failed");
+            assert_eq!(failed.exit, code, "{script:?}");
+            assert!(failed.message.contains(named), "{}", failed.message);
+            assert!(failed.message.contains("alpha/api"), "{}", failed.message);
+        }
+    }
+
+    #[test]
+    fn logs_refuse_a_foreign_project_with_no_read() {
+        let mut containers = all_containers();
+        containers[0].2 = "x 1 \"/elsewhere/a.yml\"\n".to_owned();
+        let programs = Restarts::new(containers);
+        let mut sink = Collect::default();
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut sink,
+        );
+        let failed = answer.expect_err("refused");
+        assert_eq!(failed.exit, 1);
+        assert!(
+            failed.message.contains("winter-alpha"),
+            "{}",
+            failed.message
+        );
+        assert_eq!(restart_args(&programs), Vec::<Vec<String>>::new());
+        assert!(sink.records.is_empty());
+    }
+
+    #[test]
+    fn logs_stop_and_reap_the_reader_on_an_interrupt_and_start_no_second() {
+        let out = lines(&[("a", "1"), ("b", "2")]);
+        let programs = Restarts::new(vec![("winter-alpha", "api", out)])
+            .ending(&[Script::PrintsThenInterrupted(b"one")]);
+        let mut sink = Collect::default();
+        let answer = logged(
+            &two_services(),
+            &["alpha/api"],
+            &backlog(Tail::All),
+            &programs,
+            &mut sink,
+        );
+        assert_eq!(answer, Ok(()));
+        assert_eq!(restart_args(&programs).len(), 1);
+        assert_eq!(sink.records.len(), 1);
     }
 }
