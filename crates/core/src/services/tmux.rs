@@ -15,6 +15,8 @@ mod up;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use status::{LogPattern, LogPatternError, log_pattern};
+
 use super::provider::{
     Backend, Declared, DoctorCheck, Invocation, LogOptions, LogSink, ProviderFailure,
     ServiceProvider, StatusDocument, Target,
