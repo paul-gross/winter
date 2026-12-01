@@ -1,0 +1,6 @@
+Destroying 'alpha': resource
+
+[resource]
+  ! project/resource[feature-environment] — no destroy command declared — skipping
+
+Done.

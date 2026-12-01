@@ -1,0 +1,8 @@
+summary = "Refusal: --seed with --name, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--name", "feature.db"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--name", "feature.db", "--json"]
+stdout = "json"

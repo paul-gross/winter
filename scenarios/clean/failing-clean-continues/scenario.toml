@@ -1,0 +1,15 @@
+summary = "A failing clean lets the next handler run."
+
+[[step]]
+args = ["clean", "alpha", "--stage", "resource"]
+
+[[step]]
+args = ["clean", "alpha", "--stage", "resource", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

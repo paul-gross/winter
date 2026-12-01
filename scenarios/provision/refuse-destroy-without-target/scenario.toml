@@ -1,0 +1,8 @@
+summary = "Refusal: --destroy with neither --stage nor --name, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--destroy"]
+
+[[step]]
+args = ["provision", "alpha", "--destroy", "--json"]
+stdout = "json"

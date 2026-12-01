@@ -1,0 +1,15 @@
+summary = "Cleaning by name a handler with no clean command runs nothing and says so."
+
+[[step]]
+args = ["clean", "alpha", "--name", "feature.db"]
+
+[[step]]
+args = ["clean", "alpha", "--name", "feature.db", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

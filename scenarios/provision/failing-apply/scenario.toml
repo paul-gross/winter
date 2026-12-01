@@ -1,0 +1,15 @@
+summary = "A failing apply stops the later stages."
+
+[[step]]
+args = ["provision", "alpha"]
+
+[[step]]
+args = ["provision", "alpha", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

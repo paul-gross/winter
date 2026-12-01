@@ -1,0 +1,15 @@
+summary = "Only handlers with a clean command run; the others are not selected."
+
+[[step]]
+args = ["clean", "alpha"]
+
+[[step]]
+args = ["clean", "alpha", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

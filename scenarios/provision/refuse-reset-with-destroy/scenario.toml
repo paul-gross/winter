@@ -1,0 +1,8 @@
+summary = "Refusal: --reset together with --destroy, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--reset", "--destroy"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--reset", "--destroy", "--json"]
+stdout = "json"

@@ -1,0 +1,8 @@
+summary = "Refusal: --seed with --reset, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--reset"]
+
+[[step]]
+args = ["provision", "alpha", "--stage", "resource", "--seed", "--reset", "--json"]
+stdout = "json"

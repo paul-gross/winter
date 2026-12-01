@@ -1,0 +1,6 @@
+Resetting 'alpha': resource
+
+[resource]
+  would reset: project/resource[feature-environment] → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource reset (cwd=<ROOT>/ws/alpha)
+
+Done.

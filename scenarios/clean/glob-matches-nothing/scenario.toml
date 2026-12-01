@@ -1,0 +1,7 @@
+summary = "A glob that matches no environment ends the clean with a line and exit 0."
+
+[[step]]
+args = ["clean", "zz*"]
+
+[[step]]
+args = ["clean", "zz*", "--json"]

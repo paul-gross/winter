@@ -1,0 +1,14 @@
+{"type": "started", "env": "alpha", "subtargets": ["dependency", "resource", "data"], "action": "clean"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "execution_started", "label": "project/resource[feature-environment]", "action": "clean", "cwd": "<ROOT>/ws/alpha"}
+{"type": "execution_output_line", "label": "project/resource[feature-environment]", "line": "resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent"}
+{"type": "execution_completed", "label": "project/resource[feature-environment]", "action": "clean", "exit_status": 0}
+{"type": "handler_result", "subtarget": "resource", "scope": "feature-environment", "source": "project", "action": "clean", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/alpha", "exit_status": 0}], "exit_status": 0}
+{"type": "subtarget_started", "subtarget": "data"}
+{"type": "execution_started", "label": "project/data[feature-environment]", "action": "clean", "cwd": "<ROOT>/ws/alpha"}
+{"type": "execution_output_line", "label": "project/data[feature-environment]", "line": "data clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent"}
+{"type": "execution_completed", "label": "project/data[feature-environment]", "action": "clean", "exit_status": 0}
+{"type": "handler_result", "subtarget": "data", "scope": "feature-environment", "source": "project", "action": "clean", "service_check": null, "runs": [{"cwd": "<ROOT>/ws/alpha", "exit_status": 0}], "exit_status": 0}
+{"type": "finished", "status": "ok", "aborted_at": null}

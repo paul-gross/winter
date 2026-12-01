@@ -1,0 +1,12 @@
+Provisioning 'alpha': dependency → resource → data
+
+[dependency]
+  would apply: project/dependency[feature-environment] → sh "$WINTER_WORKSPACE_DIR/handler.sh" dependency apply (cwd=<ROOT>/ws/alpha)
+
+[resource]
+  would apply: project/resource[feature-environment] → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource apply (cwd=<ROOT>/ws/alpha)
+
+[data]
+  would apply: project/data[feature-environment] → sh "$WINTER_WORKSPACE_DIR/handler.sh" data apply (cwd=<ROOT>/ws/alpha)
+
+Done.

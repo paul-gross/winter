@@ -1,0 +1,8 @@
+{"action":"apply","env":"alpha","envs":["alpha"],"subtargets":["dependency","resource","data"],"type":"started"}
+{"subtarget":"dependency","type":"subtarget_started"}
+{"action":"apply","commands":["sh \"$WINTER_WORKSPACE_DIR/handler.sh\" dependency apply"],"cwd":"<ROOT>/ws/alpha","cwds":["<ROOT>/ws/alpha"],"name":"deps","project":null,"required_services":[],"scope":"feature-environment","service_check_preview":null,"shared":false,"source":"project","subtarget":"dependency","type":"plan_handler","unverified":["scope_environment"],"would_run":true}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"apply","commands":["sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"],"cwd":"<ROOT>/ws/alpha","cwds":["<ROOT>/ws/alpha"],"name":"db","project":null,"required_services":[],"scope":"feature-environment","service_check_preview":null,"shared":false,"source":"project","subtarget":"resource","type":"plan_handler","unverified":["scope_environment"],"would_run":true}
+{"subtarget":"data","type":"subtarget_started"}
+{"action":"apply","commands":["sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data apply"],"cwd":"<ROOT>/ws/alpha","cwds":["<ROOT>/ws/alpha"],"name":"seed","project":null,"required_services":[],"scope":"feature-environment","service_check_preview":null,"shared":false,"source":"project","subtarget":"data","type":"plan_handler","unverified":["scope_environment"],"would_run":true}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

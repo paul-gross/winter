@@ -1,0 +1,38 @@
+summary = "A glob selects the environments whose name it matches, in sorted order."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["ws", "init", "beta"]
+
+[[step]]
+args = ["ws", "init", "alto"]
+
+[[step]]
+args = ["ws", "init", "alpha"]
+
+[[step]]
+args = ["provision", "a*"]
+
+[[step]]
+args = ["provision", "a*", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

@@ -1,0 +1,12 @@
+Cleaning 'alpha': dependency → resource → data
+
+[dependency]
+  (no handlers declared for 'dependency')
+
+[resource]
+  would clean: project/resource[feature-environment] → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource clean (cwd=<ROOT>/ws/alpha)
+
+[data]
+  (no handlers declared for 'data')
+
+Done.

@@ -1,0 +1,8 @@
+{"type": "started", "env": "alpha", "subtargets": ["dependency", "resource", "data"], "action": "clean"}
+{"type": "subtarget_started", "subtarget": "dependency"}
+{"type": "no_handlers", "subtarget": "dependency"}
+{"type": "subtarget_started", "subtarget": "resource"}
+{"type": "plan_handler", "would_run": true, "subtarget": "resource", "scope": "feature-environment", "source": "project", "commands": ["sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource clean"], "action": "clean", "required_services": [], "service_check_preview": null, "cwd": "<ROOT>/ws/alpha", "project": null}
+{"type": "subtarget_started", "subtarget": "data"}
+{"type": "no_handlers", "subtarget": "data"}
+{"type": "finished", "status": "ok", "aborted_at": null}

@@ -1,0 +1,3 @@
+[project/data[feature-environment]] ✗ destroy (exit 3)
+[alpha] ERROR: provision teardown (data) failed with status 'error'
+✗ alpha failed

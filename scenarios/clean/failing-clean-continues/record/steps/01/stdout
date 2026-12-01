@@ -1,0 +1,9 @@
+Cleaning 'alpha': resource
+
+[resource]
+  [clean] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✗ project/resource[feature-environment] → exit 3
+  [clean] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✓ project/resource[feature-environment] → exit 0

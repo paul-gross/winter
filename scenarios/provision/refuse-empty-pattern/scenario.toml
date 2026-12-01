@@ -1,0 +1,8 @@
+summary = "Refusal: an empty pattern, with nothing run."
+
+[[step]]
+args = ["provision", ""]
+
+[[step]]
+args = ["provision", "", "--json"]
+stdout = "json"

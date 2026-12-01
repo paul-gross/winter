@@ -1,0 +1,1 @@
+Error: Invalid provision selector 'region.db': unknown scope 'region'. Must be one of: 'workspace', 'feature', 'worktree'.

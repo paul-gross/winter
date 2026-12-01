@@ -1,0 +1,15 @@
+summary = "A named feature-environment handler is the only one that runs."
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.cache"]
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.cache", "--json"]
+stdout = "json"
+
+[deviation]
+decision = [
+  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
+  "decision:running-environments/resource-provisioning/partial-run-reporting",
+  "decision:running-environments/resource-provisioning/handler-identification",
+]

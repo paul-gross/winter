@@ -1,0 +1,1 @@
+Error: Invalid pattern 'alpha/api' — env-level patterns select whole environments, not '<env>/<repo>' (no '/')

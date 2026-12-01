@@ -1,0 +1,16 @@
+[[provision.dependency]]
+name = "deps"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" dependency apply"
+
+[[provision.resource]]
+name = "db"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource clean"
+
+[[provision.data]]
+name = "seed"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data apply"
+clean = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" data clean"

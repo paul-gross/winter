@@ -1,0 +1,13 @@
+Provisioning 'alpha': resource → data
+
+[resource]
+  [apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+    resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✓ project/resource[feature-environment] → exit 0
+
+[data]
+  [apply] project/data[feature-environment] (cwd=<ROOT>/ws/alpha)
+    data apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+  ✓ project/data[feature-environment] → exit 0
+
+Done.

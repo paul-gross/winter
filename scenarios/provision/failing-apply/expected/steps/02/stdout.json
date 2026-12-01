@@ -1,0 +1,12 @@
+{"action":"apply","env":"alpha","envs":["alpha"],"subtargets":["dependency","resource","data"],"type":"started"}
+{"subtarget":"dependency","type":"subtarget_started"}
+{"action":"apply","cwd":"<ROOT>/ws/alpha","label":"project/dependency[feature-environment]","type":"execution_started"}
+{"label":"project/dependency[feature-environment]","line":"dependency apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"apply","exit_status":0,"label":"project/dependency[feature-environment]","type":"execution_completed"}
+{"action":"apply","exit_status":0,"name":"deps","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":0}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"dependency","type":"handler_result"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"apply","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"apply","exit_status":3,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"apply","exit_status":1,"name":"db","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":3}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"aborted_at":"resource","not_attempted":[{"label":"project/data[feature-environment]","name":"seed","subtarget":"data"}],"status":"aborted","stop":null,"type":"finished"}

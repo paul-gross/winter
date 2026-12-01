@@ -1,0 +1,8 @@
+summary = "Refusal: a selector no handler answers to, with nothing run."
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.nope"]
+
+[[step]]
+args = ["provision", "alpha", "--name", "feature.nope", "--json"]
+stdout = "json"

@@ -1,0 +1,5 @@
+[[provision.resource]]
+name = "db"
+scope = "feature-environment"
+apply = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource apply"
+destroy = "sh \"$WINTER_WORKSPACE_DIR/handler.sh\" resource destroy"
