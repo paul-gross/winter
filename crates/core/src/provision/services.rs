@@ -326,12 +326,10 @@ mod tests {
     use super::*;
     use crate::logging::Log;
     use crate::services::host::ProviderHost;
-    use crate::services::provider::{
-        Declared, EnvStatus, Health, ProviderFailure, ServiceStatus, Target,
-    };
+    use crate::services::provider::{Declared, Health, ProviderFailure, Target};
     use crate::services::testing::{
         Fixture, LOOKUP, Lookup, Recorded, RecordingProvider, STATE, Script, env_service, failure,
-        shown,
+        listing, shown,
     };
 
     fn required(shown: &[&str]) -> Vec<ServiceToken> {
@@ -345,35 +343,12 @@ mod tests {
         }
     }
 
-    /// A status answer listing each service of `alpha` with its state and health.
-    fn listing(services: &[(&str, State, Health)]) -> Result<StatusDocument, ProviderFailure> {
-        Ok(StatusDocument {
-            envs: vec![EnvStatus {
-                env: "alpha".to_owned(),
-                session: None,
-                port_base: None,
-                services: services
-                    .iter()
-                    .map(|&(name, state, health)| ServiceStatus {
-                        name: name.to_owned(),
-                        state,
-                        health,
-                        ports: Vec::new(),
-                        handle: None,
-                        log_path: None,
-                        since: None,
-                    })
-                    .collect(),
-            }],
-        })
-    }
-
     fn up_and_healthy(name: &str) -> Result<StatusDocument, ProviderFailure> {
-        listing(&[(name, State::Running, Health::Healthy)])
+        listing("alpha", &[(name, State::Running, Health::Healthy)])
     }
 
     fn stopped(name: &str) -> Result<StatusDocument, ProviderFailure> {
-        listing(&[(name, State::Stopped, Health::Unknown)])
+        listing("alpha", &[(name, State::Stopped, Health::Unknown)])
     }
 
     /// A script declaring the env services `names`, with `status` answers in order and `up` answers in order.
@@ -484,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_service_with_no_probe_passes_once_it_runs() {
-        let running = || listing(&[("db", State::Running, Health::Unknown)]);
+        let running = || listing("alpha", &[("db", State::Running, Health::Unknown)]);
         let status = vec![
             (target("alpha", "db"), stopped("db")),
             (target("alpha", "db"), stopped("db")),
@@ -545,7 +520,7 @@ mod tests {
 
     #[test]
     fn a_running_unhealthy_service_is_waited_for_and_never_counted_satisfied() {
-        let unhealthy = || listing(&[("db", State::Running, Health::Unhealthy)]);
+        let unhealthy = || listing("alpha", &[("db", State::Running, Health::Unhealthy)]);
         let mut provider = RecordingProvider::new(
             Backend::Tmux,
             script(&["db"], vec![(target("alpha", "db"), unhealthy())], &[]),
@@ -646,11 +621,14 @@ mod tests {
     fn a_failed_start_names_what_was_not_made_and_keeps_what_was_started() {
         let status = vec![(
             target("alpha", "*"),
-            listing(&[
-                ("db", State::Stopped, Health::Unknown),
-                ("web", State::Stopped, Health::Unknown),
-                ("worker", State::Stopped, Health::Unknown),
-            ]),
+            listing(
+                "alpha",
+                &[
+                    ("db", State::Stopped, Health::Unknown),
+                    ("web", State::Stopped, Health::Unknown),
+                    ("worker", State::Stopped, Health::Unknown),
+                ],
+            ),
         )];
         let provider = RecordingProvider::new(
             Backend::Tmux,

@@ -441,6 +441,32 @@ pub(crate) fn service(name: &str, scope: DeclaredScope) -> Declared {
     }
 }
 
+/// A status answer listing each service of the scope `scope` with its state and health.
+pub(crate) fn listing(
+    scope: &str,
+    services: &[(&str, State, Health)],
+) -> Result<StatusDocument, ProviderFailure> {
+    Ok(StatusDocument {
+        envs: vec![EnvStatus {
+            env: scope.to_owned(),
+            session: None,
+            port_base: None,
+            services: services
+                .iter()
+                .map(|&(name, state, health)| ServiceStatus {
+                    name: name.to_owned(),
+                    state,
+                    health,
+                    ports: Vec::new(),
+                    handle: None,
+                    log_path: None,
+                    since: None,
+                })
+                .collect(),
+        }],
+    })
+}
+
 pub(crate) fn env_service(name: &str) -> Declared {
     service(name, DeclaredScope::Env)
 }

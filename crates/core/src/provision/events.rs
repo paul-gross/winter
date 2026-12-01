@@ -11,8 +11,9 @@ use crate::diagnostics::Diagnostics;
 use crate::provision::execute::{
     HandlerOutcome, NotAttempted, PhaseOutcome, Precondition, Status, StepRef, Stop,
 };
-use crate::provision::plan::Notice;
+use crate::provision::plan::{Notice, ServiceToken};
 use crate::provision::preview::Unverified;
+use crate::provision::services::{CheckFailure, CheckOutcome};
 use crate::provision::{Action, HandlerScope, Stage};
 use crate::scope_env::WORKSPACE_SCOPE;
 use crate::termination::{ProvisionCommandError, Termination};
@@ -35,6 +36,12 @@ pub enum ProvisionEvent {
     },
     NoHandlers {
         stage: Stage,
+    },
+    /// The check of the services `stage` requires; `outcome` is `None` when the check was bypassed.
+    ServiceCheck {
+        stage: Stage,
+        required: Vec<ServiceToken>,
+        outcome: Option<CheckOutcome>,
     },
     ExecutionStarted {
         label: String,
@@ -133,6 +140,11 @@ pub fn json(event: &ProvisionEvent) -> Value {
         ProvisionEvent::NoHandlers { stage } => {
             object!({"type": "no_handlers", "subtarget": stage.to_string()})
         }
+        ProvisionEvent::ServiceCheck {
+            stage,
+            required,
+            outcome,
+        } => service_check(*stage, required, outcome.as_ref()),
         ProvisionEvent::ExecutionStarted { label, action, cwd } => object!({
             "type": "execution_started", "label": label, "action": action.to_string(),
             "cwd": path(cwd),
@@ -233,6 +245,11 @@ pub fn text(event: &ProvisionEvent, action: Action) -> Option<(TextStream, Strin
         ProvisionEvent::NoHandlers { stage } => {
             (Stdout, format!("(no handlers declared for '{stage}')"))
         }
+        ProvisionEvent::ServiceCheck {
+            stage: _,
+            required,
+            outcome,
+        } => service_row(required, outcome.as_ref()),
         ProvisionEvent::ExecutionStarted { label, action, cwd } => (
             Stdout,
             format!("[{action}] {label} (cwd={})", cwd.display()),
@@ -266,6 +283,175 @@ pub fn text(event: &ProvisionEvent, action: Action) -> Option<(TextStream, Strin
         ProvisionEvent::PlanHandler(leg) => (Stdout, planned(leg)),
         ProvisionEvent::Finished(outcome) => finished(outcome),
     })
+}
+
+/// The `service_check` line.
+fn service_check(stage: Stage, required: &[ServiceToken], outcome: Option<&CheckOutcome>) -> Value {
+    let status = match outcome {
+        None => "skipped",
+        Some(CheckOutcome { failure: None, .. }) => "passed",
+        Some(_) => "failed",
+    };
+    let satisfied = outcome.map_or_else(Vec::new, |outcome| shown(&outcome.satisfied));
+    let started: Vec<Value> = outcome
+        .map_or(&[][..], |outcome| &outcome.started)
+        .iter()
+        .map(|started| {
+            // A start is one call for one service, so its target is its token.
+            let token = started.token.to_string();
+            object!({"service": token, "provider": started.provider.name(), "target": token})
+        })
+        .collect();
+    let failure = outcome
+        .and_then(|outcome| outcome.failure.as_ref())
+        .map(|failure| {
+            object!({
+                "kind": failure_kind(failure), "message": failure_message(failure),
+                "services": failed_services(failure, required),
+            })
+        });
+    object!({
+        "type": "service_check", "subtarget": stage.to_string(), "status": status,
+        "required": shown(required), "satisfied": satisfied, "started": started,
+        "failure": failure,
+    })
+}
+
+/// The row of a service check.
+fn service_row(required: &[ServiceToken], outcome: Option<&CheckOutcome>) -> (TextStream, String) {
+    let required = shown(required).join(", ");
+    let Some(outcome) = outcome else {
+        let row = format!("  services not checked (--no-service-check): {required}");
+        return (TextStream::Stdout, row);
+    };
+    let (stream, mut row) = match &outcome.failure {
+        None => (TextStream::Stdout, format!("  services ready: {required}")),
+        Some(failure) => (
+            TextStream::Stderr,
+            format!("  ✗ services: {}", failure_message(failure)),
+        ),
+    };
+    if !outcome.started.is_empty() {
+        let started: Vec<String> = outcome
+            .started
+            .iter()
+            .map(|started| started.token.to_string())
+            .collect();
+        row.push_str(&format!("; started {}, left running", started.join(", ")));
+    }
+    (stream, row)
+}
+
+fn shown(tokens: &[ServiceToken]) -> Vec<String> {
+    tokens.iter().map(ServiceToken::to_string).collect()
+}
+
+fn failure_kind(failure: &CheckFailure) -> &'static str {
+    match failure {
+        CheckFailure::NoProvider => "no_provider",
+        CheckFailure::Dispatch(_) => "dispatch",
+        CheckFailure::Unknown { .. } => "unknown",
+        CheckFailure::Scope { .. } => "scope",
+        CheckFailure::Start { .. } => "start",
+        CheckFailure::NotReady { .. } => "not_ready",
+        CheckFailure::Interrupted => "interrupted",
+    }
+}
+
+fn failure_message(failure: &CheckFailure) -> String {
+    match failure {
+        CheckFailure::NoProvider => "no service provider is active".to_owned(),
+        CheckFailure::Dispatch(error) => error.to_string(),
+        CheckFailure::Unknown { tokens } => format!(
+            "no active service provider declares {}",
+            shown(tokens).join(", ")
+        ),
+        CheckFailure::Scope { scope, error } => format!("scope {scope}: {}", error.detailed()),
+        CheckFailure::Start {
+            provider,
+            target,
+            exit,
+            message,
+            not_made,
+        } => {
+            let mut row = format!(
+                "{} service provider could not start {target} (exit {exit}): {message}",
+                provider.name()
+            );
+            if !not_made.is_empty() {
+                let unmade: Vec<String> = not_made
+                    .iter()
+                    .map(|(provider, target)| format!("{target} ({})", provider.name()))
+                    .collect();
+                row.push_str(&format!("; not started: {}", unmade.join(", ")));
+            }
+            row
+        }
+        CheckFailure::NotReady {
+            timeout,
+            unhealthy,
+            not_running,
+            absent,
+            failed_status,
+        } => {
+            let providers: Vec<String> = failed_status
+                .iter()
+                .map(|provider| provider.name().to_owned())
+                .collect();
+            let shortfalls: Vec<String> = [
+                ("unhealthy", shown(unhealthy)),
+                ("not running", shown(not_running)),
+                ("absent", shown(absent)),
+                ("status failed for", providers),
+            ]
+            .into_iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(what, names)| format!("{what} {}", names.join(", ")))
+            .collect();
+            format!(
+                "services not ready after {} s: {}",
+                timeout.as_secs(),
+                shortfalls.join("; ")
+            )
+        }
+        CheckFailure::Interrupted => "the service check was interrupted".to_owned(),
+    }
+}
+
+/// The services `failure` names, each once, of a check of `required`.
+fn failed_services(failure: &CheckFailure, required: &[ServiceToken]) -> Vec<String> {
+    let named = match failure {
+        CheckFailure::NoProvider => shown(required),
+        CheckFailure::Unknown { tokens } => shown(tokens),
+        CheckFailure::Scope { scope, .. } => required
+            .iter()
+            .filter(|token| token.scope == *scope)
+            .map(ServiceToken::to_string)
+            .collect(),
+        CheckFailure::Start {
+            target, not_made, ..
+        } => std::iter::once(target)
+            .chain(not_made.iter().map(|(_, target)| target))
+            .cloned()
+            .collect(),
+        CheckFailure::NotReady {
+            unhealthy,
+            not_running,
+            absent,
+            ..
+        } => [unhealthy, not_running, absent]
+            .into_iter()
+            .flat_map(|tokens| shown(tokens))
+            .collect(),
+        CheckFailure::Dispatch(_) | CheckFailure::Interrupted => Vec::new(),
+    };
+    let mut once = Vec::new();
+    for name in named {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+    }
+    once
 }
 
 /// The `would …` row of a planned leg.
@@ -426,14 +612,19 @@ fn stop_message(stop: &Stop) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use serde_json::json as expected;
 
     use super::*;
     use crate::programs::Exit;
     use crate::provision::execute::CwdRun;
-    use crate::provision::plan::PhaseScope;
+    use crate::provision::plan::{PhaseScope, token};
+    use crate::provision::services::Started;
     use crate::scope_env::lookup::{LookupError, LookupFailure};
     use crate::scope_env::resolve::ResolutionError;
+    use crate::services::dispatch::DispatchError;
+    use crate::services::provider::Backend;
     use crate::termination::EnvError;
 
     const LABEL: &str = "project/resource[feature-environment]";
@@ -540,6 +731,189 @@ mod tests {
 
     fn stderr(row: &str) -> Option<(TextStream, String)> {
         Some((TextStream::Stderr, row.to_owned()))
+    }
+
+    fn tokens(shown: &[&str]) -> Vec<ServiceToken> {
+        shown.iter().map(|shown| token(shown)).collect()
+    }
+
+    /// The check of `workspace/cache`, `alpha/db`, and `alpha/web` at the resource stage.
+    fn checked(outcome: Option<CheckOutcome>) -> ProvisionEvent {
+        ProvisionEvent::ServiceCheck {
+            stage: Stage::Resource,
+            required: tokens(&["workspace/cache", "alpha/db", "alpha/web"]),
+            outcome,
+        }
+    }
+
+    fn came_to(
+        satisfied: &[&str],
+        started: &[&str],
+        failure: Option<CheckFailure>,
+    ) -> Option<CheckOutcome> {
+        Some(CheckOutcome {
+            satisfied: tokens(satisfied),
+            started: started
+                .iter()
+                .map(|shown| Started {
+                    token: token(shown),
+                    provider: Backend::Docker,
+                })
+                .collect(),
+            failure,
+        })
+    }
+
+    #[test]
+    fn a_service_check_line_holds_what_was_satisfied_and_started() {
+        let required = ["workspace/cache", "alpha/db", "alpha/web"];
+
+        assert_eq!(
+            json(&checked(came_to(
+                &["workspace/cache", "alpha/web"],
+                &["alpha/db"],
+                None
+            ))),
+            expected!({
+                "type": "service_check", "subtarget": "resource", "status": "passed",
+                "required": required, "satisfied": ["workspace/cache", "alpha/web"],
+                "started": [{"service": "alpha/db", "provider": "docker", "target": "alpha/db"}],
+                "failure": null,
+            })
+        );
+        assert_eq!(
+            json(&checked(None)),
+            expected!({
+                "type": "service_check", "subtarget": "resource", "status": "skipped",
+                "required": required, "satisfied": [], "started": [], "failure": null,
+            })
+        );
+    }
+
+    #[test]
+    fn each_check_failure_has_its_kind_message_and_services() {
+        let all = ["workspace/cache", "alpha/db", "alpha/web"];
+        let collision = || DispatchError::Collision {
+            service: "db".to_owned(),
+            first: Backend::Docker,
+            second: Backend::Tmux,
+        };
+        let cases: [(CheckFailure, &str, String, &[&str]); 7] = [
+            (
+                CheckFailure::NoProvider,
+                "no_provider",
+                "no service provider is active".to_owned(),
+                &all,
+            ),
+            (
+                CheckFailure::Dispatch(collision()),
+                "dispatch",
+                collision().to_string(),
+                &[],
+            ),
+            (
+                CheckFailure::Unknown {
+                    tokens: tokens(&["alpha/db"]),
+                },
+                "unknown",
+                "no active service provider declares alpha/db".to_owned(),
+                &["alpha/db"],
+            ),
+            (
+                CheckFailure::Scope {
+                    scope: "alpha".to_owned(),
+                    error: Box::new(EnvError::UnknownScope {
+                        scope: "alpha".to_owned(),
+                    }),
+                },
+                "scope",
+                format!(
+                    "scope alpha: {}",
+                    EnvError::UnknownScope {
+                        scope: "alpha".to_owned()
+                    }
+                ),
+                &["alpha/db", "alpha/web"],
+            ),
+            (
+                CheckFailure::Start {
+                    provider: Backend::Tmux,
+                    target: "alpha/db".to_owned(),
+                    exit: 3,
+                    message: "no pane".to_owned(),
+                    not_made: vec![(Backend::Tmux, "alpha/web".to_owned())],
+                },
+                "start",
+                "tmux service provider could not start alpha/db (exit 3): no pane; \
+                 not started: alpha/web (tmux)"
+                    .to_owned(),
+                &["alpha/db", "alpha/web"],
+            ),
+            (
+                CheckFailure::NotReady {
+                    timeout: Duration::from_secs(120),
+                    unhealthy: tokens(&["alpha/db"]),
+                    not_running: tokens(&["alpha/db", "alpha/web"]),
+                    absent: tokens(&["workspace/cache"]),
+                    failed_status: vec![Backend::Docker],
+                },
+                "not_ready",
+                "services not ready after 120 s: unhealthy alpha/db; \
+                 not running alpha/db, alpha/web; absent workspace/cache; status failed for docker"
+                    .to_owned(),
+                &["alpha/db", "alpha/web", "workspace/cache"],
+            ),
+            (
+                CheckFailure::Interrupted,
+                "interrupted",
+                "the service check was interrupted".to_owned(),
+                &[],
+            ),
+        ];
+
+        for (failure, kind, message, services) in cases {
+            let line = json(&checked(came_to(&[], &[], Some(failure))));
+
+            assert_eq!(line["status"], "failed", "{kind}");
+            assert_eq!(
+                line["failure"],
+                expected!({"kind": kind, "message": message, "services": services}),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_service_check_row_says_how_the_check_came_out() {
+        let row = |outcome| text(&checked(outcome), Action::Apply);
+        let required = "workspace/cache, alpha/db, alpha/web";
+
+        assert_eq!(
+            row(came_to(&[], &[], None)),
+            stdout(&format!("  services ready: {required}"))
+        );
+        assert_eq!(
+            row(came_to(&[], &["alpha/db", "alpha/web"], None)),
+            stdout(&format!(
+                "  services ready: {required}; started alpha/db, alpha/web, left running"
+            ))
+        );
+        assert_eq!(
+            row(None),
+            stdout(&format!(
+                "  services not checked (--no-service-check): {required}"
+            ))
+        );
+        assert_eq!(
+            row(came_to(&[], &[], Some(CheckFailure::NoProvider))),
+            stderr("  ✗ services: no service provider is active")
+        );
+        assert_eq!(
+            row(came_to(&[], &["alpha/db"], Some(CheckFailure::Interrupted))),
+            stderr(
+                "  ✗ services: the service check was interrupted; started alpha/db, left running"
+            )
+        );
     }
 
     #[test]
