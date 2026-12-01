@@ -46,7 +46,9 @@ takes both the handle and the `Log` as the `Diagnostics` its command file built 
 carries `Log::DEFAULT`, and a task that writes a record builds its own over the same handle with the `Log` of the
 invocation. A provider call that `crates/core/src/services/observe.rs` makes off the calling thread is another: its
 `Diagnostics` is built over a buffer, with the `Log` of the invocation, and the calling thread hands the buffer to
-`diagnostics::replay`. This rule is checked in review: the scan for tokens does not see it.
+`diagnostics::replay`. So is a provider thread of a follow in `crates/core/src/services/logs.rs`: its `Diagnostics` is
+built over a writer that queues each complete line, with the `Log` of the invocation, and the calling thread hands each
+line to `diagnostics::replay`. This rule is checked in review: the scan for tokens does not see it.
 
 The library opens no socket, and names no tracing crate. What it knows of tracing is in `crates/core/src/trace.rs`: the
 settings, read from the environment snapshot at an instant the binary gives it, and the port `CommandTracer`, which

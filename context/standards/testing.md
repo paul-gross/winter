@@ -325,6 +325,11 @@ child reaped by a non-blocking `waitpid` of that child's PID, which then finds n
 `invoke` can contain descendants in the runner's owned process group so its existing cleanup still applies on failure.
 Provider and domain tests use the scripted host, not this exception.
 
+One component test of a domain entry also uses the FIFO witness: the follow cleanup test of
+`crates/core/tests/service_logs.rs`. It calls the re-exported `service_logs`, which a command reaches too, with a
+stand-in provider of its own and a scripted host of its own. The provider runs `/bin/sh` and `sleep` through
+`OsPrograms::stream_until` in the test's tree, and the test notes the interrupt in an `Interrupts` of its own.
+
 ## Tests that must fail
 
 A test of the support package that must fail, or that leaves a tree its own drop cannot remove, is a fixture: a test

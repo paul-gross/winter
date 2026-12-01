@@ -117,8 +117,8 @@ impl<S> Gate<S> {
 /// Run inside a `down` or `status` call, with the call's invocation and target.
 pub(crate) type CallHook = Box<dyn Fn(&mut Invocation<'_, '_>, &Target) + Send + Sync>;
 
-/// Run inside a `logs` call, with the call's invocation.
-pub(crate) type LogsHook = Box<dyn Fn(&mut Invocation<'_, '_>) + Send + Sync>;
+/// Run inside a `logs` call, with the call's invocation and sink.
+pub(crate) type LogsHook = Box<dyn Fn(&mut Invocation<'_, '_>, &mut dyn LogSink) + Send + Sync>;
 
 pub(crate) struct RecordingProvider {
     pub backend: Backend,
@@ -262,7 +262,7 @@ impl ServiceProvider for RecordingProvider {
             script.logs.pop_front().expect("scripted logs")
         };
         if let Some(hook) = &self.logs_hook {
-            hook(call);
+            hook(call, sink);
         }
         for record in records {
             if sink.record(record).is_err() {

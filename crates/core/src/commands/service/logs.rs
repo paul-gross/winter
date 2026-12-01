@@ -1,4 +1,4 @@
-//! `service logs`: the log backlog of the services the patterns match.
+//! `service logs`: the logs of the services the patterns match, as a backlog or followed.
 
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ pub(crate) const REGISTRATION: Registration = Registration::Command {
 
 fn args(command: clap::Command) -> clap::Command {
     command
-        .about("Print the log backlog of matched services")
+        .about("Print the logs of matched services")
         .arg(
             Arg::new("patterns")
                 .value_name("PATTERNS")
@@ -57,6 +57,13 @@ fn args(command: clap::Command) -> clap::Command {
                 .long("timestamps")
                 .action(ArgAction::SetTrue)
                 .help("Open each line with the time of its record"),
+        )
+        .arg(
+            Arg::new("follow")
+                .short('f')
+                .long("follow")
+                .action(ArgAction::SetTrue)
+                .help("Print each line as it arrives, until every provider ends"),
         )
 }
 
@@ -132,6 +139,7 @@ fn params(matches: &ArgMatches) -> Result<Params, Termination> {
             since: *arguments::required::<Option<LogBound>>(matches, "since")?,
             until: *arguments::required::<Option<LogBound>>(matches, "until")?,
             timestamps: matches.get_flag("timestamps"),
+            follow: matches.get_flag("follow"),
         },
     })
 }
@@ -205,7 +213,8 @@ mod tests {
     }
 
     #[test]
-    fn the_patterns_are_required_and_the_defaults_are_200_lines_unbounded_and_untimed() {
+    fn the_patterns_are_required_and_the_defaults_are_200_lines_unbounded_untimed_and_not_followed()
+    {
         args(clap::Command::new("logs")).debug_assert();
 
         assert_eq!(read(&[]), Err(ErrorKind::MissingRequiredArgument));
@@ -218,9 +227,12 @@ mod tests {
                     since: None,
                     until: None,
                     timestamps: false,
+                    follow: false,
                 },
             })
         );
+        assert!(request(&["-f"]).follow);
+        assert!(request(&["--follow"]).follow);
     }
 
     #[test]

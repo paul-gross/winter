@@ -10,4 +10,4 @@ in.
 - Read `winter-workspace context service/status` to report the state of the services.
 - Read `winter-workspace context service/down` to stop services.
 - Read `winter-workspace context service/restart` to restart services.
-- Read `winter-workspace context service/logs` to print the log backlog of services.
+- Read `winter-workspace context service/logs` to print or follow the logs of services.

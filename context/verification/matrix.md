@@ -632,9 +632,10 @@ Run the steps in order.
 Exercises `service logs` through the built binary. Use it when changing the `service` group, `service logs`, its domain
 entry, the routing of patterns, the provider set built into the binary, or its served guidance. No service or remote is
 needed. No provider is built in, so records, the render, the time bounds, the tail, the failure lines, the provider's
-exit code, and exit 130 after an interrupt cannot be reached through the binary: the unit tests of `services/logs.rs` and
-the command file hold them, and the change that builds a provider in extends this method with them. Complete the feature
-environment's provision step before building there.
+exit code, exit 130 after an interrupt, and a follow's arrival order, fan-out, closed-stdout stop, and process cleanup
+cannot be reached through the binary: the unit tests of `services/logs.rs` and the command file and the component test of
+`crates/core/tests/service_logs.rs` hold them, and the change that builds a provider in extends this method with them.
+Complete the feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
@@ -670,17 +671,19 @@ run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocat
 
 Run the steps in order.
 
-1. `run group-help service --help` exits 0, listing `logs`. `run topic context service/logs` exits 0. `run no-pattern
-   service logs`, `run tail-zero service logs --tail 0 alpha/api`, `run tail-word service logs --tail x alpha/api`, `run
-   since-word service logs --since yesterday alpha/api`, and `run follow service logs --follow alpha/api` each exit 2
-   with no stdout byte.
-2. With no provider configuration, `run none service logs alpha/api` exits 1 with no stdout byte and one diagnostic that
-   names the three `.winter/config/service-<backend>/config.toml` paths.
+1. `run group-help service --help` exits 0, listing `logs`. `run topic context service/logs` exits 0. `run follow-help
+   service logs --help` exits 0, listing `--follow`. `run no-pattern service logs`, `run tail-zero service logs --tail 0
+   alpha/api`, `run tail-word service logs --tail x alpha/api`, and `run since-word service logs --since yesterday
+   alpha/api` each exit 2 with no stdout byte.
+2. With no provider configuration, `run none service logs alpha/api` and `run none-follow service logs --follow
+   alpha/api` each exit 1 with no stdout byte and one diagnostic that names the three
+   `.winter/config/service-<backend>/config.toml` paths.
 3. `mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"`, then
-   `run old service logs alpha/api`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move
-   the directory.
-4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service logs alpha/api`: exit 1, no
-   stdout byte, and the configuration error that names the replacement file.
+   `run old service logs alpha/api` and `run old-follow service logs --follow alpha/api`: each exits 1 with no stdout
+   byte, and the diagnostic names both tmux paths and says to move the directory.
+4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service logs alpha/api` and `run
+   capabilities-follow service logs --follow alpha/api`: each exits 1 with no stdout byte and the configuration error
+   that names the replacement file.
 
 **Success.** Each step's exit and streams are as stated, and nothing outside `$tree` changed. Retain the output of each
 `run`, archive `evidence/` outside `$tree`, then remove only the exact fresh directory: `case "$tree" in
