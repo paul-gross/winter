@@ -274,15 +274,16 @@ fn stream_to_stderr(
     }
 }
 
-/// `docker compose -p <project> -f <file> <subcommand…> [services…]` in the compose environment, streamed to
-/// stderr.
-fn compose_call(
-    call: &mut Invocation<'_, '_>,
+/// Hands `run` the call `docker compose -p <project> -f <file> <subcommand…> [services…]`, in the compose
+/// environment, with the input, group, and interrupts every compose call of an action has.
+fn with_compose_call<'a, 'd, T>(
+    call: &mut Invocation<'a, 'd>,
     compose: &ComposeScope,
     environment: &LaunchEnvironment,
     subcommand: &[&str],
     services: &[String],
-) -> Result<(), ProviderFailure> {
+    run: impl FnOnce(&mut Invocation<'a, 'd>, &Call<'_>) -> T,
+) -> T {
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("docker"),
         OsStr::new("compose"),
@@ -310,7 +311,25 @@ fn compose_call(
         group: Group::Shared,
         interrupts: Some(call.interrupts),
     };
-    stream_to_stderr(call, &docker)
+    run(call, &docker)
+}
+
+/// `compose <subcommand…> [services…]`, streamed to stderr.
+fn compose_call(
+    call: &mut Invocation<'_, '_>,
+    compose: &ComposeScope,
+    environment: &LaunchEnvironment,
+    subcommand: &[&str],
+    services: &[String],
+) -> Result<(), ProviderFailure> {
+    with_compose_call(
+        call,
+        compose,
+        environment,
+        subcommand,
+        services,
+        stream_to_stderr,
+    )
 }
 
 /// The stdout of a captured docker call that exited 0; the failure of one that exited otherwise carries its
@@ -336,43 +355,16 @@ fn captured(
     }
 }
 
-/// `docker compose -p <project> -f <file> ps --all --format json` in the compose environment: what it wrote to
-/// stdout.
+/// `compose ps --all --format json`: what it wrote to stdout.
 fn list_containers(
-    call: &Invocation<'_, '_>,
+    call: &mut Invocation<'_, '_>,
     compose: &ComposeScope,
     environment: &LaunchEnvironment,
 ) -> Result<Vec<u8>, ProviderFailure> {
-    let args = [
-        OsStr::new("docker"),
-        OsStr::new("compose"),
-        OsStr::new("-p"),
-        OsStr::new(&compose.project),
-        OsStr::new("-f"),
-        compose.file.as_os_str(),
-        OsStr::new("ps"),
-        OsStr::new("--all"),
-        OsStr::new("--format"),
-        OsStr::new("json"),
-    ];
-    let env: Vec<(&OsStr, &OsStr)> = environment
-        .env
-        .iter()
-        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
-        .collect();
-    let remove: Vec<&OsStr> = environment.remove.iter().map(OsStr::new).collect();
-    let docker = Call {
-        program: Program::Argv,
-        args: &args,
-        cwd: call.root,
-        timeout: None,
-        env: &env,
-        remove: &remove,
-        stdin: Stdin::Inherit,
-        group: Group::Shared,
-        interrupts: Some(call.interrupts),
-    };
-    captured(call.programs.run(&docker), call.interrupts)
+    let ps = ["ps", "--all", "--format", "json"];
+    with_compose_call(call, compose, environment, &ps, &[], |call, docker| {
+        captured(call.programs.run(docker), call.interrupts)
+    })
 }
 
 /// One container of `docker compose ps --all --format json`, as far as this provider reads it.
