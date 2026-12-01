@@ -34,12 +34,13 @@ workspace.
 
 ## Routing
 
-[context/index.md](./context/index.md) is the root of the context tree. Follow the row that matches the task to its area
-index, and from there to one document.
+[context/index.md](./context/index.md) is the root of the context tree. Before searching source or tests, including
+when only planning a change, follow its matching rows to the area indexes and their owning documents. Test planning
+needs both architecture and standards; source examples do not replace that discovery.
 
 | Area index                                                       | Read when                                                                                                    |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [context/architecture/index.md](./context/architecture/index.md) | You add a command, a module, an error kind, or a dependency, or ask what may depend on what.                 |
-| [context/standards/index.md](./context/standards/index.md)       | You write or review Rust, or write a test.                                                                   |
+| [context/architecture/index.md](./context/architecture/index.md) | You locate or plan code or test scaffolding, add a command, module, error kind, or dependency, or ask what may depend on what. |
+| [context/standards/index.md](./context/standards/index.md)       | You write or review Rust, or plan or write a test. |
 | [context/tooling/index.md](./context/tooling/index.md)           | You set up a checkout, run a gate, or read a gate failure.                                                   |
 | [context/index.md](./context/index.md) | You verify a feature or recovery behavior, state how a change is verified, or work on a recorded scenario; follow its verification route. |
