@@ -198,6 +198,7 @@ pub use services::docker::Docker;
 pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
 pub use services::logs::{LogBound, LogRequest, LogsEnd, logs as service_logs};
 pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
+pub use services::process_compose::ProcessCompose;
 pub use services::provider::{
     Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,

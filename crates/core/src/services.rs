@@ -6,6 +6,7 @@ pub(crate) mod docker;
 pub(crate) mod host;
 pub(crate) mod logs;
 pub(crate) mod observe;
+pub(crate) mod process_compose;
 pub(crate) mod provider;
 pub(crate) mod restart;
 pub(crate) mod route;
