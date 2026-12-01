@@ -191,6 +191,7 @@ pub use services::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PerDispatch, ScopeEnvs,
     Verb, dispatch, dispatch_with,
 };
+pub use services::docker::Docker;
 pub use services::host::{FileId, ProcStat, ProviderHost, Signal, SignalError};
 pub use services::logs::{LogBound, LogRequest, LogsEnd, logs as service_logs};
 pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
