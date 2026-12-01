@@ -1,6 +1,7 @@
 //! The domain entries of the `service` commands, and what they write: each refusal and failed cell as a
-//! diagnostic on stderr, and the status document on stdout.
+//! diagnostic on stderr, and the status and catalog documents on stdout.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -8,8 +9,10 @@ use serde_json::{Value, json};
 
 use super::dispatch::{CellOutcome, CellResult, DispatchError, DispatchPorts};
 use super::observe::{Collected, collect_status};
-use super::provider::{Backend, Health, ServiceStatus, State, StatusDocument, Target};
-use super::{ReadDeclared, active, declared_index};
+use super::provider::{
+    Backend, DeclaredScope, Health, ServiceStatus, State, StatusDocument, Target,
+};
+use super::{ProviderIndex, ReadDeclared, active, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
 use crate::termination::Termination;
@@ -81,8 +84,61 @@ pub fn service_status(
     } else {
         output::text(out, &as_text(&document))
     };
+    match ended(diagnostics, written) {
+        ServiceEnd::Success => failed_cells(diagnostics, &cells),
+        end => end,
+    }
+}
+
+/// Lists on `out`, as one JSON document, the services the active providers declare: `workspace/<name>` for a
+/// workspace service and `*/<name>` for an env service, the workspace names first, each group sorted and each
+/// name once. Only `declared` is called; a provider whose call fails is warned about and left out.
+///
+/// With no active provider the document holds no service and says so under `error`, and the entry succeeds.
+pub fn service_catalog(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    out: &mut dyn Write,
+) -> ServiceEnd {
+    let providers = match active(ports) {
+        Ok(providers) => providers,
+        Err(error) => return refused(diagnostics, &error),
+    };
+    let document = if providers.is_empty() {
+        json!({ "services": [], "error": no_provider_message(&ports.workspace.root) })
+    } else {
+        let index = declared_index(ports, diagnostics, &providers, ReadDeclared::Always);
+        json!({ "services": catalog(&index) })
+    };
+    let written = output::document(out, &document);
+    ended(diagnostics, written)
+}
+
+/// The scope-qualified names of what `index` holds as declared.
+fn catalog(index: &ProviderIndex<'_>) -> Vec<String> {
+    let mut workspace = BTreeSet::new();
+    let mut env = BTreeSet::new();
+    let declared = index
+        .entries
+        .iter()
+        .filter_map(|entry| entry.declared.as_ref()?.as_ref().ok())
+        .flatten();
+    for service in declared {
+        match service.scope {
+            DeclaredScope::Workspace => workspace.insert(&service.name),
+            DeclaredScope::Env => env.insert(&service.name),
+        };
+    }
+    let workspace = workspace.iter().map(|name| format!("workspace/{name}"));
+    workspace
+        .chain(env.iter().map(|name| format!("*/{name}")))
+        .collect()
+}
+
+/// How an entry ends on the write of its result: success, a closed stdout, or the diagnostic of a failed write.
+fn ended(diagnostics: &mut Diagnostics<'_>, written: Termination) -> ServiceEnd {
     match written {
-        Termination::Success => failed_cells(diagnostics, &cells),
+        Termination::Success => ServiceEnd::Success,
         Termination::BrokenPipe => ServiceEnd::BrokenPipe,
         failed => {
             if let Some(line) = failed.diagnostic() {
@@ -99,18 +155,23 @@ fn refused(diagnostics: &mut Diagnostics<'_>, error: &DispatchError) -> ServiceE
     ServiceEnd::Refused
 }
 
-/// Writes the diagnostic of a workspace with no active provider, naming where each would be configured.
+/// Writes the diagnostic of a workspace with no active provider.
 fn no_provider(diagnostics: &mut Diagnostics<'_>, root: &Path) -> ServiceEnd {
+    let line = format!("error: {}", no_provider_message(root));
+    diagnostics::notice(diagnostics.err, &line);
+    ServiceEnd::Refused
+}
+
+/// That no provider is active, naming where each would be configured.
+fn no_provider_message(root: &Path) -> String {
     let paths = Backend::ALL.map(|backend| {
         let [current, _] = provider_configs(root, backend.name());
         current.display().to_string()
     });
-    let line = format!(
-        "error: no service provider is active; to activate one, create its configuration: {}",
+    format!(
+        "no service provider is active; to activate one, create its configuration: {}",
         paths.join(", ")
-    );
-    diagnostics::notice(diagnostics.err, &line);
-    ServiceEnd::Refused
+    )
 }
 
 /// Writes one diagnostic for each cell that failed, in cell order, and answers the ending of the first;
@@ -252,9 +313,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use super::super::provider::{EnvStatus, ProviderFailure};
+    use super::super::provider::{Declared, EnvStatus, ProviderFailure};
     use super::super::testing::{
-        Fixture, LOOKUP, NoLookup, RecordingProvider, STATE, Script, env_service, failure, owned,
+        Fixture, LOOKUP, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
+        env_service, failure, owned, workspace_service,
     };
     use super::*;
     use crate::logging::Log;
@@ -326,6 +388,127 @@ mod tests {
             out,
         );
         (end, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    /// A fixture with docker and tmux active, their `declared` answering `docker` and `tmux`.
+    fn declaring_pair(
+        docker: Result<Vec<Declared>, ProviderFailure>,
+        tmux: Result<Vec<Declared>, ProviderFailure>,
+    ) -> Fixture {
+        Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(RecordingProvider::new(Backend::Docker, declaring(docker)))
+            .activating(RecordingProvider::new(Backend::Tmux, declaring(tmux)))
+    }
+
+    /// The ending, stdout, and stderr of one `service catalog` over `fixture`.
+    fn run_catalog(fixture: &Fixture) -> (ServiceEnd, String, String) {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let end = service_catalog(
+            &fixture.ports(&NoLookup),
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+            &mut out,
+        );
+        let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
+        (end, text(out), text(err))
+    }
+
+    fn listed(out: &str) -> Value {
+        serde_json::from_str(out).expect("a JSON document")
+    }
+
+    #[test]
+    fn the_catalog_lists_the_workspace_names_first_and_each_group_sorted() {
+        let fixture = declaring_pair(
+            Ok(vec![workspace_service("db"), workspace_service("cache")]),
+            Ok(vec![env_service("web"), env_service("api")]),
+        );
+
+        let (end, out, err) = run_catalog(&fixture);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(
+            listed(&out),
+            json!({ "services": ["workspace/cache", "workspace/db", "*/api", "*/web"] })
+        );
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn a_provider_whose_declared_fails_is_left_out_of_the_catalog_with_one_warning() {
+        let fixture = declaring_pair(
+            Ok(vec![workspace_service("db"), workspace_service("cache")]),
+            Err(failure()),
+        );
+
+        let (end, out, err) = run_catalog(&fixture);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(
+            listed(&out),
+            json!({ "services": ["workspace/cache", "workspace/db"] })
+        );
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("warning: tmux service provider — "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn one_active_provider_is_read_for_the_catalog() {
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default()).activating(
+            RecordingProvider::new(Backend::Tmux, declaring(Ok(vec![env_service("api")]))),
+        );
+
+        let (end, out, err) = run_catalog(&fixture);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(listed(&out), json!({ "services": ["*/api"] }));
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn a_name_two_providers_declare_is_listed_once_with_no_diagnostic() {
+        let fixture = declaring_pair(Ok(vec![env_service("api")]), Ok(vec![env_service("api")]));
+
+        let (end, out, err) = run_catalog(&fixture);
+
+        assert_eq!(end, ServiceEnd::Success);
+        assert_eq!(listed(&out), json!({ "services": ["*/api"] }));
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn the_catalog_calls_no_provider_action() {
+        let docker = RecordingProvider::new(
+            Backend::Docker,
+            declaring(Ok(vec![workspace_service("db")])),
+        );
+        let tmux = RecordingProvider::new(Backend::Tmux, declaring(Ok(vec![env_service("api")])));
+        let scripts = [Arc::clone(&docker.script), Arc::clone(&tmux.script)];
+        let fixture = Fixture::new(LOOKUP, STATE, Script::default())
+            .activating(docker)
+            .activating(tmux);
+
+        let (end, _, _) = run_catalog(&fixture);
+
+        assert_eq!(end, ServiceEnd::Success);
+        for script in scripts {
+            let script = script.lock().unwrap();
+            let actions: Vec<&Recorded> = script
+                .calls
+                .iter()
+                .filter(|call| !matches!(call, Recorded::Backend))
+                .collect();
+            assert!(
+                matches!(actions[..], [Recorded::Declared(_)]),
+                "{actions:?}"
+            );
+        }
     }
 
     #[test]
