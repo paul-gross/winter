@@ -2096,7 +2096,6 @@ dependencies = [
  "reqwest",
  "rustls",
  "serde_json",
- "thiserror",
  "winter-workspace-core",
  "winter-workspace-test-support",
 ]

@@ -2,7 +2,8 @@
 
 use std::error::Error;
 use std::io;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
@@ -14,53 +15,170 @@ pub(crate) struct Http;
 
 impl HttpGet for Http {
     fn get(&self, url: &str, timeout: Duration, proxies: &Proxies) -> Result<u16, HttpError> {
-        let url = Url::parse(url).map_err(|error| HttpError::Connect(error.to_string()))?;
+        let started = Instant::now();
+        get_with_elapsed(url, timeout, proxies, |_| started.elapsed())
+    }
+}
+
+fn get_with_elapsed(
+    url: &str,
+    timeout: Duration,
+    proxies: &Proxies,
+    mut elapsed: impl FnMut(usize) -> Duration,
+) -> Result<u16, HttpError> {
+    let mut authority = raw_authority(url).unwrap_or_default();
+    let mut url = Url::parse(url).map_err(|error| HttpError::Connect(error.to_string()))?;
+    if !is_http(&url) {
+        return Err(HttpError::Scheme);
+    }
+    // One blocking runtime and trust-store load per request. The redirect loop is
+    // serial; publish each validated route before send, and prohibit idle connection
+    // reuse even when two raw authorities normalize to the same URL.
+    let route = Arc::new(Mutex::new(None::<String>));
+    let selected = Arc::clone(&route);
+    let client = initialize_with_budget(
+        timeout,
+        || elapsed(0),
+        || {
+            Client::builder()
+                .no_proxy()
+                .pool_max_idle_per_host(0)
+                .proxy(Proxy::custom(move |_| {
+                    selected.lock().expect("route lock").clone()
+                }))
+                .redirect(Policy::none())
+                .build()
+                .map_err(classify)
+        },
+    )?;
+    let mut referer = None;
+    for hop in 0..=10 {
         if !is_http(&url) {
             return Err(HttpError::Scheme);
         }
-        validate_proxy(&url, proxies).map_err(classify)?;
-        let redirect_proxies = proxies.clone();
-        let request_proxies = proxies.clone();
-        let builder = Client::builder()
-            .no_proxy()
-            .timeout(timeout)
-            .proxy(Proxy::custom(move |url| {
-                proxy_address(url, &request_proxies).map(str::to_owned)
-            }))
-            .redirect(Policy::custom(move |attempt| {
-                if !is_http(attempt.url()) {
-                    attempt.error(RedirectFailure::Scheme)
-                } else if attempt.previous().len() > 10 {
-                    attempt.error(RedirectFailure::Limit)
-                } else if let Err(error) = validate_proxy(attempt.url(), &redirect_proxies) {
-                    attempt.error(RedirectFailure::Proxy(error))
-                } else {
-                    attempt.follow()
-                }
-            }));
-        let client = builder.build().map_err(classify)?;
-        client
-            .get(url)
-            .send()
-            .map(|response| response.status().as_u16())
-            .map_err(classify)
+        let address = proxy_address(&url, &authority, proxies);
+        if let Some(address) = address {
+            // Custom proxy matchers silently ignore malformed proxy addresses.
+            Proxy::all(address).map_err(classify)?;
+        }
+        *route.lock().expect("route lock") = address.map(str::to_owned);
+        // hop counts responses already followed, not clock reads. Tests advance
+        // scripted time causally after a real redirect, independent of check count.
+        let remaining = remaining_budget(timeout, elapsed(hop))?;
+        let mut request = client.get(url.clone()).timeout(remaining);
+        if let Some(value) = &referer {
+            request = request.header(reqwest::header::REFERER, value);
+        }
+        let response = request.send().map_err(classify)?;
+        let status = response.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Ok(status);
+        }
+        let Some(location) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return Ok(status);
+        };
+        let Ok(next) = url.join(location) else {
+            return Ok(status);
+        };
+        if !is_http(&next) {
+            return Err(HttpError::Scheme);
+        }
+        if hop == 10 {
+            return Err(HttpError::TooManyRedirects);
+        }
+        authority = redirect_authority(&authority, url.scheme(), location);
+        referer = redirect_referer(&url, &next);
+        url = next;
     }
+    unreachable!("the eleventh redirect returns above")
 }
 
-/// Validate only the proxy this hop uses. Reqwest's custom matcher silently skips invalid
-/// addresses, so validation must precede both the initial request and each followed redirect.
-fn validate_proxy(url: &Url, proxies: &Proxies) -> Result<(), reqwest::Error> {
-    if let Some(address) = proxy_address(url, proxies) {
-        Proxy::all(address)?;
-    }
-    Ok(())
+fn remaining_budget(timeout: Duration, elapsed: Duration) -> Result<Duration, HttpError> {
+    timeout
+        .checked_sub(elapsed)
+        .filter(|left| !left.is_zero())
+        .ok_or(HttpError::Timeout)
 }
 
-fn proxy_address<'a>(url: &Url, proxies: &'a Proxies) -> Option<&'a str> {
+fn initialize_with_budget<T>(
+    timeout: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    initialize: impl FnOnce() -> Result<T, HttpError>,
+) -> Result<T, HttpError> {
+    remaining_budget(timeout, elapsed())?;
+    let result = initialize();
+    // Synchronous platform-verifier initialization cannot be interrupted, but an
+    // exhausted budget takes precedence over its result, including a builder error.
+    remaining_budget(timeout, elapsed())?;
+    result
+}
+
+/// URL parsing removes explicit default ports. Keep the authority separately, including
+/// on absolute and network-path redirects; relative redirects inherit it.
+fn clean_url(input: &str) -> String {
+    input
+        .trim_matches(|c: char| c <= ' ')
+        .replace(['\t', '\r', '\n'], "")
+        .replace('\\', "/")
+}
+
+fn raw_authority(input: &str) -> Option<String> {
+    let input = clean_url(input);
+    let rest = input
+        .strip_prefix("//")
+        .or_else(|| {
+            input
+                .split_once(':')
+                .filter(|(scheme, _)| {
+                    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+                })
+                .map(|(_, rest)| rest)
+        })?
+        .trim_start_matches('/');
+    let authority = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    // Let the URL parser own host canonicalization, but retain the written port:
+    // both a default port and zero padding matter to urllib's qualified bypass.
+    let parsed = Url::parse(&format!("http://{authority}")).ok()?;
+    let host = parsed.host_str()?;
+    let port = authority
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.contains(']'));
+    Some(port.map_or_else(|| host.to_owned(), |(_, port)| format!("{host}:{port}")))
+}
+
+fn redirect_authority(current: &str, scheme: &str, location: &str) -> String {
+    let location = clean_url(location);
+    // For special URLs, a same-scheme reference without two slashes is relative
+    // (http:next); a different scheme starts a new authority (https:host:443).
+    if let Some((next_scheme, rest)) = location.split_once(':')
+        && next_scheme.eq_ignore_ascii_case(scheme)
+        && !rest.starts_with("//")
+    {
+        return current.to_owned();
+    }
+    raw_authority(&location).unwrap_or_else(|| current.to_owned())
+}
+
+fn redirect_referer(previous: &Url, next: &Url) -> Option<String> {
+    if previous.scheme() == "https" && next.scheme() == "http" {
+        return None;
+    }
+    let mut referer = previous.clone();
+    let _ = referer.set_username("");
+    let _ = referer.set_password(None);
+    referer.set_fragment(None);
+    Some(referer.to_string())
+}
+
+fn proxy_address<'a>(url: &Url, authority: &str, proxies: &'a Proxies) -> Option<&'a str> {
     if proxies
         .no_proxy
         .as_deref()
-        .is_some_and(|list| bypass_proxy(url, list))
+        .is_some_and(|list| bypass_proxy(authority, list))
     {
         return None;
     }
@@ -73,14 +191,15 @@ fn proxy_address<'a>(url: &Url, proxies: &'a Proxies) -> Option<&'a str> {
 
 /// urllib's bypass rules apply to hostnames and numeric hosts alike, and allow a
 /// port-qualified entry. Unlike reqwest's NoProxy, they do not interpret CIDR ranges.
-fn bypass_proxy(url: &Url, list: &str) -> bool {
+fn bypass_proxy(authority: &str, list: &str) -> bool {
     if list == "*" {
         return true;
     }
-    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-    let authority = url
-        .port()
-        .map_or_else(|| host.clone(), |port| format!("{host}:{port}"));
+    let authority = authority.to_ascii_lowercase();
+    let host = authority
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.contains(']'))
+        .map_or(authority.as_str(), |(host, _)| host);
     list.split(',').any(|entry| {
         let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
         !entry.is_empty()
@@ -95,25 +214,7 @@ fn is_http(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 
-/// Typed policy failures survive reqwest's redirect error wrapper.
-#[derive(Debug, thiserror::Error)]
-enum RedirectFailure {
-    #[error("redirect target is not HTTP or HTTPS")]
-    Scheme,
-    #[error("more than ten redirects")]
-    Limit,
-    #[error("redirect proxy failed: {0}")]
-    Proxy(#[source] reqwest::Error),
-}
-
 fn classify(error: reqwest::Error) -> HttpError {
-    if let Some(failure) = find_source::<RedirectFailure>(&error) {
-        return match failure {
-            RedirectFailure::Scheme => HttpError::Scheme,
-            RedirectFailure::Limit => HttpError::TooManyRedirects,
-            RedirectFailure::Proxy(error) => HttpError::Connect(error.to_string()),
-        };
-    }
     if error.is_timeout() {
         return HttpError::Timeout;
     }
@@ -157,7 +258,9 @@ mod tests {
         Answer, Collector, Exit, RefusedEndpoint, TempTree, invoke,
     };
 
-    use super::{Http, RedirectFailure, bypass_proxy, classify_tls, find_source};
+    use super::{
+        Http, bypass_proxy, classify, classify_tls, find_source, get_with_elapsed, raw_authority,
+    };
 
     const FIXTURE: &str = "http::tests::fixture_http_get";
 
@@ -253,17 +356,93 @@ mod tests {
         } else {
             Duration::from_secs(5)
         };
-        let result = Http.get(&url, timeout, &proxies);
+        if expected == "typed-tls" {
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(timeout)
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    attempt.error(io::Error::other(io::Error::other(
+                        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+                    )))
+                }))
+                .build()
+                .expect("fixture client");
+            let error = client.get(&url).send().expect_err("controlled typed cause");
+            assert!(
+                matches!(classify(error), HttpError::Tls(_)),
+                "classify must preserve typed TLS cause"
+            );
+            println!("HTTP fixture checked");
+            return;
+        }
+        let result = if expected == "chain-budget" {
+            // The first hop has ample real I/O time. Only after its response is
+            // consumed does the scripted clock exhaust the shared request budget.
+            get_with_elapsed(&url, timeout, &proxies, |redirects| {
+                if redirects == 0 {
+                    Duration::ZERO
+                } else {
+                    timeout
+                }
+            })
+        } else {
+            Http.get(&url, timeout, &proxies)
+        };
         match expected.as_str() {
             "200" => assert_eq!(result, Ok(200)),
             "503" => assert_eq!(result, Ok(503)),
-            "timeout" => assert_eq!(result, Err(HttpError::Timeout)),
+            "302" => assert_eq!(result, Ok(302)),
+            "timeout" | "chain-budget" | "redirect-timeout" => {
+                assert_eq!(result, Err(HttpError::Timeout))
+            }
             "connect" => assert!(matches!(result, Err(HttpError::Connect(_))), "{result:?}"),
             "redirects" => assert_eq!(result, Err(HttpError::TooManyRedirects)),
             "scheme" => assert_eq!(result, Err(HttpError::Scheme)),
             other => panic!("unknown fixture expectation: {other}"),
         }
         println!("HTTP fixture checked");
+    }
+
+    #[test]
+    fn exhausted_budget_skips_initialization_and_overrides_its_result() {
+        let timeout = Duration::from_secs(5);
+        for (budget, elapsed) in [(Duration::ZERO, Duration::ZERO), (timeout, timeout)] {
+            let result: Result<(), HttpError> = super::initialize_with_budget(
+                budget,
+                || elapsed,
+                || panic!("an exhausted budget must not initialize a client"),
+            );
+            assert_eq!(result, Err(HttpError::Timeout));
+            // This production entry must remain pure: the exhausted budget keeps
+            // it from reading trust settings or starting the client's runtime.
+            assert_eq!(
+                get_with_elapsed("http://127.0.0.1/", budget, &Proxies::default(), |_| {
+                    elapsed
+                }),
+                Err(HttpError::Timeout),
+            );
+        }
+        for result in [
+            Ok(()),
+            Err(HttpError::Connect("controlled builder error".into())),
+        ] {
+            let elapsed = std::cell::Cell::new(Duration::ZERO);
+            assert_eq!(
+                super::initialize_with_budget(
+                    timeout,
+                    || elapsed.get(),
+                    || {
+                        elapsed.set(timeout);
+                        result
+                    }
+                ),
+                Err(HttpError::Timeout),
+            );
+        }
+        assert_eq!(
+            super::initialize_with_budget(timeout, || Duration::ZERO, || Ok(7)),
+            Ok(7),
+        );
     }
 
     #[test]
@@ -394,6 +573,90 @@ mod tests {
     }
 
     #[test]
+    fn normalized_equal_redirect_switches_from_proxy_to_direct() {
+        let target = Collector::start(Answer::Ok).expect("target");
+        let destination = format!("{}/0", target.endpoint());
+        let proxy = Redirects::serve(1, destination.clone(), 302, Duration::ZERO, true);
+        let initial = destination.replacen("127.0.0.1:", "127.0.0.1:0", 1);
+        assert_eq!(
+            reqwest::Url::parse(&initial),
+            reqwest::Url::parse(&destination)
+        );
+        let proxies = Proxies {
+            by_scheme: vec![("http".into(), proxy.endpoint.clone())],
+            no_proxy: Some(raw_authority(&destination).expect("authority")),
+        };
+        request_with_proxies(&initial, "200", &proxies, None);
+        assert_eq!(proxy.requests(), [destination]);
+        assert_eq!(target.requests()[0].target, "/0");
+    }
+
+    #[test]
+    fn follows_scheme_relative_redirect() {
+        let target = Collector::start(Answer::Ok).expect("target");
+        let redirects = Redirects::start(
+            1,
+            format!("{}/health", target.endpoint())
+                .trim_start_matches("http:")
+                .into(),
+        );
+        request(
+            &format!("{}/0", redirects.endpoint),
+            "200",
+            None,
+            false,
+            None,
+        );
+        assert_eq!(redirects.requests(), ["/0"]);
+        assert_eq!(target.requests()[0].target, "/health");
+    }
+
+    #[test]
+    fn redirect_sends_sanitized_referer() {
+        let target = Collector::start(Answer::Ok).expect("target");
+        let redirects = Redirects::start(1, target.endpoint());
+        let url = format!("{}/0#private", redirects.endpoint).replacen(
+            "http://",
+            "http://user:secret@",
+            1,
+        );
+        request(&url, "200", None, false, None);
+        let expected = format!("{}/0", redirects.endpoint);
+        assert_eq!(redirects.requests(), ["/0"]);
+        let requests = target.requests();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .headers
+                .iter()
+                .any(|(name, value)| name == "referer" && value == &expected)
+        );
+    }
+
+    #[test]
+    fn referer_is_removed_on_tls_downgrade() {
+        let previous =
+            reqwest::Url::parse("https://user:secret@example.invalid/a#private").expect("URL");
+        let next = reqwest::Url::parse("http://example.invalid/b").expect("URL");
+        assert_eq!(super::redirect_referer(&previous, &next), None);
+        let secure = reqwest::Url::parse("https://example.invalid/b").expect("URL");
+        assert_eq!(
+            super::redirect_referer(&previous, &secure).as_deref(),
+            Some("https://example.invalid/a")
+        );
+    }
+
+    #[test]
+    fn missing_or_invalid_location_returns_redirect_status() {
+        let missing = Collector::start(Answer::Status(302)).expect("missing Location");
+        request(&missing.endpoint(), "302", None, false, None);
+        assert_eq!(missing.requests().len(), 1);
+        let invalid = Redirects::start(1, "http://[".into());
+        request(&format!("{}/0", invalid.endpoint), "302", None, false, None);
+        assert_eq!(invalid.requests(), ["/0"]);
+    }
+
+    #[test]
     fn bypassed_invalid_proxy_is_not_parsed() {
         let target = Collector::start(Answer::Ok).expect("target");
         let proxies = Proxies {
@@ -402,6 +665,44 @@ mod tests {
         };
         request_with_proxies(&target.endpoint(), "200", &proxies, None);
         assert_eq!(target.requests().len(), 1);
+    }
+
+    #[test]
+    fn redirect_reselects_port_qualified_bypass_and_actual_route() {
+        for bypass_destination in [true, false] {
+            let target = Collector::start(Answer::Ok).expect("target");
+            let proxy = Collector::start(Answer::Status(503)).expect("proxy");
+            let redirects = Redirects::start(1, format!("{}/health", target.endpoint()));
+            let mut bypass = raw_authority(&redirects.endpoint)
+                .expect("authority")
+                .to_owned();
+            if bypass_destination {
+                bypass.push(',');
+                bypass.push_str(&raw_authority(&target.endpoint()).expect("authority"));
+            }
+            let proxies = Proxies {
+                by_scheme: vec![("http".into(), proxy.endpoint())],
+                no_proxy: Some(bypass),
+            };
+            request_with_proxies(
+                &format!("{}/0", redirects.endpoint),
+                if bypass_destination { "200" } else { "503" },
+                &proxies,
+                None,
+            );
+            assert_eq!(redirects.requests(), ["/0"]);
+            let direct = target.requests();
+            let proxied = proxy.requests();
+            if bypass_destination {
+                assert_eq!(direct.len(), 1);
+                assert_eq!(direct[0].target, "/health");
+                assert!(proxied.is_empty());
+            } else {
+                assert!(direct.is_empty());
+                assert_eq!(proxied.len(), 1);
+                assert!(proxied[0].target.ends_with("/health"));
+            }
+        }
     }
 
     #[test]
@@ -457,6 +758,28 @@ mod tests {
     fn bypass_uses_urllib_host_suffix_and_port_rules_without_resolving_names() {
         for (url, list, expected) in [
             ("http://127.0.0.1:1234/", "*", true),
+            ("http://127.0.0.1:80/", "127.0.0.1:80", true),
+            (
+                "http://user:password@EXAMPLE.INVALID:80/",
+                "example.invalid:80",
+                true,
+            ),
+            (
+                "https://user%40name@EXAMPLE.INVALID:443/",
+                "example.invalid:443",
+                true,
+            ),
+            ("http://[::1]:80/", "[::1]:80", true),
+            ("http://[::1]:80/", "[::1]", true),
+            ("http://[::1]/", "[::1]:80", false),
+            ("http://[::1]/", "[::1]", true),
+            ("http://127.0.0.1/", "127.0.0.1:80", false),
+            (
+                "https://sub.example.invalid:443/",
+                "example.invalid:443",
+                true,
+            ),
+            ("https://sub.example.invalid/", "example.invalid:443", false),
             ("http://127.0.0.1:1234/", "127.0.0.1:1234", true),
             ("http://127.0.0.1:1234/", "127.0.0.1:5678", false),
             ("http://127.0.0.1:1234/", "127.0.0.0/8", false),
@@ -483,8 +806,74 @@ mod tests {
                 true,
             ),
         ] {
-            let url = reqwest::Url::parse(url).expect("literal URL");
-            assert_eq!(bypass_proxy(&url, list), expected, "{url} / {list}");
+            assert_eq!(
+                bypass_proxy(&raw_authority(url).expect("authority"), list),
+                expected,
+                "{url} / {list}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirects_preserve_explicit_default_ports_but_do_not_invent_them() {
+        for (current, location, expected) in [
+            ("example.invalid", "https://example.invalid:443/next", true),
+            ("example.invalid", "//example.invalid:443/next", true),
+            ("example.invalid:443", "/next", true),
+            ("example.invalid:443", "?url=https://other.invalid/", true),
+            ("example.invalid:443", "https://example.invalid/next", false),
+            ("example.invalid:443", "//example.invalid/next", false),
+        ] {
+            let authority = super::redirect_authority(current, "https", location);
+            assert_eq!(
+                bypass_proxy(&authority, "example.invalid:443"),
+                expected,
+                "{current} -> {location}"
+            );
+        }
+    }
+
+    #[test]
+    fn special_url_authorities_follow_the_parsed_destination_without_dns() {
+        let base = reqwest::Url::parse("http://old.invalid:80/start").expect("base");
+        for (location, expected) in [
+            ("https:new.invalid:443/path", "new.invalid:443"),
+            ("https:/new.invalid:443/path", "new.invalid:443"),
+            ("http:new.invalid:80/path", "old.invalid:80"),
+            ("http:/new.invalid:80/path", "old.invalid:80"),
+            (r"http:\\new.invalid:80/path", "new.invalid:80"),
+            (r"\\new.invalid:80/path", "new.invalid:80"),
+            ("http:///new.invalid:80/path", "new.invalid:80"),
+            ("//USER:secret@NEW.INVALID:80/path", "new.invalid:80"),
+            ("//[::1]:80/path", "[::1]:80"),
+            ("//127.1:80/path", "127.0.0.1:80"),
+        ] {
+            let next = base.join(location).expect("valid redirect");
+            let authority = super::redirect_authority("old.invalid:80", base.scheme(), location);
+            assert_eq!(authority, expected, "{location}");
+            let authority_url = reqwest::Url::parse(&format!("{}://{authority}/", next.scheme()))
+                .expect("authority URL");
+            assert_eq!(authority_url.host_str(), next.host_str(), "{location}");
+            assert_eq!(
+                authority_url.port_or_known_default(),
+                next.port_or_known_default(),
+                "{location}"
+            );
+            let proxies = Proxies {
+                by_scheme: vec![(next.scheme().into(), "http://proxy.invalid".into())],
+                no_proxy: Some("old.invalid:80".into()),
+            };
+            assert_eq!(
+                super::proxy_address(&next, &authority, &proxies).is_none(),
+                expected == "old.invalid:80",
+                "{location}"
+            );
+        }
+        for url in [
+            "http:EXAMPLE.INVALID:80/path",
+            r"http:\\EXAMPLE.INVALID:80/path",
+        ] {
+            assert_eq!(raw_authority(url).as_deref(), Some("example.invalid:80"));
         }
     }
 
@@ -502,6 +891,16 @@ mod tests {
         }
 
         fn with_response(count: usize, destination: String, status: u16, delay: Duration) -> Self {
+            Self::serve(count, destination, status, delay, false)
+        }
+
+        fn serve(
+            count: usize,
+            destination: String,
+            status: u16,
+            delay: Duration,
+            keep_alive: bool,
+        ) -> Self {
             assert!(count > 0);
             let listener =
                 TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("redirect listener");
@@ -510,20 +909,20 @@ mod tests {
                 "http://{}",
                 listener.local_addr().expect("listener address")
             );
-            let base = endpoint.clone();
             let (stop, stopping) = mpsc::channel();
             let thread = thread::spawn(move || {
                 let mut targets = Vec::new();
+                let mut held = Vec::new();
                 loop {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             let target = read_target(&mut stream);
-                            let step: usize = target
-                                .trim_start_matches('/')
-                                .parse()
-                                .expect("redirect step");
+                            let parsed = reqwest::Url::parse(&target).ok();
+                            let path = parsed.as_ref().map_or(target.as_str(), |url| url.path());
+                            let step: usize =
+                                path.trim_start_matches('/').parse().expect("redirect step");
                             let location = if step + 1 < count {
-                                format!("{base}/{}", step + 1)
+                                format!("/{}", step + 1)
                             } else {
                                 destination.clone()
                             };
@@ -536,8 +935,14 @@ mod tests {
                                 .set_write_timeout(Some(Duration::from_secs(1)))
                                 .expect("write deadline");
                             // The timeout fixture may have closed its client during the delay.
-                            if write!(stream, "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_err() {
+                            let connection = if keep_alive { "keep-alive" } else { "close" };
+                            if write!(stream, "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: {connection}\r\n\r\n").is_err() {
                                 break;
+                            }
+                            if keep_alive {
+                                // Reuse of this proxy connection would stall the redirected
+                                // request, rather than accidentally returning the direct status.
+                                held.push(stream);
                             }
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -672,27 +1077,33 @@ mod tests {
     #[test]
     fn timeout_budget_covers_the_whole_redirect_chain() {
         let target = Collector::start(Answer::Ok).expect("redirect destination");
-        // Each response takes less than 200 ms, but the chain takes more. A client
-        // incorrectly resetting its budget per hop reaches the destination and fails.
-        let redirects =
-            Redirects::with_response(5, target.endpoint(), 302, Duration::from_millis(80));
+        let redirects = Redirects::start(1, target.endpoint());
         request(
             &format!("{}/0", redirects.endpoint),
-            "timeout",
+            "chain-budget",
             None,
             false,
             None,
         );
-        let requests = redirects.requests();
-        assert!(
-            requests.len() >= 2,
-            "must traverse multiple delayed redirects: {requests:?}"
-        );
-        assert!(
-            requests.len() < 5,
-            "whole-chain timeout must interrupt the chain"
-        );
+        assert_eq!(redirects.requests(), ["/0"]);
         assert!(target.requests().is_empty());
+    }
+
+    #[test]
+    fn production_clock_times_out_after_redirect_with_peer_still_held() {
+        let target = Collector::start(Answer::Hang).expect("held hanging destination");
+        let redirects = Redirects::start(1, target.endpoint());
+        // A generous five-second real budget, bounded by invoke's ten-second outer
+        // deadline. The peer stays held until Http.get ends; no timed server release.
+        request(
+            &format!("{}/0", redirects.endpoint),
+            "redirect-timeout",
+            None,
+            false,
+            None,
+        );
+        assert_eq!(redirects.requests(), ["/0"]);
+        assert_eq!(target.requests().len(), 1);
     }
 
     #[test]
@@ -742,19 +1153,17 @@ mod tests {
     }
 
     #[test]
-    fn redirect_markers_survive_nested_io_payloads() {
-        let scheme = io::Error::other(io::Error::other(RedirectFailure::Scheme));
-        assert!(matches!(
-            find_source::<RedirectFailure>(&scheme),
-            Some(RedirectFailure::Scheme)
-        ));
-        let limit = io::Error::other(io::Error::other(RedirectFailure::Limit));
-        assert!(matches!(
-            find_source::<RedirectFailure>(&limit),
-            Some(RedirectFailure::Limit)
-        ));
-        assert!(find_source::<rustls::Error>(&limit).is_none());
-        let plain = io::Error::other("more than ten redirects");
-        assert!(find_source::<RedirectFailure>(&plain).is_none());
+    fn classify_preserves_typed_tls_cause_in_real_reqwest_error() {
+        let target = Collector::start(Answer::Ok).expect("owned destination");
+        let redirects = Redirects::start(1, target.endpoint());
+        request(
+            &format!("{}/0", redirects.endpoint),
+            "typed-tls",
+            None,
+            false,
+            None,
+        );
+        assert_eq!(redirects.requests(), ["/0"]);
+        assert!(target.requests().is_empty());
     }
 }

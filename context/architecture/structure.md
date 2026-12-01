@@ -60,7 +60,6 @@ dependency on a workspace package is an edge of [Allowed edges](#allowed-edges).
 | `winter-workspace`              | `opentelemetry-otlp` 0.33.1, without its default features, with `trace`, `http-proto`, `reqwest-blocking-client`, `reqwest-rustls` | The exporter of the command span in `src/trace.rs`: OTLP over HTTP with protobuf, sent by a blocking HTTP client whose TLS verifies against the trust store of the operating system                                                                                                                                                                                                                                  |
 | `winter-workspace` | `reqwest` 0.13, with `default-features = false`, `blocking`, and `rustls` | The blocking HTTP adapter in `src/http.rs` |
 | `winter-workspace` | `rustls` 0.23, without its default features | Typed TLS errors in `src/http.rs`, classified without matching error text |
-| `winter-workspace` | `thiserror` 2 | Typed redirect-policy errors in `src/http.rs` |
 | `winter-workspace` | `winter-workspace-core` | `src/main.rs`, which calls `run`, `src/interrupt.rs`, which holds `Interrupts`, `src/trace.rs`, which implements the tracer port, and `src/http.rs`, which implements `HttpGet` |
 | `winter-workspace`              | `serde_json` 1, a dev-dependency                                                                                                   | The `--json` results the tests read, in `tests/nested.rs`                                                                                                                                                                                                                                                                                                                                                            |
 | `winter-workspace` | `winter-workspace-test-support`, a dev-dependency | The tests under `tests/`, and the test modules of `src/interrupt.rs`, `src/trace.rs`, and `src/http.rs` |
@@ -147,12 +146,18 @@ port that starts a child process therefore builds the environment of the child f
 child inherit the environment of the process: an inherited one would lack those variables in every traced invocation.
 
 `crates/cli/src/http.rs` implements the core facade's `HttpGet` port with a blocking client. It owns redirect policy,
-explicit proxy configuration, and translation of client and typed TLS failures to `HttpError`; providers and the OS host
+explicit proxy configuration, raw redirect authorities (including explicit default ports), a monotonic whole-request
+timeout budget, and translation of client and typed TLS failures to `HttpError`; providers and the OS host
 own none of those transport details.
+It builds one blocking client per request. Its serial redirect loop publishes the validated proxy for each hop to
+that client's synchronized matcher, disables idle connection reuse so normalized-equal URLs can change route, and
+passes the remaining whole-request budget to each send. It preserves redirect Referer sanitization and suppresses
+the header on HTTPS-to-HTTP redirects.
 
 Outside their test modules, the process-boundary responsibilities are divided as follows. `main.rs` alone names the process streams, reads
-the process environment, and answers the exit code of an ending. Two files read the clock: `main.rs`, for the instant
-the trace settings are read at, and `trace.rs`, for the instant a span ends. The instant a span the sampler records
+the process environment, and answers the exit code of an ending. Three files read the clock: `main.rs`, for the instant
+the trace settings are read at, `trace.rs`, for the instant a span ends, and `http.rs`, for the shared redirect timeout.
+The instant a span the sampler records
 starts at, when the settings give no launch time, is read by the tracing SDK when the span is opened, and by no source
 of the binary. `interrupt.rs` alone reads or changes the disposition of a signal, writes to a file descriptor by its
 number, and ends the process without returning. In the binary, `trace.rs` alone removes a variable from the process
