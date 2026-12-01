@@ -230,8 +230,8 @@ fn a_description_with_every_key_parses_to_its_values() {
     assert_eq!(stub.env, ["WINTER_ENV", "WINTER_WORKSPACE_ROOT"]);
 
     assert_eq!(
-        scenario.deviation.map(|deviation| deviation.decision),
-        Some("decision:example/git-failure-rendering".to_owned())
+        scenario.deviation.map(|deviation| deviation.decisions),
+        Some(vec!["decision:example/git-failure-rendering".to_owned()])
     );
 }
 
@@ -901,4 +901,39 @@ fn a_meta_file_of_another_format_or_with_a_bad_key_is_refused() {
     let absent = Meta::parse(&written.replace("git_version = \"2.47.1\"\n", ""))
         .expect_err("the key is required");
     assert_eq!(absent.key, "git_version");
+}
+
+#[test]
+fn a_deviation_names_one_decision_or_a_list_of_them() {
+    let tree = TempTree::new().expect("a tree is created");
+    let root = scenarios_root(&tree);
+    for (name, value, expected) in [
+        ("one", "\"a\"", vec!["a"]),
+        ("many", "[\"a\", \"b\"]", vec!["a", "b"]),
+    ] {
+        let id = format!("cmd/{name}");
+        let dir = write_scenario(
+            &root,
+            &id,
+            &step_with(&format!("[deviation]\ndecision = {value}")),
+        );
+        std::fs::create_dir(dir.join("expected")).expect("expected/ is created");
+
+        let scenario = Scenario::load(&dir).expect("the description parses");
+
+        assert_eq!(
+            scenario.deviation.map(|deviation| deviation.decisions),
+            Some(expected.into_iter().map(str::to_owned).collect())
+        );
+    }
+}
+
+#[test]
+fn a_deviation_decision_that_is_empty_repeated_or_not_a_string_is_malformed() {
+    for value in ["[]", "[\"a\", \"a\"]", "[\"a\", 1]", "1", "true"] {
+        assert_malformed(
+            &step_with(&format!("[deviation]\ndecision = {value}")),
+            "decision",
+        );
+    }
 }
