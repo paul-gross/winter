@@ -129,17 +129,7 @@ fn steps(
 
     let index = declared_index(dispatch, diagnostics, &providers, ReadDeclared::Always);
     uninterrupted(dispatch)?;
-    if let Some(refusal) = index.collision() {
-        return Err(CheckFailure::Dispatch(refusal));
-    }
-    let undeclared: Vec<ServiceToken> = required
-        .iter()
-        .filter(|token| !index.entries.iter().any(|entry| declares(entry, token)))
-        .cloned()
-        .collect();
-    if !undeclared.is_empty() {
-        return Err(CheckFailure::Unknown { tokens: undeclared });
-    }
+    catalogued(&index, required)?;
 
     let patterns: Vec<String> = required.iter().map(ServiceToken::to_string).collect();
     let collected = collect_status(dispatch, diagnostics, &index, &patterns);
@@ -165,6 +155,27 @@ fn steps(
         start(dispatch, diagnostics, &index, &stopped, scopes, outcome)?;
     }
     wait(dispatch, diagnostics, &index, &patterns)
+}
+
+/// The judgement of what the providers of `index` declare, before anything is observed: no name two of them
+/// declare, and a declaration of each token of `required`.
+pub(crate) fn catalogued(
+    index: &ProviderIndex<'_>,
+    required: &[ServiceToken],
+) -> Result<(), CheckFailure> {
+    if let Some(refusal) = index.collision() {
+        return Err(CheckFailure::Dispatch(refusal));
+    }
+    let undeclared: Vec<ServiceToken> = required
+        .iter()
+        .filter(|token| !index.entries.iter().any(|entry| declares(entry, token)))
+        .cloned()
+        .collect();
+    if undeclared.is_empty() {
+        Ok(())
+    } else {
+        Err(CheckFailure::Unknown { tokens: undeclared })
+    }
 }
 
 /// Starts the services of `stopped`, and no other.
