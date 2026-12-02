@@ -11,6 +11,7 @@ pub(crate) mod status;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::declarations::DeclScope;
 use super::provider::{
     Backend, Declared, DoctorCheck, Invocation, LogOptions, LogSink, ProviderFailure,
     ServiceProvider, StatusDocument, Target,
@@ -26,8 +27,19 @@ impl ServiceProvider for ProcessCompose {
         Backend::ProcessCompose
     }
 
-    fn declared(&self, _: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
-        unbuilt("declared")
+    fn declared(&self, call: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
+        let declarations = declarations::load(call.files, call.root, call.diagnostics)
+            .map_err(|error| error.failure(call.root))?;
+        let of = |services: &[declarations::PcService], scope: DeclScope| {
+            let declare = move |service: &declarations::PcService| Declared {
+                name: service.name.clone(),
+                scope: scope.into(),
+            };
+            services.iter().map(declare).collect::<Vec<_>>()
+        };
+        let mut declared = of(&declarations.workspace_services, DeclScope::Workspace);
+        declared.extend(of(&declarations.services, DeclScope::Project));
+        Ok(declared)
     }
 
     fn up(
@@ -96,8 +108,11 @@ mod tests {
     use std::time::Duration;
 
     use super::ProcessCompose;
+    use crate::files::MemoryFiles;
     use crate::services::provider::*;
-    use crate::services::testing::{Unread, assert_unbuilt, calling, environment, target};
+    use crate::services::testing::{
+        Unread, assert_unbuilt, calling, calling_over, environment, target,
+    };
 
     #[test]
     fn backend_is_process_compose() {
@@ -114,12 +129,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn declared_fails_naming_the_action() {
-        assert_unbuilt(
-            calling(&ProcessCompose, |provider, call| provider.declared(call)),
-            "declared",
+    fn declaring(text: &str) -> Result<Vec<Declared>, ProviderFailure> {
+        let files = MemoryFiles::default().with(
+            "/ws/.winter/config/service-process-compose/config.toml",
+            text.as_bytes(),
         );
+        calling_over(&ProcessCompose, files, |provider, call| {
+            provider.declared(call)
+        })
+    }
+
+    #[test]
+    fn declared_lists_workspace_services_and_then_project_services_in_declaration_order() {
+        let service = |name: &str, scope: &str| {
+            format!("[[service]]\nname = \"{name}\"\ncmd = \"run\"\nscope = \"{scope}\"\n")
+        };
+        let text = [
+            service("a", "project"),
+            service("w1", "workspace"),
+            service("b", "project"),
+            service("w2", "workspace"),
+        ]
+        .concat();
+        let declared = |name: &str, scope| Declared {
+            name: name.to_owned(),
+            scope,
+        };
+        assert_eq!(
+            declaring(&text).expect("declares"),
+            [
+                declared("w1", DeclaredScope::Workspace),
+                declared("w2", DeclaredScope::Workspace),
+                declared("a", DeclaredScope::Env),
+                declared("b", DeclaredScope::Env),
+            ]
+        );
+    }
+
+    #[test]
+    fn declared_fails_with_exit_1_for_a_file_with_only_a_violation() {
+        let failure = declaring("[[service]]\nname = \"a\"\ncmd = \"run\"\nport = 0\n")
+            .expect_err("a violation");
+        assert_eq!(failure.exit, 1);
+        assert!(failure.message.contains("'a'"), "{}", failure.message);
+    }
+
+    #[test]
+    fn declared_fails_with_exit_1_for_a_missing_file() {
+        let failure = calling(&ProcessCompose, |provider, call| provider.declared(call))
+            .expect_err("no file");
+        assert_eq!(failure.exit, 1);
     }
 
     #[test]
