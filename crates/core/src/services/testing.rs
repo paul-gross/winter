@@ -1,7 +1,7 @@
 //! The in-memory provider double and the dispatch fixture shared by service and provision unit tests.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -17,7 +17,7 @@ use crate::diagnostics::Diagnostics;
 use crate::files::MemoryFiles;
 use crate::logging::Log;
 use crate::process::{Interrupts, ProcessEnv};
-use crate::programs::{Call, Exit, Finished, RunPrograms};
+use crate::programs::{Call, Exit, Finished, Group, Program, RunPrograms, Stdin};
 use crate::scope_env::LaunchEnvironment;
 
 /// Owned invocation values, not references to a worker's temporary invocation.
@@ -326,6 +326,77 @@ impl RunPrograms for Lookup<'_> {
             stderr: Vec::new(),
         })
     }
+}
+
+/// One program call as a [`Scripted`] port was given it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Made {
+    pub program: Program,
+    pub args: Vec<OsString>,
+    pub cwd: PathBuf,
+    /// The per-call overlay, in the order given.
+    pub env: Vec<(OsString, OsString)>,
+    pub remove: Vec<OsString>,
+    pub stdin: Stdin,
+    pub group: Group,
+    pub timeout: Option<Duration>,
+    /// Whether the call watched for an interrupt.
+    pub interruptible: bool,
+}
+
+/// A program port that records each call and answers the next scripted result; a call beyond the script
+/// panics.
+#[derive(Default)]
+pub(crate) struct Scripted {
+    pub(crate) answers: Mutex<VecDeque<io::Result<Finished>>>,
+    pub(crate) made: Mutex<Vec<Made>>,
+}
+
+impl Scripted {
+    /// A port that answers `answers` in order.
+    pub(crate) fn answering(answers: impl IntoIterator<Item = io::Result<Finished>>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into_iter().collect()),
+            made: Mutex::default(),
+        }
+    }
+
+    /// The calls made so far.
+    pub(crate) fn made(&self) -> Vec<Made> {
+        self.made.lock().expect("the calls").clone()
+    }
+}
+
+impl RunPrograms for Scripted {
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        let owned = |words: &[&OsStr]| words.iter().map(|&word| word.to_owned()).collect();
+        self.made.lock().expect("the calls").push(Made {
+            program: call.program,
+            args: owned(call.args),
+            cwd: call.cwd.to_owned(),
+            env: call
+                .env
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                .collect(),
+            remove: owned(call.remove),
+            stdin: call.stdin,
+            group: call.group,
+            timeout: call.timeout,
+            interruptible: call.interrupts.is_some(),
+        });
+        let mut answers = self.answers.lock().expect("the answers");
+        answers.pop_front().expect("a scripted answer")
+    }
+}
+
+/// A program that ended with `code`, having written `stdout` and `stderr`.
+pub(crate) fn ended(code: i32, stdout: &str, stderr: &str) -> io::Result<Finished> {
+    Ok(Finished {
+        exit: Exit::Code(code),
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+    })
 }
 
 /// A log sink for a call that is to write no record.
