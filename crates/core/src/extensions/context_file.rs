@@ -74,8 +74,8 @@ pub(crate) fn render(
                 None
             }
         });
-    let failure = match written {
-        Ok(_) if !utf8 => Some("existing file is not UTF-8".to_owned()),
+    let cause = match written {
+        Ok(_) if !utf8 => "existing file is not UTF-8".to_owned(),
         Ok(true) => {
             let mut names: Vec<&str> = selection.rows.iter().map(|row| row.name.as_str()).collect();
             names.sort_unstable();
@@ -88,11 +88,11 @@ pub(crate) fn render(
             return Ok(true);
         }
         Ok(false) => return Ok(true),
-        Err(cause) => Some(cause.to_string()),
+        Err(cause) => cause.to_string(),
     };
     emit(InitEvent::RepoError {
         repo: REPO.to_owned(),
-        error: format!("{CONTEXT_FILE} — {}", failure.unwrap_or_default()),
+        error: format!("{CONTEXT_FILE} — {cause}"),
     })?;
     Ok(false)
 }
@@ -134,9 +134,9 @@ pub(crate) fn select(
             }
             continue;
         };
-        let description = description_and_load(files, r, &mut selection.events);
+        let declared = declared(files, r, &mut selection.events);
         let project = r.source.starts_with(&projects);
-        let mut load = r.load.or(description.1).unwrap_or(if project {
+        let mut load = r.load.or(declared.load).unwrap_or(if project {
             LoadMode::Lazy
         } else {
             LoadMode::Eager
@@ -155,7 +155,7 @@ pub(crate) fn select(
             });
             load = LoadMode::Lazy;
         }
-        let described = |line: String| match &description.0 {
+        let described = |line: String| match &declared.description {
             Some(text) if !text.is_empty() => format!("{line} — {text}"),
             _ => line,
         };
@@ -194,23 +194,29 @@ pub(crate) fn select(
     selection
 }
 
+/// What a manifest contributes to a row.
+#[derive(Default)]
+struct Declared {
+    description: Option<String>,
+    load: Option<LoadMode>,
+}
+
 /// The manifest's description and load, read afresh; a failure is a non-failing event and no manifest.
-fn description_and_load(
-    files: &dyn ReadFiles,
-    r: &Extension,
-    events: &mut Vec<InitEvent>,
-) -> (Option<String>, Option<LoadMode>) {
+fn declared(files: &dyn ReadFiles, r: &Extension, events: &mut Vec<InitEvent>) -> Declared {
     if !r.manifest {
-        return (None, None);
+        return Declared::default();
     }
     match load_manifest(files, r, r.manifest) {
-        Ok(manifest) => (manifest.description, manifest.load),
+        Ok(manifest) => Declared {
+            description: manifest.description,
+            load: manifest.load,
+        },
         Err(error) => {
             events.push(InitEvent::RepoError {
                 repo: r.name.clone(),
                 error: RepoMessage::Manifest(error).to_string(),
             });
-            (None, None)
+            Declared::default()
         }
     }
 }

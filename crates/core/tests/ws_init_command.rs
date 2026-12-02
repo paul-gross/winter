@@ -613,3 +613,189 @@ fn a_nested_project_command_sees_no_spelling_of_the_virtual_environment_on_its_p
         );
     }
 }
+
+const CONTEXT: &str = "\
+[[standalone_repository]]
+name = 'tools'
+url = 'https://fixture.invalid/tools.git'
+load = 'eager'
+[[standalone_repository]]
+name = 'healthy'
+url = 'https://fixture.invalid/healthy.git'
+load = 'eager'
+";
+
+fn context_fixture(config: &str) -> TempTree {
+    let tree = TempTree::new().expect("isolated tree");
+    let mut builder = WorkspaceBuilder::new(&tree).config(config);
+    for name in ["api", "tools", "healthy"] {
+        builder = builder.remote(
+            name,
+            vec![CommitSpec {
+                message: "seed".into(),
+                files: vec![("index.md".into(), b"context\n".to_vec())],
+                ..CommitSpec::default()
+            }],
+        );
+    }
+    builder.root_repository("").build().expect("workspace");
+    tree
+}
+
+fn updated(rows: &[Value]) -> Vec<String> {
+    rows.iter()
+        .filter(|e| e["type"] == "repo_action" && e["action"] == "agents_winter_updated")
+        .map(|e| e["detail"].as_str().expect("detail").to_owned())
+        .collect()
+}
+
+#[test]
+fn the_context_file_lists_sorted_names_follows_opt_outs_and_leaves_authored_files() {
+    let tree = context_fixture(CONTEXT);
+    let authored = [
+        ("AGENTS.md", "user rules\n"),
+        ("CLAUDE.md", "@AGENTS.md\n"),
+        ("AGENTS.local.md", "local\n"),
+        ("CLAUDE.winter.md", "legacy\n"),
+    ];
+    for (path, content) in authored {
+        write(&tree, path, content);
+    }
+    let rows = run(&tree, true).events(0, "ws init");
+    assert_eq!(updated(&rows), ["healthy, tools"]);
+    assert!(rows.iter().any(|e| {
+        e["type"] == "repo_action"
+            && e["repo"] == "winter-extensions"
+            && e["location"]
+                == tree
+                    .workspace_dir()
+                    .join("AGENTS.winter.md")
+                    .to_str()
+                    .unwrap()
+    }));
+    assert_eq!(
+        read(&tree, "AGENTS.winter.md"),
+        "# Path notation resolution\n\n- **healthy**: @healthy/index.md\n- **tools**: @tools/index.md\n"
+    );
+    for (path, content) in authored {
+        assert_eq!(read(&tree, path), content, "{path}");
+    }
+
+    let repeat = run(&tree, false);
+    repeat.assert_success("repeat");
+    assert!(!repeat.stdout.contains("AGENTS.winter.md updated"));
+
+    write(
+        &tree,
+        CONFIG,
+        &CONTEXT.replace("name = 'healthy'", "name = 'healthy'\nextension = false"),
+    );
+    let text = run(&tree, false);
+    text.assert_succeeded("opt out");
+    assert!(
+        text.stdout
+            .contains("[winter-extensions] AGENTS.winter.md updated: tools"),
+        "{}",
+        text.stdout
+    );
+    assert_eq!(
+        read(&tree, "AGENTS.winter.md"),
+        "# Path notation resolution\n\n- **tools**: @tools/index.md\n"
+    );
+}
+
+#[test]
+fn no_context_file_and_no_legacy_shim_appear_without_a_row() {
+    let tree = context_fixture("");
+    run(&tree, true).events(0, "ws init");
+    assert!(!tree.workspace_dir().join("AGENTS.winter.md").exists());
+    assert!(!tree.workspace_dir().join("CLAUDE.winter.md").exists());
+}
+
+#[test]
+fn an_unwritable_context_file_exits_1_reports_the_cause_and_stays_as_it_was() {
+    for directory in [false, true] {
+        let tree = context_fixture(CONTEXT);
+        let path = tree.workspace_dir().join("AGENTS.winter.md");
+        if directory {
+            fs::create_dir(&path).expect("directory");
+        } else {
+            fs::write(&path, [0xff, 0xfe]).expect("bytes");
+        }
+        let ended = run(&tree, false);
+        ended.assert_reported("unwritable");
+        assert!(
+            ended
+                .stderr
+                .contains("[winter-extensions] ERROR: AGENTS.winter.md — "),
+            "{}",
+            ended.stderr
+        );
+        assert!(
+            ended.stderr.contains("standalone/ failed"),
+            "{}",
+            ended.stderr
+        );
+        if directory {
+            assert!(path.is_dir());
+        } else {
+            assert_eq!(fs::read(&path).expect("bytes"), [0xff, 0xfe]);
+        }
+    }
+}
+
+#[test]
+fn eager_on_a_project_is_a_non_failing_error_and_the_row_stays_a_project_row() {
+    let tree = context_fixture(
+        "[[project_repository]]\nname = 'api'\nurl = 'https://fixture.invalid/api.git'\nload = 'eager'\n",
+    );
+    let rows = run(&tree, true).events(0, "ws init");
+    assert!(rows.iter().any(|e| {
+        e["type"] == "repo_error"
+            && e["repo"] == "api"
+            && e["error"]
+                .as_str()
+                .expect("error")
+                .contains("not available to a project-repo extension")
+    }));
+    assert!(read(&tree, "AGENTS.winter.md").contains("- **api**: `<env>/api/index.md`"));
+}
+
+#[test]
+fn a_manifest_that_does_not_load_is_reported_and_its_row_renders_by_kind_defaults() {
+    let tree = TempTree::new().expect("isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config(
+            "[[standalone_repository]]\nname = 'tools'\nurl = 'https://fixture.invalid/tools.git'\nload = 'eager'\n",
+        )
+        .remote(
+            "tools",
+            vec![CommitSpec {
+                message: "seed".into(),
+                files: vec![
+                    ("index.md".into(), b"context\n".to_vec()),
+                    ("winter-ext.toml".into(), b"invalid [".to_vec()),
+                ],
+                ..CommitSpec::default()
+            }],
+        )
+        .root_repository("")
+        .build()
+        .expect("workspace");
+    let ended = run(&tree, true);
+    let rows: Vec<Value> = ended
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|e| e["type"] == "repo_error" && e["repo"] == "tools"),
+        "{}",
+        ended.stdout
+    );
+    assert_eq!(
+        read(&tree, "AGENTS.winter.md"),
+        "# Path notation resolution\n\n- **tools**: @tools/index.md\n"
+    );
+}
