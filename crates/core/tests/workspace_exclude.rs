@@ -570,6 +570,34 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
 }
 
 #[test]
+fn finalize_lists_the_added_blocks_in_file_order_and_then_the_removed_one() {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    f.finalize(&root, AdoptExtensions::All, &[eligible("alpha", &[])], &[]);
+
+    let answer = f.finalize(
+        &root,
+        AdoptExtensions::All,
+        &[eligible("gamma", &[]), eligible("beta", &[])],
+        &[],
+    );
+
+    assert_eq!(
+        answer,
+        updated(
+            &file,
+            &["beta", "gamma"],
+            &[
+                ("gamma", BlockChange::Created),
+                ("beta", BlockChange::Created),
+                ("alpha", BlockChange::Removed),
+            ]
+        )
+    );
+}
+
+#[test]
 fn finalize_leaves_a_kept_block_as_it_is() {
     let f = fixture();
     let root = f.plain();
