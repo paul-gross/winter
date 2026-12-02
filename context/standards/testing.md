@@ -105,6 +105,11 @@ Choose the lowest tier that can make the claim:
   `/bin/sh` stand-in the file's one fixture constructor writes to `bin/` of the tree before any run, so no call reaches
   a docker of the host. The stand-in runs base utilities on the pinned `PATH` and nothing else, records each call under
   `calls/`, and answers what the test wrote for it in its tree.
+- A component test of the process-compose supervisor, in `crates/core/tests/process_compose_supervisor.rs`, calls the
+  re-exported `pc_presence`, `pc_inspect`, and `pc_launch` with `OsPrograms` and `OsProviderHost` over a snapshot built
+  from its tree's `PinnedEnv::variables`, with `PATH` set to the tree's `bin/` alone, so no `process-compose` of the
+  host is found. The `process-compose` it starts is a `/bin/sh` stand-in the file's fixture writes to `bin/` of the
+  tree. The stand-in uses shell builtins only and records each call under `calls/`.
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no

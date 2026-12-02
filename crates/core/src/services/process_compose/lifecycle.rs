@@ -1,8 +1,13 @@
 //! The failures of the process-compose provider's actions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::programs::Exit;
 use crate::services::provider::ProviderFailure;
+
+/// Where process-compose is installed from, and the oldest version the provider drives.
+const INSTALL_URL: &str = "https://f1bonacc1.github.io/process-compose/installation/";
+const REQUIRED_VERSION: &str = "1.122.0";
 
 /// Why a process-compose action ended; every failure exits 1.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,8 +28,62 @@ pub enum PcFailure {
         fallback: PathBuf,
         limit: usize,
     },
+    /// `process-compose` is not on `PATH`; `left` is the scope and socket of an instance that could not be
+    /// stopped for want of it.
+    #[error("{}", binary_missing(left.as_ref()))]
+    BinaryMissing { left: Option<(String, PathBuf)> },
+    /// The daemon was not launched or did not answer; the tail is the end of its own log, when readable.
+    #[error("{}", launch_failed(headline, daemon_log_tail))]
+    Launch {
+        headline: String,
+        daemon_log_tail: Vec<String>,
+    },
+    /// A supervisor call that must succeed did not.
+    #[error("process-compose {call} failed: {}", ending(*exit, stderr))]
+    Call {
+        call: String,
+        exit: Exit,
+        stderr: String,
+    },
+    #[error("process-compose could not be started: {cause}")]
+    Start { cause: String },
     #[error("{}: {cause}", path.display())]
     Io { path: PathBuf, cause: String },
+}
+
+fn binary_missing(left: Option<&(String, PathBuf)>) -> String {
+    let mut message = format!(
+        "process-compose is not on PATH; install process-compose {REQUIRED_VERSION} or newer from \
+         {INSTALL_URL} and put it on PATH"
+    );
+    if let Some((scope, socket)) = left {
+        let socket: &Path = socket;
+        message.push_str(&format!(
+            "; the instance of scope {scope} at {} was left running",
+            socket.display()
+        ));
+    }
+    message
+}
+
+/// How a call ended, with what it wrote on stderr when it wrote anything.
+fn ending(exit: Exit, stderr: &str) -> String {
+    let ended = match exit {
+        Exit::Code(code) => format!("exit {code}"),
+        Exit::Signal(signal) => format!("ended by signal {signal}"),
+    };
+    match stderr.trim() {
+        "" => ended,
+        written => format!("{ended}: {written}"),
+    }
+}
+
+fn launch_failed(headline: &str, tail: &[String]) -> String {
+    if tail.is_empty() {
+        headline.to_owned()
+    } else {
+        format!("{headline}; daemon log:\n{}", tail.join("\n"))
+    }
 }
 
 impl From<PcFailure> for ProviderFailure {
@@ -41,6 +100,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::PcFailure;
+    use crate::programs::Exit;
     use crate::services::provider::ProviderFailure;
 
     #[test]
@@ -67,5 +127,77 @@ mod tests {
         for part in ["/a/pc.sock", "/b/x.sock", "107", "XDG_RUNTIME_DIR", "alpha"] {
             assert!(message.contains(part), "{message}");
         }
+    }
+
+    #[test]
+    fn a_missing_binary_names_the_install_page_the_version_and_what_was_left() {
+        let message = PcFailure::BinaryMissing { left: None }.to_string();
+        for part in [
+            "not on PATH",
+            "1.122.0",
+            "https://f1bonacc1.github.io/process-compose/installation/",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(!message.contains("left running"), "{message}");
+
+        let message = PcFailure::BinaryMissing {
+            left: Some(("alpha".to_owned(), PathBuf::from("/ws/alpha/pc.sock"))),
+        }
+        .to_string();
+        for part in ["1.122.0", "alpha", "/ws/alpha/pc.sock", "left running"] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_launch_failure_shows_the_daemon_log_tail_when_there_is_one() {
+        let bare = PcFailure::Launch {
+            headline: "process-compose up failed".to_owned(),
+            daemon_log_tail: Vec::new(),
+        };
+        assert_eq!(bare.to_string(), "process-compose up failed");
+        let tailed = PcFailure::Launch {
+            headline: "process-compose daemon did not come up".to_owned(),
+            daemon_log_tail: vec!["one".to_owned(), "two".to_owned()],
+        };
+        assert_eq!(
+            tailed.to_string(),
+            "process-compose daemon did not come up; daemon log:\none\ntwo"
+        );
+    }
+
+    #[test]
+    fn a_failed_call_names_the_call_its_ending_and_its_stderr() {
+        let coded = PcFailure::Call {
+            call: "project update".to_owned(),
+            exit: Exit::Code(3),
+            stderr: "bad project\n".to_owned(),
+        };
+        assert_eq!(
+            coded.to_string(),
+            "process-compose project update failed: exit 3: bad project"
+        );
+        let signalled = PcFailure::Call {
+            call: "stop api".to_owned(),
+            exit: Exit::Signal(9),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            signalled.to_string(),
+            "process-compose stop api failed: ended by signal 9"
+        );
+    }
+
+    #[test]
+    fn a_start_failure_carries_the_operating_system_message() {
+        let message = PcFailure::Start {
+            cause: "No such file or directory".to_owned(),
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "process-compose could not be started: No such file or directory"
+        );
     }
 }

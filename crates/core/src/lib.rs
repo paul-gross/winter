@@ -243,8 +243,10 @@ pub use services::logs::{LogBound, LogRequest, LogsEnd, logs as service_logs};
 pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 pub use services::process_compose::ProcessCompose;
 pub use services::process_compose::instance::{
-    PcScope, lock_or_unlocked as pc_lock_or_unlocked, socket_path as pc_socket_path,
-    take_lock as pc_take_lock,
+    CallEnvironment as PcCallEnvironment, ControlFailure as PcControlFailure,
+    Instance as PcInstance, PcScope, ProcessInfo as PcProcessInfo, Supervisor as PcSupervisor,
+    inspect as pc_inspect, launch as pc_launch, lock_or_unlocked as pc_lock_or_unlocked,
+    presence as pc_presence, socket_path as pc_socket_path, take_lock as pc_take_lock,
 };
 pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{

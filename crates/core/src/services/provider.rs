@@ -64,18 +64,20 @@ pub struct Invocation<'a, 'd> {
     pub diagnostics: &'a mut Diagnostics<'d>,
 }
 
+/// `MANAGED_NAMES` as the names a program call removes.
+pub(crate) static MANAGED_REMOVED: LazyLock<[&OsStr; MANAGED_NAMES.len()]> =
+    LazyLock::new(|| MANAGED_NAMES.map(OsStr::new));
+
 /// The start of a helper, a program without a scope workload: `args`, the first naming the program, run in
 /// `cwd` and captured, without the managed variables, with no input and no timeout, in the group of this process.
 pub(crate) fn helper_call<'a>(args: &'a [&'a OsStr], cwd: &'a Path) -> Call<'a> {
-    static MANAGED: LazyLock<[&OsStr; MANAGED_NAMES.len()]> =
-        LazyLock::new(|| MANAGED_NAMES.map(OsStr::new));
     Call {
         program: Program::Argv,
         args,
         cwd,
         timeout: None,
         env: &[],
-        remove: MANAGED.as_slice(),
+        remove: MANAGED_REMOVED.as_slice(),
         stdin: Stdin::Null,
         group: Group::Inherit,
         interrupts: None,
