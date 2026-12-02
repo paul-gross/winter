@@ -24,7 +24,7 @@ is moved to the new name. Show the user both paths and move it.
 
 - `docker`: this build holds this backend; see Docker, below.
 - `process-compose`: this build does not yet hold this backend, so its configuration activates nothing.
-- `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it.
+- `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it; see tmux, below.
 
 ## Docker
 
@@ -89,6 +89,86 @@ plugin is installed (`docker compose version`). No container is started.
 | Daemon access   | socket permissions and group, rootless mode, Docker Desktop's context       | the `docker` CLI's own context selection; no `DOCKER_HOST` is set and no socket is read                   |
 | Port publishing | Linux bridge publishing, Docker Desktop's forwarder, IPv4 and IPv6 bindings | `PublishedPort` as docker reports it, once per port number, without the host address                      |
 | Compose         | the plugin's version                                                        | `ps --format json` as one JSON array or one object per line; `up -d`, `down`, `stop`, `rm -f`, `ps --all` |
+
+## tmux
+
+`.winter/config/service-tmux/config.toml` activates the tmux provider. It runs each service in a pane of a tmux session
+on a dedicated server, `tmux -L winter`, which is shared by every workspace on the host.
+
+### Configuration
+
+A `config.local.toml` beside the file is an overlay. It replaces the top-level keys `session_prefix`, `env_file`,
+`layout_hook`, and `workspace_layout_hook`, merges `[logs]` key by key, and merges a `[[service]]` entry into the
+committed one of the same name, key by key (`env` too); any other key of it is not read. The keys of `config.toml`, all
+optional:
+
+- `env_file`: a file, relative to the scope root, sourced into the environment of every service.
+- `layout_hook`, `workspace_layout_hook`: an executable, relative to the configuration directory, that lays out the
+  panes of a new feature session or workspace session; see Sessions, below.
+- `session_prefix`: deprecated. It still wins over the workspace's `service_prefix`, with a warning. Set `service_prefix`
+  in `.winter/config.toml` instead.
+- `[logs]`: `rotate_size_bytes` (10485760), `max_rotations` (5), and `retention_seconds` (604800), all integers.
+- `[[service]]`: one table per service, with a `name` and a `target`; the keys below.
+
+A service has these keys: `target`, a pane written `<window>.<pane>`; `cmd`, the command, where an empty one leaves an
+interactive shell; `command`, the deprecated name of `cmd`, which warns; `scope`, `project` (the default, a feature
+environment) or `workspace`; `log`; `cwd`, relative to the scope root; `depends_on`, a list of patterns; `port`; `[service.env]`,
+a table of strings that may reference `${NAME}`; `[service.health]`, with a `type` of `url`, `cmd`, `log`, or `uptime`, a
+`target`, and an optional `timeout` in seconds; and `[service.startup]`, with `retries` (0) and `retry_delay` (2 seconds).
+A key not named here is ignored, with no warning, unlike Docker's. `log = "memory"` is refused: use `file` or `pane`.
+A value of the wrong type is refused when the file loads, naming the key.
+
+### Sessions
+
+A scope runs as the session `<prefix>-<scope>`, such as `myapp-alpha` or `myapp-workspace`, where the prefix is the
+workspace's `service_prefix`. Attach with `tmux -L winter attach -t '=<session>:'`. The session carries the user options
+`@winter-workspace`, the workspace path, and `@winter-scope`, the scope. Only a session with both marks, of this
+workspace, is the provider's: `up` and `down` on a session of the same name without them exit 1, change nothing, and
+say it carries no workspace mark. `tmux -L winter list-sessions -F '#{session_name} #{@winter-workspace}'` shows what
+runs.
+
+A new session has one pane, `0.0`, and the provider never splits it. A service whose `target` is any other pane needs a
+layout hook that makes it: `layout_hook` for the feature scope and `workspace_layout_hook` for the `workspace` scope.
+Without one, `up` tears the session down again and exits 1.
+
+A service's launch line runs in its pane's shell. For a feature scope, and for a workspace service with a
+`[service.env]`, it first runs `winter env <scope> --resolve`, so `winter` must be on the pane's login-shell `PATH`.
+
+### Logs
+
+`log = "file"` (the default) captures the output of a service to `.winter/logs/<name>.log` under the scope root, each
+line stamped with a UTC time and a tab. A segment is `<name>.log`, then `<name>.log.1` to `<name>.log.<max_rotations>`,
+the newest first. A log rotates when it reaches `rotate_size_bytes`; each launch, by `up` or `restart`, also moves a
+non-empty current log to `.1`. `max_rotations = 0` keeps no rotated segment, and `retention_seconds = 0` disables
+retention; neither disables the other, and `rotate_size_bytes` must be positive. An `up` that creates the session
+removes rotated segments older than `retention_seconds`, and nothing else is pruned.
+
+`log = "pane"` leaves the output on the pane's screen and captures nothing. `service logs` reads what the pane shows.
+Following one emits the lines past a count of the visible pane, so once the pane is full it emits nothing more. This is
+on top of the two warnings `service logs` already prints about pane-mode services.
+
+### Ports and probes
+
+A `port` is a number in `1..=65535`, or `WINTER_PORT_BASE + <offset>`; the workspace scope reads
+`WINTER_WORKSPACE_PORT_BASE` instead. A `url` probe is healthy on a 2xx answer to a GET, and a `cmd` probe on exit 0, both
+within `timeout` (5 seconds when none); `uptime` takes a count and `s`, `m`, `h`, or `d`; and `log` takes a regular
+expression in Python's `re` dialect, searched in the last 64 KiB of the log file or the visible pane. A pattern with no
+equivalent in this build never reads healthy. A service is `running` only while its pane's shell has a child process, and
+its uptime is the longest-running direct child's, never the shell's.
+
+### Recovery
+
+`down` and `restart` end a service by signalling the processes under its pane, which only Linux supports. On any other
+system nothing is signalled: a whole or partial `down`, a `restart`, and a startup retry each exit 1 and leave the
+session. By hand, list the pane processes with `tmux -L winter list-panes -s -t '=<session>:' -F '#{pane_pid}'`, end
+each tree with `pgrep -P` and `kill`, then remove the session with `tmux -L winter kill-session -t '=<session>:'`.
+
+### Prerequisites
+
+The doctor checks of the tmux provider fail when `tmux` is not on `PATH` (`tmux -V`), when `winter` is not on a login
+shell's `PATH` (`$SHELL -l -c 'command -v winter'`), and when process inspection is missing (Linux, `pgrep`, and `ps`).
+Every other check only warns. The server loads `~/.tmux.conf`, whose `base-index` and `pane-base-index` move the pane
+numbers a `target` names, so leave them at 0.
 
 ## Use the result
 

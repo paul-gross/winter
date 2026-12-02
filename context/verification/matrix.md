@@ -1059,6 +1059,92 @@ so the producer needs no cleanup.
 `ls logs/`, and file contents outside `$base`, then remove only the exact fresh directory: `cd "$root"`, then
 `case "$base" in "$root"/manual-service-tmux-log-writer.*) rm -rf -- "$base";; *) echo 'Refusing cleanup';; esac`.
 
+### `workspace:manual-tmux`
+
+Exercises the tmux provider against a real tmux server through the built binary, and checks that `context
+setup/service-orchestration` says what the run showed. Use it when changing the provider, `log_writer.rs`, or the tmux
+topic text. No automated tier starts a real tmux, so it alone shows the session and its marks, the capture writer in a
+pane, the follow of both log modes, restart rotation, and the refusal of a session with no mark. Complete the feature
+environment's provision step before building there. It needs tmux and Linux, and `~/.tmux.conf` must set neither
+`base-index` nor `pane-base-index`, since the server loads it and the targets `0.0` and `0.1` depend on it.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
+from the checkout after bootstrap, in one Bash shell without `set -e`, since the expected failures need captured
+statuses. The host may run a live `winter` tmux server and a `winter` binary of its own: the fixture never reaches
+either. `TMUX_TMPDIR` is set inside `$base` and `TMUX` is unset in every shell of the run, so the server is the run's
+own. Both services are of the `workspace` scope with no `[service.env]`, so no launch line runs `winter env`. The layout
+hook splits window 0 and refuses a socket outside `$base`. Each `cmd` runs its loop in a child process, `sh -c`, since a
+loop of builtins in the pane's shell reads `stopped` between its `sleep`s. Never substitute a live workspace for the
+fixture.
+
+```bash
+cargo build --workspace --locked || exit 1
+B=$(realpath target/debug/winter-workspace)
+root=$(realpath "${BLIZZARD_TMPDIR:-${TMPDIR:-/tmp}}") || exit 1
+p=$root
+while :; do
+  if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+     { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 1
+  fi
+  test "$p" = / && break
+  p=$(dirname "$p")
+done
+base=$(mktemp -d "$root/manual-tmux.XXXXXX") || exit 1
+ws=$base/workspace
+mkdir -p "$ws/.winter/config/service-tmux" "$base/tmux" || exit 1
+printf 'service_prefix = "mt%s"\n' "$$" >"$ws/.winter/config.toml"
+export TMUX_TMPDIR=$base/tmux OTEL_SDK_DISABLED=true
+unset TMUX
+cat >"$ws/.winter/config/service-tmux/layout.sh" <<HOOK
+#!/bin/sh
+case "\${TMUX%%,*}" in "$base"/*) ;; *) echo 'foreign tmux socket' >&2; exit 1;; esac
+exec tmux -L "\$WINTER_TMUX_SOCKET" split-window -d -t "\$WINTER_TMUX_SESSION:0"
+HOOK
+chmod +x "$ws/.winter/config/service-tmux/layout.sh"
+cat >"$ws/.winter/config/service-tmux/config.toml" <<'TOML'
+workspace_layout_hook = "layout.sh"
+[logs]
+rotate_size_bytes = 1048576
+
+[[service]]
+name = "filer"
+scope = "workspace"
+target = "0.0"
+cmd = "sh -c 'i=0; while :; do i=$((i+1)); echo file-$i; sleep 1; done'"
+
+[[service]]
+name = "paner"
+scope = "workspace"
+target = "0.1"
+log = "pane"
+cmd = "sh -c 'i=0; while :; do i=$((i+1)); echo pane-$i; sleep 1; done'"
+TOML
+cd "$ws" || exit 1
+S=mt$$-workspace
+```
+
+Run the cases in order, with `sleep 2` after each start so the services are running. `<time>` stands for a UTC time such
+as `2026-01-02T03:04:05.000006Z`, followed by one tab.
+
+| Case                          | Run                                                                                                                                                                                                  | Expected                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Up                         | `"$B" service up workspace`, then `tmux -L winter has-session -t "=$S:"`, `tmux -L winter show-options -v -t "=$S:" @winter-workspace` and `@winter-scope`, `tmux -L winter list-panes -s -t "=$S:" -F '#{window_index}.#{pane_index}'`, and `"$B" service status workspace` | `up` exits 0 with stderr `started in session <prefix>-workspace`. `has-session` exits 0, which shows that the attach target `tmux -L winter attach -t '=<session>:'` resolves; the run is headless, so do not attach. The marks are the path of `workspace/` and `workspace`. The panes are `0.0` and `0.1`. Status shows `filer` and `paner` `running`. |
+| 2. Follow                     | `set -m; "$B" service logs --follow workspace >"$base/follow.out" 2>"$base/follow.err" & fp=$!; set +m`, then `sleep 4; kill -INT $fp; wait $fp`, then `"$B" service status workspace`, run within a few seconds of case 1 | The exit is 130. `follow.out` interleaves lines of `workspace/filer` and `workspace/paner`. `follow.err` holds only the two pane-mode warnings. Both services are still `running`. The pane has room only for a pane's height of lines: a follow of the pane-mode service emits nothing more once it is full, so do not run this case later.                              |
+| 3. Log and restart rotation   | `head -2 .winter/logs/filer.log`, then `"$B" service restart workspace/filer`, then `sleep 3; ls .winter/logs; head -2 .winter/logs/filer.log.1; wc -l .winter/logs/*`                              | Before: entries `<time>file-1` and `<time>file-2`. The restart exits 0 with `restarted filer in <session>:0.0`. Afterwards `filer.log.1` holds the old entries from `file-1`, and `filer.log` is new and growing.                                                                                                                                                    |
+| 4. Partial down               | `"$B" service down workspace/filer`, then `"$B" service status workspace`, then `tmux -L winter list-panes -s -t "=$S:" -F '#{pane_index} #{pane_pid}'`                                              | Exit 0 with stderr `stopped filer in <session>; session still running`. `filer` is `stopped` and `paner` is `running`. Both panes and their shells remain.                                                                                                                                                                                                           |
+| 5. Whole down                 | `"$B" service down workspace`, then `tmux -L winter has-session -t "=$S:"`                                                                                                                          | `down` exits 0. `has-session` exits 1: the session is gone.                                                                                                                                                                                                                                                                                                           |
+| 6. Session with no mark       | `tmux -L winter new-session -d -s "$S"`, then `"$B" service up workspace`, then `"$B" service down workspace`, each with stdout to a file, then `tmux -L winter has-session -t "=$S:"`, then `tmux -L winter kill-session -t "=$S:"` | Both calls exit 1 with empty stdout, and each stderr says the session carries no workspace mark. `has-session` exits 0: nothing was stopped. The `kill-session` is the by-hand removal the message gives.                                                                                                                                                            |
+| 7. The topic                  | `"$B" context setup/service-orchestration`                                                                                                                                                          | The `## tmux` section agrees with cases 1 to 6: the session name `<prefix>-<scope>`, the two marks, the attach target, the segment names `<name>.log` and `<name>.log.1`, the rotation by a restart, and the limit of following a pane-mode service. It claims nothing the run contradicted.                                                                           |
+
+**Success.** Every case ends as stated. `tmux -L winter kill-server`, run in the same shell, ends the run's server; "no
+server running" or "server exited unexpectedly" is acceptable, since the server exits with its last session. No process
+of the run remains: `pgrep -af "$base"` finds none. Nothing outside `$base` changed, and the host's own `winter` tmux
+server was not reached. Retain each case's command, exit code, and key output outside `$base`, then remove only the exact
+fresh directory: `cd "$root"`, then
+`case "$base" in "$root"/manual-tmux.*) rm -rf -- "$base";; *) echo 'Refusing cleanup';; esac`.
+
 ### `workspace:manual-interrupt`
 
 Exercises what the built binary does with SIGINT: that `main` calls the installer of `crates/cli/src/interrupt.rs`, and
