@@ -52,7 +52,7 @@ pub(crate) struct Restart {
 
 /// Why the declarations could not be loaded.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub(crate) enum PcDeclarationError {
+pub enum PcDeclarationError {
     #[error("{}: no such file", path.display())]
     Missing { path: PathBuf },
     #[error("{}: cannot be read: {cause}", path.display())]
@@ -101,7 +101,7 @@ fn found_text(found: &Option<ValueType>) -> String {
 
 /// The first fault of the file. An entry's `index` counts `[[service]]` from 0.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub(crate) enum PcFault {
+pub enum PcFault {
     #[error("`service` must be an array of tables, not {found}")]
     ServiceNotArray { found: ValueType },
     #[error("`[[service]]` entry {index} must be a table, not {found}")]
@@ -156,7 +156,7 @@ pub(crate) enum PcFault {
 
 /// A key of a `[[service]]` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PcField {
+pub enum PcField {
     Cmd,
     Cwd,
     Env,
@@ -200,7 +200,7 @@ impl fmt::Display for PcField {
 
 /// What is wrong with declarations that loaded.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub(crate) enum PcViolation {
+pub enum PcViolation {
     #[error("service name '{name}' is declared more than once")]
     DuplicateName { name: String },
     #[error("{} service '{name}': `cwd` '{value}' is outside the scope root", scope_label(*scope))]

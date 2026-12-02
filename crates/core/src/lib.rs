@@ -244,6 +244,9 @@ pub use services::host::{
 pub use services::logs::{LogBound, LogRequest, LogsEnd, logs as service_logs};
 pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 pub use services::process_compose::ProcessCompose;
+pub use services::process_compose::declarations::{
+    PcDeclarationError, PcFault, PcField, PcViolation,
+};
 pub use services::process_compose::instance::{
     CallEnvironment as PcCallEnvironment, ControlFailure as PcControlFailure,
     Instance as PcInstance, InstanceState as PcInstanceState, PcScope,
