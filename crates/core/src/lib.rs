@@ -84,6 +84,10 @@ mod workspace_files;
 mod workspace_root;
 
 pub use agent_models::canonical::{CanonicalAgent, ParseError, Tools, parse as parse_agent};
+pub use agent_models::resolve::{
+    AgentResolution, EffortLayer, EffortResolution, ModelResolution, OverrideModel,
+    ResolutionError as AgentResolutionError, override_layer, resolve as resolve_agent_model,
+};
 pub use agent_models::tiers::{ModelLayer, SourcedValue, TierCell, TierTable};
 pub use agent_models::yaml::{YamlError, YamlMapping, YamlType, YamlValue, read_yaml};
 pub use agents_md::{Conflict, Placement, SAFETY_BLOCK, Shim, place, refresh, shim};
