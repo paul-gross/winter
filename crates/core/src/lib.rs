@@ -279,5 +279,6 @@ pub use trace::{
     span_name,
 };
 pub use workspace_exclude::{
-    Eligible, Extra, Finalized, Located, finalize, locate, locate_for_write, write_block,
+    BlockChange, Eligible, Extra, Finalized, Located, finalize, locate, locate_for_write,
+    write_block,
 };

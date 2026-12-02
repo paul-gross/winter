@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use winter_workspace_core::{
-    AdoptExtensions, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure, GitOperation,
+    AdoptExtensions, BlockChange, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure, GitOperation,
     Located, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadFiles, RepoMessage,
     RunPrograms, Termination, finalize, locate, locate_for_write, write_block,
 };
@@ -234,10 +234,14 @@ fn standalone(name: &str) -> String {
     block(name, &[&format!("/.winter/ext/{name}/")])
 }
 
-fn updated(file: &Path, names: &[&str]) -> Finalized {
+fn updated(file: &Path, names: &[&str], changes: &[(&str, BlockChange)]) -> Finalized {
     Finalized::Updated {
         file: file.to_path_buf(),
         names: names.iter().map(|name| (*name).to_owned()).collect(),
+        changes: changes
+            .iter()
+            .map(|(name, change)| ((*name).to_owned(), *change))
+            .collect(),
     }
 }
 
@@ -492,7 +496,15 @@ fn finalize_replaces_the_block_of_an_eligible_extension_that_changed_where_it_st
             &[],
         );
 
-        assert_eq!(answer, updated(&file, &["alpha", "beta"]), "{relative}");
+        assert_eq!(
+            answer,
+            updated(
+                &file,
+                &["alpha", "beta"],
+                &[("alpha", BlockChange::Updated)]
+            ),
+            "{relative}"
+        );
         let alpha = block("alpha", &[&format!("/{relative}/"), "/new"]);
         let beta = standalone("beta");
         assert_eq!(read(&file), format!("{CONFIG_BLOCK}\n{alpha}\n{beta}"));
@@ -514,7 +526,17 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
 
     let first = f.finalize_with(&root, AdoptExtensions::All, &both, lines, &[]);
 
-    assert_eq!(first, updated(&file, &["alpha", "beta"]));
+    assert_eq!(
+        first,
+        updated(
+            &file,
+            &["alpha", "beta"],
+            &[
+                ("beta", BlockChange::Created),
+                ("alpha", BlockChange::Created)
+            ]
+        )
+    );
     assert_eq!(
         read(&file),
         format!("{USER_LINE}\n{projects}\n{CONFIG_BLOCK}\n{beta}\n{alpha}")
@@ -526,7 +548,10 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
 
     let one = f.finalize(&root, AdoptExtensions::Winter, &both[1..], &[]);
 
-    assert_eq!(one, updated(&file, &["alpha"]));
+    assert_eq!(
+        one,
+        updated(&file, &["alpha"], &[("beta", BlockChange::Removed)])
+    );
     assert_eq!(
         read(&file),
         format!("{USER_LINE}\n{projects}\n{CONFIG_BLOCK}\n{alpha}")
@@ -534,7 +559,10 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
 
     let none = f.finalize(&root, AdoptExtensions::All, &[], &[]);
 
-    assert_eq!(none, updated(&file, &[]));
+    assert_eq!(
+        none,
+        updated(&file, &[], &[("alpha", BlockChange::Removed)])
+    );
     assert_eq!(
         read(&file),
         format!("{USER_LINE}\n{projects}\n{CONFIG_BLOCK}")
@@ -552,7 +580,10 @@ fn finalize_leaves_a_kept_block_as_it_is() {
 
     let answer = f.finalize(&root, AdoptExtensions::All, &[], &["held"]);
 
-    assert_eq!(answer, updated(&file, &[]));
+    assert_eq!(
+        answer,
+        updated(&file, &[], &[("gone", BlockChange::Removed)])
+    );
     let held = block("held", &["/held/"]);
     assert_eq!(read(&file), format!("{held}\n{CONFIG_BLOCK}"));
 }

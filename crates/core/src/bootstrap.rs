@@ -13,7 +13,7 @@ use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
 use crate::termination::{ConfigError, InternalError, Termination};
-use crate::workspace_exclude::{self, Eligible, Finalized};
+use crate::workspace_exclude::{self, BlockChange, Eligible, Finalized};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
 
 pub(crate) mod checkout;
@@ -71,6 +71,12 @@ pub enum Action {
     Pinned,
     /// `detail`: what the workspace's exclude block now holds.
     WorkspaceExcludesUpdated,
+    /// `detail`: the name of the extension block the workspace's exclude file gained.
+    ExcludeBlockCreated,
+    /// `detail`: the name of the extension block whose lines changed.
+    ExcludeBlockUpdated,
+    /// `detail`: the name of the extension block the workspace's exclude file lost.
+    ExcludeBlockRemoved,
     AgentsMdUpdated,
     WorktreeCreated,
     /// `detail`: the upstream.
@@ -144,6 +150,9 @@ impl Action {
             Self::ExcludesUpdated => "excludes_updated",
             Self::Pinned => "pinned",
             Self::WorkspaceExcludesUpdated => "workspace_excludes_updated",
+            Self::ExcludeBlockCreated => "exclude_block_created",
+            Self::ExcludeBlockUpdated => "exclude_block_updated",
+            Self::ExcludeBlockRemoved => "exclude_block_removed",
             Self::AgentsMdUpdated => "agents_md_updated",
             Self::WorktreeCreated => "worktree_created",
             Self::UpstreamInferred => "upstream_inferred",
@@ -249,6 +258,9 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::WorkspaceExcludesUpdated => {
                     (Stdout, format!("workspace excludes updated: {detail}"))
                 }
+                Action::ExcludeBlockCreated => (Stdout, format!("exclude block {detail} created")),
+                Action::ExcludeBlockUpdated => (Stdout, format!("exclude block {detail} updated")),
+                Action::ExcludeBlockRemoved => (Stdout, format!("exclude block {detail} removed")),
                 Action::AgentsMdUpdated => (
                     Stdout,
                     format!("AGENTS.md safety rules updated at {location}"),
@@ -523,12 +535,32 @@ pub(crate) fn eligible(ports: &Ports<'_>, workspace: &Workspace) -> Vec<Eligible
         .collect()
 }
 
+/// The events of the extension blocks a finalization created, updated, or removed, for `ws init` alone.
+fn block_events(finalized: &Result<Finalized, GitFailure>) -> Vec<InitEvent> {
+    let Ok(Finalized::Updated { file, changes, .. }) = finalized else {
+        return Vec::new();
+    };
+    changes
+        .iter()
+        .map(|(name, change)| InitEvent::RepoAction {
+            repo: "winter-extensions".to_owned(),
+            location: file.display().to_string(),
+            action: match change {
+                BlockChange::Created => Action::ExcludeBlockCreated,
+                BlockChange::Updated => Action::ExcludeBlockUpdated,
+                BlockChange::Removed => Action::ExcludeBlockRemoved,
+            },
+            detail: name.clone(),
+        })
+        .collect()
+}
+
 /// The event of a finalization of the extension blocks: the update, the failure, or none for a file that
 /// stays as it is.
 pub(crate) fn finalized_event(finalized: Result<Finalized, GitFailure>) -> Option<InitEvent> {
     const REPO: &str = "winter-extensions";
     match finalized {
-        Ok(Finalized::Updated { file, names }) => Some(InitEvent::RepoAction {
+        Ok(Finalized::Updated { file, names, .. }) => Some(InitEvent::RepoAction {
             repo: REPO.to_owned(),
             location: file.display().to_string(),
             action: Action::WorkspaceExcludesUpdated,
@@ -658,7 +690,11 @@ fn reconcile_loaded(
         Err(failure) => (Err(failure), true),
     };
     standalone_ok &= finalized.is_ok() && complete;
+    let blocks = block_events(&finalized);
     if let Some(event) = finalized_event(finalized) {
+        emit(event)?;
+    }
+    for event in blocks {
         emit(event)?;
     }
     if active {
@@ -807,6 +843,9 @@ mod tests {
                 Action::WorkspaceExcludesUpdated,
                 "workspace_excludes_updated",
             ),
+            (Action::ExcludeBlockCreated, "exclude_block_created"),
+            (Action::ExcludeBlockUpdated, "exclude_block_updated"),
+            (Action::ExcludeBlockRemoved, "exclude_block_removed"),
             (Action::AgentsMdUpdated, "agents_md_updated"),
             (Action::WorktreeCreated, "worktree_created"),
             (Action::UpstreamInferred, "upstream_inferred"),
@@ -869,6 +908,9 @@ mod tests {
             Action::ExcludesUpdated,
             Action::Pinned,
             Action::WorkspaceExcludesUpdated,
+            Action::ExcludeBlockCreated,
+            Action::ExcludeBlockUpdated,
+            Action::ExcludeBlockRemoved,
             Action::AgentsMdUpdated,
             Action::WorktreeCreated,
             Action::UpstreamInferred,
@@ -929,6 +971,21 @@ mod tests {
                 Action::WorkspaceExcludesUpdated,
                 Stdout,
                 "workspace excludes updated: d",
+            ),
+            (
+                Action::ExcludeBlockCreated,
+                Stdout,
+                "exclude block d created",
+            ),
+            (
+                Action::ExcludeBlockUpdated,
+                Stdout,
+                "exclude block d updated",
+            ),
+            (
+                Action::ExcludeBlockRemoved,
+                Stdout,
+                "exclude block d removed",
             ),
             (
                 Action::AgentsMdUpdated,
