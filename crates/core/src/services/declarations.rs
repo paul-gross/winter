@@ -180,7 +180,7 @@ pub fn malformed_references(value: &str) -> Vec<&str> {
 }
 
 /// The name of the reference whose `${` precedes `rest`.
-fn reference_name(rest: &str) -> Option<&str> {
+pub(crate) fn reference_name(rest: &str) -> Option<&str> {
     let (name, _) = rest.split_once('}')?;
     let starts = |c: char| c.is_ascii_alphabetic() || c == '_';
     let continues = |c: char| c.is_ascii_alphanumeric() || c == '_';

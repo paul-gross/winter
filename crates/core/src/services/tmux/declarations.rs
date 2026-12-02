@@ -1104,6 +1104,25 @@ pub fn validate(decls: &Declarations, env_file: Option<&[(String, String)]>) -> 
     found
 }
 
+/// The faults of one service that refuse a launch, in the order of the preflight: `CwdAbsolute` or
+/// `CwdOutside`, then each `EnvKey` and `EnvNul`, and the first `EnvReference` only.
+#[must_use]
+pub(crate) fn launch_violations(scope: DeclScope, service: &ServiceDecl) -> Vec<Violation> {
+    let mut found = Vec::new();
+    check_cwd(scope, service, &mut found);
+    check_env(scope, service, &mut found);
+    let mut referenced = false;
+    found.retain(|violation| {
+        let first = !referenced;
+        if matches!(violation, Violation::EnvReference { .. }) {
+            referenced = true;
+            return first;
+        }
+        true
+    });
+    found
+}
+
 fn check_names(lists: &[(DeclScope, &[ServiceDecl], Option<&str>); 2], found: &mut Vec<Violation>) {
     let mut seen: Vec<&str> = Vec::new();
     for (scope, list, _) in lists {

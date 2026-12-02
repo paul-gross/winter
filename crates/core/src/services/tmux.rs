@@ -15,6 +15,9 @@ mod up;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use launch::{
+    LaunchAction, LaunchLine, launch_line, preflight, runtime_environment, scope_environment,
+};
 pub use selection::{ScopeSelection, Selected, owned_scopes, select_patterns, select_target};
 pub use status::{LogPattern, LogPatternError, log_pattern};
 
