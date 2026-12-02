@@ -296,27 +296,49 @@ pub enum Found {
 
 /// Every entry below `directory`, by its path from there.
 ///
-/// It reads and never writes. A link is answered as its target and nothing of what it leads to. It panics on
-/// an entry it cannot read.
+/// It reads and never writes. A link is answered as its target and nothing of what it leads to. An entry
+/// that is gone by the time it is read, a lock file or a temporary file a process removes while the walk is
+/// under way, is not there: it is left out, as it would be by a walk that ended a moment later. It panics on
+/// any other entry it cannot read.
 pub fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Found> {
+    /// `result`, or `None` for an entry that was removed since the directory was listed.
+    fn present<T>(result: io::Result<T>, what: &str) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{what}: {error}"),
+        }
+    }
+
     fn walk(root: &Path, directory: &Path, found: &mut BTreeMap<PathBuf, Found>) {
-        for entry in std::fs::read_dir(directory).expect("a readable directory") {
-            let path = entry.expect("a directory entry").path();
+        let Some(entries) = present(std::fs::read_dir(directory), "a readable directory") else {
+            return;
+        };
+        for entry in entries {
+            let Some(entry) = present(entry, "a directory entry") else {
+                continue;
+            };
+            let path = entry.path();
             let relative = path
                 .strip_prefix(root)
                 .expect("a path below the root")
                 .to_path_buf();
-            let kind = std::fs::symlink_metadata(&path)
-                .expect("an entry")
-                .file_type();
+            let Some(metadata) = present(std::fs::symlink_metadata(&path), "an entry") else {
+                continue;
+            };
+            let kind = metadata.file_type();
             if kind.is_symlink() {
-                let target = std::fs::read_link(&path).expect("a link");
-                found.insert(relative, Found::Link(target));
+                if let Some(target) = present(std::fs::read_link(&path), "a link") {
+                    found.insert(relative, Found::Link(target));
+                }
             } else if kind.is_dir() {
-                found.insert(relative, Found::Directory);
+                found.insert(relative.clone(), Found::Directory);
                 walk(root, &path, found);
-            } else {
-                let content = std::fs::read(&path).expect("a readable file");
+                // A directory removed during its walk is no entry either.
+                if std::fs::symlink_metadata(&path).is_err() {
+                    found.retain(|entry, _| !entry.starts_with(&relative));
+                }
+            } else if let Some(content) = present(std::fs::read(&path), "a readable file") {
                 found.insert(relative, Found::File(content));
             }
         }
