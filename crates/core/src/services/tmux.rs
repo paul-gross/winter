@@ -15,6 +15,7 @@ mod up;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use selection::{ScopeSelection, Selected, owned_scopes, select_patterns, select_target};
 pub use status::{LogPattern, LogPatternError, log_pattern};
 
 use super::provider::{
