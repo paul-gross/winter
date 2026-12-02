@@ -123,14 +123,25 @@ struct Initialization;
 impl Drop for Initialization {
     fn drop(&mut self) {
         *INITIALIZING.0.lock().expect("initializer slot") = false;
-        INITIALIZING.1.notify_one();
+        // A notified waiter can exhaust its budget before claiming the free slot.
+        // Wake every waiter so that it cannot strand one whose budget is still live.
+        INITIALIZING.1.notify_all();
     }
 }
 
 fn initialize_with_budget<T: Send + 'static>(
     timeout: Duration,
+    elapsed: impl FnMut() -> Duration,
+    initialize: impl FnOnce() -> Result<T, HttpError> + Send + 'static,
+) -> Result<T, HttpError> {
+    initialize_observing_wait(timeout, elapsed, initialize, || {})
+}
+
+fn initialize_observing_wait<T: Send + 'static>(
+    timeout: Duration,
     mut elapsed: impl FnMut() -> Duration,
     initialize: impl FnOnce() -> Result<T, HttpError> + Send + 'static,
+    mut waiting: impl FnMut(),
 ) -> Result<T, HttpError> {
     let remaining = remaining_budget(timeout, elapsed())?;
     let (mut busy, _) = INITIALIZING
@@ -138,7 +149,12 @@ fn initialize_with_budget<T: Send + 'static>(
         .wait_timeout_while(
             INITIALIZING.0.lock().expect("initializer slot"),
             remaining,
-            |busy| *busy,
+            |busy| {
+                if *busy {
+                    waiting();
+                }
+                *busy
+            },
         )
         .expect("initializer slot");
     if *busy {
@@ -396,6 +412,11 @@ mod tests {
         }
         let url = std::env::var("WINTER_TEST_HTTP_URL").expect("fixture URL");
         let expected = std::env::var("WINTER_TEST_HTTP_EXPECTED").expect("fixture expectation");
+        if expected == "expired-waiter" {
+            expired_waiter_passes_on_slot_notification();
+            println!("HTTP fixture checked");
+            return;
+        }
         let proxies = Proxies {
             by_scheme: ["http", "https"]
                 .into_iter()
@@ -499,6 +520,88 @@ mod tests {
             other => panic!("unknown fixture expectation: {other}"),
         }
         println!("HTTP fixture checked");
+    }
+
+    #[test]
+    fn expired_initializer_waiter_does_not_strand_live_waiter() {
+        // No client or socket is needed; the guarded child isolates the process-wide
+        // slot and contains a broken coordination implementation at invoke's deadline.
+        request("http://127.0.0.1/", "expired-waiter", None, false, None);
+    }
+
+    fn expired_waiter_passes_on_slot_notification() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let budget = Duration::from_secs(30);
+        let observation = Duration::from_secs(2);
+        *super::INITIALIZING.0.lock().expect("slot") = true;
+        let held = super::Initialization;
+        let first = Arc::new(AtomicBool::new(true));
+        let (waiting, registered) = mpsc::channel();
+        let (finished, results) = mpsc::channel();
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let first = Arc::clone(&first);
+            let waiting = waiting.clone();
+            let finished = finished.clone();
+            waiters.push(thread::spawn(move || {
+                let mut reads = 0;
+                let mut announced = false;
+                let result = super::initialize_observing_wait(
+                    budget,
+                    || {
+                        reads += 1;
+                        // Whichever waiter first wakes is the expired one.
+                        // No FIFO scheduling assumption or real-clock race decides it.
+                        if reads == 2 && first.swap(false, Ordering::SeqCst) {
+                            budget
+                        } else {
+                            Duration::ZERO
+                        }
+                    },
+                    || Ok(7),
+                    || {
+                        if !announced {
+                            waiting.send(()).expect("announce wait");
+                            announced = true;
+                        }
+                    },
+                );
+                let _ = finished.send(result);
+            }));
+        }
+        for _ in 0..2 {
+            registered
+                .recv_timeout(observation)
+                .expect("waiter registered");
+        }
+        // Each announcement is under the real slot mutex. Taking it in Drop
+        // proves both waiters have atomically entered the real condvar wait.
+        drop(held);
+        let outcomes = [
+            results.recv_timeout(observation),
+            results.recv_timeout(observation),
+        ];
+
+        // Rescue a stranded waiter before asserting, including under the old bug.
+        // Its own wait is bounded too; invoke is the final bound on joins/unwind.
+        super::INITIALIZING.1.notify_all();
+        for waiter in waiters {
+            waiter.join().expect("waiter ended");
+        }
+        assert!(
+            outcomes.contains(&Ok(Err(HttpError::Timeout))),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes.contains(&Ok(Ok(7))),
+            "live waiter stranded with a free slot: {outcomes:?}"
+        );
+        assert_eq!(
+            super::initialize_with_budget(budget, || Duration::ZERO, || Ok(9)),
+            Ok(9),
+        );
     }
 
     #[test]
