@@ -7,8 +7,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
-    AdoptExtensions, Contribution, ExtensionKind, LoadMode, Membership, OsFiles, ReadFiles, adopts,
-    load_workspace, refresh_manifest, resolve_extensions,
+    AdoptExtensions, Contribution, ExtensionKind, LoadMode, ManifestError, Membership, OsFiles,
+    ReadFiles, SourceDirKey, adopts, load_extension_manifest, load_workspace, refresh_manifest,
+    resolve_extensions,
 };
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
@@ -47,6 +48,41 @@ nested = true
 
 fn names(items: &[winter_workspace_core::Extension]) -> Vec<&str> {
     items.iter().map(|e| e.name.as_str()).collect()
+}
+
+#[test]
+fn manifest_rejects_real_symlink_escape_without_changing_the_tree() {
+    let tree = TempTree::new().expect("tree");
+    let root = WorkspaceBuilder::new(&tree)
+        .config("[[project_repository]]\nname = \"kit\"\n")
+        .file(
+            "projects/kit/winter-ext.toml",
+            b"skills_dir = \"linked/skills\"\n",
+        )
+        .file("outside/skills/keep", b"outside checkout\n")
+        .file("projects/kit/keep", b"inside checkout\n")
+        .build()
+        .expect("workspace")
+        .root;
+    std::os::unix::fs::symlink("../../outside", root.join("projects/kit/linked"))
+        .expect("escape link");
+    let workspace = load_workspace(&OsFiles, &root).expect("configuration");
+    let set = resolve_extensions(&OsFiles, &workspace);
+    assert_eq!(names(&set.extensions), ["kit"]);
+    let extension = &set.extensions[0];
+    assert!(extension.manifest);
+    let before = snapshot(tree.root());
+
+    let result = load_extension_manifest(&OsFiles, extension, extension.manifest);
+
+    assert_eq!(
+        result.expect_err("skills directory escapes the checkout through a real link"),
+        ManifestError::SourceDirEscape {
+            key: SourceDirKey::SkillsDir,
+            value: "linked/skills".to_owned(),
+        }
+    );
+    assert_eq!(snapshot(tree.root()), before);
 }
 
 #[test]

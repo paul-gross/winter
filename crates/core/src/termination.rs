@@ -9,6 +9,7 @@ use crate::arguments::SplitError;
 use crate::bootstrap::BootstrapError;
 use crate::config_edit::CatalogError;
 use crate::config_lock::LockError;
+use crate::extensions::ManifestError;
 use crate::history::HistoryError;
 use crate::merge::MergeOptionError;
 use crate::provision::{HandlerScope, Stage};
@@ -1223,6 +1224,8 @@ impl EnvError {
 /// What a repo error reports. A caller matches the variant, never the text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepoMessage {
+    #[error("{0}")]
+    Manifest(ManifestError),
     /// A git call made for `operation` on the repository `repo` failed.
     #[error("{operation} failed for {repo}")]
     GitFailure {
@@ -2904,6 +2907,20 @@ mod tests {
 
         assert_eq!(error.to_string(), "index out of range");
         assert!(error.source().is_none());
+    }
+
+    #[test]
+    fn manifest_repo_message_preserves_rendering_and_equality() {
+        let error = ManifestError::Load {
+            value: ConfigValue {
+                text: "\"never\"".into(),
+                found: ValueType::String,
+            },
+        };
+        let message = RepoMessage::Manifest(error.clone());
+
+        assert_eq!(message.to_string(), error.to_string());
+        assert_eq!(message, RepoMessage::Manifest(error));
     }
 
     #[test]
