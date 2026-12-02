@@ -1,6 +1,7 @@
 //! The resolved extension membership of declared repositories.
 
 pub(crate) mod context_file;
+pub mod exclude_lines;
 mod manifest;
 
 pub use manifest::{

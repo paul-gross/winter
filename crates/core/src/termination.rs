@@ -1462,6 +1462,12 @@ pub enum RepoMessage {
     NestedCommandFailed { command: String, returncode: i32 },
     #[error("{} is not a git worktree", .path.display())]
     NotAGitWorktree { path: PathBuf },
+    /// The space kind `kind` of an extension's `[excludes]` resolves to the workspace root, which no exclude
+    /// rule may name.
+    #[error(
+        "[excludes] space kind {kind} resolves to the workspace root; it is kept out of the exclude lines"
+    )]
+    ExcludeSpaceKindIsRoot { kind: String },
     /// `line` is the first line of the output of `git clean` that the strict parse could not place.
     #[error("git clean output not recognised at {}: {line}", .path.display())]
     UnrecognisedClean { path: PathBuf, line: String },
