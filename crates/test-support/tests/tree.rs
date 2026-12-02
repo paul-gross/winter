@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use winter_workspace_test_support::{
-    Exit, InvocationFailure, Observation, PinnedEnv, TempTree, invoke,
+    Exit, Found, InvocationFailure, Observation, PinnedEnv, TempTree, invoke, snapshot,
 };
 
 /// The test of this file that the tests below run again in a child process, under another environment.
@@ -664,4 +664,30 @@ fn a_set_value_that_holds_the_root_gives_the_same_digest_in_any_tree() {
 
     assert_eq!(with_stub_directory(&first), with_stub_directory(&second));
     assert_ne!(with_stub_directory(&first), first.env().digest());
+}
+
+#[test]
+fn a_snapshot_taken_while_entries_are_removed_leaves_them_out_and_does_not_panic() {
+    let tree = TempTree::new().expect("a tree");
+    let churn = tree.root().join("tmp/churn");
+    std::fs::create_dir_all(&churn).expect("a directory");
+    std::fs::write(tree.root().join("tmp/kept"), b"kept").expect("a file");
+    for index in 0..300 {
+        std::fs::create_dir_all(churn.join(format!("d{index}"))).expect("a directory");
+        std::fs::write(churn.join(format!("d{index}/f")), b"x").expect("a file");
+    }
+    let remover = {
+        let churn = churn.clone();
+        std::thread::spawn(move || std::fs::remove_dir_all(churn).expect("removed"))
+    };
+
+    for _ in 0..20 {
+        let found = snapshot(&tree.root().join("tmp"));
+        assert_eq!(
+            found.get(Path::new("kept")),
+            Some(&Found::File(b"kept".to_vec()))
+        );
+    }
+
+    remover.join().expect("the remover ends");
 }
