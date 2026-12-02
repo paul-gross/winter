@@ -125,8 +125,8 @@ fn command_paths() -> BTreeSet<Vec<String>> {
     paths
 }
 
-/// Runs the binary with `args`; the exit code is not asserted, since only what runs is in question.
-fn run(tree: &TempTree, args: &[&str]) -> String {
+/// Runs the binary with `args` and returns what it wrote and how it ended; the exit is not judged here.
+fn run_observed(tree: &TempTree, args: &[&str]) -> winter_workspace_test_support::Observation {
     let mut invocation = tree.invocation(Path::new(BINARY));
     invocation.args = args.iter().map(Into::into).collect();
     let observed = invoke(invocation).expect("an observation");
@@ -135,7 +135,12 @@ fn run(tree: &TempTree, args: &[&str]) -> String {
         "winter {} ended by a signal: {observed:?}",
         args.join(" ")
     );
-    String::from_utf8_lossy(&observed.stdout).into_owned()
+    observed
+}
+
+/// Runs the binary with `args` and returns its stdout; only what runs is in question, not how it ended.
+fn run(tree: &TempTree, args: &[&str]) -> String {
+    String::from_utf8_lossy(&run_observed(tree, args).stdout).into_owned()
 }
 
 /// The subcommands a help text lists under `Commands:`.
@@ -194,7 +199,32 @@ fn reading_commands_run_no_contribution() {
         &["--help"],
     ];
     for command in reading {
-        run(&tree, command);
+        let observed = run_observed(&tree, command);
+        let stdout = String::from_utf8_lossy(&observed.stdout);
+        let stderr = String::from_utf8_lossy(&observed.stderr);
+        // `ws status` exits 1 only to report the standalone that is a plain directory, after it has read and
+        // printed the whole workspace; every other command in the list succeeds.
+        let status = command.starts_with(&["ws", "status"]);
+        let expected = if status { 1 } else { 0 };
+        assert_eq!(
+            observed.exit,
+            Exit::Code(expected),
+            "{command:?}: {observed:?}"
+        );
+        if status {
+            assert_eq!(
+                stderr.trim_end(),
+                "warning: standalone/tools — not a git repository"
+            );
+            assert!(
+                stdout.contains("feat"),
+                "{command:?} printed no env: {stdout}"
+            );
+            assert!(
+                stdout.contains("tools") || stdout.contains("api"),
+                "{stdout}"
+            );
+        }
         assert_nothing_ran(&tree, command);
     }
 }
