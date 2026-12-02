@@ -288,7 +288,7 @@ fn refusal(violation: &Violation) -> String {
             reference,
             ..
         } => format!("service '{name}': env.{key} holds a malformed reference '{reference}'"),
-        other => format!("{other:?}"),
+        _ => unreachable!("`launch_violations` yields only cwd and env faults"),
     }
 }
 
