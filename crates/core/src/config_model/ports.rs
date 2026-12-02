@@ -49,6 +49,12 @@ impl Ports {
             .checked_mul(self.ports_per_env)?
             .checked_add(self.base_port)
     }
+
+    /// `base_port + index * ports_per_env` without bounds: the sum of two products of 64-bit integers fits in
+    /// 128 bits, so a value outside `i64` is still held in full.
+    pub(crate) fn port_base_unbounded(&self, index: i64) -> i128 {
+        i128::from(self.base_port) + i128::from(index) * i128::from(self.ports_per_env)
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +83,20 @@ mod tests {
                 ]),
                 envs_per_workspace: 48,
             }
+        );
+    }
+
+    #[test]
+    fn an_unbounded_port_base_holds_what_the_checked_one_cannot() {
+        let ports = ports_of("base_port = 5000\nports_per_env = 7\n");
+
+        assert_eq!(ports.port_base_unbounded(3), 5021);
+        assert_eq!(ports.port_base_unbounded(-1), 4993);
+        let wide = ports_of("base_port = 9223372036854775807\nports_per_env = 2\n");
+        assert_eq!(wide.port_base(1), None);
+        assert_eq!(
+            wide.port_base_unbounded(i64::MAX),
+            i128::from(i64::MAX) + i128::from(i64::MAX) * 2
         );
     }
 
