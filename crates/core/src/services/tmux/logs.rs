@@ -447,8 +447,14 @@ fn tick(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(unreadable(path, &error).into()),
             };
+            // A full read with no "\n" is one line longer than the cap: the contract passes it on, cut there. The
+            // cut backs off to a character boundary so no character is split between two records.
             let taken = match complete_len(&bytes) {
-                0 if bytes.len() >= TICK_READ => bytes.len(),
+                0 if bytes.len() >= TICK_READ => match std::str::from_utf8(&bytes) {
+                    Ok(_) => bytes.len(),
+                    Err(error) if error.valid_up_to() > 0 => error.valid_up_to(),
+                    Err(_) => bytes.len(),
+                },
                 taken => taken,
             };
             *offset += taken as u64;
@@ -867,6 +873,22 @@ mod tests {
 
         // 1 MiB is not a multiple of three: the tick is cut after the last line it holds whole.
         assert_eq!(sink.records.len(), 349_525);
+    }
+
+    #[test]
+    fn a_line_over_the_cap_is_passed_on_cut_at_a_character_boundary() {
+        let mut rig = Rig::files();
+        rig.put(API, "");
+        let host = rig.host.clone();
+        // 3-byte characters: 1 MiB is not a multiple of three, so the cut backs off to a boundary.
+        rig.stopping_at(2, move |_| put(&host, API, &"é€".repeat(300_000)));
+        let mut sink = Collect::new();
+
+        rig.logs(&following(), &mut sink).expect("logs");
+
+        assert_eq!(sink.records.len(), 1);
+        assert!(!sink.records[0].msg.contains('\u{FFFD}'));
+        assert!(sink.records[0].msg.len() <= TICK_READ);
     }
 
     #[test]
