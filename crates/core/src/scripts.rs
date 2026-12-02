@@ -4,12 +4,16 @@
 //! A row is given every value its environment holds, and the module reads no file, no configuration, and no
 //! extension set. It builds the call and starts nothing; the runners that start and read one back take it from
 //! here.
+//!
+//! It also decides whether a declared script may start: the script lies inside its declaring directory, it is a
+//! regular file, and the invoking user may execute it, the first failed check being the answer.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::config_model::Ports;
+use crate::files::ReadFiles;
 use crate::programs::{Call, Group, Program, Stdin};
 use crate::trace::{CommandTracer, lay_context};
 
@@ -180,6 +184,39 @@ fn lint_names(env: &mut Vec<(OsString, OsString)>, lint: Lint<'_>) {
         "WINTER_LINT_PATHS".into(),
         OsString::from_vec(paths.join(&b'\n')),
     ));
+}
+
+/// Why a declared script may not start. Each carries the path the declaration resolved to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The resolved path lies outside the declaring directory.
+    Escaping(PathBuf),
+    /// Nothing is there, or what is there is no regular file: a directory and a dangling link count as
+    /// missing.
+    Missing(PathBuf),
+    /// A regular file the invoking user may not execute.
+    NotExecutable(PathBuf),
+}
+
+/// The resolved path of the script `declared` in `directory`, or the refusal that applies.
+///
+/// `declared` is joined to `directory`, or replaces it when absolute.
+pub(crate) fn preflight(
+    files: &dyn ReadFiles,
+    directory: &Path,
+    declared: &str,
+) -> Result<PathBuf, Refusal> {
+    let resolved = files.resolve(&directory.join(declared));
+    if !resolved.starts_with(files.resolve(directory)) {
+        return Err(Refusal::Escaping(resolved));
+    }
+    if !files.is_file(&resolved) {
+        return Err(Refusal::Missing(resolved));
+    }
+    if !files.is_executable(&resolved) {
+        return Err(Refusal::NotExecutable(resolved));
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -557,5 +594,93 @@ mod tests {
 
         assert_eq!(child["TRACEPARENT"], "00-old-parent-01");
         assert_eq!(child["TRACESTATE"], "old=1");
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+    use crate::files::MemoryFiles;
+
+    const DIR: &str = "/ext";
+
+    fn run(files: &MemoryFiles, declared: &str) -> Result<PathBuf, Refusal> {
+        preflight(files, Path::new(DIR), declared)
+    }
+
+    #[test]
+    fn an_executable_file_answers_its_resolved_path() {
+        let files = MemoryFiles::default().with_mode("/ext/hooks/init.sh", b"", 0o755);
+        assert_eq!(
+            run(&files, "hooks/init.sh"),
+            Ok(PathBuf::from("/ext/hooks/init.sh"))
+        );
+    }
+
+    #[test]
+    fn a_missing_path_a_directory_and_a_dangling_link_are_missing() {
+        let files = MemoryFiles::default()
+            .dir("/ext/hooks")
+            .link("/ext/dangling.sh", "gone.sh");
+        assert_eq!(
+            run(&files, "absent.sh"),
+            Err(Refusal::Missing("/ext/absent.sh".into()))
+        );
+        assert_eq!(
+            run(&files, "hooks"),
+            Err(Refusal::Missing("/ext/hooks".into()))
+        );
+        assert_eq!(
+            run(&files, "dangling.sh"),
+            Err(Refusal::Missing("/ext/gone.sh".into()))
+        );
+    }
+
+    #[test]
+    fn a_file_without_an_execute_bit_is_not_executable() {
+        let files = MemoryFiles::default().with_mode("/ext/run.sh", b"", 0o644);
+        assert_eq!(
+            run(&files, "run.sh"),
+            Err(Refusal::NotExecutable("/ext/run.sh".into()))
+        );
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_directory_is_escaping_before_any_later_check() {
+        // None of these exist, so a later check would answer missing.
+        let files = MemoryFiles::default()
+            .with_mode("/other/real.sh", b"", 0o755)
+            .link("/ext/out.sh", "/other/real.sh");
+        assert_eq!(
+            run(&files, "../outside.sh"),
+            Err(Refusal::Escaping("/outside.sh".into()))
+        );
+        assert_eq!(
+            run(&files, "/etc/passwd"),
+            Err(Refusal::Escaping("/etc/passwd".into()))
+        );
+        assert_eq!(
+            run(&files, "out.sh"),
+            Err(Refusal::Escaping("/other/real.sh".into()))
+        );
+    }
+
+    #[test]
+    fn a_link_to_another_file_inside_answers_that_files_resolved_path() {
+        let files = MemoryFiles::default()
+            .with_mode("/ext/real.sh", b"", 0o755)
+            .link("/ext/alias.sh", "real.sh");
+        assert_eq!(run(&files, "alias.sh"), Ok(PathBuf::from("/ext/real.sh")));
+    }
+
+    #[test]
+    fn a_declaring_directory_reached_through_a_link_still_holds_its_script() {
+        let files = MemoryFiles::default()
+            .with_mode("/real/ext/run.sh", b"", 0o755)
+            .link("/linked", "/real");
+        assert_eq!(
+            preflight(&files, Path::new("/linked/ext"), "run.sh"),
+            Ok(PathBuf::from("/real/ext/run.sh"))
+        );
     }
 }

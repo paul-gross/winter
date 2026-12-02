@@ -611,6 +611,9 @@ impl ReadFiles for Unlistable {
     fn is_dir(&self, path: &Path) -> bool {
         OsFiles.is_dir(path)
     }
+    fn is_executable(&self, path: &Path) -> bool {
+        OsFiles.is_executable(path)
+    }
     fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
         if path == self.0 {
             return Err(io::Error::other("no listing"));

@@ -73,6 +73,10 @@ mod tests {
             self.files.is_dir(path)
         }
 
+        fn is_executable(&self, path: &Path) -> bool {
+            self.files.is_executable(path)
+        }
+
         fn entries(&self, path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
             self.files.entries(path)
         }

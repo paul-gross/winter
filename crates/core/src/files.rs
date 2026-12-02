@@ -244,6 +244,10 @@ pub trait ReadFiles: Sync {
     /// `path` is no symbolic link or does not exist. The directories above `path` are followed.
     fn read_link(&self, path: &Path) -> io::Result<Option<PathBuf>>;
 
+    /// Whether the invoking user may execute `path`, with symbolic links followed: `access(X_OK)`. A path
+    /// that does not exist, or cannot be looked at, is not executable.
+    fn is_executable(&self, path: &Path) -> bool;
+
     /// Where the absolute `path` leads with every symbolic link followed: the `resolve` rule of
     /// repository-addition.md, Duplicates.
     ///
@@ -528,6 +532,10 @@ impl ReadFiles for OsFiles {
         std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
     }
 
+    fn is_executable(&self, path: &Path) -> bool {
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    }
+
     fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
         std::fs::read_dir(path)?
             .map(|entry| entry.map(|entry| entry.file_name()))
@@ -788,8 +796,8 @@ pub(crate) struct MemoryFiles(std::collections::BTreeMap<PathBuf, MemoryEntry>);
 /// One entry of [`MemoryFiles`].
 #[cfg(test)]
 enum MemoryEntry {
-    /// A regular file with its content.
-    File(Vec<u8>),
+    /// A regular file with its content and its permission mode.
+    File(Vec<u8>, u32),
     /// A regular file whose every read fails.
     FailingFile(io::ErrorKind),
     /// An entry that is no regular file and no directory, and whose every read fails.
@@ -809,7 +817,12 @@ impl MemoryFiles {
 
     /// Adds the regular file `path` with `content`.
     pub(crate) fn with(self, path: &str, content: &[u8]) -> Self {
-        self.holding(path, MemoryEntry::File(content.to_vec()))
+        self.with_mode(path, content, 0o644)
+    }
+
+    /// Adds the regular file `path` with `content` and the permission `mode`.
+    pub(crate) fn with_mode(self, path: &str, content: &[u8], mode: u32) -> Self {
+        self.holding(path, MemoryEntry::File(content.to_vec(), mode))
     }
 
     /// Adds the regular file `path`, which fails every read with `kind`.
@@ -899,7 +912,7 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
 impl ReadFiles for MemoryFiles {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         match self.entry(path) {
-            Some((_, MemoryEntry::File(bytes))) => Ok(Some(bytes.clone())),
+            Some((_, MemoryEntry::File(bytes, _))) => Ok(Some(bytes.clone())),
             Some((_, MemoryEntry::FailingFile(kind) | MemoryEntry::NotAFile(kind))) => {
                 Err(io::Error::from(*kind))
             }
@@ -913,7 +926,7 @@ impl ReadFiles for MemoryFiles {
     fn is_file(&self, path: &Path) -> bool {
         matches!(
             self.entry(path),
-            Some((_, MemoryEntry::File(_) | MemoryEntry::FailingFile(_)))
+            Some((_, MemoryEntry::File(..) | MemoryEntry::FailingFile(_)))
         )
     }
 
@@ -931,6 +944,13 @@ impl ReadFiles for MemoryFiles {
         matches!(
             self.entry(path),
             Some((_, MemoryEntry::Dir | MemoryEntry::FailingDir(_)))
+        )
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        matches!(
+            self.entry(path),
+            Some((_, MemoryEntry::File(_, mode))) if mode & 0o111 != 0
         )
     }
 
