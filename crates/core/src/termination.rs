@@ -2924,6 +2924,29 @@ mod tests {
     }
 
     #[test]
+    fn only_an_excludes_declaration_matches_the_excludes_kind() {
+        let excludes = RepoMessage::Manifest(ManifestError::ExcludesDeclaration(
+            crate::extensions::ExcludesFault::NotTable {
+                found: ValueType::String,
+            },
+        ));
+        let load = RepoMessage::Manifest(ManifestError::Load {
+            value: ConfigValue {
+                text: "1".into(),
+                found: ValueType::Integer,
+            },
+        });
+        assert!(matches!(
+            excludes,
+            RepoMessage::Manifest(ManifestError::ExcludesDeclaration(_))
+        ));
+        assert!(!matches!(
+            load,
+            RepoMessage::Manifest(ManifestError::ExcludesDeclaration(_))
+        ));
+    }
+
+    #[test]
     fn each_new_repo_message_renders_the_specs_wording() {
         let path = PathBuf::from("/ws/x");
         let cases = [

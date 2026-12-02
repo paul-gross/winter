@@ -26,9 +26,9 @@ pub struct ExtensionManifest {
     pub requires: Vec<String>,
     pub description: Option<String>,
     pub load: Option<LoadMode>,
-    /// Reserved for excludes declarations; currently empty.
+    /// The `[excludes]` paths, normalised to one leading `/` and de-duplicated in order.
     pub exclude_paths: Vec<String>,
-    /// Reserved for excludes declarations; currently empty.
+    /// The `[excludes]` space kinds, de-duplicated in order.
     pub exclude_space_kinds: Vec<String>,
 }
 
@@ -48,6 +48,57 @@ pub enum ManifestError {
     PrefixInvalid { value: ConfigValue },
     #[error("{key}")]
     RemovedKey { key: RemovedManifestKey },
+    /// A malformed `[excludes]` table; the one manifest error a run may fail on.
+    #[error("[excludes] is malformed: {0}")]
+    ExcludesDeclaration(ExcludesFault),
+}
+
+/// The first broken rule of an `[excludes]` table.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExcludesFault {
+    #[error("excludes must be a table, found {found}")]
+    NotTable { found: ValueType },
+    #[error("unknown fields {}", fields.join(", "))]
+    UnknownFields { fields: Vec<String> },
+    #[error("{key} must be an array of strings, found {found}")]
+    NotStringList { key: ExcludesKey, found: ValueType },
+    #[error("paths entries must be non-empty strings, not {value}")]
+    PathEmpty { value: ConfigValue },
+    #[error("path {value:?} {fault}")]
+    Path {
+        value: String,
+        fault: ExcludesPathFault,
+    },
+    #[error(
+        "space_kinds entries must be names of letters, digits, '.', '_' and '-' starting with a letter or digit, not {value}"
+    )]
+    SpaceKind { value: ConfigValue },
+}
+
+/// The rule a `[excludes]` path breaks, in the order the rules are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ExcludesPathFault {
+    #[error("holds a newline, carriage return, or NUL")]
+    ControlCharacter,
+    #[error("starts with '!'")]
+    Negated,
+    #[error("starts with '#'")]
+    Comment,
+    #[error("starts with '~', a backslash, a drive prefix, or '//'")]
+    HomeDriveOrUnc,
+    #[error("has a '..' segment")]
+    ParentSegment,
+    #[error("names the root alone")]
+    RootOnly,
+}
+
+/// A field of `[excludes]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ExcludesKey {
+    #[error("paths")]
+    Paths,
+    #[error("space_kinds")]
+    SpaceKinds,
 }
 
 /// A manifest key superseded by built-in services or workspace provisioning.
@@ -88,7 +139,7 @@ pub enum SourceDirKey {
 ///
 /// An absent declaration reads nothing. A declared file that has disappeared is a file error.
 /// Validation stops at the first failure: file, prefix, skill root, agent root, hooks, removed
-/// keys, then load mode. Non-string source roots are retained for the readers that use them.
+/// keys, load mode, then `[excludes]`. Non-string source roots are retained for the readers that use them.
 /// This call writes nothing, starts no program, and caches nothing between calls.
 pub fn load(
     files: &dyn ReadFiles,
@@ -139,6 +190,7 @@ pub fn load(
             });
         }
     };
+    let (exclude_paths, exclude_space_kinds) = excludes(table.get("excludes"))?;
     Ok(ExtensionManifest {
         prefix,
         skills_dir,
@@ -149,8 +201,8 @@ pub fn load(
         requires: string_items(table.get("requires")),
         description: nonempty_string(table.get("description")),
         load,
-        exclude_paths: Vec::new(),
-        exclude_space_kinds: Vec::new(),
+        exclude_paths,
+        exclude_space_kinds,
     })
 }
 
@@ -245,6 +297,111 @@ fn hooks(value: Option<&Value>) -> Result<Vec<(String, String)>, ManifestError> 
         }),
         _ => Ok(Vec::new()),
     }
+}
+
+fn excludes(value: Option<&Value>) -> Result<(Vec<String>, Vec<String>), ManifestError> {
+    let fail = |fault| ManifestError::ExcludesDeclaration(fault);
+    let Some(value) = value else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let Value::Table(table) = value else {
+        return Err(fail(ExcludesFault::NotTable {
+            found: value_type(value),
+        }));
+    };
+    let mut unknown: Vec<String> = table
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "paths" | "space_kinds"))
+        .cloned()
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort();
+        return Err(fail(ExcludesFault::UnknownFields { fields: unknown }));
+    }
+    let list = |name: &str, key: ExcludesKey| match table.get(name) {
+        None => Ok(&[][..]),
+        Some(Value::Array(items)) => Ok(items.as_slice()),
+        Some(other) => Err(fail(ExcludesFault::NotStringList {
+            key,
+            found: value_type(other),
+        })),
+    };
+    let paths = list("paths", ExcludesKey::Paths)?;
+    let kinds = list("space_kinds", ExcludesKey::SpaceKinds)?;
+    let mut exclude_paths: Vec<String> = Vec::new();
+    for item in paths {
+        let path = match item {
+            Value::String(text) if !text.is_empty() => text,
+            other => {
+                return Err(fail(ExcludesFault::PathEmpty {
+                    value: config_value(other),
+                }));
+            }
+        };
+        if let Some(fault) = path_fault(path) {
+            return Err(fail(ExcludesFault::Path {
+                value: path.clone(),
+                fault,
+            }));
+        }
+        let normalised = format!("/{}", path.strip_prefix('/').unwrap_or(path));
+        if !exclude_paths.contains(&normalised) {
+            exclude_paths.push(normalised);
+        }
+    }
+    let mut exclude_space_kinds: Vec<String> = Vec::new();
+    for item in kinds {
+        match item {
+            Value::String(text) if space_kind(text) => {
+                if !exclude_space_kinds.contains(text) {
+                    exclude_space_kinds.push(text.clone());
+                }
+            }
+            other => {
+                return Err(fail(ExcludesFault::SpaceKind {
+                    value: config_value(other),
+                }));
+            }
+        }
+    }
+    Ok((exclude_paths, exclude_space_kinds))
+}
+
+/// The first rule `path` breaks, in the order `ExcludesPathFault` lists them.
+fn path_fault(path: &str) -> Option<ExcludesPathFault> {
+    let mut chars = path.chars();
+    let drive = matches!(
+        (chars.next(), chars.next()),
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic()
+    );
+    if path.contains(['\n', '\r', '\0']) {
+        Some(ExcludesPathFault::ControlCharacter)
+    } else if path.starts_with('!') {
+        Some(ExcludesPathFault::Negated)
+    } else if path.starts_with('#') {
+        Some(ExcludesPathFault::Comment)
+    } else if path.starts_with(['~', '\\']) || drive || path.starts_with("//") {
+        Some(ExcludesPathFault::HomeDriveOrUnc)
+    } else if path.split('/').any(|segment| segment == "..") {
+        Some(ExcludesPathFault::ParentSegment)
+    } else if path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .all(|segment| segment.is_empty() || segment == ".")
+    {
+        Some(ExcludesPathFault::RootOnly)
+    } else {
+        None
+    }
+}
+
+fn space_kind(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn nonempty_string(value: Option<&Value>) -> Option<String> {
@@ -486,6 +643,143 @@ mod tests {
     fn requires_ignores_nonarrays_and_filters_array_items() {
         assert!(read("requires = 'x'").unwrap().requires.is_empty());
         assert_eq!(read("requires = ['a', '', 1]").unwrap().requires, ["a"]);
+    }
+
+    fn excludes_fault(text: &str) -> ExcludesFault {
+        match read(text).unwrap_err() {
+            ManifestError::ExcludesDeclaration(fault) => fault,
+            other => panic!("not an excludes declaration: {other:?}"),
+        }
+    }
+
+    fn path_faults(path: &str) -> ExcludesFault {
+        let escaped: String = path
+            .chars()
+            .map(|c| match c {
+                '\\' => "\\\\".to_string(),
+                c if c.is_control() => format!("\\u{:04x}", c as u32),
+                c => c.to_string(),
+            })
+            .collect();
+        excludes_fault(&format!("[excludes]\npaths = [\"{escaped}\"]"))
+    }
+
+    #[test]
+    fn excludes_must_be_a_table() {
+        for (text, found) in [
+            ("excludes = \"x\"", ValueType::String),
+            ("excludes = false", ValueType::Boolean),
+        ] {
+            assert_eq!(excludes_fault(text), ExcludesFault::NotTable { found });
+        }
+    }
+
+    #[test]
+    fn unknown_excludes_fields_are_listed_sorted() {
+        assert_eq!(
+            excludes_fault("[excludes]\npaths = []\nother = 1\nextra = 2"),
+            ExcludesFault::UnknownFields {
+                fields: vec!["extra".into(), "other".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn excludes_fields_must_be_arrays_checked_paths_first() {
+        for (text, key, found) in [
+            ("paths = \"a\"", ExcludesKey::Paths, ValueType::String),
+            (
+                "paths = []\nspace_kinds = 1",
+                ExcludesKey::SpaceKinds,
+                ValueType::Integer,
+            ),
+            (
+                "paths = \"a\"\nspace_kinds = 1",
+                ExcludesKey::Paths,
+                ValueType::String,
+            ),
+        ] {
+            assert_eq!(
+                excludes_fault(&format!("[excludes]\n{text}")),
+                ExcludesFault::NotStringList { key, found },
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_and_nonstring_paths_fail_as_path_empty() {
+        for (text, found) in [("\"\"", ValueType::String), ("1", ValueType::Integer)] {
+            let fault = excludes_fault(&format!("[excludes]\npaths = [{text}]"));
+            assert!(
+                matches!(&fault, ExcludesFault::PathEmpty { value } if value.found == found),
+                "{text}: {fault:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_path_rule_fails_with_its_own_fault() {
+        use ExcludesPathFault::*;
+        for (path, fault) in [
+            ("a\nb", ControlCharacter),
+            ("a\rb", ControlCharacter),
+            ("a\u{0}b", ControlCharacter),
+            ("!a", Negated),
+            ("#a", Comment),
+            ("~/a", HomeDriveOrUnc),
+            ("\\a", HomeDriveOrUnc),
+            ("C:a", HomeDriveOrUnc),
+            ("//a", HomeDriveOrUnc),
+            ("a/../b", ParentSegment),
+            ("/..", ParentSegment),
+            ("/", RootOnly),
+            (".", RootOnly),
+            ("/./", RootOnly),
+            ("./", RootOnly),
+            ("!#a", Negated),
+            ("!a\n", ControlCharacter),
+        ] {
+            assert_eq!(
+                path_faults(path),
+                ExcludesFault::Path {
+                    value: path.into(),
+                    fault
+                },
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_space_kinds_fail_and_a_dotted_name_loads() {
+        for text in ["\"a/b\"", "\".a\"", "\"\"", "1"] {
+            let fault = excludes_fault(&format!("[excludes]\nspace_kinds = [{text}]"));
+            assert!(matches!(fault, ExcludesFault::SpaceKind { .. }), "{text}");
+        }
+        let manifest = read("[excludes]\nspace_kinds = ['a.b_c-1']").unwrap();
+        assert_eq!(manifest.exclude_space_kinds, ["a.b_c-1"]);
+    }
+
+    #[test]
+    fn excludes_are_normalised_and_deduplicated_in_order() {
+        let manifest =
+            read("[excludes]\npaths = ['a', '/a', 'b/c', 'a']\nspace_kinds = ['x', 'y', 'x']")
+                .unwrap();
+        assert_eq!(manifest.exclude_paths, ["/a", "/b/c"]);
+        assert_eq!(manifest.exclude_space_kinds, ["x", "y"]);
+    }
+
+    #[test]
+    fn a_malformed_excludes_table_fails_last() {
+        assert!(matches!(
+            read("load = 'never'\n[excludes]\npaths = 'a'").unwrap_err(),
+            ManifestError::Load { .. }
+        ));
+        assert!(matches!(
+            read("[excludes]\npaths = 'a'").unwrap_err(),
+            ManifestError::ExcludesDeclaration(_)
+        ));
     }
 
     #[test]
@@ -822,13 +1116,6 @@ mod tests {
     fn unknown_top_level_and_hook_keys_are_accepted() {
         let manifest = read("colour = 1\n[hooks]\non_other = 'x.sh'").unwrap();
         assert_eq!(manifest.hooks, vec![("on_other".into(), "x.sh".into())]);
-    }
-
-    #[test]
-    fn excludes_are_not_read_in_this_slice() {
-        let manifest = read("excludes = 3").unwrap();
-        assert!(manifest.exclude_paths.is_empty());
-        assert!(manifest.exclude_space_kinds.is_empty());
     }
 
     #[test]
