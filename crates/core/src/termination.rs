@@ -272,6 +272,25 @@ pub enum ReservedLocation {
     Standalone { name: String, path: String },
 }
 
+/// A float as Python's `repr` renders it: the shortest round-trip digits, an exponent written `e+20` or `e-05`.
+pub(crate) fn float_repr(number: f64) -> String {
+    if number.is_nan() {
+        return "nan".to_owned();
+    }
+    if number.is_infinite() {
+        return if number < 0.0 { "-inf" } else { "inf" }.to_owned();
+    }
+    let rendered = format!("{number:?}");
+    let Some((mantissa, exponent)) = rendered.split_once('e') else {
+        return rendered;
+    };
+    let (sign, digits) = match exponent.strip_prefix('-') {
+        Some(digits) => ('-', digits),
+        None => ('+', exponent),
+    };
+    format!("{mantissa}e{sign}{digits:0>2}")
+}
+
 /// The value as Python's `repr` writes a string: in single quotes, or in double quotes when it holds a
 /// single quote and no double quote, with the quote, the backslash, and the non-printable characters escaped.
 pub(crate) fn repr(value: &str) -> String {
@@ -3440,6 +3459,19 @@ mod tests {
 
         assert_eq!(ending.error_type(), Some("Command"));
         assert_eq!(ending.exit_code(), 1);
+    }
+
+    #[test]
+    fn floats_render_as_repr_renders_them() {
+        for (number, text) in [
+            (1.0, "1.0"),
+            (1e20, "1e+20"),
+            (1e-5, "1e-05"),
+            (-2.5e-7, "-2.5e-07"),
+            (f64::INFINITY, "inf"),
+        ] {
+            assert_eq!(float_repr(number), text);
+        }
     }
 
     #[test]
