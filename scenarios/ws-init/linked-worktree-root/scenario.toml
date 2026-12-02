@@ -39,3 +39,6 @@ key = "/repo"
 args = ["ws", "init", "--json"]
 cwd = "linked"
 stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

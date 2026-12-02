@@ -36,3 +36,6 @@ key = "/repo"
 [[step]]
 args = ["ws", "init", "--json"]
 stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"
