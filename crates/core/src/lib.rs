@@ -131,7 +131,7 @@ pub use extensions::{
 };
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
 pub use files::{
-    LockGuard, OsFiles, OsProviderHost, ReadFiles, ScratchFile, ScratchFiles, WriteFiles,
+    Edit, LockGuard, OsFiles, OsProviderHost, ReadFiles, ScratchFile, ScratchFiles, WriteFiles,
 };
 pub use git::{
     GitFailure, Sha, ahead_of_main, branch_exists, checkout_branch, checkout_detached, clean,
@@ -139,7 +139,10 @@ pub use git::{
     set_config, set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
-pub use harness::skills::{InstallError, LinkTarget, SourceSkill, install as install_skills};
+pub use harness::RetractOutcome;
+pub use harness::skills::{
+    InstallError, SkillTarget, SourceSkill, install as install_skills, retract_skills,
+};
 pub use history::HistoryError;
 pub use history::checkout::CheckoutError as HistoryCheckoutError;
 pub use history::clean::{CleanError, Parse, Removed, list, parse as parse_clean, remove};

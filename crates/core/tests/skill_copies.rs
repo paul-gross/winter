@@ -1,0 +1,517 @@
+//! Installing and pruning the skill copies of the Copy harness, over a real tree.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use winter_workspace_core::{
+    Action, Edit, InitEvent, InstallError, OsFiles, ReadFiles, SkillTarget, SourceSkill,
+    install_skills as install,
+};
+use winter_workspace_core::{Vendor, WriteFiles};
+use winter_workspace_test_support::TempTree;
+
+const BODY: &str = "# Title\n";
+const NAMED: &str = "---\nname: kit-a\n---\n\n# Title\n";
+
+/// A tree with the workspace at `ws/` and the source skill `a` under `ext/skills`.
+fn tree() -> (TempTree, PathBuf, Vec<SourceSkill>) {
+    let tree = TempTree::new().expect("a tree");
+    let ws = tree.workspace_dir();
+    let src = source(&tree.root().join("ext/skills"), "x1");
+    (tree, ws, src)
+}
+
+/// The skill `a` under `root`, its asset holding `asset`.
+fn source(root: &Path, asset: &str) -> Vec<SourceSkill> {
+    let dir = root.join("a");
+    fs::create_dir_all(dir.join("assets")).expect("a skill");
+    fs::write(dir.join("SKILL.md"), BODY).expect("a file");
+    fs::write(dir.join("assets/x.txt"), asset).expect("an asset");
+    vec![SourceSkill {
+        dir,
+        installed: "kit-a".to_owned(),
+    }]
+}
+
+fn skills(ws: &Path) -> PathBuf {
+    ws.join(".opencode/skill")
+}
+
+/// What a pass reported, and how it ended.
+struct Pass {
+    events: Vec<(Action, String)>,
+    result: Result<(), InstallError>,
+}
+
+fn run_with(ws: &Path, src: Option<&[SourceSkill]>, writer: &dyn WriteFiles) -> Pass {
+    let mut events = Vec::new();
+    let mut emit = |event: InitEvent| {
+        if let InitEvent::RepoAction {
+            repo,
+            location,
+            action,
+            detail,
+        } = event
+        {
+            assert_eq!((repo.as_str(), detail.as_str()), ("ext", ""));
+            events.push((action, location.rsplit('/').next().unwrap().to_owned()));
+        }
+        Ok(())
+    };
+    let at = SkillTarget {
+        root: ws,
+        prefix: "kit",
+        owner: "ext",
+    };
+    let result = install(
+        &OsFiles,
+        writer,
+        Vendor::Opencode,
+        src,
+        &at,
+        Some(&mut emit),
+    )
+    .expect("no termination");
+    Pass { events, result }
+}
+
+fn run(ws: &Path, src: Option<&[SourceSkill]>) -> Pass {
+    run_with(ws, src, &OsFiles)
+}
+
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|read| {
+            read.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn created() -> Vec<(Action, String)> {
+    vec![(Action::SkillCreated, "kit-a".to_owned())]
+}
+
+fn updated() -> Vec<(Action, String)> {
+    vec![(Action::SkillUpdated, "kit-a".to_owned())]
+}
+
+#[test]
+fn a_first_run_copies_with_the_name_and_a_second_run_changes_nothing() {
+    let (_tree, ws, src) = tree();
+    let first = run(&ws, Some(&src));
+    first.result.expect("installed");
+    assert_eq!(first.events, created());
+    let copy = skills(&ws).join("kit-a");
+    assert_eq!(fs::read_to_string(copy.join("SKILL.md")).unwrap(), NAMED);
+    assert_eq!(fs::read_to_string(copy.join("assets/x.txt")).unwrap(), "x1");
+    assert_eq!(
+        fs::read_to_string(src[0].dir.join("SKILL.md")).unwrap(),
+        BODY
+    );
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    let marks = |p: &Path| {
+        [
+            copy.join("SKILL.md"),
+            copy.join("assets"),
+            copy.join("assets/x.txt"),
+            p.to_path_buf(),
+        ]
+        .map(|path| fs::metadata(path).unwrap().mtime_nsec())
+    };
+    let before = marks(&copy);
+    let second = run(&ws, Some(&src));
+    second.result.expect("installed");
+    assert_eq!(second.events, []);
+    assert_eq!(marks(&copy), before);
+}
+
+#[test]
+fn a_changed_source_asset_replaces_the_copy_and_leaves_no_staging_entry() {
+    let (_tree, ws, src) = tree();
+    run(&ws, Some(&src)).result.unwrap();
+    fs::write(src[0].dir.join("assets/x.txt"), "x2").unwrap();
+    let pass = run(&ws, Some(&src));
+    pass.result.expect("installed");
+    assert_eq!(pass.events, updated());
+    assert_eq!(
+        fs::read_to_string(skills(&ws).join("kit-a/assets/x.txt")).unwrap(),
+        "x2"
+    );
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+#[test]
+fn an_edited_copy_is_replaced() {
+    let (_tree, ws, src) = tree();
+    run(&ws, Some(&src)).result.unwrap();
+    let edited = skills(&ws).join("kit-a/assets/x.txt");
+    fs::write(&edited, "mine").unwrap();
+    let pass = run(&ws, Some(&src));
+    pass.result.expect("installed");
+    assert_eq!(pass.events, updated());
+    assert_eq!(fs::read_to_string(&edited).unwrap(), "x1");
+}
+
+#[test]
+fn a_crlf_source_naming_the_skill_is_copied_again_on_every_run() {
+    let (_tree, ws, src) = tree();
+    let crlf = "---\r\nname: kit-a\r\n---\r\nbody\r\n";
+    fs::write(src[0].dir.join("SKILL.md"), crlf).unwrap();
+    let first = run(&ws, Some(&src));
+    assert_eq!(first.events, created());
+    for _ in 0..2 {
+        let pass = run(&ws, Some(&src));
+        pass.result.expect("installed");
+        assert_eq!(pass.events, updated());
+    }
+    let copy = skills(&ws).join("kit-a/SKILL.md");
+    assert_eq!(fs::read_to_string(copy).unwrap(), crlf);
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+#[test]
+fn a_link_to_a_differing_directory_is_refused_and_the_directory_is_unchanged() {
+    let (tree, ws, mut src) = tree();
+    src.push(SourceSkill {
+        dir: src[0].dir.clone(),
+        installed: "kit-b".to_owned(),
+    });
+    let other = tree.root().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep"), "mine").unwrap();
+    fs::create_dir_all(skills(&ws)).unwrap();
+    symlink(&other, skills(&ws).join("kit-a")).unwrap();
+    let pass = run(&ws, Some(&src));
+    let Err(InstallError::NotACopy { name }) = pass.result else {
+        panic!("not refused");
+    };
+    assert_eq!(name, "kit-a");
+    assert_eq!(pass.events, []);
+    assert_eq!(entries(&other), ["keep"]);
+    assert_eq!(fs::read_to_string(other.join("keep")).unwrap(), "mine");
+    assert!(!skills(&ws).join("kit-b").exists());
+}
+
+#[test]
+fn a_file_at_the_destination_is_refused() {
+    let (_tree, ws, src) = tree();
+    fs::create_dir_all(skills(&ws)).unwrap();
+    fs::write(skills(&ws).join("kit-a"), "x").unwrap();
+    assert!(matches!(
+        run(&ws, Some(&src)).result,
+        Err(InstallError::NotACopy { .. })
+    ));
+}
+
+#[test]
+fn owned_directories_not_installed_are_pruned_and_the_rest_stays() {
+    let (tree, ws, src) = tree();
+    let dir = skills(&ws);
+    for name in [
+        "kit-old",
+        "kit-.winter-staging-x1",
+        "kit-x-.winter-staging-x1",
+    ] {
+        fs::create_dir_all(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join("f"), "").unwrap();
+    }
+    fs::write(dir.join("kit-note"), "").unwrap();
+    symlink("nowhere", dir.join("kit-gone")).unwrap();
+    let live = tree.root().join("live");
+    fs::create_dir_all(&live).unwrap();
+    symlink(&live, dir.join("other-link")).unwrap();
+    let pass = run(&ws, Some(&src));
+    pass.result.expect("installed");
+    assert_eq!(
+        pass.events,
+        [
+            (Action::SkillCreated, "kit-a".to_owned()),
+            (Action::SkillRemoved, "kit-.winter-staging-x1".to_owned()),
+            (Action::SkillRemoved, "kit-old".to_owned()),
+        ]
+    );
+    assert_eq!(
+        entries(&dir),
+        [
+            "kit-a",
+            "kit-gone",
+            "kit-note",
+            "kit-x-.winter-staging-x1",
+            "other-link"
+        ]
+    );
+}
+
+#[test]
+fn an_owned_link_to_a_directory_fails_the_pass() {
+    let (tree, ws, src) = tree();
+    let dir = skills(&ws);
+    fs::create_dir_all(dir.join("kit-old")).unwrap();
+    let live = tree.root().join("live");
+    fs::create_dir_all(&live).unwrap();
+    symlink(&live, dir.join("kit-l")).unwrap();
+    let pass = run(&ws, Some(&src));
+    let Err(InstallError::CopyIsLink { name }) = pass.result else {
+        panic!("not refused");
+    };
+    assert_eq!(name, "kit-l");
+    assert!(live.exists());
+    assert!(
+        dir.join("kit-old").exists(),
+        "the prune stopped at the link"
+    );
+}
+
+#[test]
+fn with_no_source_an_absent_directory_stays_absent() {
+    let (_tree, ws, _src) = tree();
+    let pass = run(&ws, None);
+    pass.result.expect("pruned");
+    assert!(!skills(&ws).exists());
+}
+
+/// A write port that does what `OsFiles` does, except one call, which fails with a raw OS error.
+struct Failing {
+    call: &'static str,
+    errno: i32,
+    /// An entry made at the destination of a `rename_new` before it fails: another run's.
+    competing: Option<PathBuf>,
+}
+
+impl Failing {
+    fn new(call: &'static str, errno: i32) -> Self {
+        Self {
+            call,
+            errno,
+            competing: None,
+        }
+    }
+
+    fn fail(&self, call: &str) -> io::Result<()> {
+        match call == self.call {
+            true => Err(io::Error::from_raw_os_error(self.errno)),
+            false => Ok(()),
+        }
+    }
+}
+
+impl WriteFiles for Failing {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        OsFiles.create_dir_all(path)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.fail("remove")?;
+        OsFiles.remove(path)
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        OsFiles.remove_empty_dir(path)
+    }
+    fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+        OsFiles.update(path, edit)
+    }
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        OsFiles.symlink(target, link)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        OsFiles.rename(from, to)
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if let Some(entry) = &self.competing {
+            fs::create_dir_all(to)?;
+            fs::write(to.join(entry), "theirs")?;
+        }
+        self.fail("rename_new")?;
+        OsFiles.rename_new(from, to)
+    }
+    fn exchange(&self, first: &Path, second: &Path) -> io::Result<()> {
+        self.fail("exchange")?;
+        OsFiles.exchange(first, second)
+    }
+    fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.fail("copy_tree")?;
+        OsFiles.copy_tree(from, to)
+    }
+    fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+        OsFiles.replace(path, mode, content)
+    }
+    fn writable_mode(&self, path: &Path) -> io::Result<u32> {
+        OsFiles.writable_mode(path)
+    }
+}
+
+const EINVAL: i32 = 22;
+const EIO: i32 = 5;
+const ENOTSUP: i32 = 95;
+
+/// A tree whose copy of `a` holds the asset `x1` and whose source now holds `x2`.
+fn stale() -> (TempTree, PathBuf, Vec<SourceSkill>) {
+    let (tree, ws, src) = tree();
+    run(&ws, Some(&src)).result.unwrap();
+    fs::write(src[0].dir.join("assets/x.txt"), "x2").unwrap();
+    (tree, ws, src)
+}
+
+fn asset(ws: &Path) -> String {
+    fs::read_to_string(skills(ws).join("kit-a/assets/x.txt")).unwrap()
+}
+
+#[test]
+fn a_failing_copy_leaves_the_destination_and_no_staging_entry() {
+    let (_tree, ws, src) = stale();
+    let pass = run_with(&ws, Some(&src), &Failing::new("copy_tree", EIO));
+    let Err(InstallError::Io(error)) = pass.result else {
+        panic!("not the io error");
+    };
+    assert_eq!(error.raw_os_error(), Some(EIO));
+    assert_eq!(asset(&ws), "x1");
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+#[test]
+fn a_swap_the_filesystem_cannot_make_takes_the_fallback() {
+    let (_tree, ws, src) = stale();
+    let pass = run_with(&ws, Some(&src), &Failing::new("exchange", EINVAL));
+    pass.result.expect("installed");
+    assert_eq!(pass.events, updated());
+    assert_eq!(asset(&ws), "x2");
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+#[test]
+fn a_swap_that_fails_otherwise_leaves_the_old_tree_whole() {
+    let (_tree, ws, src) = stale();
+    let pass = run_with(&ws, Some(&src), &Failing::new("exchange", EIO));
+    assert!(matches!(pass.result, Err(InstallError::Io(_))));
+    assert_eq!(pass.events, []);
+    assert_eq!(asset(&ws), "x1");
+    assert_eq!(
+        fs::read_to_string(skills(&ws).join("kit-a/SKILL.md")).unwrap(),
+        NAMED
+    );
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+#[test]
+fn a_rename_without_flags_fails_over_an_entry_another_run_put_there() {
+    let (_tree, ws, src) = tree();
+    let double = Failing {
+        competing: Some(PathBuf::from("theirs")),
+        ..Failing::new("rename_new", ENOTSUP)
+    };
+    let pass = run_with(&ws, Some(&src), &double);
+    let Err(InstallError::Io(error)) = pass.result else {
+        panic!("not the io error");
+    };
+    assert_eq!(error.raw_os_error(), Some(39), "ENOTEMPTY");
+    assert_eq!(pass.events, []);
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&ws).join("kit-a")), ["theirs"]);
+}
+
+#[test]
+fn an_old_tree_that_cannot_be_removed_stays_for_the_next_prune() {
+    let (_tree, ws, src) = stale();
+    let pass = run_with(&ws, Some(&src), &Failing::new("remove", EIO));
+    assert!(matches!(pass.result, Err(InstallError::Io(_))));
+    assert_eq!(pass.events, updated());
+    assert_eq!(asset(&ws), "x2");
+    let left: Vec<String> = entries(&skills(&ws))
+        .into_iter()
+        .filter(|name| name != "kit-a")
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].starts_with("kit-.winter-staging-"));
+    assert_eq!(
+        fs::read_to_string(skills(&ws).join(&left[0]).join("assets/x.txt")).unwrap(),
+        "x1"
+    );
+
+    let next = run(&ws, Some(&src));
+    next.result.expect("installed");
+    assert_eq!(next.events, [(Action::SkillRemoved, left[0].clone())]);
+    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+}
+
+/// The text of `kit-a`'s two files read through one handle on the directory, or `None` when the tree went
+/// while it was read.
+fn read_whole(dir: &Path) -> Option<(String, String)> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::io::Read;
+
+    let handle = fs::File::open(dir).ok()?;
+    let read = |name: &str| -> Option<String> {
+        let fd = openat(&handle, name, OFlags::RDONLY, Mode::empty()).ok()?;
+        let mut text = String::new();
+        fs::File::from(fd).read_to_string(&mut text).ok()?;
+        Some(text)
+    };
+    Some((read("SKILL.md")?, read("x.txt")?))
+}
+
+/// A source whose `a` holds `marker` in both of its files.
+fn marked(root: &Path, marker: &str) -> Vec<SourceSkill> {
+    let dir = root.join("a");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), format!("marker {marker}\n")).unwrap();
+    fs::write(dir.join("x.txt"), marker).unwrap();
+    vec![SourceSkill {
+        dir,
+        installed: "kit-a".to_owned(),
+    }]
+}
+
+#[test]
+fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
+    let tree = TempTree::new().expect("a tree");
+    let ws = tree.workspace_dir();
+    let sources = [
+        marked(&tree.root().join("one"), "one"),
+        marked(&tree.root().join("two"), "two"),
+    ];
+    let done = AtomicBool::new(false);
+    let copy = skills(&ws).join("kit-a");
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut seen = 0;
+            while !done.load(Ordering::Acquire) {
+                let Some((skill, asset)) = read_whole(&copy) else {
+                    continue;
+                };
+                seen += 1;
+                assert!(skill.contains(&asset), "mixed tree: {skill:?} {asset:?}");
+            }
+            seen
+        });
+        let writers: Vec<_> = sources
+            .iter()
+            .map(|src| {
+                let ws = &ws;
+                scope.spawn(move || {
+                    for _ in 0..40 {
+                        match run(ws, Some(src)).result {
+                            Ok(()) | Err(InstallError::Io(_)) => {}
+                            Err(other) => panic!("not a write failure: {other}"),
+                        }
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        done.store(true, Ordering::Release);
+        reader.join().unwrap();
+    });
+    let finished = ReadFiles::read(&OsFiles, &copy.join("x.txt"))
+        .unwrap()
+        .map(|bytes| String::from_utf8(bytes).unwrap());
+    let skill = fs::read_to_string(copy.join("SKILL.md")).unwrap();
+    assert!(matches!(finished.as_deref(), Some("one" | "two")));
+    assert!(skill.contains(finished.as_deref().unwrap()), "{skill:?}");
+}

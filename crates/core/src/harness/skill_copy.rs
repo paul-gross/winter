@@ -15,7 +15,7 @@ const SKILL_FILE: &str = "SKILL.md";
 
 /// Why a tree could not be hashed.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum TreeHashError {
+pub enum TreeHashError {
     /// The `SKILL.md` that is transformed is not UTF-8.
     #[error("{} is not UTF-8", .0.display())]
     NotUtf8(PathBuf),

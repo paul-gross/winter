@@ -58,7 +58,7 @@ const FORBIDDEN_TOKENS: [&str; 15] = [
 /// The tokens each forbidden in every library source but the ones named beside it: the file system, the start of
 /// a process, and the clock, the sleep, the random draw, and the operating-system calls that the program port
 /// alone reads, waits on, and makes, the file port also making the calls that rename. The random draw is also
-/// allowed in the skill links, for the suffix of a staging name.
+/// allowed in the skill projection, links and copies, for the suffix of a staging name.
 const PORT_TOKENS: [(&str, &[&str]); 6] = [
     ("std::fs", &["crates/core/src/files.rs"]),
     ("process::Command", &["crates/core/src/programs.rs"]),
@@ -1411,7 +1411,7 @@ jobs:
     }
 
     #[test]
-    fn the_random_draw_is_allowed_in_the_program_port_and_the_skill_links_and_nowhere_else() {
+    fn the_random_draw_is_allowed_in_the_program_port_and_the_skill_projection_and_nowhere_else() {
         let source = "fn draw() -> u64 { fastrand::u64(..) }\n";
 
         for file in [
