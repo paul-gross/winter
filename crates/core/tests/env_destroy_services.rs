@@ -11,8 +11,8 @@ use std::sync::Arc;
 use winter_workspace_core::{
     Action, Backend, Call, DeclaredScope, Diagnostics, DispatchPorts, Exit, Finished, InitEvent,
     Interrupts, Log, Options, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadDeclared, ReadFiles,
-    RunEnd, RunPrograms, ServiceProvider, Termination, WriteFiles, active, declared_index, destroy,
-    load_workspace,
+    RunEnd, RunPrograms, ServiceProvider, StreamError, Termination, WriteFiles, active,
+    declared_index, destroy, load_workspace,
 };
 use winter_workspace_test_support::{CommitSpec, TempTree, WorkspaceBuilder, snapshot};
 
@@ -51,7 +51,7 @@ impl RunPrograms for Recording {
         self.0.run(call)
     }
 
-    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         self.note(call);
         self.0.stream(call, line)
     }

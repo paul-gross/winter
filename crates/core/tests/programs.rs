@@ -10,7 +10,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, WaitOptions, getpgrp, waitpid};
 use winter_workspace_core::{
     Call, Ended, Exit, Finished, Interrupts, OsPrograms, ProcessEnv, ProcessGroup, Program,
-    RunPrograms, Stdin,
+    RunPrograms, Stdin, StreamError,
 };
 use winter_workspace_test_support::TempTree;
 
@@ -1000,6 +1000,9 @@ fn a_stream_refuses_a_group_and_the_interrupt_and_starts_nothing() {
 
         let error = programs.stream(&call, &mut |_| {}).expect_err("refused");
 
+        let StreamError::Start(error) = error else {
+            panic!("a refusal is a start error in {group:?}");
+        };
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{group:?}");
         assert!(!tree.root().join("started").exists(), "{group:?}");
     }
@@ -1242,4 +1245,50 @@ fn a_followed_call_that_defers_in_the_inherited_group_is_refused_and_starts_noth
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     assert!(!tree.root().join("started").exists());
     assert!(!interrupts.is_deferred());
+}
+
+#[test]
+fn a_streamed_program_that_does_not_exist_is_a_start_error_that_delivers_no_line() {
+    let (tree, programs) = pinned();
+    let args = ["no-such-program-here"].map(OsStr::new);
+    let call = argv(&tree, &args);
+    let mut lines = 0;
+
+    let error = programs
+        .stream(&call, &mut |_| lines += 1)
+        .expect_err("not started");
+
+    assert!(matches!(error, StreamError::Start(_)), "{error:?}");
+    assert_eq!(lines, 0);
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn a_streamed_call_past_its_timeout_leaves_neither_the_shell_nor_its_child_alive() {
+    let (tree, programs) = pinned();
+    let args = [OsStr::new(
+        "sleep 300 & echo $! > child; echo $$ > shell; wait",
+    )];
+    let mut call = shell(&tree, &args);
+    call.timeout = Some(Duration::from_millis(500));
+
+    let exit = programs.stream(&call, &mut |_| {}).expect("stream");
+
+    assert_eq!(exit, Exit::Signal(9));
+    for name in ["child", "shell"] {
+        let pid = std::fs::read_to_string(tree.root().join(name)).expect("a pid");
+        let pid = pid.trim();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "{name} {pid} is still alive");
+    }
 }

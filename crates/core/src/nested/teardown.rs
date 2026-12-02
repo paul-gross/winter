@@ -316,7 +316,7 @@ mod tests {
     use crate::nested::state::NestedEnv;
     use crate::ports::Ports;
     use crate::process::ProcessEnv;
-    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, RunPrograms, StreamError};
     use crate::trace::NoTrace;
 
     /// When each child call starts and ends, the status reads left out. A status read answers a document that
@@ -332,8 +332,8 @@ mod tests {
             Recording::default().run(call)
         }
 
-        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
-            Err(io::Error::other("no winter"))
+        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
+            Err(StreamError::Start(io::Error::other("no winter")))
         }
     }
 
@@ -356,7 +356,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
             let called = format!("{}: {}", call.cwd.display(), args.join(" "));
             self.note(format!("start {called}"));

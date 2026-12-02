@@ -857,7 +857,7 @@ pub(crate) fn schedule(
 mod tests {
     use super::*;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
-    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, RunPrograms, StreamError};
     use crate::trace::NoTrace;
     use std::io;
     use std::sync::{Condvar, Mutex};
@@ -1368,7 +1368,7 @@ mod tests {
                 stderr: Vec::new(),
             })
         }
-        fn stream(&self, _: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, _: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             {
                 let mut state = self.activity.lock().expect("activity");
                 state.active += 1;

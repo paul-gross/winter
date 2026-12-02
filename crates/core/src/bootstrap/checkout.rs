@@ -564,7 +564,7 @@ pub(crate) fn commands(
                 refused(RepoMessage::CommandNotStarted {
                     name: repo(),
                     command: command.clone(),
-                    cause: error.to_string(),
+                    cause: error.into_io().to_string(),
                 })
             })?;
         let returncode = exit.number();

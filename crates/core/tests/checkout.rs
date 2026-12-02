@@ -10,7 +10,7 @@ use winter_workspace_core::{
     Action, Call, Cause, Checkout, CheckoutError, Declared, Exit, Finished, GitIdentity, InitEvent,
     LockEntry, OsFiles, OsPrograms, PinError, PinPorts, ProcessEnv, Program, ProjectRepository,
     RefKind, RepoError, RepoMessage, RepositoryCommon, RunPrograms, StandaloneRepository, Stdin,
-    Step, UnsafeReason, read_lock, run_checkout, upsert_lock,
+    Step, StreamError, UnsafeReason, read_lock, run_checkout, upsert_lock,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, snapshot};
 
@@ -31,13 +31,13 @@ impl RunPrograms for Recording {
         self.programs.run(call)
     }
 
-    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         self.streamed
             .lock()
             .expect("the calls")
             .push((call.program, call.stdin, call.timeout));
         if self.cannot_stream {
-            return Err(io::Error::other("no shell"));
+            return Err(StreamError::Start(io::Error::other("no shell")));
         }
         self.programs.stream(call, line)
     }

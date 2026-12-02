@@ -149,7 +149,7 @@ pub use pins::{PinError, Ports as PinPorts};
 pub use process::{Homes, Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Ended, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms,
-    Stdin,
+    Stdin, StreamError,
 };
 pub use provision::events::{
     PlannedLeg, ProvisionEvent, ProvisionSink, TextStream as ProvisionTextStream, WarnKind,

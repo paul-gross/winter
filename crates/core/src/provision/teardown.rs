@@ -164,7 +164,7 @@ mod tests {
     use super::*;
     use crate::files::OsFiles;
     use crate::logging::Log;
-    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, RunPrograms, StreamError};
     use crate::provision::events;
     use crate::services::provider::Backend;
     use crate::services::testing::{Fixture, LOOKUP, RecordingProvider, STATE, Script, succeeding};
@@ -202,7 +202,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             self.commands
                 .lock()
                 .expect("the commands")

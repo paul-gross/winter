@@ -320,7 +320,7 @@ mod tests {
     use crate::files::{Edit, MemoryFiles, WriteFiles};
     use crate::logging::Log;
     use crate::process::{Interrupts, ProcessEnv};
-    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, RunPrograms, StreamError};
     use crate::provision::events::json;
     use crate::provision::execute::{self, Precondition, Scopes, Status};
     use crate::provision::plan::{self, Shared};
@@ -350,7 +350,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             *self.0.lock().expect("the calls") += 1;
             Ok(Exit::Code(0))
         }

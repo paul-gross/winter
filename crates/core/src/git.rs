@@ -14,7 +14,7 @@ mod remote;
 use crate::diagnostics::Diagnostics;
 use crate::files::{ReadFiles, ScratchFiles};
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Group, Pacing, Program, RunPrograms};
+use crate::programs::{Call, Exit, Finished, Group, Pacing, Program, RunPrograms, StreamError};
 use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, OperationSpan};
 
@@ -284,7 +284,7 @@ impl RunPrograms for OwnRepository<'_> {
         })
     }
 
-    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         let remove = without_locating(call);
         self.0.stream(
             &Call {
@@ -1771,7 +1771,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             self.note(call);
             Ok(Exit::Code(7))
         }

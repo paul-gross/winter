@@ -399,7 +399,7 @@ mod tests {
     use super::*;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
     use crate::logging::Log;
-    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, RunPrograms, StreamError};
     use crate::trace::NoTrace;
 
     /// Takes every write and keeps none; an update is given a missing file.
@@ -470,7 +470,11 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(
+            &self,
+            call: &Call<'_>,
+            line: &mut dyn FnMut(&[u8]),
+        ) -> Result<Exit, StreamError> {
             {
                 let mut state = self.activity.lock().expect("activity");
                 state.active += 1;
