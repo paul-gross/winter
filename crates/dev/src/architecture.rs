@@ -57,14 +57,17 @@ const FORBIDDEN_TOKENS: [&str; 15] = [
 
 /// The tokens each forbidden in every library source but the one named beside it: the file system, the start of
 /// a process, and the clock, the sleep, the random draw, and the operating-system calls that the program port
-/// alone reads, waits on, and makes.
-const PORT_TOKENS: [(&str, &str); 6] = [
-    ("std::fs", "crates/core/src/files.rs"),
-    ("process::Command", "crates/core/src/programs.rs"),
-    ("Instant::now", "crates/core/src/programs.rs"),
-    ("thread::sleep", "crates/core/src/programs.rs"),
-    ("fastrand", "crates/core/src/programs.rs"),
-    ("rustix", "crates/core/src/programs.rs"),
+/// alone reads, waits on, and makes, the file port also making the calls that rename.
+const PORT_TOKENS: [(&str, &[&str]); 6] = [
+    ("std::fs", &["crates/core/src/files.rs"]),
+    ("process::Command", &["crates/core/src/programs.rs"]),
+    ("Instant::now", &["crates/core/src/programs.rs"]),
+    ("thread::sleep", &["crates/core/src/programs.rs"]),
+    ("fastrand", &["crates/core/src/programs.rs"]),
+    (
+        "rustix",
+        &["crates/core/src/programs.rs", "crates/core/src/files.rs"],
+    ),
 ];
 
 /// The directory of the command files, from the repository root.
@@ -540,7 +543,7 @@ pub fn unpublished(packages: &[Package]) -> Vec<Violation> {
 pub fn forbidden_tokens(file: &str, source: &str) -> Vec<Violation> {
     let ports = PORT_TOKENS
         .into_iter()
-        .filter(|(_, allowed)| file != *allowed)
+        .filter(|(_, allowed)| !allowed.contains(&file))
         .map(|(token, _)| token);
     let mut violations = Vec::new();
     for (index, text) in source.lines().enumerate() {

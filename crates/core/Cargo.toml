@@ -22,6 +22,9 @@ caseless = "0.2"
 fancy-regex = "0.17"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 pulldown-cmark = { version = "0.13", default-features = false }
 

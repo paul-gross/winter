@@ -20,7 +20,7 @@ may contain any of these tokens:
 | Monotonic clock  | `Instant::now`, in every source except `crates/core/src/programs.rs`                                    |
 | Sleep            | `thread::sleep`, in every source except `crates/core/src/programs.rs`                                   |
 | Random draw      | `fastrand`, in every source except `crates/core/src/programs.rs`                                        |
-| System calls     | `rustix`, in every source except `crates/core/src/programs.rs`                                          |
+| System calls     | `rustix`, in every source except `crates/core/src/programs.rs` and `crates/core/src/files.rs`           |
 
 A command writes its result to the stdout handle of its `Context` through `crates/core/src/output.rs`, as
 [changes.md](../architecture/changes.md#writing-the-result) describes with the writes to that handle that lie outside
