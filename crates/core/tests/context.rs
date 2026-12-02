@@ -229,11 +229,47 @@ fn service_orchestration_says_process_compose_is_not_yet_held() {
 }
 
 #[test]
-fn service_orchestration_says_tmux_is_held() {
+fn service_orchestration_describes_the_tmux_provider() {
+    let stdout = printed(&["setup/service-orchestration"]);
+
     assert_eq!(
         backend_lines("tmux"),
         [
-            "- `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it."
+            "- `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it; see tmux, below."
         ]
     );
+    assert!(stdout.contains("## tmux"), "{stdout}");
+    assert!(
+        stdout.contains(".winter/config/service-tmux/config.toml"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("tmux -L winter attach -t '=<session>:'"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout
+            .lines()
+            .any(|line| line.contains("tmux") && line.contains("does not yet hold")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_service_topics_say_docker_and_tmux_are_built_in() {
+    for topic in [
+        "service/up",
+        "service/down",
+        "service/status",
+        "service/restart",
+        "service/logs",
+    ] {
+        let stdout = printed(&[topic]);
+        let flat = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("Docker and tmux are the providers built in"),
+            "{topic}: {stdout}"
+        );
+        assert!(!flat.contains("or tmux configuration still"), "{topic}");
+    }
 }

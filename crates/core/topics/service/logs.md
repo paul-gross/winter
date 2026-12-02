@@ -62,5 +62,6 @@ An invalid `--tail`, `--since`, or `--until` is a usage error, exit 2. An interr
 return, calls no further provider, prints nothing more, and exits 130. An interrupt of a follow stops every provider,
 prints no further record, and exits 130.
 
-Docker is the one provider built in: `.winter/config/service-docker/config.toml` under the workspace root activates it,
-and a process-compose or tmux configuration still activates nothing.
+Docker and tmux are the providers built in: `.winter/config/service-docker/config.toml` or
+`.winter/config/service-tmux/config.toml` under the workspace root activates one, and a process-compose configuration
+still activates nothing.
