@@ -10,7 +10,7 @@ use crate::config_model::{AdoptExtensions, Vendor, Workspace};
 use crate::extensions::{Contribution, ExtensionSet, adopts, load_manifest};
 use crate::files::ReadFiles;
 use crate::harness::skill_copy::{TreeHashError, hash};
-use crate::harness::skills::{SourceSkill, skills_root, source_skills};
+use crate::harness::skills::{SourceSkill, skill_entries, skills_root, source_skills};
 use crate::harness::{HARNESSES, Install, install, owned, skills_dir};
 
 /// Whose skills a [`SkillDrift`] covers.
@@ -120,19 +120,13 @@ pub fn skill_drift(
         };
         prefixes.push(manifest.prefix.clone());
         let Some(root) = root else { continue };
-        let Ok(mut entries) = files.entries(&root) else {
+        let Ok(entries) = skill_entries(files, &root) else {
             continue;
         };
-        entries.sort();
-        for entry in entries {
-            let dir = root.join(&entry);
-            if files.is_dir(&dir) && files.is_file(&dir.join("SKILL.md")) {
-                theirs.push(SourceSkill {
-                    dir,
-                    installed: format!("{}-{}", manifest.prefix, entry.to_string_lossy()),
-                });
-            }
-        }
+        theirs.extend(entries.into_iter().map(|(name, dir)| SourceSkill {
+            dir,
+            installed: format!("{}-{name}", manifest.prefix),
+        }));
     }
     for &vendor in &HARNESSES {
         let dir = workspace.root.join(skills_dir(vendor));

@@ -26,28 +26,39 @@ pub struct SourceSkill {
 }
 
 /// The skills of `root`, sorted by entry name: each entry that is a directory, links followed, holding a file
-/// `SKILL.md`. A skill is installed as `prefix` when its entry is named `prefix`, else as `<prefix>-<entry>`.
-pub(crate) fn source_skills(
+/// `SKILL.md`, as its entry name and directory.
+pub(crate) fn skill_entries(
     files: &dyn ReadFiles,
     root: &Path,
-    prefix: &str,
-) -> io::Result<Vec<SourceSkill>> {
+) -> io::Result<Vec<(String, PathBuf)>> {
     let mut entries = files.entries(root)?;
     entries.sort();
     Ok(entries
         .into_iter()
         .filter_map(|entry| {
             let dir = root.join(&entry);
-            if !files.is_dir(&dir) || !files.is_file(&dir.join("SKILL.md")) {
-                return None;
-            }
-            let name = entry.to_string_lossy();
+            (files.is_dir(&dir) && files.is_file(&dir.join("SKILL.md")))
+                .then(|| (entry.to_string_lossy().into_owned(), dir))
+        })
+        .collect())
+}
+
+/// The skills of `root`, sorted by entry name. A skill is installed as `prefix` when its entry is named
+/// `prefix`, else as `<prefix>-<entry>`.
+pub(crate) fn source_skills(
+    files: &dyn ReadFiles,
+    root: &Path,
+    prefix: &str,
+) -> io::Result<Vec<SourceSkill>> {
+    Ok(skill_entries(files, root)?
+        .into_iter()
+        .map(|(name, dir)| {
             let installed = if name == prefix {
                 prefix.to_owned()
             } else {
                 format!("{prefix}-{name}")
             };
-            Some(SourceSkill { dir, installed })
+            SourceSkill { dir, installed }
         })
         .collect())
 }
