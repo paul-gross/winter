@@ -10,9 +10,12 @@ use crate::config_model::{config_value, value_type};
 use crate::diagnostics::{self, Diagnostics};
 use crate::files::ReadFiles;
 use crate::services::declarations::{
-    DeclScope, Health, HealthKind, Port, Startup, command_alias, interactive_at_launch,
+    DeclScope, Health, HealthKind, Port, Startup, command_alias, cwd_inside_scope,
+    interactive_at_launch, interactive_for_checks, malformed_references, port_offset, references,
+    uptime_seconds,
 };
 use crate::services::provider::{Backend, Declared, ProviderFailure};
+use crate::services::tmux::log_pattern;
 use crate::termination::{ConfigValue, ValueType};
 use crate::workspace_files::provider_configs;
 
@@ -735,6 +738,633 @@ impl Entry<'_> {
         };
         table.iter().map(variable).collect()
     }
+}
+
+/// Which coordinate of a pane target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Window,
+    Pane,
+}
+
+/// One semantic fault of loaded declarations. None fails `load`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Violation {
+    BlankName {
+        scope: DeclScope,
+        target: PaneTarget,
+    },
+    DuplicateName {
+        name: String,
+    },
+    DuplicateTarget {
+        scope: DeclScope,
+        target: PaneTarget,
+        names: Vec<String>,
+    },
+    NegativeTarget {
+        scope: DeclScope,
+        name: String,
+        axis: Axis,
+        value: i64,
+    },
+    HealthTargetEmpty {
+        scope: DeclScope,
+        name: String,
+    },
+    HealthTimeout {
+        scope: DeclScope,
+        name: String,
+        value: f64,
+    },
+    LogProbeInteractive {
+        scope: DeclScope,
+        name: String,
+    },
+    LogProbeRegex {
+        scope: DeclScope,
+        name: String,
+        cause: String,
+    },
+    UptimeProbeInteractive {
+        scope: DeclScope,
+        name: String,
+    },
+    UptimeDuration {
+        scope: DeclScope,
+        name: String,
+        value: String,
+    },
+    StartupRetries {
+        scope: DeclScope,
+        name: String,
+        value: i64,
+    },
+    StartupDelay {
+        scope: DeclScope,
+        name: String,
+        value: f64,
+    },
+    StartupInteractive {
+        scope: DeclScope,
+        name: String,
+    },
+    RotateSize {
+        value: i64,
+    },
+    MaxRotations {
+        value: i64,
+    },
+    Retention {
+        value: i64,
+    },
+    PortLiteral {
+        scope: DeclScope,
+        name: String,
+        value: i64,
+    },
+    PortExpression {
+        scope: DeclScope,
+        name: String,
+        value: String,
+    },
+    /// Refuses a launch.
+    CwdAbsolute {
+        scope: DeclScope,
+        name: String,
+        value: String,
+    },
+    /// Refuses a launch.
+    CwdOutside {
+        scope: DeclScope,
+        name: String,
+        value: String,
+    },
+    /// Refuses a launch.
+    EnvKey {
+        scope: DeclScope,
+        name: String,
+        key: String,
+    },
+    /// Refuses a launch.
+    EnvNul {
+        scope: DeclScope,
+        name: String,
+        key: String,
+    },
+    /// Refuses a launch.
+    EnvReference {
+        scope: DeclScope,
+        name: String,
+        key: String,
+        reference: String,
+    },
+    DependsOnSelf {
+        scope: DeclScope,
+        name: String,
+        dep: String,
+    },
+    DependsOnUnknown {
+        scope: DeclScope,
+        name: String,
+        dep: String,
+    },
+    DependsOnInteractive {
+        scope: DeclScope,
+        name: String,
+        dep: String,
+    },
+    /// The nodes of the cycle, the first repeated at the end.
+    DependsOnCycle {
+        scope: DeclScope,
+        path: Vec<String>,
+    },
+    HealthVariable {
+        scope: DeclScope,
+        name: String,
+        variable: String,
+    },
+}
+
+/// The semantic faults of `decls`, in the order of the checks. `env_file` is the static parse of the env file,
+/// when there is one.
+#[must_use]
+pub fn validate(decls: &Declarations, env_file: Option<&[(String, String)]>) -> Vec<Violation> {
+    let lists = [
+        (DeclScope::Project, decls.services.as_slice(), None),
+        (
+            DeclScope::Workspace,
+            decls.workspace_services.as_slice(),
+            Some("workspace"),
+        ),
+    ];
+    let mut found = Vec::new();
+    check_names(&lists, &mut found);
+    for (scope, list, _) in lists {
+        check_targets(scope, list, &mut found);
+    }
+    for (scope, list, _) in lists {
+        for service in list {
+            check_negatives(scope, service, &mut found);
+        }
+    }
+    for (scope, list, _) in lists {
+        for service in list {
+            check_health(scope, service, &mut found);
+        }
+    }
+    for (scope, list, _) in lists {
+        for service in list {
+            check_startup(scope, service, &mut found);
+        }
+    }
+    check_logs(&decls.logs, &mut found);
+    for (scope, list, _) in lists {
+        for service in list {
+            check_port(scope, service, &mut found);
+        }
+    }
+    for (scope, list, _) in lists {
+        for service in list {
+            check_cwd(scope, service, &mut found);
+        }
+    }
+    for (scope, list, _) in lists {
+        for service in list {
+            check_env(scope, service, &mut found);
+        }
+    }
+    for (scope, list, scope_name) in lists {
+        check_depends_on(scope, list, scope_name, &mut found);
+    }
+    if let Some(env_file) = env_file {
+        for (scope, list, _) in lists {
+            for service in list {
+                check_health_variables(scope, service, env_file, &mut found);
+            }
+        }
+    }
+    found
+}
+
+fn check_names(lists: &[(DeclScope, &[ServiceDecl], Option<&str>); 2], found: &mut Vec<Violation>) {
+    let mut seen: Vec<&str> = Vec::new();
+    for (scope, list, _) in lists {
+        for service in *list {
+            if service.name.trim().is_empty() {
+                found.push(Violation::BlankName {
+                    scope: *scope,
+                    target: service.target,
+                });
+            } else if seen.contains(&service.name.as_str()) {
+                found.push(Violation::DuplicateName {
+                    name: service.name.clone(),
+                });
+            } else {
+                seen.push(&service.name);
+            }
+        }
+    }
+}
+
+fn check_targets(scope: DeclScope, list: &[ServiceDecl], found: &mut Vec<Violation>) {
+    let mut used: Vec<(PaneTarget, Vec<String>)> = Vec::new();
+    for service in list {
+        match used
+            .iter_mut()
+            .find(|(target, _)| *target == service.target)
+        {
+            Some((_, names)) => names.push(service.name.clone()),
+            None => used.push((service.target, vec![service.name.clone()])),
+        }
+    }
+    for (target, names) in used {
+        if names.len() >= 2 {
+            found.push(Violation::DuplicateTarget {
+                scope,
+                target,
+                names,
+            });
+        }
+    }
+}
+
+fn check_negatives(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    for (axis, value) in [
+        (Axis::Window, service.target.window),
+        (Axis::Pane, service.target.pane),
+    ] {
+        if value < 0 {
+            found.push(Violation::NegativeTarget {
+                scope,
+                name: service.name.clone(),
+                axis,
+                value,
+            });
+        }
+    }
+}
+
+fn check_health(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    let Some(health) = &service.health else {
+        return;
+    };
+    let name = || service.name.clone();
+    let interactive = interactive_for_checks(&service.cmd);
+    if health.target.trim().is_empty() {
+        found.push(Violation::HealthTargetEmpty {
+            scope,
+            name: name(),
+        });
+    }
+    if let Some(value) = health.timeout
+        && value <= 0.0
+    {
+        found.push(Violation::HealthTimeout {
+            scope,
+            name: name(),
+            value,
+        });
+    }
+    match health.kind {
+        HealthKind::Log if interactive => found.push(Violation::LogProbeInteractive {
+            scope,
+            name: name(),
+        }),
+        HealthKind::Log if !health.target.is_empty() => {
+            if let Err(error) = log_pattern(&health.target) {
+                found.push(Violation::LogProbeRegex {
+                    scope,
+                    name: name(),
+                    cause: error.to_string(),
+                });
+            }
+        }
+        HealthKind::Uptime if interactive => found.push(Violation::UptimeProbeInteractive {
+            scope,
+            name: name(),
+        }),
+        HealthKind::Uptime
+            if !health.target.is_empty() && uptime_seconds(&health.target).is_none() =>
+        {
+            found.push(Violation::UptimeDuration {
+                scope,
+                name: name(),
+                value: health.target.clone(),
+            });
+        }
+        _ => {}
+    }
+}
+
+fn check_startup(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    let Some(startup) = &service.startup else {
+        return;
+    };
+    let name = || service.name.clone();
+    if startup.retries < 0 {
+        found.push(Violation::StartupRetries {
+            scope,
+            name: name(),
+            value: startup.retries,
+        });
+    }
+    if startup.retry_delay < 0.0 {
+        found.push(Violation::StartupDelay {
+            scope,
+            name: name(),
+            value: startup.retry_delay,
+        });
+    }
+    if startup.retries > 0 && interactive_for_checks(&service.cmd) {
+        found.push(Violation::StartupInteractive {
+            scope,
+            name: name(),
+        });
+    }
+}
+
+fn check_logs(logs: &LogConfig, found: &mut Vec<Violation>) {
+    if logs.rotate_size_bytes <= 0 {
+        found.push(Violation::RotateSize {
+            value: logs.rotate_size_bytes,
+        });
+    }
+    if logs.max_rotations < 0 {
+        found.push(Violation::MaxRotations {
+            value: logs.max_rotations,
+        });
+    }
+    if logs.retention_seconds < 0 {
+        found.push(Violation::Retention {
+            value: logs.retention_seconds,
+        });
+    }
+}
+
+fn check_port(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    let name = service.name.clone();
+    match &service.port {
+        Some(Port::Literal(value)) if *value <= 0 => found.push(Violation::PortLiteral {
+            scope,
+            name,
+            value: *value,
+        }),
+        Some(Port::Expression(value)) if port_offset(value).is_none() => {
+            found.push(Violation::PortExpression {
+                scope,
+                name,
+                value: value.clone(),
+            });
+        }
+        _ => {}
+    }
+}
+
+fn check_cwd(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    let Some(cwd) = &service.cwd else {
+        return;
+    };
+    let (name, value) = (service.name.clone(), cwd.clone());
+    if cwd.starts_with('/') {
+        found.push(Violation::CwdAbsolute { scope, name, value });
+    } else if !cwd_inside_scope(cwd) {
+        found.push(Violation::CwdOutside { scope, name, value });
+    }
+}
+
+/// Whether `key` is a `NAME`: a letter or underscore, then letters, digits, and underscores.
+fn is_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn check_env(scope: DeclScope, service: &ServiceDecl, found: &mut Vec<Violation>) {
+    for (key, value) in &service.env {
+        let name = || service.name.clone();
+        if !is_name(key) {
+            found.push(Violation::EnvKey {
+                scope,
+                name: name(),
+                key: key.clone(),
+            });
+        }
+        if value.contains('\0') {
+            found.push(Violation::EnvNul {
+                scope,
+                name: name(),
+                key: key.clone(),
+            });
+        }
+        for reference in malformed_references(value) {
+            found.push(Violation::EnvReference {
+                scope,
+                name: name(),
+                key: key.clone(),
+                reference: reference.to_owned(),
+            });
+        }
+    }
+}
+
+fn check_depends_on(
+    scope: DeclScope,
+    list: &[ServiceDecl],
+    scope_name: Option<&str>,
+    found: &mut Vec<Violation>,
+) {
+    let index_of = |name: &str| list.iter().position(|service| service.name == name);
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); list.len()];
+    for (at, service) in list.iter().enumerate() {
+        for dep in &service.depends_on {
+            let local = if dep.contains('/') {
+                match scope_name.and_then(|scope_name| {
+                    dep.strip_prefix(scope_name)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                }) {
+                    Some(local) => local,
+                    None => continue,
+                }
+            } else {
+                dep.as_str()
+            };
+            let name = || service.name.clone();
+            if local == service.name {
+                found.push(Violation::DependsOnSelf {
+                    scope,
+                    name: name(),
+                    dep: dep.clone(),
+                });
+                continue;
+            }
+            let Some(target) = index_of(local) else {
+                found.push(Violation::DependsOnUnknown {
+                    scope,
+                    name: name(),
+                    dep: dep.clone(),
+                });
+                continue;
+            };
+            if interactive_for_checks(&list[target].cmd) && list[target].health.is_none() {
+                found.push(Violation::DependsOnInteractive {
+                    scope,
+                    name: name(),
+                    dep: dep.clone(),
+                });
+            }
+            edges[at].push(target);
+        }
+    }
+    if let Some(cycle) = first_cycle(&edges) {
+        let mut path: Vec<String> = cycle.iter().map(|at| list[*at].name.clone()).collect();
+        path.push(path[0].clone());
+        found.push(Violation::DependsOnCycle { scope, path });
+    }
+}
+
+/// The first cycle of a depth-first walk from each node in order, as its nodes in walk order.
+fn first_cycle(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Unseen,
+        Open,
+        Done,
+    }
+    fn walk(
+        node: usize,
+        edges: &[Vec<usize>],
+        marks: &mut [Mark],
+        stack: &mut Vec<usize>,
+    ) -> Option<Vec<usize>> {
+        marks[node] = Mark::Open;
+        stack.push(node);
+        for &next in &edges[node] {
+            match marks[next] {
+                Mark::Open => {
+                    let from = stack.iter().position(|at| *at == next)?;
+                    return Some(stack[from..].to_vec());
+                }
+                Mark::Unseen => {
+                    if let Some(cycle) = walk(next, edges, marks, stack) {
+                        return Some(cycle);
+                    }
+                }
+                Mark::Done => {}
+            }
+        }
+        stack.pop();
+        marks[node] = Mark::Done;
+        None
+    }
+    let mut marks = vec![Mark::Unseen; edges.len()];
+    (0..edges.len()).find_map(|start| {
+        if marks[start] == Mark::Unseen {
+            walk(start, edges, &mut marks, &mut Vec::new())
+        } else {
+            None
+        }
+    })
+}
+
+fn check_health_variables(
+    scope: DeclScope,
+    service: &ServiceDecl,
+    env_file: &[(String, String)],
+    found: &mut Vec<Violation>,
+) {
+    let Some(health) = &service.health else {
+        return;
+    };
+    if health.kind == HealthKind::Log {
+        return;
+    }
+    let mut effective: Vec<&str> = env_file.iter().map(|(key, _)| key.as_str()).collect();
+    for (key, value) in &service.env {
+        if references(value)
+            .iter()
+            .all(|reference| effective.contains(reference))
+        {
+            effective.push(key);
+        }
+    }
+    for variable in references(&health.target) {
+        if !effective.contains(&variable)
+            && !service.env.iter().any(|(key, _)| key == variable)
+            && !variable.starts_with("WINTER_")
+        {
+            found.push(Violation::HealthVariable {
+                scope,
+                name: service.name.clone(),
+                variable: variable.to_owned(),
+            });
+        }
+    }
+}
+
+/// The static parse of the env file `decls` declares, read from under `root`: `None` when none is declared or
+/// the file is absent. Lines parse without any expansion.
+///
+/// # Errors
+///
+/// [`DeclarationError::Read`] or [`DeclarationError::NotUtf8`], naming the file.
+pub fn env_file(
+    files: &dyn ReadFiles,
+    root: &Path,
+    decls: &Declarations,
+) -> Result<Option<Vec<(String, String)>>, DeclarationError> {
+    let Some(relative) = &decls.env_file else {
+        return Ok(None);
+    };
+    let path = root.join(relative);
+    let bytes = files.read(&path).map_err(|error| DeclarationError::Read {
+        path: path.clone(),
+        cause: error.to_string(),
+    })?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|_| DeclarationError::NotUtf8 { path })?;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = match line.strip_prefix("export ") {
+            Some(rest) => rest.trim_start(),
+            None => line,
+        };
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = unquoted(value.trim());
+        match pairs.iter_mut().find(|(held, _)| held == key) {
+            Some(pair) => pair.1 = value.to_owned(),
+            None => pairs.push((key.to_owned(), value.to_owned())),
+        }
+    }
+    Ok(Some(pairs))
+}
+
+/// `value` without one pair of matching outer quotes.
+fn unquoted(value: &str) -> &str {
+    for quote in ['\'', '"'] {
+        if value.len() >= 2
+            && let Some(inner) = value
+                .strip_prefix(quote)
+                .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -1499,5 +2129,492 @@ mod tests {
                 assert!(failure.message.contains(part), "{}", failure.message);
             }
         }
+    }
+
+    /// The violations of the document `text`, with no env file unless `env` gives one.
+    fn violations(text: &str, env: Option<&[(String, String)]>) -> Vec<Violation> {
+        validate(&declarations(text), env)
+    }
+
+    fn svc(name: &str, target: &str, keys: &str) -> String {
+        format!("[[service]]\nname = \"{name}\"\ntarget = \"{target}\"\n{keys}\n")
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn clean_declarations_have_no_violation() {
+        let text = svc("api", "0.0", "cmd = \"run\"\nport = 3000\ncwd = \"api\"");
+        assert_eq!(violations(&text, None), []);
+    }
+
+    #[test]
+    fn blank_name_is_not_a_duplicate() {
+        let text = format!("{}{}", svc(" ", "0.0", ""), svc("  ", "0.1", ""));
+        assert_eq!(
+            violations(&text, None),
+            [
+                Violation::BlankName {
+                    scope: DeclScope::Project,
+                    target: PaneTarget { window: 0, pane: 0 },
+                },
+                Violation::BlankName {
+                    scope: DeclScope::Project,
+                    target: PaneTarget { window: 0, pane: 1 },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_names_across_both_scopes_once_per_repeat() {
+        let text = format!(
+            "{}{}{}",
+            svc("a", "0.0", ""),
+            svc("a", "0.1", ""),
+            svc("a", "0.2", "scope = \"workspace\"")
+        );
+        assert_eq!(
+            violations(&text, None),
+            [
+                Violation::DuplicateName {
+                    name: "a".to_owned()
+                },
+                Violation::DuplicateName {
+                    name: "a".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_target_per_list_only() {
+        let text = format!(
+            "{}{}{}",
+            svc("a", "0.0", ""),
+            svc("b", "0.0", ""),
+            svc("c", "0.0", "scope = \"workspace\"")
+        );
+        assert_eq!(
+            violations(&text, None),
+            [Violation::DuplicateTarget {
+                scope: DeclScope::Project,
+                target: PaneTarget { window: 0, pane: 0 },
+                names: vec!["a".to_owned(), "b".to_owned()],
+            }]
+        );
+    }
+
+    #[test]
+    fn negative_target_window_then_pane() {
+        let found = violations(&svc("a", "-1.-2", ""), None);
+        assert_eq!(
+            found,
+            [
+                Violation::NegativeTarget {
+                    scope: DeclScope::Project,
+                    name: "a".to_owned(),
+                    axis: Axis::Window,
+                    value: -1,
+                },
+                Violation::NegativeTarget {
+                    scope: DeclScope::Project,
+                    name: "a".to_owned(),
+                    axis: Axis::Pane,
+                    value: -2,
+                },
+            ]
+        );
+    }
+
+    fn health(kind: &str, target: &str, extra: &str, cmd: &str) -> Vec<Violation> {
+        let keys = format!(
+            "cmd = \"{cmd}\"\nhealth = {{ type = \"{kind}\", target = \"{target}\"{extra} }}"
+        );
+        violations(&svc("a", "0.0", &keys), None)
+    }
+
+    fn named(name: &str) -> (DeclScope, String) {
+        (DeclScope::Project, name.to_owned())
+    }
+
+    #[test]
+    fn health_empty_target_and_timeout() {
+        let (scope, name) = named("a");
+        assert_eq!(
+            health("url", " ", ", timeout = 0", "run"),
+            [
+                Violation::HealthTargetEmpty {
+                    scope,
+                    name: name.clone()
+                },
+                Violation::HealthTimeout {
+                    scope,
+                    name,
+                    value: 0.0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn log_probe_checks() {
+        let (scope, name) = named("a");
+        assert_eq!(
+            health("log", "x", "", ""),
+            [Violation::LogProbeInteractive {
+                scope,
+                name: name.clone()
+            }]
+        );
+        assert_eq!(health("log", "ready", "", "run"), []);
+        let found = health("log", "(", "", "run");
+        assert!(
+            matches!(&found[..], [Violation::LogProbeRegex { cause, .. }] if !cause.is_empty()),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn uptime_probe_checks() {
+        let (scope, name) = named("a");
+        assert_eq!(
+            health("uptime", "5s", "", "  "),
+            [Violation::UptimeProbeInteractive {
+                scope,
+                name: name.clone()
+            }]
+        );
+        assert_eq!(health("uptime", "5s", "", "run"), []);
+        assert_eq!(
+            health("uptime", "1w", "", "run"),
+            [Violation::UptimeDuration {
+                scope,
+                name,
+                value: "1w".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn startup_checks() {
+        let (scope, name) = named("a");
+        let found = violations(
+            &svc("a", "0.0", "startup = { retries = -1, retry_delay = -1.5 }"),
+            None,
+        );
+        assert_eq!(
+            found,
+            [
+                Violation::StartupRetries {
+                    scope,
+                    name: name.clone(),
+                    value: -1
+                },
+                Violation::StartupDelay {
+                    scope,
+                    name: name.clone(),
+                    value: -1.5
+                },
+            ]
+        );
+        assert_eq!(
+            violations(&svc("a", "0.0", "startup = { retries = 2 }"), None),
+            [Violation::StartupInteractive { scope, name }]
+        );
+    }
+
+    #[test]
+    fn log_config_checks() {
+        let found = violations(
+            "[logs]\nrotate_size_bytes = 0\nmax_rotations = -1\nretention_seconds = -1\n",
+            None,
+        );
+        assert_eq!(
+            found,
+            [
+                Violation::RotateSize { value: 0 },
+                Violation::MaxRotations { value: -1 },
+                Violation::Retention { value: -1 },
+            ]
+        );
+        assert_eq!(
+            violations("[logs]\nmax_rotations = 0\nretention_seconds = 0\n", None),
+            []
+        );
+    }
+
+    #[test]
+    fn port_checks() {
+        let (scope, name) = named("a");
+        assert_eq!(
+            violations(&svc("a", "0.0", "port = 0\ncmd = \"x\""), None),
+            [Violation::PortLiteral {
+                scope,
+                name: name.clone(),
+                value: 0
+            }]
+        );
+        assert_eq!(
+            violations(
+                &svc("a", "0.0", "port = \"WINTER_PORT_BASE - 1\"\ncmd = \"x\""),
+                None
+            ),
+            [Violation::PortExpression {
+                scope,
+                name,
+                value: "WINTER_PORT_BASE - 1".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn cwd_checks() {
+        let (scope, name) = named("a");
+        assert_eq!(
+            violations(&svc("a", "0.0", "cwd = \"/srv\""), None),
+            [Violation::CwdAbsolute {
+                scope,
+                name: name.clone(),
+                value: "/srv".to_owned()
+            }]
+        );
+        assert_eq!(
+            violations(&svc("a", "0.0", "cwd = \"../x\""), None),
+            [Violation::CwdOutside {
+                scope,
+                name,
+                value: "../x".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn env_checks() {
+        let (scope, name) = named("a");
+        let text = svc(
+            "a",
+            "0.0",
+            "[service.env]\n\"1BAD\" = \"v\"\nNUL = \"a\\u0000b\"\nREF = \"${1A}\"",
+        );
+        assert_eq!(
+            violations(&text, None),
+            [
+                Violation::EnvKey {
+                    scope,
+                    name: name.clone(),
+                    key: "1BAD".to_owned()
+                },
+                Violation::EnvNul {
+                    scope,
+                    name: name.clone(),
+                    key: "NUL".to_owned()
+                },
+                Violation::EnvReference {
+                    scope,
+                    name,
+                    key: "REF".to_owned(),
+                    reference: "${1A}".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn depends_on_self_unknown_and_interactive() {
+        let (scope, name) = named("a");
+        let text = format!(
+            "{}{}{}",
+            svc(
+                "a",
+                "0.0",
+                "cmd = \"x\"\ndepends_on = [\"a\", \"ghost\", \"shell\", \"probed\"]"
+            ),
+            svc("shell", "0.1", ""),
+            svc(
+                "probed",
+                "0.2",
+                "health = { type = \"url\", target = \"http://x\" }"
+            ),
+        );
+        assert_eq!(
+            violations(&text, None),
+            [
+                Violation::DependsOnSelf {
+                    scope,
+                    name: name.clone(),
+                    dep: "a".to_owned()
+                },
+                Violation::DependsOnUnknown {
+                    scope,
+                    name: name.clone(),
+                    dep: "ghost".to_owned()
+                },
+                Violation::DependsOnInteractive {
+                    scope,
+                    name,
+                    dep: "shell".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn depends_on_scope_names() {
+        let text = format!(
+            "{}{}{}",
+            svc(
+                "w",
+                "0.0",
+                "scope = \"workspace\"\ncmd = \"x\"\ndepends_on = [\"workspace/db\"]"
+            ),
+            svc("db", "0.1", "scope = \"workspace\"\ncmd = \"x\""),
+            svc(
+                "p",
+                "0.0",
+                "cmd = \"x\"\ndepends_on = [\"other/db\", \"workspace/db\"]"
+            ),
+        );
+        assert_eq!(violations(&text, None), []);
+    }
+
+    #[test]
+    fn depends_on_cycle_is_one_path() {
+        let text = format!(
+            "{}{}{}",
+            svc("a", "0.0", "cmd = \"x\"\ndepends_on = [\"b\"]"),
+            svc("b", "0.1", "cmd = \"x\"\ndepends_on = [\"a\", \"c\"]"),
+            svc("c", "0.2", "cmd = \"x\"\ndepends_on = [\"b\"]"),
+        );
+        assert_eq!(
+            violations(&text, None),
+            [Violation::DependsOnCycle {
+                scope: DeclScope::Project,
+                path: ["a", "b", "a"].map(str::to_owned).to_vec(),
+            }]
+        );
+    }
+
+    #[test]
+    fn health_variables() {
+        let health = |target: &str, env: &str, kind: &str| {
+            svc(
+                "a",
+                "0.0",
+                &format!(
+                    "cmd = \"x\"\nhealth = {{ type = \"{kind}\", target = \"{target}\" }}\n[service.env]\n{env}"
+                ),
+            )
+        };
+        let file = [pair("FROM_FILE", "1")];
+        let found = |text: &str, env: Option<&[(String, String)]>| violations(text, env);
+        let missing = Violation::HealthVariable {
+            scope: DeclScope::Project,
+            name: "a".to_owned(),
+            variable: "PORT".to_owned(),
+        };
+        assert_eq!(
+            found(&health("http://x:${PORT}", "", "url"), Some(&file)),
+            [missing]
+        );
+        assert_eq!(found(&health("http://x:${PORT}", "", "url"), None), []);
+        assert_eq!(found(&health("${WINTER_X}", "", "url"), Some(&file)), []);
+        assert_eq!(found(&health("${PORT}", "", "log"), Some(&file)), []);
+        assert_eq!(found(&health("${FROM_FILE}", "", "cmd"), Some(&file)), []);
+        assert_eq!(
+            found(&health("${PORT}", "PORT = \"1\"", "url"), Some(&file)),
+            []
+        );
+        // A key of env is no violation even when its own value is left out.
+        assert_eq!(
+            found(&health("${A}", "A = \"${NOPE}\"", "url"), Some(&file)),
+            []
+        );
+    }
+
+    #[test]
+    fn every_row_reports_in_row_order() {
+        let text = format!(
+            "[logs]\nrotate_size_bytes = 0\n{}{}{}",
+            svc(" ", "0.0", ""),
+            svc(
+                "a",
+                "-1.1",
+                "port = 0\ncwd = \"/x\"\ncmd = \"x\"\ndepends_on = [\"a\"]\n\
+                 health = { type = \"url\", target = \"${NOPE}\", timeout = 0 }\n\
+                 startup = { retries = -1 }\n[service.env]\n\"1\" = \"v\""
+            ),
+            svc("a", "1.1", "scope = \"workspace\""),
+        );
+        let found = violations(&text, Some(&[]));
+        let kinds: Vec<&str> = found
+            .iter()
+            .map(|violation| match violation {
+                Violation::BlankName { .. } => "blank",
+                Violation::DuplicateName { .. } => "dup-name",
+                Violation::NegativeTarget { .. } => "negative",
+                Violation::HealthTimeout { .. } => "timeout",
+                Violation::StartupRetries { .. } => "retries",
+                Violation::RotateSize { .. } => "rotate",
+                Violation::PortLiteral { .. } => "port",
+                Violation::CwdAbsolute { .. } => "cwd",
+                Violation::EnvKey { .. } => "env",
+                Violation::DependsOnSelf { .. } => "self",
+                Violation::HealthVariable { .. } => "variable",
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "blank", "dup-name", "negative", "timeout", "retries", "rotate", "port", "cwd",
+                "env", "self", "variable"
+            ]
+        );
+    }
+
+    fn env_of(text: &[u8], decl: &str) -> Result<Option<Vec<(String, String)>>, DeclarationError> {
+        let files = committed(decl).with("/ws/.env", text);
+        env_file(&files, Path::new("/ws"), &declarations(decl))
+    }
+
+    #[test]
+    fn env_file_parse() {
+        let text =
+            b"# comment\nexport A=1\n  B=\"x y\"\nC='z'\nno equals\nD=old\nD=new\nE=$A\n=empty\n";
+        assert_eq!(
+            env_of(text, "env_file = \".env\"").expect("reads"),
+            Some(vec![
+                pair("A", "1"),
+                pair("B", "x y"),
+                pair("C", "z"),
+                pair("D", "new"),
+                pair("E", "$A"),
+            ])
+        );
+    }
+
+    #[test]
+    fn env_file_absent_undeclared_and_unreadable() {
+        let decl = "env_file = \".env\"";
+        let files = committed(decl);
+        assert_eq!(
+            env_file(&files, Path::new("/ws"), &declarations(decl)),
+            Ok(None)
+        );
+        assert_eq!(env_of(b"A=1", "").expect("reads"), None);
+        assert_eq!(
+            env_of(&[0xff, 0xfe], decl),
+            Err(DeclarationError::NotUtf8 {
+                path: PathBuf::from("/ws/.env")
+            })
+        );
+        let files = committed(decl).failing("/ws/.env", io::ErrorKind::PermissionDenied);
+        assert!(matches!(
+            env_file(&files, Path::new("/ws"), &declarations(decl)),
+            Err(DeclarationError::Read { path, .. }) if path == Path::new("/ws/.env")
+        ));
     }
 }
