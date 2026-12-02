@@ -96,8 +96,8 @@ impl ServiceProvider for Tmux {
         unbuilt("logs")
     }
 
-    fn doctor(&self, _: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
-        Vec::new()
+    fn doctor(&self, call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
+        doctor::checks(call)
     }
 
     fn env_state(&self, root: &Path, env: &str) -> Vec<PathBuf> {
@@ -230,10 +230,5 @@ mod tests {
             tmux.logs(call, &["alpha/api".to_owned()], &options, &mut Unread)
         });
         assert_unbuilt(answer, "logs");
-    }
-
-    #[test]
-    fn doctor_answers_no_check() {
-        assert_eq!(calling(&Tmux, |tmux, call| tmux.doctor(call)), []);
     }
 }

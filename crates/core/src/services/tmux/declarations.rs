@@ -273,7 +273,7 @@ impl fmt::Display for Field {
 }
 
 /// The committed declaration file of the workspace at `root`.
-fn config_path(root: &Path) -> PathBuf {
+pub(super) fn config_path(root: &Path) -> PathBuf {
     let [current, _] = provider_configs(root, Backend::Tmux.name());
     current
 }
@@ -884,6 +884,163 @@ pub enum Violation {
         name: String,
         variable: String,
     },
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let of = |scope: &DeclScope, name: &str| match scope {
+            DeclScope::Project => format!("service `{name}`"),
+            DeclScope::Workspace => format!("workspace service `{name}`"),
+        };
+        match self {
+            Self::BlankName { scope, target } => write!(
+                f,
+                "{} scope: the service at {}.{} has a blank name",
+                of(scope, ""),
+                target.window,
+                target.pane
+            ),
+            Self::DuplicateName { name } => write!(f, "service name `{name}` is declared twice"),
+            Self::DuplicateTarget {
+                scope,
+                target,
+                names,
+            } => write!(
+                f,
+                "{} scope: {} share the pane {}.{}",
+                of(scope, ""),
+                names.join(", "),
+                target.window,
+                target.pane
+            ),
+            Self::NegativeTarget {
+                scope,
+                name,
+                axis,
+                value,
+            } => write!(
+                f,
+                "{}: the {} of its target is negative ({value})",
+                of(scope, name),
+                match axis {
+                    Axis::Window => "window",
+                    Axis::Pane => "pane",
+                }
+            ),
+            Self::HealthTargetEmpty { scope, name } => {
+                write!(f, "{}: its health target is empty", of(scope, name))
+            }
+            Self::HealthTimeout { scope, name, value } => {
+                write!(
+                    f,
+                    "{}: its health timeout {value} is not positive",
+                    of(scope, name)
+                )
+            }
+            Self::LogProbeInteractive { scope, name } => write!(
+                f,
+                "{}: a log probe cannot read an interactive service",
+                of(scope, name)
+            ),
+            Self::LogProbeRegex { scope, name, cause } => {
+                write!(
+                    f,
+                    "{}: its log pattern is invalid: {cause}",
+                    of(scope, name)
+                )
+            }
+            Self::UptimeProbeInteractive { scope, name } => write!(
+                f,
+                "{}: an uptime probe cannot read an interactive service",
+                of(scope, name)
+            ),
+            Self::UptimeDuration { scope, name, value } => write!(
+                f,
+                "{}: its uptime duration `{value}` is invalid",
+                of(scope, name)
+            ),
+            Self::StartupRetries { scope, name, value } => write!(
+                f,
+                "{}: its startup retries ({value}) are out of range",
+                of(scope, name)
+            ),
+            Self::StartupDelay { scope, name, value } => write!(
+                f,
+                "{}: its startup delay ({value}) is out of range",
+                of(scope, name)
+            ),
+            Self::StartupInteractive { scope, name } => write!(
+                f,
+                "{}: startup checks cannot read an interactive service",
+                of(scope, name)
+            ),
+            Self::RotateSize { value } => write!(f, "[logs] rotate_size ({value}) is out of range"),
+            Self::MaxRotations { value } => {
+                write!(f, "[logs] max_rotations ({value}) is out of range")
+            }
+            Self::Retention { value } => write!(f, "[logs] retention ({value}) is out of range"),
+            Self::PortLiteral { scope, name, value } => write!(
+                f,
+                "{}: its port {value} is a literal outside the allowed range",
+                of(scope, name)
+            ),
+            Self::PortExpression { scope, name, value } => {
+                write!(f, "{}: its port `{value}` is not valid", of(scope, name))
+            }
+            Self::CwdAbsolute { scope, name, value } => {
+                write!(f, "{}: its cwd `{value}` is absolute", of(scope, name))
+            }
+            Self::CwdOutside { scope, name, value } => write!(
+                f,
+                "{}: its cwd `{value}` leaves the scope root",
+                of(scope, name)
+            ),
+            Self::EnvKey { scope, name, key } => {
+                write!(f, "{}: env key `{key}` is invalid", of(scope, name))
+            }
+            Self::EnvNul { scope, name, key } => {
+                write!(f, "{}: env `{key}` holds a NUL byte", of(scope, name))
+            }
+            Self::EnvReference {
+                scope,
+                name,
+                key,
+                reference,
+            } => write!(
+                f,
+                "{}: env `{key}` references `{reference}`, which is not set",
+                of(scope, name)
+            ),
+            Self::DependsOnSelf { scope, name, dep } => {
+                write!(f, "{}: depends_on `{dep}` names itself", of(scope, name))
+            }
+            Self::DependsOnUnknown { scope, name, dep } => write!(
+                f,
+                "{}: depends_on `{dep}` matches no service",
+                of(scope, name)
+            ),
+            Self::DependsOnInteractive { scope, name, dep } => write!(
+                f,
+                "{}: depends_on `{dep}` is an interactive service",
+                of(scope, name)
+            ),
+            Self::DependsOnCycle { scope, path } => write!(
+                f,
+                "{} scope: dependency cycle {}",
+                of(scope, ""),
+                path.join(" -> ")
+            ),
+            Self::HealthVariable {
+                scope,
+                name,
+                variable,
+            } => write!(
+                f,
+                "{}: its health target uses `{variable}`, which it does not set",
+                of(scope, name)
+            ),
+        }
+    }
 }
 
 /// The semantic faults of `decls`, in the order of the checks. `env_file` is the static parse of the env file,

@@ -13,8 +13,11 @@ use crate::programs::{
 };
 use crate::services::provider::{Invocation, ProviderFailure};
 
+/// The socket of the default server of the user, which no action of this provider reaches.
+const DEFAULT_SOCKET: &str = "default";
+
 /// The `PATH` the server is started with. Panes are login shells, which rebuild their own.
-const SERVER_PATH: &str =
+pub(super) const SERVER_PATH: &str =
     "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// The names of the snapshot that reach the server, each when set. Every `LC_*` name does as well.
@@ -39,11 +42,21 @@ const KEPT: [&str; 18] = [
     "__CF_USER_TEXT_ENCODING",
 ];
 
+/// Whether the server environment holds the variable `name` of the snapshot: a kept name, or an `LC_*` one.
+pub(super) fn is_kept(name: &str) -> bool {
+    name.starts_with("LC_") || KEPT.contains(&name)
+}
+
 /// The name of the session of a scope: `<prefix>-<scope>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionName(String);
 
 impl SessionName {
+    /// The name `name` as it is, whatever its prefix.
+    pub(super) fn of(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
     /// The name as tmux is given it.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -113,7 +126,12 @@ pub struct Pane {
 }
 
 /// The ownership of `name` among `rows`, comparing names byte for byte.
-fn classify(rows: &[SessionRow], name: &SessionName, root: &str, scope: &str) -> Ownership {
+pub(super) fn classify(
+    rows: &[SessionRow],
+    name: &SessionName,
+    root: &str,
+    scope: &str,
+) -> Ownership {
     match rows.iter().find(|row| row.name == name.0) {
         None => Ownership::Absent,
         Some(row) if row.workspace.is_empty() => Ownership::Unmarked,
@@ -163,8 +181,14 @@ impl<'a> TmuxClient<'a> {
 
     /// Every session of the server; none when there is no server.
     pub fn sessions(&self) -> Result<Vec<SessionRow>, ProviderFailure> {
+        self.sessions_on(Some(SOCKET))
+    }
+
+    /// Every session of the server on `socket`, the default server for `None`; none when there is no server.
+    fn sessions_on(&self, socket: Option<&str>) -> Result<Vec<SessionRow>, ProviderFailure> {
         let format = format!("#{{session_name}}\t#{{{MARK_WORKSPACE}}}\t#{{{MARK_SCOPE}}}");
-        let finished = self.run(&["list-sessions", "-F", &format])?;
+        let socket = socket.unwrap_or(DEFAULT_SOCKET);
+        let finished = self.run_on(socket, &["list-sessions", "-F", &format])?;
         if finished.exit == Exit::Code(0) {
             return Ok(String::from_utf8_lossy(&finished.stdout)
                 .lines()
@@ -184,7 +208,38 @@ impl<'a> TmuxClient<'a> {
             return Ok(Vec::new());
         }
         Err(fail(format!(
-            "tmux -L {SOCKET} list-sessions failed (exit {}): {}",
+            "tmux -L {socket} list-sessions failed (exit {}): {}",
+            finished.exit.number(),
+            stderr(&finished)
+        )))
+    }
+
+    /// Every session of the default server, `tmux -L default`; none when there is no server.
+    pub(super) fn default_sessions(&self) -> Result<Vec<SessionRow>, ProviderFailure> {
+        self.sessions_on(None)
+    }
+
+    /// What `tmux -V` answers.
+    pub(super) fn version(&self) -> Result<Finished, ProviderFailure> {
+        self.run_args(&[OsStr::new("-V")])
+    }
+
+    /// The `NAME=VALUE` lines of the global environment of the shared server; `None` when there is no server.
+    pub(super) fn global_environment(&self) -> Result<Option<Vec<String>>, ProviderFailure> {
+        let finished = self.run(&["show-environment", "-g"])?;
+        if finished.exit == Exit::Code(0) {
+            return Ok(Some(
+                String::from_utf8_lossy(&finished.stdout)
+                    .lines()
+                    .map(str::to_owned)
+                    .collect(),
+            ));
+        }
+        if no_server(&String::from_utf8_lossy(&finished.stderr)) {
+            return Ok(None);
+        }
+        Err(fail(format!(
+            "tmux -L {SOCKET} show-environment -g failed (exit {}): {}",
             finished.exit.number(),
             stderr(&finished)
         )))
@@ -350,14 +405,30 @@ impl<'a> TmuxClient<'a> {
     }
 
     fn run(&self, words: &[&str]) -> Result<Finished, ProviderFailure> {
-        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-        self.run_words(&words)
+        self.run_on(SOCKET, words)
+    }
+
+    fn run_on(&self, socket: &str, words: &[&str]) -> Result<Finished, ProviderFailure> {
+        let words: Vec<&OsStr> = ["-L", socket]
+            .into_iter()
+            .chain(words.iter().copied())
+            .map(OsStr::new)
+            .collect();
+        self.run_args(&words)
     }
 
     /// One call: `<tmux> -L winter <words>`, with the server environment.
     fn run_words(&self, words: &[&OsStr]) -> Result<Finished, ProviderFailure> {
-        let args: Vec<&OsStr> = [self.tmux.as_os_str(), OsStr::new("-L"), OsStr::new(SOCKET)]
+        let args: Vec<&OsStr> = [OsStr::new("-L"), OsStr::new(SOCKET)]
             .into_iter()
+            .chain(words.iter().copied())
+            .collect();
+        self.run_args(&args)
+    }
+
+    /// One call: `<tmux> <words>`, with the server environment.
+    fn run_args(&self, words: &[&OsStr]) -> Result<Finished, ProviderFailure> {
+        let args: Vec<&OsStr> = std::iter::once(self.tmux.as_os_str())
             .chain(words.iter().copied())
             .collect();
         let env: Vec<(&OsStr, &OsStr)> = self
@@ -402,7 +473,7 @@ fn no_server(stderr: &str) -> bool {
 /// What a call to the server sets and removes. The names removed are those of the environment the program port
 /// gives every child, git's defaults included, that are not kept, so that the call which starts the server
 /// seeds its global environment with no scope's values and none of the port's defaults.
-fn server_environment(
+pub(super) fn server_environment(
     snapshot: &ProcessEnv,
     cwd: &Path,
 ) -> (Vec<(OsString, OsString)>, Vec<OsString>) {
