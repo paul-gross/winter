@@ -443,35 +443,24 @@ mod tests {
     }
 
     fn retract(
-        files: &impl WriteAndRead,
+        files: &(impl ReadFiles + WriteFiles),
         root: &Path,
     ) -> (RetractOutcome, Vec<(String, String, Action)>) {
         let mut events = Vec::new();
-        let outcome = files
-            .retract(root, &mut |event| {
-                if let InitEvent::RepoAction {
-                    repo,
-                    location,
-                    action,
-                    ..
-                } = event
-                {
-                    events.push((repo, location, action));
-                }
-                Ok(())
-            })
-            .unwrap_or_else(|_| panic!("the sink refused"));
+        let outcome = retract_agents(files, root, "kit", "kit", &mut |event| {
+            if let InitEvent::RepoAction {
+                repo,
+                location,
+                action,
+                ..
+            } = event
+            {
+                events.push((repo, location, action));
+            }
+            Ok(())
+        })
+        .unwrap_or_else(|_| panic!("the sink refused"));
         (outcome, events)
-    }
-
-    trait WriteAndRead {
-        fn retract(&self, root: &Path, emit: &mut Emit<'_>) -> Result<RetractOutcome, Termination>;
-    }
-
-    impl<F: ReadFiles + WriteFiles> WriteAndRead for F {
-        fn retract(&self, root: &Path, emit: &mut Emit<'_>) -> Result<RetractOutcome, Termination> {
-            retract_agents(self, root, "kit", "kit", emit)
-        }
     }
 
     #[test]
