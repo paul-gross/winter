@@ -77,7 +77,7 @@ pub fn parse(text: &str, stem: &str) -> Result<CanonicalAgent, ParseError> {
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, line)| line.trim() == "---")
+        .find(|(_, line)| line.trim_matches(is_python_space) == "---")
         .map(|(index, _)| index)
         .ok_or(ParseError::Unclosed)?;
     let frontmatter = lines[1..closing].join("\n");
@@ -179,6 +179,11 @@ pub fn parse(text: &str, stem: &str) -> Result<CanonicalAgent, ParseError> {
     })
 }
 
+/// Whether Python's `str.strip` strips the character: Unicode white space and the separators U+001C to U+001F.
+fn is_python_space(character: char) -> bool {
+    character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
+}
+
 /// Whether Python reads the value as false: null, `false`, a zero number, or an empty string, byte string,
 /// sequence, mapping, or set.
 fn is_false(value: &YamlValue) -> bool {
@@ -262,6 +267,8 @@ mod tests {
             Err(ParseError::Unclosed)
         );
         assert_eq!(parse("---", "s"), Err(ParseError::Unclosed));
+        let padded = "---\ndescription: d\n\u{1c}---\u{1f}\nbody";
+        assert_eq!(parse(padded, "s").unwrap().body, "body");
     }
 
     #[test]
