@@ -45,6 +45,24 @@ pub enum PcFailure {
         exit: Exit,
         stderr: String,
     },
+    /// The instance is stale on a system where its leftover processes cannot be found.
+    #[error(
+        "scope {scope}: the daemon at {} did not answer and crash recovery is not supported on this \
+         system; stop the daemon's processes by hand, remove the socket file, then run `winter service \
+         down {scope}` again",
+        socket.display()
+    )]
+    RecoveryUnsupported { scope: String, socket: PathBuf },
+    /// The daemon recorded for the instance is still running but did not answer.
+    #[error(
+        "scope {scope}: the daemon of session {sid} is running but did not answer at {}",
+        socket.display()
+    )]
+    AliveNotAnswering {
+        scope: String,
+        sid: u32,
+        socket: PathBuf,
+    },
     #[error("process-compose could not be started: {cause}")]
     Start { cause: String },
     #[error("{}: {cause}", path.display())]
@@ -199,5 +217,36 @@ mod tests {
             message,
             "process-compose could not be started: No such file or directory"
         );
+    }
+
+    #[test]
+    fn an_unsupported_recovery_names_the_scope_the_socket_and_what_to_do() {
+        let message = PcFailure::RecoveryUnsupported {
+            scope: "alpha".to_owned(),
+            socket: PathBuf::from("/ws/alpha/pc.sock"),
+        }
+        .to_string();
+        for part in [
+            "alpha",
+            "/ws/alpha/pc.sock",
+            "stop the daemon's processes by hand",
+            "remove the socket file",
+            "winter service down alpha",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_live_daemon_that_does_not_answer_names_the_scope_the_sid_and_the_socket() {
+        let message = PcFailure::AliveNotAnswering {
+            scope: "alpha".to_owned(),
+            sid: 4242,
+            socket: PathBuf::from("/ws/alpha/pc.sock"),
+        }
+        .to_string();
+        for part in ["alpha", "4242", "/ws/alpha/pc.sock"] {
+            assert!(message.contains(part), "{message}");
+        }
     }
 }

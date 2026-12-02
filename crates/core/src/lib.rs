@@ -244,9 +244,12 @@ pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collec
 pub use services::process_compose::ProcessCompose;
 pub use services::process_compose::instance::{
     CallEnvironment as PcCallEnvironment, ControlFailure as PcControlFailure,
-    Instance as PcInstance, PcScope, ProcessInfo as PcProcessInfo, Supervisor as PcSupervisor,
+    Instance as PcInstance, InstanceState as PcInstanceState, PcScope,
+    ProcessInfo as PcProcessInfo, Supervisor as PcSupervisor, alive as pc_alive,
     inspect as pc_inspect, launch as pc_launch, lock_or_unlocked as pc_lock_or_unlocked,
-    presence as pc_presence, socket_path as pc_socket_path, take_lock as pc_take_lock,
+    presence as pc_presence, read_state as pc_read_state, reap as pc_reap,
+    record_identity as pc_record_identity, recover as pc_recover, socket_path as pc_socket_path,
+    take_lock as pc_take_lock,
 };
 pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{
