@@ -17,7 +17,7 @@ use crate::files::LockGuard;
 use crate::process::ProcessEnv;
 use crate::programs::{Call, Exit, Finished, Group, Program, RunPrograms, Stdin, find_program};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
-use crate::services::host::ProviderHost;
+use crate::services::host::{ProviderHost, Signal, SignalError};
 use crate::services::provider::{Invocation, MANAGED_REMOVED};
 
 /// The directory under a scope root that holds the provider's state.
@@ -35,6 +35,13 @@ const LAUNCH_POLL: Duration = Duration::from_millis(100);
 
 /// The lines of `daemon.log` a launch failure carries.
 const DAEMON_LOG_TAIL: usize = 20;
+
+/// How long `reap` waits for the members of a session to end after `Term`, and the wait between two looks.
+const REAP_WAIT: Duration = Duration::from_secs(3);
+const REAP_POLL: Duration = Duration::from_millis(100);
+
+/// The file name of the daemon's identity under the state directory.
+const STATE_FILE: &str = "state.json";
 
 /// The scope an instance serves: the scope name and the directory that holds its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,6 +498,173 @@ pub fn launch(
         host.sleep(LAUNCH_POLL);
     }
     Err(failed("process-compose daemon did not come up"))
+}
+
+/// The identity of a launched daemon: the session it leads and the socket it serves, as `state.json` records
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceState {
+    pub sid: u32,
+    pub socket: PathBuf,
+}
+
+fn state_path(scope: &PcScope) -> PathBuf {
+    scope.state_dir().join(STATE_FILE)
+}
+
+/// Records the identity of the daemon just launched at `socket`. Linux only: elsewhere nothing is read or
+/// written and one warning says crash recovery is not supported. On Linux the first process whose command
+/// line holds `socket` as an argument and whose program is named `process-compose` is the daemon; it is
+/// recorded when it leads its own session, else one warning says recovery is limited and nothing is written.
+pub fn record_identity(
+    scope: &PcScope,
+    socket: &Path,
+    host: &dyn ProviderHost,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Result<(), PcFailure> {
+    if host.os() != "linux" {
+        diagnostics::notice(
+            diagnostics.err,
+            &format!(
+                "warning: scope {}: crash recovery is not supported on this system",
+                scope.name
+            ),
+        );
+        return Ok(());
+    }
+    let sid = host
+        .pids()
+        .into_iter()
+        .find(|&pid| is_daemon_of(host, pid, socket))
+        .filter(|&pid| host.stat(pid).is_some_and(|stat| stat.session == pid));
+    let Some(sid) = sid else {
+        diagnostics::notice(
+            diagnostics.err,
+            &format!(
+                "warning: scope {}: the daemon's session could not be recorded; crash recovery is limited",
+                scope.name
+            ),
+        );
+        return Ok(());
+    };
+    let path = state_path(scope);
+    let body = serde_json::json!({ "sid": sid, "socket": socket.to_string_lossy() });
+    host.replace(&path, body.to_string().as_bytes())
+        .map_err(|error| io_failure(&path, &error))
+}
+
+/// Whether `pid` is a `process-compose` whose arguments include `socket`.
+fn is_daemon_of(host: &dyn ProviderHost, pid: u32, socket: &Path) -> bool {
+    let Some(argv) = host.cmdline(pid) else {
+        return false;
+    };
+    let named = argv.first().is_some_and(|program| {
+        Path::new(OsStr::from_bytes(program)).file_name() == Some(OsStr::new(BINARY))
+    });
+    named
+        && argv
+            .iter()
+            .skip(1)
+            .any(|argument| argument.as_slice() == socket.as_os_str().as_bytes())
+}
+
+/// The identity `state.json` records; none when the file is absent, unreadable, unparsable, or of the wrong
+/// shape.
+pub fn read_state(scope: &PcScope, host: &dyn ProviderHost) -> Option<InstanceState> {
+    let bytes = host.read(&state_path(scope)).ok()?;
+    let parsed: Json = serde_json::from_slice(&bytes).ok()?;
+    let sid = u32::try_from(parsed.get("sid")?.as_u64()?).ok()?;
+    let socket = PathBuf::from(parsed.get("socket")?.as_str()?);
+    Some(InstanceState { sid, socket })
+}
+
+/// Whether the process `pid` exists and is not a zombie.
+pub fn alive(host: &dyn ProviderHost, pid: u32) -> bool {
+    match host.signal(pid, Signal::Probe) {
+        Err(SignalError::NoSuchProcess) => false,
+        Err(SignalError::NotPermitted) => true,
+        _ => host.stat(pid).is_none_or(|stat| stat.state != 'Z'),
+    }
+}
+
+/// Every live process of session `sid`.
+fn members(host: &dyn ProviderHost, sid: u32) -> Vec<u32> {
+    host.pids()
+        .into_iter()
+        .filter(|&pid| host.stat(pid).is_some_and(|stat| stat.session == sid) && alive(host, pid))
+        .collect()
+}
+
+/// Ends every process of session `sid`: `Term` each, a wait of up to three seconds for them to go, then
+/// `Kill` each that is left. Answers how many were found first.
+pub fn reap(host: &dyn ProviderHost, sid: u32) -> usize {
+    let found = members(host, sid);
+    for &pid in &found {
+        let _ = host.signal(pid, Signal::Term);
+    }
+    let deadline = host.monotonic() + REAP_WAIT;
+    while host.monotonic() < deadline && !members(host, sid).is_empty() {
+        host.sleep(REAP_POLL);
+    }
+    for pid in members(host, sid) {
+        let _ = host.signal(pid, Signal::Kill);
+    }
+    found.len()
+}
+
+/// Clears a stale `instance` of `scope`: reaps the session its recorded daemon led when that daemon is gone,
+/// then removes the socket file and `state.json`. A recorded daemon that is alive but did not answer is a
+/// failure that removes and signals nothing. Off Linux a stale instance is refused with its socket kept;
+/// an absent one has only its files removed.
+pub fn recover(
+    scope: &PcScope,
+    instance: &Instance,
+    host: &dyn ProviderHost,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Result<(), PcFailure> {
+    let socket = match instance {
+        Instance::Absent { socket }
+        | Instance::Live { socket, .. }
+        | Instance::Stale { socket, .. }
+        | Instance::Malformed { socket, .. } => socket,
+    };
+    let linux = host.os() == "linux";
+    if !linux && matches!(instance, Instance::Stale { .. }) {
+        return Err(PcFailure::RecoveryUnsupported {
+            scope: scope.name.clone(),
+            socket: socket.clone(),
+        });
+    }
+    if linux && let Some(state) = read_state(scope, host) {
+        if alive(host, state.sid) {
+            return Err(PcFailure::AliveNotAnswering {
+                scope: scope.name.clone(),
+                sid: state.sid,
+                socket: socket.clone(),
+            });
+        }
+        let reaped = reap(host, state.sid);
+        if reaped > 0 {
+            diagnostics::notice(
+                diagnostics.err,
+                &format!(
+                    "warning: scope {}: ended {reaped} leftover process(es) of the daemon at {}",
+                    scope.name,
+                    socket.display()
+                ),
+            );
+        }
+    }
+    for path in [socket.clone(), state_path(scope)] {
+        host.remove(&path).or_else(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(io_failure(&path, &error))
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// The last lines of the daemon's log; none when it cannot be read.
@@ -1328,5 +1502,278 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(programs.made(), []);
+    }
+
+    const SOCK: &str = "/ws/alpha/.winter/process-compose/pc.sock";
+    const STATE: &str = "/ws/alpha/.winter/process-compose/state.json";
+
+    fn alpha() -> PcScope {
+        PcScope::of(Path::new("/ws"), "alpha")
+    }
+
+    fn process(host: &MemoryHost, pid: u32, argv: &[&str], session: u32, state: char) {
+        let mut inner = host.state.lock().expect("state");
+        inner.pids.push(pid);
+        inner.cmdlines.insert(
+            pid,
+            argv.iter().map(|word| word.as_bytes().to_vec()).collect(),
+        );
+        inner.stats.insert(
+            pid,
+            crate::services::host::ProcStat {
+                state,
+                ppid: 1,
+                pgrp: session,
+                session,
+                start_ticks: 0,
+            },
+        );
+    }
+
+    fn record(host: &MemoryHost) -> String {
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        record_identity(&alpha(), Path::new(SOCK), host, &mut diagnostics).expect("recorded");
+        String::from_utf8(err).expect("utf-8")
+    }
+
+    fn state_host() -> MemoryHost {
+        host_with_dirs(&["/ws/alpha/.winter/process-compose"])
+    }
+
+    fn terms_and_kills(host: &MemoryHost) -> Vec<(u32, Signal)> {
+        let mut signals = host.state.lock().expect("state").signals.clone();
+        signals.retain(|(_, signal)| *signal != Signal::Probe);
+        signals
+    }
+
+    #[test]
+    fn the_identity_scan_picks_the_named_session_leader_holding_the_socket() {
+        let host = state_host();
+        process(&host, 10, &["other", "-u", SOCK], 10, 'S');
+        process(
+            &host,
+            20,
+            &["/usr/bin/process-compose", "-u", SOCK],
+            20,
+            'S',
+        );
+        process(&host, 30, &[], 30, 'S');
+        let warned = record(&host);
+        assert_eq!(warned, "");
+        assert_eq!(
+            read_state(&alpha(), &host),
+            Some(InstanceState {
+                sid: 20,
+                socket: SOCK.into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_first_match_that_is_not_a_leader_records_nothing_and_warns_once() {
+        let host = state_host();
+        process(&host, 20, &["process-compose", "-u", SOCK], 5, 'S');
+        process(&host, 30, &["process-compose", "-u", SOCK], 30, 'S');
+        let warned = record(&host);
+        assert_eq!(warned.matches("warning:").count(), 1, "{warned}");
+        assert!(!host.exists(Path::new(STATE)));
+    }
+
+    #[test]
+    fn no_match_records_nothing_and_warns_once() {
+        let host = state_host();
+        process(
+            &host,
+            20,
+            &["process-compose", "-u", "/elsewhere.sock"],
+            20,
+            'S',
+        );
+        let warned = record(&host);
+        assert_eq!(warned.matches("warning:").count(), 1, "{warned}");
+        assert!(!host.exists(Path::new(STATE)));
+    }
+
+    #[test]
+    fn off_linux_no_identity_is_scanned_or_written() {
+        let host = state_host();
+        host.state.lock().expect("state").os = "macos";
+        process(&host, 20, &["process-compose", "-u", SOCK], 20, 'S');
+        let warned = record(&host);
+        assert!(
+            warned.contains("crash recovery is not supported"),
+            "{warned}"
+        );
+        assert!(!host.exists(Path::new(STATE)));
+    }
+
+    #[test]
+    fn an_absent_unparsable_or_mistyped_state_reads_as_none() {
+        let host = state_host();
+        assert_eq!(read_state(&alpha(), &host), None);
+        for body in [
+            "not json",
+            "{\"sid\": \"7\", \"socket\": \"/s\"}",
+            "{\"sid\": 7}",
+            "[]",
+        ] {
+            host.replace(Path::new(STATE), body.as_bytes())
+                .expect("write");
+            assert_eq!(read_state(&alpha(), &host), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn liveness_follows_the_probe_and_the_zombie_state() {
+        let host = MemoryHost::default();
+        process(&host, 1, &["x"], 1, 'S');
+        process(&host, 2, &["x"], 2, 'Z');
+        process(&host, 3, &["x"], 3, 'S');
+        process(&host, 4, &["x"], 4, 'S');
+        {
+            let mut state = host.state.lock().expect("state");
+            state.signal_results.insert(
+                (3, Signal::Probe),
+                Box::new(|| Err(SignalError::NoSuchProcess)),
+            );
+            state.signal_results.insert(
+                (4, Signal::Probe),
+                Box::new(|| Err(SignalError::NotPermitted)),
+            );
+        }
+        assert!(alive(&host, 1));
+        assert!(!alive(&host, 2));
+        assert!(!alive(&host, 3));
+        assert!(alive(&host, 4));
+    }
+
+    #[test]
+    fn reaping_ends_only_the_session_and_kills_what_outlasts_the_wait() {
+        let host = MemoryHost::default();
+        process(&host, 10, &["a"], 7, 'S');
+        process(&host, 11, &["b"], 7, 'S');
+        process(&host, 12, &["c"], 8, 'S');
+        let shared = std::sync::Arc::new(host);
+        // 10 goes after one poll; 11 never goes on its own.
+        let hook_host = std::sync::Arc::clone(&shared);
+        shared.set_on_sleep(move || {
+            hook_host
+                .state
+                .lock()
+                .expect("state")
+                .signal_results
+                .insert(
+                    (10, Signal::Probe),
+                    Box::new(|| Err(SignalError::NoSuchProcess)),
+                );
+        });
+        assert_eq!(reap(&*shared, 7), 2);
+        assert_eq!(
+            terms_and_kills(&shared),
+            vec![(10, Signal::Term), (11, Signal::Term), (11, Signal::Kill)]
+        );
+        assert!(shared.monotonic() >= Duration::from_secs(3));
+    }
+
+    fn stale(socket: &str) -> Instance {
+        Instance::Stale {
+            socket: socket.into(),
+            cause: ControlFailure::Exit {
+                exit: Exit::Code(1),
+                stderr: String::new(),
+            },
+        }
+    }
+
+    fn files(host: &MemoryHost) {
+        host.replace(Path::new(SOCK), b"").expect("socket");
+        host.replace(Path::new(STATE), b"{\"sid\": 7, \"socket\": \"/s\"}")
+            .expect("state");
+    }
+
+    fn run_recover(host: &MemoryHost, instance: &Instance) -> (Result<(), PcFailure>, String) {
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let answer = recover(&alpha(), instance, host, &mut diagnostics);
+        (answer, String::from_utf8(err).expect("utf-8"))
+    }
+
+    #[test]
+    fn recovering_a_dead_daemon_reaps_its_session_and_removes_both_files() {
+        let host = state_host();
+        files(&host);
+        process(&host, 9, &["orphan"], 7, 'S');
+        host.state.lock().expect("state").signal_results.insert(
+            (7, Signal::Probe),
+            Box::new(|| Err(SignalError::NoSuchProcess)),
+        );
+        let (answer, warned) = run_recover(&host, &stale(SOCK));
+        assert_eq!(answer, Ok(()));
+        assert!(warned.contains("ended 1 "), "{warned}");
+        assert!(!host.exists(Path::new(SOCK)) && !host.exists(Path::new(STATE)));
+        assert!(terms_and_kills(&host).contains(&(9, Signal::Term)));
+    }
+
+    #[test]
+    fn recovering_a_live_daemon_that_does_not_answer_fails_and_touches_nothing() {
+        let host = state_host();
+        files(&host);
+        process(&host, 7, &["process-compose"], 7, 'S');
+        let (answer, _) = run_recover(&host, &stale(SOCK));
+        assert_eq!(
+            answer,
+            Err(PcFailure::AliveNotAnswering {
+                scope: "alpha".to_owned(),
+                sid: 7,
+                socket: SOCK.into()
+            })
+        );
+        assert!(host.exists(Path::new(SOCK)) && host.exists(Path::new(STATE)));
+        assert_eq!(terms_and_kills(&host), vec![]);
+    }
+
+    #[test]
+    fn recovering_with_unreadable_state_signals_nothing_and_removes_both_files() {
+        let host = state_host();
+        files(&host);
+        host.replace(Path::new(STATE), b"garbage").expect("state");
+        process(&host, 9, &["bystander"], 7, 'S');
+        let (answer, _) = run_recover(&host, &stale(SOCK));
+        assert_eq!(answer, Ok(()));
+        assert!(!host.exists(Path::new(SOCK)) && !host.exists(Path::new(STATE)));
+        assert_eq!(terms_and_kills(&host), vec![]);
+    }
+
+    #[test]
+    fn off_linux_a_stale_instance_is_refused_and_an_absent_one_is_cleared() {
+        let host = state_host();
+        host.state.lock().expect("state").os = "macos";
+        files(&host);
+        let (answer, _) = run_recover(&host, &stale(SOCK));
+        assert_eq!(
+            answer,
+            Err(PcFailure::RecoveryUnsupported {
+                scope: "alpha".to_owned(),
+                socket: SOCK.into()
+            })
+        );
+        assert!(host.exists(Path::new(SOCK)));
+        assert!(host.state.lock().expect("state").signals.is_empty());
+
+        let (answer, _) = run_recover(
+            &host,
+            &Instance::Absent {
+                socket: SOCK.into(),
+            },
+        );
+        assert_eq!(answer, Ok(()));
+        assert!(!host.exists(Path::new(SOCK)) && !host.exists(Path::new(STATE)));
     }
 }
