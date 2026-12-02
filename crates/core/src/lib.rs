@@ -110,7 +110,7 @@ pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use extensions::{
-    Extension, ExtensionKind, ExtensionSet, Membership, refresh_manifest,
+    Contribution, Extension, ExtensionKind, ExtensionSet, Membership, adopts, refresh_manifest,
     resolve as resolve_extensions,
 };
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
