@@ -127,7 +127,7 @@ exits with code 1, flushing nothing and returning no `Termination`. The binary i
 `crates/cli/src/trace.rs` holds the tracer, and is the one source file that names a tracing crate. With tracing off it
 builds nothing. With tracing on it builds nothing until `run` announces a command: then it builds the exporter and the
 provider and opens the command span. When `conclude` calls it with a span open, it starts the export thread, named
-`trace-export`, which is the one thread the sources of the binary start. That thread owns the span and the provider: it
+`trace-export`. That thread owns the span and the provider: it
 ends the span, which sends the one export request, without a retry, shuts the provider down, drops both, and sends its
 answer as the last thing it does. The calling thread waits for that answer for at most the cap, 100 ms from the start of
 the wait, whatever the export thread is doing by then. On an answer it joins the thread. When the cap expires it
@@ -153,6 +153,13 @@ It builds one blocking client per request. Its serial redirect loop publishes th
 that client's synchronized matcher, disables idle connection reuse so normalized-equal URLs can change route, and
 passes the remaining whole-request budget to each send. It preserves redirect Referer sanitization and suppresses
 the header on HTTPS-to-HTTP redirects.
+Client initialization runs on an owned-input `http-client-init` worker; the caller waits only its remaining budget.
+The worker never sends requests. A timeout disconnects the result channel, so an eventual client is dropped on the
+worker. Initialization is serialized process-wide, including late-result cleanup; waiting for the slot consumes the
+request budget. Clients and proxy snapshots are never shared between requests. A permanently stalled platform
+initializer cannot be cancelled safely: it retains the one slot until process exit, and later probes time out without
+starting more workers. This bounds resource accumulation at the cost of losing HTTP initialization in that process.
+The worker is not joined on timeout or at process exit.
 
 Outside their test modules, the process-boundary responsibilities are divided as follows. `main.rs` alone names the process streams, reads
 the process environment, and answers the exit code of an ending. Three files read the clock: `main.rs`, for the instant
@@ -161,7 +168,8 @@ The instant a span the sampler records
 starts at, when the settings give no launch time, is read by the tracing SDK when the span is opened, and by no source
 of the binary. `interrupt.rs` alone reads or changes the disposition of a signal, writes to a file descriptor by its
 number, and ends the process without returning. In the binary, `trace.rs` alone removes a variable from the process
-environment and starts a thread. Socket access belongs only to `trace.rs`, through the exporter, and `http.rs`,
+environment. `trace.rs` and `http.rs` start the export and client-initialization threads respectively.
+Socket access belongs only to `trace.rs`, through the exporter, and `http.rs`,
 through its HTTP client. That is why a test can call `run` with
 in-memory handles and injected ports and observe everything a command does. The test modules of `interrupt.rs` and `trace.rs` are the
 exceptions: a test of the handler, of the hiding of the variables, or of the tracer under an interrupt reads the path of
@@ -212,7 +220,8 @@ arrival order, preserving each repository's event order. A sink error stops admi
 the receiver before joining, releasing blocked event and completion senders. Active workers finish and are joined before
 the original ending is returned. The reconciliation of an environment runs its worktrees on this same scheduler, which
 `bootstrap.rs` lends to `env_create.rs`, under the same bound and sink rules. No library worker may outlive its caller;
-`trace-export` is the sole thread allowed to do so, under the cap described above. Reconciliation does not defer SIGINT.
+Only the binary's `trace-export` and `http-client-init` threads may outlive their callers, under the caps and
+ownership rules described above. Reconciliation does not defer SIGINT.
 
 The program port runs git, `/bin/sh -c`, the `winter` CLI of a nested workspace, which is looked up in the `PATH` its
 child receives, or an argument vector, whose first argument names the program. A call chooses the process group of its

@@ -7,7 +7,9 @@
 //! `main` snapshots what the process supplies, detects whether the process has a controlling terminal, builds the
 //! tracer, and hands all of it to the run; [`conclude`] turns what the run answers, a panic included, into the last
 //! bytes on stderr and the exit code, and has the tracer end its span in between. `main` returns that exit code and
-//! joins no thread: the thread the tracer starts for its export may still be at work then, and ends with the process.
+//! joins no thread: the tracer's export and a timed-out HTTP client initializer may
+//! still be at work then, and end with the process. HTTP permits only one initializer
+//! at a time; an abandoned initializer can never send a request.
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};

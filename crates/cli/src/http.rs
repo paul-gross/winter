@@ -2,7 +2,8 @@
 
 use std::error::Error;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
@@ -24,7 +25,29 @@ fn get_with_elapsed(
     url: &str,
     timeout: Duration,
     proxies: &Proxies,
+    elapsed: impl FnMut(usize) -> Duration,
+) -> Result<u16, HttpError> {
+    get_with_initializer(url, timeout, proxies, elapsed, initialize_client)
+}
+
+fn initialize_client(selected: Arc<Mutex<Option<String>>>) -> Result<Client, HttpError> {
+    Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .proxy(Proxy::custom(move |_| {
+            selected.lock().expect("route lock").clone()
+        }))
+        .redirect(Policy::none())
+        .build()
+        .map_err(classify)
+}
+
+fn get_with_initializer(
+    url: &str,
+    timeout: Duration,
+    proxies: &Proxies,
     mut elapsed: impl FnMut(usize) -> Duration,
+    initialize: impl FnOnce(Arc<Mutex<Option<String>>>) -> Result<Client, HttpError> + Send + 'static,
 ) -> Result<u16, HttpError> {
     let mut authority = raw_authority(url).unwrap_or_default();
     let mut url = Url::parse(url).map_err(|error| HttpError::Connect(error.to_string()))?;
@@ -36,21 +59,7 @@ fn get_with_elapsed(
     // reuse even when two raw authorities normalize to the same URL.
     let route = Arc::new(Mutex::new(None::<String>));
     let selected = Arc::clone(&route);
-    let client = initialize_with_budget(
-        timeout,
-        || elapsed(0),
-        || {
-            Client::builder()
-                .no_proxy()
-                .pool_max_idle_per_host(0)
-                .proxy(Proxy::custom(move |_| {
-                    selected.lock().expect("route lock").clone()
-                }))
-                .redirect(Policy::none())
-                .build()
-                .map_err(classify)
-        },
-    )?;
+    let client = initialize_with_budget(timeout, || elapsed(0), move || initialize(selected))?;
     let mut referer = None;
     for hop in 0..=10 {
         if !is_http(&url) {
@@ -104,15 +113,62 @@ fn remaining_budget(timeout: Duration, elapsed: Duration) -> Result<Duration, Ht
         .ok_or(HttpError::Timeout)
 }
 
-fn initialize_with_budget<T>(
+// Serialize initialization only, never clients or requests. A permanently stuck
+// platform verifier disables further initialization until process exit, instead
+// of accumulating one abandoned worker on every probe. Slot waits use the budget.
+static INITIALIZING: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+struct Initialization;
+
+impl Drop for Initialization {
+    fn drop(&mut self) {
+        *INITIALIZING.0.lock().expect("initializer slot") = false;
+        INITIALIZING.1.notify_one();
+    }
+}
+
+fn initialize_with_budget<T: Send + 'static>(
     timeout: Duration,
     mut elapsed: impl FnMut() -> Duration,
-    initialize: impl FnOnce() -> Result<T, HttpError>,
+    initialize: impl FnOnce() -> Result<T, HttpError> + Send + 'static,
 ) -> Result<T, HttpError> {
+    let remaining = remaining_budget(timeout, elapsed())?;
+    let (mut busy, _) = INITIALIZING
+        .1
+        .wait_timeout_while(
+            INITIALIZING.0.lock().expect("initializer slot"),
+            remaining,
+            |busy| *busy,
+        )
+        .expect("initializer slot");
+    if *busy {
+        return Err(HttpError::Timeout);
+    }
     remaining_budget(timeout, elapsed())?;
-    let result = initialize();
-    // Synchronous platform-verifier initialization cannot be interrupted, but an
-    // exhausted budget takes precedence over its result, including a builder error.
+    *busy = true;
+    drop(busy);
+    let slot = Initialization;
+    // Platform trust-store initialization is synchronous and cannot be cancelled.
+    // Only initialization runs off-thread: it owns its inputs and never sends a
+    // request. On timeout, disconnecting the rendezvous drops any eventual client
+    // on that worker, without waiting for initialization or sharing it with another call.
+    let (ready, result) = mpsc::sync_channel(0);
+    let worker = thread::Builder::new()
+        .name("http-client-init".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = ready.send(initialize());
+        })
+        .map_err(|error| HttpError::Connect(error.to_string()))?;
+    let remaining = remaining_budget(timeout, elapsed())?;
+    let result = match result.recv_timeout(remaining) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err(HttpError::Timeout),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            // The sender only disappears without a result when initialization panics.
+            std::panic::resume_unwind(worker.join().expect_err("initializer panicked"));
+        }
+    };
     remaining_budget(timeout, elapsed())?;
     result
 }
@@ -356,6 +412,48 @@ mod tests {
         } else {
             Duration::from_secs(5)
         };
+        if expected == "initializer-timeout" {
+            timed_out_initializer_drops_its_eventual_value();
+            let (release, held) = mpsc::channel();
+            let (finished, ended) = mpsc::channel();
+            let started = Instant::now();
+            let result = super::get_with_initializer(
+                &url,
+                Duration::from_millis(200),
+                &proxies,
+                |_| started.elapsed(),
+                move |route| {
+                    // Held until get has returned, not a timed sleep. Even if the
+                    // worker starts late, it cannot send a request after timeout.
+                    let _ = held.recv();
+                    let result = super::initialize_client(route);
+                    let _ = finished.send(());
+                    result
+                },
+            );
+            assert_eq!(result, Err(HttpError::Timeout));
+            for _ in 0..3 {
+                let waiting = Instant::now();
+                assert_eq!(
+                    super::get_with_initializer(
+                        &url,
+                        Duration::from_millis(20),
+                        &proxies,
+                        |_| waiting.elapsed(),
+                        |_| panic!("a stuck initializer must prevent further workers"),
+                    ),
+                    Err(HttpError::Timeout),
+                );
+            }
+            release.send(()).expect("release initializer");
+            ended
+                .recv_timeout(Duration::from_secs(5))
+                .expect("initializer ended");
+            // A separate call still gets its own client and proxy snapshot.
+            assert_eq!(Http.get(&url, timeout, &Proxies::default()), Ok(200));
+            println!("HTTP fixture checked");
+            return;
+        }
         if expected == "typed-tls" {
             let client = reqwest::blocking::Client::builder()
                 .no_proxy()
@@ -426,15 +524,15 @@ mod tests {
             Ok(()),
             Err(HttpError::Connect("controlled builder error".into())),
         ] {
-            let elapsed = std::cell::Cell::new(Duration::ZERO);
+            let mut reads = 0;
             assert_eq!(
                 super::initialize_with_budget(
                     timeout,
-                    || elapsed.get(),
                     || {
-                        elapsed.set(timeout);
-                        result
-                    }
+                        reads += 1;
+                        if reads < 4 { Duration::ZERO } else { timeout }
+                    },
+                    move || result,
                 ),
                 Err(HttpError::Timeout),
             );
@@ -461,6 +559,50 @@ mod tests {
             assert_eq!(requests[0].method, "GET");
             assert_eq!(requests[0].target, "/health?ready=1");
         }
+    }
+
+    #[test]
+    fn stalled_initializer_times_out_without_sending_a_late_request() {
+        let target = Collector::start(Answer::Ok).expect("target");
+        let proxy = Collector::start(Answer::Status(503)).expect("unused proxy");
+        request(
+            &target.endpoint(),
+            "initializer-timeout",
+            Some(&proxy.endpoint()),
+            false,
+            None,
+        );
+        // Only the independent direct call reached the target.
+        assert_eq!(target.requests().len(), 1);
+        assert!(proxy.requests().is_empty());
+    }
+
+    fn timed_out_initializer_drops_its_eventual_value() {
+        struct Value(Sender<()>);
+        impl Drop for Value {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let (release, held) = mpsc::channel();
+        let (dropped, observed) = mpsc::channel();
+        let started = Instant::now();
+        let result = super::initialize_with_budget(
+            Duration::from_millis(20),
+            || started.elapsed(),
+            move || {
+                let _ = held.recv();
+                Ok(Value(dropped))
+            },
+        );
+        // Release on failure too; a failing assertion must not strand the worker.
+        let timed_out = matches!(result, Err(HttpError::Timeout));
+        drop(result);
+        let _ = release.send(());
+        observed
+            .recv_timeout(Duration::from_secs(5))
+            .expect("late initialized value was cleaned up");
+        assert!(timed_out);
     }
 
     #[test]
