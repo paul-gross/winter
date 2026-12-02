@@ -1,6 +1,7 @@
 //! The service domain: which providers are active, what they declare, and what `winter doctor` takes from them.
 
 pub(crate) mod commands;
+pub(crate) mod declarations;
 pub(crate) mod dispatch;
 pub(crate) mod docker;
 pub(crate) mod host;

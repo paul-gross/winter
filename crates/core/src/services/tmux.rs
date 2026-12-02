@@ -1,7 +1,7 @@
 //! The tmux service provider.
 
 mod client;
-mod declarations;
+pub(crate) mod declarations;
 mod doctor;
 mod launch;
 mod logs;
@@ -36,8 +36,10 @@ impl ServiceProvider for Tmux {
         Backend::Tmux
     }
 
-    fn declared(&self, _: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
-        unbuilt("declared")
+    fn declared(&self, call: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
+        declarations::load(call.files, call.root, call.diagnostics)
+            .map(|loaded| loaded.declared())
+            .map_err(|error| error.failure(call.root))
     }
 
     fn up(
@@ -105,8 +107,11 @@ mod tests {
     use std::time::Duration;
 
     use super::Tmux;
+    use crate::files::MemoryFiles;
     use crate::services::provider::*;
-    use crate::services::testing::{Unread, assert_unbuilt, calling, environment, target};
+    use crate::services::testing::{
+        Unread, assert_unbuilt, calling, calling_over, environment, target,
+    };
 
     #[test]
     fn backend_is_tmux() {
@@ -122,9 +127,50 @@ mod tests {
         assert!(!state.contains(&PathBuf::from("/ws/.winter/logs")));
     }
 
+    fn declaring(text: &str) -> Result<Vec<Declared>, ProviderFailure> {
+        let files = MemoryFiles::default().with(
+            "/ws/.winter/config/service-tmux/config.toml",
+            text.as_bytes(),
+        );
+        calling_over(&Tmux, files, |tmux, call| tmux.declared(call))
+    }
+
     #[test]
-    fn declared_fails_naming_the_action() {
-        assert_unbuilt(calling(&Tmux, |tmux, call| tmux.declared(call)), "declared");
+    fn declared_lists_workspace_services_and_then_project_services_in_declaration_order() {
+        let service = |name: &str, scope: &str| {
+            format!("[[service]]\nname = \"{name}\"\ntarget = \"0.0\"\nscope = \"{scope}\"\n")
+        };
+        let text = [
+            service("web", "project"),
+            service("proxy", "workspace"),
+            service("api", "project"),
+            service("db", "workspace"),
+        ]
+        .concat();
+
+        let declared = declaring(&text).expect("loads");
+
+        let listed: Vec<_> = declared
+            .iter()
+            .map(|service| (service.name.as_str(), service.scope))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("proxy", DeclaredScope::Workspace),
+                ("db", DeclaredScope::Workspace),
+                ("web", DeclaredScope::Env),
+                ("api", DeclaredScope::Env),
+            ]
+        );
+    }
+
+    #[test]
+    fn declared_fails_with_a_declaration_error() {
+        let failure = declaring("service = 1").expect_err("a fault");
+
+        assert_eq!(failure.exit, 1);
+        assert!(failure.message.contains("`service`"), "{}", failure.message);
     }
 
     #[test]

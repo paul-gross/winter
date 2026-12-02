@@ -343,7 +343,15 @@ pub(crate) fn calling<T>(
     provider: &dyn ServiceProvider,
     act: impl FnOnce(&dyn ServiceProvider, &mut Invocation<'_, '_>) -> T,
 ) -> T {
-    let files = MemoryFiles::default();
+    calling_over(provider, MemoryFiles::default(), act)
+}
+
+/// As [`calling`], over `files`.
+pub(crate) fn calling_over<T>(
+    provider: &dyn ServiceProvider,
+    files: MemoryFiles,
+    act: impl FnOnce(&dyn ServiceProvider, &mut Invocation<'_, '_>) -> T,
+) -> T {
     let host = MemoryHost::default();
     let programs = Lookup::default();
     let snapshot = ProcessEnv::from_vars([]);
