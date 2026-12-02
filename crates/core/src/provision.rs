@@ -634,7 +634,7 @@ fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config_model::{build, table};
+    use crate::config_model::{build_unsourced, table};
     use crate::termination::{ConfigValue, ValueType};
 
     /// Two projects with an explicit name, declared out of the order of their names, and one declared by its
@@ -645,8 +645,8 @@ mod tests {
 
     /// The parse of the `[provision]` table of the configuration that holds [`PROJECTS`] and `text`.
     fn parsed(text: &str) -> Result<Vec<Handler>, ProvisionEntryError> {
-        let config =
-            build(&table(&format!("{text}\n{PROJECTS}"))).expect("a configuration that loads");
+        let config = build_unsourced(&table(&format!("{text}\n{PROJECTS}")))
+            .expect("a configuration that loads");
         parse_handlers(&config.provision, &config.project_repositories)
     }
 
