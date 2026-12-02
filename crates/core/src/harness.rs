@@ -59,7 +59,7 @@ pub(crate) enum PassOutcome {
     Abandoned,
 }
 
-pub(crate) enum RetractOutcome {
+pub enum RetractOutcome {
     Done,
     Failed,
     Stopped,

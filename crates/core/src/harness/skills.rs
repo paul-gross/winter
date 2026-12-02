@@ -1,4 +1,11 @@
-//! The reads every skill pass starts with: where an extension's source skills are, and which they are.
+//! Skill projection: the reads every pass starts with (where an extension's source skills are, and which they
+//! are), the two install strategies, and retraction.
+//!
+//! A Link harness gets one relative symbolic link per skill, replaced through a staging link renamed over the
+//! destination. A Copy harness gets each skill copied whole to a staging name, its `SKILL.md` given the
+//! transform, and moved into place by one `rename_new` or one `exchange`, with the fallbacks of a filesystem
+//! that takes no rename flag. Each prune removes the entries the prefix owns that the pass did not install.
+//! Retraction is an install with no source, over every harness.
 
 use std::collections::HashSet;
 use std::io;
@@ -6,7 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::config_model::Vendor;
 use crate::files::{ReadFiles, WriteFiles};
-use crate::harness::{self, Install};
+use crate::harness::skill_copy::{self, TreeHashError};
+use crate::harness::{self, HARNESSES, Install, RetractOutcome};
 use crate::init_events::{Action, Emit, InitEvent};
 use crate::termination::{ConfigValue, Termination, ValueType};
 
@@ -63,18 +71,27 @@ pub(crate) fn skills_root(
         .find(|path| files.is_dir(path)))
 }
 
-/// Why a skill link could not be installed or pruned.
+/// Why a skill link or copy could not be installed or pruned.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
     /// The destination of a skill link holds a directory or a file.
     #[error("cannot create skill symlink {name}: path exists and is not a symlink")]
     NotASymlink { name: String },
+    /// The destination of a skill copy is a link, or an entry that is no directory.
+    #[error("cannot copy skill {name}: path exists and is not a directory")]
+    NotACopy { name: String },
+    /// An owned entry of a Copy harness's directory is a link to a directory, which the prune does not remove.
+    #[error("cannot remove skill copy {name}: it is a symlink")]
+    CopyIsLink { name: String },
+    /// A tree could not be hashed.
+    #[error("{0}")]
+    Hash(#[from] TreeHashError),
     #[error("{0}")]
     Io(#[from] io::Error),
 }
 
-/// Whose links a pass installs, and where.
-pub struct LinkTarget<'a> {
+/// Whose skills a pass installs, and where.
+pub struct SkillTarget<'a> {
     /// The workspace root, which holds the harness skill directory.
     pub root: &'a Path,
     /// The prefix of the extension, which owns the names that start with it.
@@ -86,8 +103,9 @@ pub struct LinkTarget<'a> {
 /// How often a staging name is drawn again when it exists.
 const STAGING_DRAWS: usize = 16;
 
-/// Links each of `src` into the skill directory of the Link harness `v`, and removes the links of the prefix
-/// that this pass did not install. With no `src` nothing is installed, and the directory is not created.
+/// Installs each of `src` into the skill directory of the harness `v`, by link or by copy as the harness takes
+/// them, and removes the entries of the prefix that this pass did not install. With no `src` nothing is
+/// installed, and the directory is not created.
 ///
 /// A failure is the inner error; the `Termination` of `emit` is the outer one.
 pub fn install(
@@ -95,10 +113,10 @@ pub fn install(
     writer: &dyn WriteFiles,
     v: Vendor,
     src: Option<&[SourceSkill]>,
-    at: &LinkTarget<'_>,
+    at: &SkillTarget<'_>,
     mut emit: Option<&mut Emit<'_>>,
 ) -> Result<Result<(), InstallError>, Termination> {
-    debug_assert_eq!(harness::install(v), Install::Link);
+    let copy = harness::install(v) == Install::Copy;
     let dir = at.root.join(harness::skills_dir(v));
     let mut event = |action: Action, path: &Path| -> Result<(), Termination> {
         match emit.as_deref_mut() {
@@ -118,8 +136,13 @@ pub fn install(
         }
         for skill in src {
             let destination = dir.join(&skill.installed);
-            let target = relative(&dir, &skill.dir);
-            match link(files, writer, &dir, &destination, &target, at.prefix) {
+            let done = if copy {
+                copy_skill(files, writer, &dir, &destination, skill, at.prefix)
+            } else {
+                let target = relative(&dir, &skill.dir);
+                link(files, writer, &dir, &destination, &target, at.prefix)
+            };
+            match done {
                 Ok(Some(action)) => event(action, &destination)?,
                 Ok(None) => {}
                 Err(error) => return Ok(Err(error)),
@@ -127,13 +150,18 @@ pub fn install(
             kept.insert(skill.installed.clone());
         }
     }
-    let removed = match prune(files, writer, &dir, at.prefix, &kept) {
+    let pruned = if copy {
+        prune_copies(files, writer, &dir, at.prefix, &kept)
+    } else {
+        prune(files, writer, &dir, at.prefix, &kept)
+    };
+    let removed = match pruned {
         Ok(removed) => removed,
         Err((removed, error)) => {
             for path in &removed {
                 event(Action::SkillRemoved, path)?;
             }
-            return Ok(Err(error.into()));
+            return Ok(Err(error));
         }
     };
     for path in &removed {
@@ -207,12 +235,12 @@ fn prune(
     dir: &Path,
     prefix: &str,
     kept: &HashSet<String>,
-) -> Result<Vec<PathBuf>, (Vec<PathBuf>, io::Error)> {
+) -> Result<Vec<PathBuf>, (Vec<PathBuf>, InstallError)> {
     let mut removed = Vec::new();
     if files.missing(dir) {
         return Ok(removed);
     }
-    let mut names = files.entries(dir).map_err(|e| (Vec::new(), e))?;
+    let mut names = files.entries(dir).map_err(|e| (Vec::new(), e.into()))?;
     names.sort();
     for name in names {
         let text = name.to_string_lossy();
@@ -223,14 +251,222 @@ fn prune(
         match files.read_link(&path) {
             Ok(Some(_)) => {}
             Ok(None) => continue,
-            Err(error) => return Err((removed, error)),
+            Err(error) => return Err((removed, error.into())),
         }
         match writer.remove(&path) {
             Ok(()) => removed.push(path),
-            Err(error) => return Err((removed, error)),
+            Err(error) => return Err((removed, error.into())),
         }
     }
     Ok(removed)
+}
+
+/// Whether `error` says the filesystem takes no rename flag: `EINVAL`, or `ENOTSUP`.
+fn takes_no_flag(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+    )
+}
+
+/// A name for a staging entry beside the destinations of `dir`, owned by `prefix`.
+fn staging_name(dir: &Path, prefix: &str) -> PathBuf {
+    dir.join(format!(
+        "{prefix}-.winter-staging-{:016x}",
+        fastrand::u64(..)
+    ))
+}
+
+/// What one copy needs: nothing when the destination is a directory whose tree equals the source's, the
+/// source copied whole beside it and swapped in when it is a real directory that differs, `rename_new` of
+/// that copy when nothing is there, and the refusal for a link or an entry that is no directory.
+fn copy_skill(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    destination: &Path,
+    skill: &SourceSkill,
+    prefix: &str,
+) -> Result<Option<Action>, InstallError> {
+    let name = || {
+        destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let replaced = if files.is_dir(destination) {
+        let wanted = skill_copy::hash(files, &skill.dir, Some(&skill.installed))?;
+        if wanted == skill_copy::hash(files, destination, None)? {
+            return Ok(None);
+        }
+        if matches!(files.read_link(destination), Ok(Some(_))) {
+            return Err(InstallError::NotACopy { name: name() });
+        }
+        true
+    } else if files.missing(destination) {
+        false
+    } else {
+        return Err(InstallError::NotACopy { name: name() });
+    };
+    let staging = stage_copy(writer, dir, skill, prefix)?;
+    let placed = if replaced {
+        swap_in(writer, dir, &staging, destination, prefix)
+    } else {
+        place_new(writer, &staging, destination)
+    };
+    if let Err(error) = placed {
+        let _ = writer.remove(&staging);
+        return Err(error.into());
+    }
+    Ok(Some(if replaced {
+        Action::SkillUpdated
+    } else {
+        Action::SkillCreated
+    }))
+}
+
+/// Copies the source of `skill` to a staging name and gives its `SKILL.md` the transform. A name that is
+/// taken is another run's and is drawn again; any other failure removes the staging name.
+fn stage_copy(
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    skill: &SourceSkill,
+    prefix: &str,
+) -> Result<PathBuf, InstallError> {
+    let mut draws = 0;
+    let staging = loop {
+        let staging = staging_name(dir, prefix);
+        draws += 1;
+        match writer.copy_tree(&skill.dir, &staging) {
+            Ok(()) => break staging,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && draws < STAGING_DRAWS => {
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error.into()),
+            Err(error) => {
+                let _ = writer.remove(&staging);
+                return Err(error.into());
+            }
+        }
+    };
+    let file = staging.join("SKILL.md");
+    let mut not_utf8 = false;
+    let written = writer.update(&file, &mut |bytes| {
+        let Ok(text) = std::str::from_utf8(bytes?) else {
+            not_utf8 = true;
+            return None;
+        };
+        let current = text.replace("\r\n", "\n").replace('\r', "\n");
+        let named = skill_copy::transform(&skill.installed, text);
+        (named != current).then(|| named.into_bytes())
+    });
+    let error = match written {
+        Ok(_) if !not_utf8 => return Ok(staging),
+        Ok(_) => TreeHashError::NotUtf8(skill.dir.join("SKILL.md")).into(),
+        Err(error) => error.into(),
+    };
+    let _ = writer.remove(&staging);
+    Err(error)
+}
+
+/// Moves the staging tree to a destination where nothing was: `rename_new`, or `rename` where the filesystem
+/// takes no flag.
+fn place_new(writer: &dyn WriteFiles, staging: &Path, destination: &Path) -> io::Result<()> {
+    match writer.rename_new(staging, destination) {
+        Err(error) if takes_no_flag(&error) => writer.rename(staging, destination),
+        result => result,
+    }
+}
+
+/// Puts the staging tree where the old one is. The old tree is removed afterwards, and when that fails it
+/// stays under a staging name for the prune.
+fn swap_in(
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    staging: &Path,
+    destination: &Path,
+    prefix: &str,
+) -> io::Result<()> {
+    match writer.exchange(staging, destination) {
+        Ok(()) => {
+            let _ = writer.remove(staging);
+            Ok(())
+        }
+        Err(error) if takes_no_flag(&error) => {
+            let aside = staging_name(dir, prefix);
+            writer.rename(destination, &aside)?;
+            if let Err(error) = writer.rename(staging, destination) {
+                let _ = writer.rename_new(&aside, destination);
+                return Err(error);
+            }
+            let _ = writer.remove(&aside);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes the directories of `dir`, links followed, sorted by name, that `prefix` owns and `kept` does not
+/// name, and says which. A link to a directory fails the pass. A failure carries those removed before it.
+fn prune_copies(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    prefix: &str,
+    kept: &HashSet<String>,
+) -> Result<Vec<PathBuf>, (Vec<PathBuf>, InstallError)> {
+    let mut removed = Vec::new();
+    if files.missing(dir) {
+        return Ok(removed);
+    }
+    let mut names = files.entries(dir).map_err(|e| (Vec::new(), e.into()))?;
+    names.sort();
+    for name in names {
+        let text = name.to_string_lossy();
+        if !harness::owned(&text, prefix) || kept.contains(text.as_ref()) {
+            continue;
+        }
+        let path = dir.join(&name);
+        if !files.is_dir(&path) {
+            continue;
+        }
+        match files.read_link(&path) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                let name = text.into_owned();
+                return Err((removed, InstallError::CopyIsLink { name }));
+            }
+            Err(error) => return Err((removed, error.into())),
+        }
+        match writer.remove(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) => return Err((removed, error.into())),
+        }
+    }
+    Ok(removed)
+}
+
+/// Removes every skill `prefix` owns from each harness's skill directory under `root`, each removal a
+/// `SkillRemoved` of `owner`. `Failed` when a directory cannot be read or an entry removed; the removals
+/// before it were reported, and the later harnesses are not visited.
+pub fn retract_skills(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    root: &Path,
+    owner: &str,
+    prefix: &str,
+    emit: &mut Emit<'_>,
+) -> Result<RetractOutcome, Termination> {
+    let at = SkillTarget {
+        root,
+        prefix,
+        owner,
+    };
+    for vendor in HARNESSES {
+        if install(files, writer, vendor, None, &at, Some(&mut *emit))?.is_err() {
+            return Ok(RetractOutcome::Failed);
+        }
+    }
+    Ok(RetractOutcome::Done)
 }
 
 /// The path from the directory `from` to `to`, both absolute, made of their components alone: nothing is
@@ -434,8 +670,8 @@ mod tests {
         }]
     }
 
-    fn at() -> LinkTarget<'static> {
-        LinkTarget {
+    fn at() -> SkillTarget<'static> {
+        SkillTarget {
             root: Path::new("/ws"),
             prefix: "kit",
             owner: "ext",

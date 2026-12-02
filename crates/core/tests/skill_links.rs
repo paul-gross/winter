@@ -5,7 +5,7 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::{
-    Action, InitEvent, InstallError, LinkTarget, OsFiles, SourceSkill, install_skills as install,
+    Action, InitEvent, InstallError, OsFiles, SkillTarget, SourceSkill, install_skills as install,
 };
 use winter_workspace_core::{Vendor, WriteFiles};
 use winter_workspace_test_support::TempTree;
@@ -43,7 +43,7 @@ fn run(ws: &Path, src: Option<&[SourceSkill]>) -> Result<Vec<(Action, String)>, 
         }
         Ok(())
     };
-    let at = LinkTarget {
+    let at = SkillTarget {
         root: ws,
         prefix: "kit",
         owner: "ext",
