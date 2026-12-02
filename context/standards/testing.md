@@ -11,11 +11,22 @@ modules the code is divided into, the ports they are handed, and what may depend
 | Tier       | Lives in                         | Starts a process             | Proves                                                             |
 | ---------- | -------------------------------- | ---------------------------- | ------------------------------------------------------------------ |
 | Unit       | `#[cfg(test)]` beside the code   | No, except below             | A pure rule, or a bounded mechanical adapter check below. |
-| Component  | `crates/core/tests/<subject>.rs` | Git or owned adapter fixtures | A behaviour of the library, program adapter, or OS host, run in process. |
+| Component  | `crates/core/tests/<subject>.rs` | Git or the isolated fixtures permitted below | A behaviour of the library, program adapter, or OS host, run in process. |
 | Executable | `crates/cli/tests/<subject>.rs`  | The built binary             | The process-level contract: streams, exit code, environment.       |
 
 Choose the lowest tier that can make the claim:
 
+- A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
+  wiring a command to it. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
+  through `OsPrograms` with a snapshot of `PinnedEnv::variables` and test stdin closed (`OsPrograms::new` with
+  `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
+  `/bin/sh` and base utilities on the pinned `PATH`.
+  To contain a real-script case, the test may read its own test executable's path and start an ignored child fixture
+  through bounded `invoke`, guarded by `WINTER_TEST_FIXTURE` as in
+  [Tests that must fail](#tests-that-must-fail). The child uses the tree's pinned snapshot; the runner kills its owned
+  process group and reaps its child on failure as on success. Keep script descendants in that owned group.
+  This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
+  harness, not hook dispatch: product hooks have no deadline.
 - A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.
   The unit tests of the file port, `crates/core/src/files.rs`, touch the file system, and only inside a `TempTree` of
   their own. In the binary package, a unit test whose subject ends its own process or changes its own environment starts

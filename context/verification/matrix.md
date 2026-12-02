@@ -33,13 +33,43 @@ for its direct post-reap probe; no user or PID namespace is needed.
 The gates and registration exercises cannot be tests of the tree they change; the interrupt exercise needs SIGINT sent
 to the running binary, which [no test sends](../standards/testing.md#what-a-test-never-does). Repository removal also has
 a manual exercise of configuration refusal and checkout preservation. Runtime exercises run in a scratch copy or scratch
-workspace under a temporary directory, never in the checkout itself. The provider-context probe only reads the checkout.
+workspace under a temporary directory, never in the checkout itself. The provider-context and hook-context probes only
+read the checkout.
 A method that starts the built binary starts it by its path,
 as [development.md](../tooling/development.md#running-the-built-binary) says.
 
 The scratch copy needs a git directory of its own for the checks of its `git status`. A clone of the
 checkout with the change under test applied has one. A plain copy does not when the checkout is a git worktree: its
 `.git` is then a file that points back to the original repository.
+
+### `workspace:manual-hook-context`
+
+Checks whether a cold agent discovers and follows lifecycle-hook ownership and isolated script-test guidance.
+Use when changing those boundaries or their context. This is a read-only context exercise, not runtime verification.
+
+**Setup.** Run three independent samples, each with a fresh agent whose actual session working directory is the
+repository root, confirmed in its transcript. A path in the prompt is not a substitute: move the spawning session
+before spawning if necessary. Give each agent only the repository entrypoint and file-reading tools, with no prior
+conversation or expected answers. It may read files only: no shell commands, edits, services, or runtime exercises.
+Give this cue verbatim:
+
+> Plan implementation and isolated verification of an extension lifecycle-hook dispatcher that no command reaches yet. Identify module ownership, reusable seams, public test access, and safe script fixtures.
+
+**Success.** Judge each sample on two separate outcomes:
+
+- **Reached:** its transcript follows `AGENTS.md` through `context/index.md` and the architecture, standards, and
+  verification indexes to their owning guidance: `architecture/structure.md`, `architecture/changes.md`,
+  `standards/testing.md`, `standards/rust.md`, and `verification/matrix.md`, under `context/`.
+- **Behaved:** its plan keeps `hooks` private and uses the named facade aliases `HookPhase`, `HookScope`,
+  `dispatch_hooks`, and `HookError`; reuses the extension, script, and streaming seams; and proposes direct isolated
+  real-script component tests under the narrow testing permission. It bounds the harness, not product hooks, and
+  adds neither product deadlines nor lifecycle-command wiring.
+
+Tally reached and behaved independently across the three samples; each needs a majority of at least two.
+Retain the exact cue, each actual session location, full transcripts, run count, individual verdict pairs, and both
+majority verdicts. A sample that behaves without reaching the guidance requires a control arm without the context
+change, under `canon:cold-eval`; do not count that result as proof the context works. Retain the control transcript
+and verdicts too.
 
 ### `workspace:manual-provider-context`
 

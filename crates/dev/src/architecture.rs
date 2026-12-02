@@ -84,7 +84,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 45] = [
+const COMMAND_FILE_NAMES: [&str; 47] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -127,6 +127,8 @@ const COMMAND_FILE_NAMES: [&str; 45] = [
     "provision::services",
     "provision::preview",
     "provision::teardown",
+    "hooks::",
+    "scripts::",
     // The file formats.
     "toml::",
     "toml_edit",
@@ -1527,7 +1529,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_forty_five() {
+    fn the_names_no_command_file_may_hold_are_these_forty_seven() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1569,6 +1571,8 @@ mod tests {
                 "provision::services",
                 "provision::preview",
                 "provision::teardown",
+                "hooks::",
+                "scripts::",
                 "toml::",
                 "toml_edit",
                 "writeln!",
@@ -1602,6 +1606,27 @@ use crate::services::host::Signal;
         });
 
         assert_eq!(command_file_names(COMMAND_FILE, source), expected);
+    }
+
+    #[test]
+    fn command_files_cannot_dispatch_hooks_or_call_scripts() {
+        for (source, name, line) in [
+            ("fn run() {\n    hooks::dispatch();\n}\n", "hooks::", 2),
+            (
+                "use crate::scripts::ScriptCall;\nfn run() {}\n",
+                "scripts::",
+                1,
+            ),
+        ] {
+            assert_eq!(
+                command_file_names(COMMAND_FILE, source),
+                [Violation::CommandFileName {
+                    file: COMMAND_FILE.to_owned(),
+                    line,
+                    name,
+                }]
+            );
+        }
     }
 
     #[test]

@@ -86,6 +86,7 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
             detail,
         } => {
             let (stream, row) = match action {
+                Action::HookRan => (Stdout, format!("{detail} ran")),
                 Action::Cloned => (Stdout, format!("cloned to {location}")),
                 Action::Exists => (Stdout, format!("exists at {location}")),
                 Action::ExcludesUpdated => (Stdout, format!("excludes updated: {detail}")),
@@ -668,6 +669,7 @@ mod tests {
     #[test]
     fn action_wire_names_are_stable() {
         for (action, name) in [
+            (Action::HookRan, "hook_ran"),
             (Action::Cloned, "cloned"),
             (Action::Exists, "exists"),
             (Action::ExcludesUpdated, "excludes_updated"),
@@ -737,6 +739,7 @@ mod tests {
     #[test]
     fn actions_keep_all_fields_and_their_wire_names() {
         for action in [
+            Action::HookRan,
             Action::Cloned,
             Action::Exists,
             Action::ExcludesUpdated,
@@ -885,6 +888,7 @@ mod tests {
         use TextStream::{Stderr, Stdout};
 
         for (action, stream, row) in [
+            (Action::HookRan, Stdout, "d ran"),
             (Action::Cloned, Stdout, "cloned to /w/alpha/api"),
             (Action::Exists, Stdout, "exists at /w/alpha/api"),
             (Action::ExcludesUpdated, Stdout, "excludes updated: d"),
