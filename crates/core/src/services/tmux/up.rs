@@ -1235,8 +1235,16 @@ mod tests {
         );
 
         assert_eq!(answer, Ok(()));
-        assert!(programs.sent().len() < 3);
-        assert!(!programs.sent().iter().any(|l| l.contains("=== api ===")));
+        let sent = programs.sent();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("=== db ===") && sent[1].contains("=== web ==="));
+        let polls = programs
+            .lines()
+            .iter()
+            .filter(|line| line.contains("service status"))
+            .count();
+        assert_eq!(polls, 1);
+        assert_eq!(host.monotonic(), Duration::ZERO);
     }
 
     #[test]
