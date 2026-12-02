@@ -84,8 +84,8 @@ impl ServiceProvider for ProcessCompose {
         unbuilt("logs")
     }
 
-    fn doctor(&self, _: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
-        Vec::new()
+    fn doctor(&self, call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
+        doctor::doctor(call)
     }
 
     /// Never the fallback socket directory, which every scope of the user shares.
@@ -226,13 +226,5 @@ mod tests {
             provider.logs(call, &["alpha/api".to_owned()], &options, &mut Unread)
         });
         assert_unbuilt(answer, "logs");
-    }
-
-    #[test]
-    fn doctor_answers_no_check() {
-        assert_eq!(
-            calling(&ProcessCompose, |provider, call| provider.doctor(call)),
-            []
-        );
     }
 }
