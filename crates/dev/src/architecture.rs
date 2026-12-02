@@ -57,13 +57,19 @@ const FORBIDDEN_TOKENS: [&str; 15] = [
 
 /// The tokens each forbidden in every library source but the one named beside it: the file system, the start of
 /// a process, and the clock, the sleep, the random draw, and the operating-system calls that the program port
-/// alone reads, waits on, and makes, the file port also making the calls that rename.
+/// alone reads, waits on, and makes (the random draw is also the staging name of the skill links), the file port also making the calls that rename.
 const PORT_TOKENS: [(&str, &[&str]); 6] = [
     ("std::fs", &["crates/core/src/files.rs"]),
     ("process::Command", &["crates/core/src/programs.rs"]),
     ("Instant::now", &["crates/core/src/programs.rs"]),
     ("thread::sleep", &["crates/core/src/programs.rs"]),
-    ("fastrand", &["crates/core/src/programs.rs"]),
+    (
+        "fastrand",
+        &[
+            "crates/core/src/programs.rs",
+            "crates/core/src/harness/skills.rs",
+        ],
+    ),
     (
         "rustix",
         &["crates/core/src/programs.rs", "crates/core/src/files.rs"],
@@ -1399,6 +1405,26 @@ jobs:
                 file: "crates/core/src/programs.rs".to_owned(),
                 line: 2,
                 token: "std::fs",
+            }]
+        );
+    }
+
+    #[test]
+    fn the_random_draw_is_allowed_in_the_program_port_and_the_skill_links_and_nowhere_else() {
+        let source = "fn draw() -> u64 { fastrand::u64(..) }\n";
+
+        for file in [
+            "crates/core/src/programs.rs",
+            "crates/core/src/harness/skills.rs",
+        ] {
+            assert_eq!(forbidden_tokens(file, source), [], "{file}");
+        }
+        assert_eq!(
+            forbidden_tokens("crates/core/src/harness/agents.rs", source),
+            [Violation::ForbiddenToken {
+                file: "crates/core/src/harness/agents.rs".to_owned(),
+                line: 1,
+                token: "fastrand",
             }]
         );
     }

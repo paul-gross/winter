@@ -19,7 +19,7 @@ may contain any of these tokens:
 | Process start    | `process::Command`, in every source except `crates/core/src/programs.rs`, the place of the program port |
 | Monotonic clock  | `Instant::now`, in every source except `crates/core/src/programs.rs`                                    |
 | Sleep            | `thread::sleep`, in every source except `crates/core/src/programs.rs`                                   |
-| Random draw      | `fastrand`, in every source except `crates/core/src/programs.rs`                                        |
+| Random draw      | `fastrand`, in every source except `crates/core/src/programs.rs` and `crates/core/src/harness/skills.rs` |
 | System calls     | `rustix`, in every source except `crates/core/src/programs.rs` and `crates/core/src/files.rs`           |
 
 A command writes its result to the stdout handle of its `Context` through `crates/core/src/output.rs`, as
@@ -27,8 +27,8 @@ A command writes its result to the stdout handle of its `Context` through `crate
 the module, and reads the environment and the working directory from the `Context`. A domain module starts a program
 through the program port it is handed, `cx.programs`, as [structure.md](../architecture/structure.md#modules) describes.
 
-`programs.rs` is the one library source that reads the monotonic clock, sleeps, and draws a random number, for the
-deadline and the pacing of a remote call. It also reads the wall clock and supplies monotonic time and sleep for the
+`programs.rs` is the one library source that reads the monotonic clock and sleeps, and with it draws a random number, for
+the deadline and the pacing of a remote call; `harness/skills.rs` also draws one, for the suffix of a staging name. It also reads the wall clock and supplies monotonic time and sleep for the
 `ProviderHost` of `crates/core/src/services/host.rs`. Service modules take their clock and sleep from that host; a
 provider takes these through `call.host` and never reads a clock or sleeps itself. Provider and domain tests use
 scripted time. Other pacing consumers take the parameters the program port supplies. The library otherwise reads no clock.
