@@ -136,6 +136,175 @@ mod tests {
         assert!(!state.contains(&PathBuf::from("/ws/.winter/logs")));
     }
 
+    /// The programs the provider starts across the actions of one scope, and the words of every call.
+    mod started {
+        use std::collections::BTreeSet;
+        use std::io;
+        use std::path::Path;
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        use crate::diagnostics::Diagnostics;
+        use crate::files::MemoryFiles;
+        use crate::logging::Log;
+        use crate::process::{Interrupts, ProcessEnv};
+        use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
+        use crate::scope_env::LaunchEnvironment;
+        use crate::services::host::{MemoryHost, ProviderHost};
+        use crate::services::provider::*;
+        use crate::services::tmux::Tmux;
+
+        const CONFIG: &str = "/ws/.winter/config/service-tmux/config.toml";
+        const HOOK: &str = "/ws/.winter/config/service-tmux/layout.sh";
+        const OWNED: &str = "winter-alpha\t/ws\talpha\n";
+
+        /// A program that answers each call from its subcommand, and records what it was asked to start.
+        #[derive(Default)]
+        struct Recording {
+            sessions: Mutex<&'static str>,
+            started: Mutex<BTreeSet<String>>,
+            words: Mutex<Vec<String>>,
+        }
+
+        fn finished(stdout: &str) -> Finished {
+            Finished {
+                exit: Exit::Code(0),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            }
+        }
+
+        impl RunPrograms for Recording {
+            fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+                let words: Vec<String> = call
+                    .args
+                    .iter()
+                    .map(|word| word.to_string_lossy().into_owned())
+                    .collect();
+                let name = match (call.program, words.first()) {
+                    (Program::Argv, Some(first)) => first.clone(),
+                    (program, _) => program.name().to_owned(),
+                };
+                self.started.lock().unwrap().insert(name);
+                self.words.lock().unwrap().extend(words.clone());
+                let line = words.join(" ");
+                Ok(if line.contains("list-sessions") {
+                    finished(*self.sessions.lock().unwrap())
+                } else if line.contains("list-panes") {
+                    finished("0.0 101\n0.1 102\n")
+                } else if line.contains("display-message") {
+                    finished("/tmp/tmux-1/winter,4242,$7\n")
+                } else if line.contains("service status") {
+                    finished(
+                        r#"{"envs":[{"env":"alpha","services":[{"name":"db","state":"running","health":"healthy"}]}]}"#,
+                    )
+                } else if call.program == Program::Argv
+                    && words.first().is_some_and(|w| w == "pgrep")
+                {
+                    Finished {
+                        exit: Exit::Code(1),
+                        ..finished("")
+                    }
+                } else {
+                    finished("")
+                })
+            }
+        }
+
+        struct Sink;
+        impl LogSink for Sink {
+            fn record(&mut self, _: LogRecord) -> Result<(), Closed> {
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn an_up_status_restart_logs_and_down_of_one_scope_start_no_python() {
+            let config = "layout_hook = \"layout.sh\"\n\
+                [[service]]\nname = \"db\"\ntarget = \"0.0\"\nscope = \"project\"\ncmd = \"run db\"\n\
+                [[service]]\nname = \"api\"\ntarget = \"0.1\"\nscope = \"project\"\ncmd = \"run api\"\n\
+                depends_on = [\"db\"]\nlog = \"pane\"\n";
+            let files = MemoryFiles::default().with(CONFIG, config.as_bytes());
+            let host = MemoryHost::default();
+            host.create_dir_all(Path::new("/ws/.winter/config/service-tmux"), 0o755)
+                .expect("dir");
+            host.replace(Path::new(HOOK), b"#!/bin/sh\n").expect("hook");
+            {
+                let mut state = host.state.lock().unwrap();
+                state.executable.insert("/usr/bin/tmux".into());
+                state.executable.insert(HOOK.into());
+            }
+            let programs = Recording::default();
+            let snapshot = ProcessEnv::from_vars([("PATH".into(), "/usr/bin".into())]);
+            let interrupts = Interrupts::new();
+            let mut err = Vec::new();
+            let mut diagnostics = Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            };
+            let mut call = Invocation {
+                root: Path::new("/ws"),
+                service_prefix: "winter",
+                ports_per_env: 10,
+                snapshot: &snapshot,
+                files: &files,
+                host: &host,
+                programs: &programs,
+                interrupts: &interrupts,
+                diagnostics: &mut diagnostics,
+            };
+            let target = Target {
+                scope: "alpha".to_owned(),
+                service: None,
+            };
+            let launch = LaunchEnvironment {
+                remove: Vec::new(),
+                env: Vec::new(),
+            };
+            let options = LogOptions {
+                tail: Tail::All,
+                since: None,
+                until: None,
+                follow: false,
+                timestamps: false,
+            };
+            let provider: &dyn ServiceProvider = &Tmux;
+
+            *programs.sessions.lock().unwrap() = "";
+            provider
+                .up(&mut call, &target, &launch, Duration::from_secs(1))
+                .expect("up");
+            *programs.sessions.lock().unwrap() = OWNED;
+            provider
+                .status(&mut call, &target, &launch)
+                .expect("status");
+            provider
+                .restart(&mut call, &["alpha".to_owned()])
+                .expect("restart");
+            provider
+                .logs(&mut call, &["alpha".to_owned()], &options, &mut Sink)
+                .expect("logs");
+            provider.down(&mut call, &target, &launch).expect("down");
+
+            let started = programs.started.lock().unwrap().clone();
+            let allowed = ["tmux", "/bin/sh", HOOK, "pgrep", "ps", "winter"];
+            for program in &started {
+                assert!(
+                    allowed.iter().any(|name| program.ends_with(name)),
+                    "{program} is none of {allowed:?}"
+                );
+            }
+            for program in ["tmux", "pgrep", "winter", HOOK] {
+                assert!(
+                    started.iter().any(|held| held.ends_with(program)),
+                    "{program} was not started: {started:?}"
+                );
+            }
+            let words = programs.words.lock().unwrap().join(" ");
+            assert!(!words.to_lowercase().contains("python"), "{words}");
+        }
+    }
+
     fn declaring(text: &str) -> Result<Vec<Declared>, ProviderFailure> {
         let files = MemoryFiles::default().with(
             "/ws/.winter/config/service-tmux/config.toml",
