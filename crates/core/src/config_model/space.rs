@@ -142,13 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn a_space_naming_missing_directories_returns_their_paths_and_creates_nothing() {
-        let root = Path::new("/nonexistent-winter-space-root");
+    fn a_space_naming_directories_that_need_not_exist_returns_their_paths() {
         let space = space("gone", &[("plans", "absent")]);
 
-        let got = space_dir(&space, root, &homes(), "plans");
+        let got = dir(&space, &homes(), "plans");
 
-        assert_eq!(got, root.join("gone/absent"));
-        assert!(!got.exists());
+        assert_eq!(got, PathBuf::from("/ws/gone/absent"));
     }
 }
