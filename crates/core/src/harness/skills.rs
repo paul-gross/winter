@@ -1,14 +1,18 @@
 //! The reads every skill pass starts with: where an extension's source skills are, and which they are.
 
+use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use crate::files::ReadFiles;
-use crate::termination::{ConfigValue, ValueType};
+use crate::config_model::Vendor;
+use crate::files::{ReadFiles, WriteFiles};
+use crate::harness::{self, Install};
+use crate::init_events::{Action, Emit, InitEvent};
+use crate::termination::{ConfigValue, Termination, ValueType};
 
 /// One skill of a source skills directory and the name it is installed under.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SourceSkill {
+pub struct SourceSkill {
     pub dir: PathBuf,
     pub installed: String,
 }
@@ -57,6 +61,192 @@ pub(crate) fn skills_root(
         .into_iter()
         .map(|candidate| source.join(candidate))
         .find(|path| files.is_dir(path)))
+}
+
+/// Why a skill link could not be installed or pruned.
+#[derive(Debug, thiserror::Error)]
+pub enum InstallError {
+    /// The destination of a skill link holds a directory or a file.
+    #[error("cannot create skill symlink {name}: path exists and is not a symlink")]
+    NotASymlink { name: String },
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+/// Whose links a pass installs, and where.
+pub struct LinkTarget<'a> {
+    /// The workspace root, which holds the harness skill directory.
+    pub root: &'a Path,
+    /// The prefix of the extension, which owns the names that start with it.
+    pub prefix: &'a str,
+    /// The repo of each event.
+    pub owner: &'a str,
+}
+
+/// How often a staging name is drawn again when it exists.
+const STAGING_DRAWS: usize = 16;
+
+/// Links each of `src` into the skill directory of the Link harness `v`, and removes the links of the prefix
+/// that this pass did not install. With no `src` nothing is installed, and the directory is not created.
+///
+/// A failure is the inner error; the `Termination` of `emit` is the outer one.
+pub fn install(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    v: Vendor,
+    src: Option<&[SourceSkill]>,
+    at: &LinkTarget<'_>,
+    mut emit: Option<&mut Emit<'_>>,
+) -> Result<Result<(), InstallError>, Termination> {
+    debug_assert_eq!(harness::install(v), Install::Link);
+    let dir = at.root.join(harness::skills_dir(v));
+    let mut event = |action: Action, path: &Path| -> Result<(), Termination> {
+        match emit.as_deref_mut() {
+            Some(emit) => emit(InitEvent::RepoAction {
+                repo: at.owner.to_owned(),
+                location: path.display().to_string(),
+                action,
+                detail: String::new(),
+            }),
+            None => Ok(()),
+        }
+    };
+    let mut kept = HashSet::new();
+    if let Some(src) = src {
+        if let Err(error) = writer.create_dir_all(&dir) {
+            return Ok(Err(error.into()));
+        }
+        for skill in src {
+            let destination = dir.join(&skill.installed);
+            let target = relative(&dir, &skill.dir);
+            match link(files, writer, &dir, &destination, &target, at.prefix) {
+                Ok(Some(action)) => event(action, &destination)?,
+                Ok(None) => {}
+                Err(error) => return Ok(Err(error)),
+            }
+            kept.insert(skill.installed.clone());
+        }
+    }
+    let removed = match prune(files, writer, &dir, at.prefix, &kept) {
+        Ok(removed) => removed,
+        Err((removed, error)) => {
+            for path in &removed {
+                event(Action::SkillRemoved, path)?;
+            }
+            return Ok(Err(error.into()));
+        }
+    };
+    for path in &removed {
+        event(Action::SkillRemoved, path)?;
+    }
+    Ok(Ok(()))
+}
+
+/// What one link needs: nothing when it already holds `target`, a staged replacement when it holds other text
+/// or text that cannot be read, `symlink` when nothing is there, and the refusal for anything else.
+fn link(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    destination: &Path,
+    target: &Path,
+    prefix: &str,
+) -> Result<Option<Action>, InstallError> {
+    match files.read_link(destination) {
+        Ok(Some(text)) if text == target => Ok(None),
+        Ok(Some(_)) | Err(_) => {
+            replace(writer, dir, destination, target, prefix)?;
+            Ok(Some(Action::SkillUpdated))
+        }
+        Ok(None) if files.missing(destination) => {
+            writer.symlink(target, destination)?;
+            Ok(Some(Action::SkillCreated))
+        }
+        Ok(None) => Err(InstallError::NotASymlink {
+            name: destination
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }),
+    }
+}
+
+/// Makes the link at a staging name beside `destination` and renames it over `destination`. The staging
+/// entry does not outlive a failure.
+fn replace(
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    destination: &Path,
+    target: &Path,
+    prefix: &str,
+) -> io::Result<()> {
+    let mut draws = 0;
+    let staging = loop {
+        let staging = dir.join(format!(
+            "{prefix}-.winter-staging-{:016x}",
+            fastrand::u64(..)
+        ));
+        draws += 1;
+        match writer.symlink(target, &staging) {
+            Ok(()) => break staging,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && draws < STAGING_DRAWS => {
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    writer.rename(&staging, destination).inspect_err(|_| {
+        let _ = writer.remove(&staging);
+    })
+}
+
+/// Removes the symbolic links of `dir`, sorted by name, that `prefix` owns and `kept` does not name, and says
+/// which. A failure carries those removed before it.
+fn prune(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    prefix: &str,
+    kept: &HashSet<String>,
+) -> Result<Vec<PathBuf>, (Vec<PathBuf>, io::Error)> {
+    let mut removed = Vec::new();
+    if files.missing(dir) {
+        return Ok(removed);
+    }
+    let mut names = files.entries(dir).map_err(|e| (Vec::new(), e))?;
+    names.sort();
+    for name in names {
+        let text = name.to_string_lossy();
+        if !harness::owned(&text, prefix) || kept.contains(text.as_ref()) {
+            continue;
+        }
+        let path = dir.join(&name);
+        match files.read_link(&path) {
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(error) => return Err((removed, error)),
+        }
+        match writer.remove(&path) {
+            Ok(()) => removed.push(path),
+            Err(error) => return Err((removed, error)),
+        }
+    }
+    Ok(removed)
+}
+
+/// The path from the directory `from` to `to`, both absolute, made of their components alone: nothing is
+/// resolved.
+fn relative(from: &Path, to: &Path) -> PathBuf {
+    let from: Vec<Component<'_>> = from.components().collect();
+    let to: Vec<Component<'_>> = to.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut path = PathBuf::new();
+    for _ in shared..from.len() {
+        path.push("..");
+    }
+    for part in &to[shared..] {
+        path.push(part);
+    }
+    path
 }
 
 #[cfg(test)]
@@ -155,5 +345,171 @@ mod tests {
             skills_root(&files, Path::new("/s"), Some(&own)),
             Err(ValueType::Integer)
         );
+    }
+
+    /// A write port that records what it is asked and keeps no tree: the staging entries it holds are those
+    /// made and not yet renamed or removed.
+    #[derive(Default)]
+    struct Recording {
+        calls: std::sync::Mutex<Vec<String>>,
+        staged: std::sync::Mutex<Vec<PathBuf>>,
+        /// The `symlink` calls, counted from the first, that fail `AlreadyExists` at a staging name.
+        staging_taken: usize,
+        /// The destination at which `symlink` fails `AlreadyExists`.
+        taken: Option<PathBuf>,
+        rename_fails: bool,
+    }
+
+    impl Recording {
+        fn log(&self, call: String) -> usize {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(call);
+            calls.len()
+        }
+    }
+
+    impl WriteFiles for Recording {
+        fn create_dir_all(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            self.log(format!("remove {}", path.display()));
+            self.staged.lock().unwrap().retain(|entry| entry != path);
+            Ok(())
+        }
+        fn remove_empty_dir(&self, _: &Path) -> io::Result<()> {
+            unimplemented!()
+        }
+        fn update(&self, _: &Path, _: &mut crate::files::Edit<'_>) -> io::Result<bool> {
+            unimplemented!()
+        }
+        fn symlink(&self, _: &Path, link: &Path) -> io::Result<()> {
+            let n = self.log(format!("symlink {}", link.display()));
+            let exists = io::Error::from(io::ErrorKind::AlreadyExists);
+            if self.taken.as_deref() == Some(link)
+                || (self.staging_name(link) && n <= self.staging_taken)
+            {
+                return Err(exists);
+            }
+            if self.staging_name(link) {
+                self.staged.lock().unwrap().push(link.to_path_buf());
+            }
+            Ok(())
+        }
+        fn rename(&self, from: &Path, _: &Path) -> io::Result<()> {
+            self.log(format!("rename {}", from.display()));
+            if self.rename_fails {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            self.staged.lock().unwrap().retain(|entry| entry != from);
+            Ok(())
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unimplemented!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unimplemented!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unimplemented!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> io::Result<()> {
+            unimplemented!()
+        }
+        fn writable_mode(&self, _: &Path) -> io::Result<u32> {
+            unimplemented!()
+        }
+    }
+
+    impl Recording {
+        fn staging_name(&self, link: &Path) -> bool {
+            link.to_string_lossy().contains(".winter-staging-")
+        }
+    }
+
+    fn skill() -> Vec<SourceSkill> {
+        vec![SourceSkill {
+            dir: PathBuf::from("/ext/skills/a"),
+            installed: "kit-a".to_owned(),
+        }]
+    }
+
+    fn at() -> LinkTarget<'static> {
+        LinkTarget {
+            root: Path::new("/ws"),
+            prefix: "kit",
+            owner: "ext",
+        }
+    }
+
+    fn run(files: &MemoryFiles, writer: &Recording) -> Result<(), InstallError> {
+        install(files, writer, Vendor::Claude, Some(&skill()), &at(), None).expect("no termination")
+    }
+
+    #[test]
+    fn the_target_is_relative_and_lexical() {
+        assert_eq!(
+            relative(Path::new("/ws/.claude/skills"), Path::new("/ext/skills/a")),
+            Path::new("../../../ext/skills/a")
+        );
+        assert_eq!(
+            relative(Path::new("/ws/.claude/skills"), Path::new("/ws/x/a")),
+            Path::new("../../x/a")
+        );
+    }
+
+    #[test]
+    fn a_symlink_that_finds_an_entry_there_ends_the_pass_with_that_error() {
+        let files = MemoryFiles::default().dir("/ws/.claude/skills");
+        let writer = Recording {
+            taken: Some(PathBuf::from("/ws/.claude/skills/kit-a")),
+            ..Recording::default()
+        };
+        let Err(InstallError::Io(error)) = run(&files, &writer) else {
+            panic!("not the io error");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_failing_rename_leaves_no_staging_entry() {
+        let files = MemoryFiles::default()
+            .dir("/ws/.claude/skills")
+            .link("/ws/.claude/skills/kit-a", "elsewhere");
+        let writer = Recording {
+            rename_fails: true,
+            ..Recording::default()
+        };
+        let Err(InstallError::Io(error)) = run(&files, &writer) else {
+            panic!("not the io error");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(*writer.staged.lock().unwrap(), Vec::<PathBuf>::new());
+        assert!(
+            writer
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.starts_with("remove "))
+        );
+    }
+
+    #[test]
+    fn a_staging_name_that_exists_is_retried_under_another_suffix() {
+        let files = MemoryFiles::default()
+            .dir("/ws/.claude/skills")
+            .link("/ws/.claude/skills/kit-a", "elsewhere");
+        let writer = Recording {
+            staging_taken: 2,
+            ..Recording::default()
+        };
+        run(&files, &writer).expect("installed");
+        let calls = writer.calls.lock().unwrap().clone();
+        let names: Vec<&String> = calls.iter().filter(|c| c.starts_with("symlink ")).collect();
+        assert_eq!(names.len(), 3);
+        assert!(names.iter().all(|n| n.contains("/kit-.winter-staging-")));
+        assert_ne!(names[0], names[1]);
+        assert!(calls.last().unwrap().starts_with("rename "));
     }
 }

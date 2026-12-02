@@ -134,6 +134,7 @@ pub use git::{
     set_config, set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
+pub use harness::skills::{InstallError, LinkTarget, SourceSkill, install as install_skills};
 pub use history::HistoryError;
 pub use history::checkout::CheckoutError as HistoryCheckoutError;
 pub use history::clean::{CleanError, Parse, Removed, list, parse as parse_clean, remove};
