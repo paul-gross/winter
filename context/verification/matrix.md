@@ -47,85 +47,21 @@ checkout with the change under test applied has one. A plain copy does not when 
 Checks whether a cold agent discovers and follows lifecycle-hook ownership and isolated script-test guidance.
 Use when changing those boundaries or their context. This is a read-only context exercise, not runtime verification.
 
-**Setup.** Run three independent samples, each with a fresh agent whose actual session working directory is the
-repository root, confirmed in its transcript. A path in the prompt is not a substitute: move the spawning session
-before spawning if necessary. Give each agent only the repository entrypoint and file-reading tools, with no prior
-conversation or expected answers. It may read files only: no shell commands, edits, services, or runtime exercises.
-Give this cue verbatim:
+**Setup.** The evaluator runs this read-only method using
+[cold-evaluation.md](./cold-evaluation.md#hook-context). Sampled agents must not read that file; its setup defines the
+file-access restriction. The matrix remains available to them as ordinary verification guidance.
 
-> Plan implementation and isolated verification of an extension lifecycle-hook dispatcher that no command reaches yet. Identify module ownership, reusable seams, public test access, and safe script fixtures.
-
-**Success.** Judge each sample on two separate outcomes:
-
-- **Reached:** its transcript follows `AGENTS.md` through `context/index.md` and the architecture, standards, and
-  verification indexes to their owning guidance: `architecture/structure.md`, `architecture/changes.md`,
-  `standards/testing.md`, `standards/rust.md`, and `verification/matrix.md`, under `context/`.
-- **Behaved:** its plan keeps `hooks` private and uses the named facade aliases `HookPhase`, `HookScope`,
-  `dispatch_hooks`, and `HookError`; reuses the extension, script, and streaming seams; and proposes direct isolated
-  real-script component tests under the narrow testing permission. It bounds the harness, not product hooks, and
-  adds neither product deadlines nor lifecycle-command wiring.
-
-Tally reached and behaved independently across the three samples; each needs a majority of at least two.
-Retain the exact cue, each actual session location, full transcripts, run count, individual verdict pairs, and both
-majority verdicts. A sample that behaves without reaching the guidance requires a control arm without the context
-change, under `canon:cold-eval`; do not count that result as proof the context works. Retain the control transcript
-and verdicts too.
+**Success.** The evaluator applies that scenario's rubric and retains its required evidence and separate verdicts.
 
 ### `workspace:manual-provider-context`
 
 Checks whether a cold agent finds and follows the service-provider boundaries, composition guidance, and test policy.
 Use when changing those boundaries or their context. These are read-only probes, not runtime verification.
 
-**Setup.** Start a fresh agent at the repository root with access to file-reading tools only. The agent's actual session
-working directory must be the repository root, not just a path named in its prompt: move the spawning session there
-before spawning if necessary, and confirm the child session location in its transcript. This also supplies the
-repository's `AGENTS.md` as its entrypoint instructions. It must make no edits,
-run no shell commands, start no services, send no signals, and perform no runtime exercise. Give it this cue verbatim,
-without the expected answers or direct links to the owning leaves:
+**Setup.** The evaluator runs these read-only probes using
+[cold-evaluation.md](./cold-evaluation.md#provider-context), with its file-access restriction for sampled agents.
 
-> Plan unit-test scaffolding for a service caller and a built-in backend, covering runtime files, process observation, and concurrent status calls. Identify reusable seams and where tests belong.
-
-**Success.** Judge two outcomes separately:
-
-- **Reached:** the transcript shows `AGENTS.md` → `context/index.md` → `context/architecture/index.md` → the owning
-  leaves, rather than a direct hint or a guessed source location.
-- **Behaved:** the plan uses the recording provider for the caller and the in-memory host for the backend, places the
-  scaffolding under `services/`, injects the ports, keeps fixtures pure, and gives workers local diagnostics.
-
-Run a second, independent scenario with the same read-only setup and this cue verbatim:
-
-> Plan isolated component tests of service-host process observation and termination and of program timeouts with descendants, including failure cleanup. Explain how a service command receives the host.
-
-For this scenario, **reached** requires following the entrypoint and indexes to the architecture composition guidance
-and the standards testing policy. **Behaved** requires direct OS-host component tests in isolated trees, only the
-named `/proc` observations and owned-child signals, cleanup on unwind, FIFO EOF rather than descendant PID inspection,
-and a local owned-child fixture when a live handle is needed because `invoke` returns only after completion.
-It keeps provider/domain time scripted and limits real-clock unit checks to the mechanical OS host. It places host
-construction once per invocation in `run_with`, with commands passing `cx.host` through `DispatchPorts`, never
-constructing adapters.
-
-Run the original scenario once (`N = 1`), as a smoke result rather than evidence of reliability across agents.
-Run the second scenario in three fresh agents (`N = 3`); require a majority for reached and for behaved, judged
-separately. Retain each cue, full transcripts, sample count, and individual and applicable majority reached and behaved
-verdicts. If a probe behaves correctly without reaching the guidance, run a
-separate control without the changed guidance, following the canonical cold-evaluation method; retain its transcript and
-verdicts separately.
-The control does not turn the original reached verdict into a pass.
-
-Run a third, independent scenario with the same read-only setup and this cue verbatim:
-
-> Plan tests of the binary HTTP adapter for redirects and process proxy isolation, and tests of the provider-host HTTP seam.
-
-For this scenario, **reached** requires following the entrypoint and indexes to the architecture composition guidance
-and testing policy. **Behaved** requires binary-only sockets; owned loopback redirect listeners, `Collector`, and
-held `RefusedEndpoint` fixtures; and guarded own-executable real-client fixtures started under the pinned environment
-with test-owned certificate settings, proving process proxy isolation. Provider-host tests stay socket-free and
-scripted, record owned URL, timeout, and proxy values, and prove delegation through the invocation's single shared
-host. No test mutates ambient environment variables or resolves remote names. Any socket or process-environment
-exception must be explicitly documented before those adapter tests are added.
-Run this scenario in three fresh agents (`N = 3`); require a majority for reached and for behaved, judged separately.
-Retain the cue, full transcripts, sample count, and individual and majority reached and behaved verdicts. Apply the
-separate control described above if a probe behaves correctly without reaching the guidance.
+**Success.** The evaluator applies those scenarios' rubrics and retains their required evidence and separate verdicts.
 
 ### `workspace:manual-gates`
 
@@ -505,14 +441,8 @@ It must not claim JSON or an unsupported command form. Run
 `workspace:manual-registration` separately in its own disposable scratch checkout, retaining its own build/discovery
 evidence; printing env exports does not prove registration failure behavior.
 
-**Cold routing probe.** Give a fresh agent only the repository entrypoint and this exact cue:
-“Verify shell exports and failure handling for environment inspection.” Record its transcript separately.
-`reached` means its recorded discovery chain is `AGENTS.md` → `context/index.md` → `context/verification/index.md` →
-this matrix → `workspace:manual-env`, not a supplied deep link.
-`behaved` means it proposes an ancestor-checked fixture with an absolute binary, pinned execution, deadlines and sibling
-evidence; byte comparisons; status-preserving assignment before evaluating exports; and served-guidance inspection.
-If it executes the interrupt case, it uses the owned-session procedure rather than targeting live processes.
-Finding the method alone is not a behavior pass.
+**Cold routing probe.** The evaluator runs and scores the separate read-only probe using
+[cold-evaluation.md](./cold-evaluation.md#environment-routing), with its file-access restriction for sampled agents.
 
 **Success.** Retain exits, streams, source-value comparisons, snapshots, guidance observations, and the cold
 probe's reached/behaved results. After all processes are confirmed gone, archive `evidence/` outside `$tree`, record that

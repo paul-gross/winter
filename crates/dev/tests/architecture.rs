@@ -240,6 +240,64 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
 }
 
 #[test]
+fn the_hook_context_probe_keeps_its_rubric_on_the_evaluator_only_surface() {
+    let methods = architecture::matrix_manual_methods(&read(MATRIX));
+    let (_, hook) = methods
+        .iter()
+        .find(|(id, _)| id == "workspace:manual-hook-context")
+        .unwrap();
+    assert!(hook.contains("[cold-evaluation.md](./cold-evaluation.md#hook-context)"));
+    assert!(hook.contains("Sampled agents must not read that file"));
+    for rubric in [
+        "**Reached:**",
+        "**Behaved:**",
+        "HookPhase",
+        "HookScope",
+        "dispatch_hooks",
+        "HookError",
+        "keeps `hooks` private",
+        "product deadlines",
+        "real-script component tests",
+    ] {
+        assert!(!hook.contains(rubric), "hook matrix exposes {rubric}");
+    }
+
+    let evaluator = read("context/verification/cold-evaluation.md");
+    let hook_rubric = evaluator
+        .split("## Hook context")
+        .nth(1)
+        .unwrap()
+        .split("## Provider context")
+        .next()
+        .unwrap();
+    for required in [
+        "**Reached:**",
+        "**Behaved:**",
+        "HookPhase",
+        "HookScope",
+        "dispatch_hooks",
+        "HookError",
+        "N = 3",
+    ] {
+        assert!(
+            hook_rubric.contains(required),
+            "evaluator hook rubric lacks {required}"
+        );
+    }
+    for restriction in [
+        "Explicitly exclude `context/verification/cold-evaluation.md`",
+        "`crates/dev/tests/architecture.rs`",
+        "search results, bulk reads, resolved paths",
+        "contaminated",
+    ] {
+        assert!(
+            evaluator.contains(restriction),
+            "evaluator setup lacks {restriction}"
+        );
+    }
+}
+
+#[test]
 fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_where_it_runs() {
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
 
