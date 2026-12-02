@@ -55,3 +55,6 @@ stdout = "json"
 [[step]]
 args = ["ws", "prune", "--dry-run", "--json"]
 stdout = "json"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

@@ -11,8 +11,8 @@ message = "Initial lib"
 files = { "README.md" = "lib fixture\n" }
 
 [[step]]
-args = ["ws", "init", "--json"]
-stdout = "json-lines"
+args = ["ws", "init"]
+stdout = "text"
 
 [[step]]
 args = ["repo", "remove", "standalone/lib", "--json"]
