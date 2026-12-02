@@ -224,10 +224,11 @@ pub use services::provider::{
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};
 pub use services::tmux::declarations::{
-    DeclarationError as TmuxDeclarationError, DeclarationFault as TmuxDeclarationFault,
-    Declarations as TmuxDeclarations, Field as TmuxField, LogConfig as TmuxLogConfig,
-    LogMode as TmuxLogMode, PaneTarget as TmuxPaneTarget, ServiceDecl as TmuxServiceDecl,
-    TargetWhy as TmuxTargetWhy, load as tmux_load,
+    Axis as TmuxAxis, DeclarationError as TmuxDeclarationError,
+    DeclarationFault as TmuxDeclarationFault, Declarations as TmuxDeclarations, Field as TmuxField,
+    LogConfig as TmuxLogConfig, LogMode as TmuxLogMode, PaneTarget as TmuxPaneTarget,
+    ServiceDecl as TmuxServiceDecl, TargetWhy as TmuxTargetWhy, Violation as TmuxViolation,
+    env_file as tmux_env_file, load as tmux_load, validate as tmux_validate,
 };
 pub use services::tmux::{
     LogPattern as TmuxLogPattern, LogPatternError as TmuxLogPatternError,
