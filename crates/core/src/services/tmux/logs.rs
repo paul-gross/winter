@@ -178,7 +178,7 @@ fn client_of<'c, 'a>(
 }
 
 /// The session prefix of the workspace: the part of a session name before the `-` and the scope.
-fn prefix_of(
+pub(super) fn prefix_of(
     declarations: &Declarations,
     call: &Invocation<'_, '_>,
 ) -> Result<String, ProviderFailure> {
