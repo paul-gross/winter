@@ -396,6 +396,49 @@ names are a closed vocabulary: a name is never renamed, and never given to anoth
 enum lives in the module; `CommandError` gains a variant that wraps it, and `lib.rs` re-exports the enum with the types
 its variants carry. [rust.md](../standards/rust.md#errors) has the rules an error type follows.
 
+## An extension consumer
+
+An extension consumer is a step that takes something from the repositories the workspace declares as extensions: a
+projection, a context row, an exclude line, a hook, a probe, a dependency. It reads which repositories those are, and
+what each declares, only as follows. [structure.md](./structure.md#modules) describes the modules named here.
+
+Membership comes from the `ExtensionSet` that `extensions::resolve` answers for the loaded workspace. A command resolves
+once and hands that one set to every step that needs it, so that all of its steps act on one snapshot of the
+configuration. Two flows resolve more than once:
+
+- `ws init` resolves twice in `bootstrap::reconcile`: after the projects target, to decide the standalone target, and
+  again after the standalone fan-out, which may have cloned a checkout. `reconcile` keeps the second set bound, and
+  every later extension step of `ws init` takes that set and resolves nothing itself.
+- Hook dispatch resolves at each dispatch, so a command that dispatches for several targets resolves once per dispatch.
+
+A step never builds the membership itself from the repository entries of the configuration. After a checkout a step
+made itself, it calls `extensions::refresh_manifest` on that member to see a manifest the checkout brought, and does
+not resolve again.
+
+Whether a step takes a contribution from one extension is the answer of `extensions::adopts` for the workspace's
+`adopt_extensions` mode, that `Extension`, and the `Contribution` the step consumes. A step decides this for one
+extension from nothing else: not from `RepositoryCommon::extension`, not from the `adopt_extensions` mode read by
+itself, and not from whether `winter-ext.toml` is present, which `Extension::manifest` already holds and `adopts`
+already weighs. A contribution kind that is new is a new variant of `Contribution` with its row in `adopts`, not a test
+in the step.
+
+`winter-ext.toml` is read only through `extensions::manifest::load`, which other modules call as
+`extensions::load_manifest`, with the member's `manifest` flag as `present`. No other code opens or parses the file.
+The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. It only reads:
+it starts none of the programs a manifest declares, so reading what is declared stays apart from acting on it.
+
+A failed load is a `ManifestError`. A step that reports it does so as a `RepoError` whose `message` is
+`RepoMessage::Manifest` holding that error, and code that tells manifest failures apart matches the variant, never the
+rendered text. `ManifestError::ExcludesDeclaration`, a malformed `[excludes]` table, is its own kind: it is the one
+manifest error a run may fail on, and a step that treats it differently matches
+`RepoMessage::Manifest(ManifestError::ExcludesDeclaration(_))`. What a step does with a failed load, whether it fails
+the run, skips the extension, or carries on without what the manifest declares, is that step's own contract, and
+the load decides none of it.
+
+A warning about one extension is an `InitEvent::RepoAction` whose `action` is `Action::ExtensionWarning`, with the
+extension's name as `repo`, its source as `location`, and the warning as `detail`. `bootstrap::text` writes it on
+stderr, and a step writes no warning line of its own.
+
 ## A dependency
 
 A third-party crate goes into the manifest of the package whose source uses it, and into `Cargo.lock`. The gates resolve
