@@ -283,6 +283,34 @@ impl Drop for TempTree {
     }
 }
 
+/// The permission bits of the entry at `path`, a link followed.
+pub fn mode_of(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Sets the permission bits of the entry at `path`.
+pub fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The modification time of the file at `path`, whole seconds and nanoseconds.
+pub fn modified_of(path: &Path) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).unwrap();
+    (metadata.mtime(), metadata.mtime_nsec())
+}
+
+/// Sets the modification time of the file at `path` to `seconds` after the epoch.
+pub fn set_modified_to(path: &Path, seconds: u64) {
+    let time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
 /// What an entry below a directory is: what a test compares a directory by, before and after a command.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
