@@ -4,6 +4,7 @@
 //! names a process stream, the process environment, or a process exit; the binary binds those and maps the
 //! returned [`Termination`] to an exit code.
 
+mod agent_models;
 mod agents_md;
 mod arguments;
 mod bootstrap;
@@ -74,6 +75,8 @@ mod workspace_exclude;
 mod workspace_files;
 mod workspace_root;
 
+pub use agent_models::canonical::{CanonicalAgent, Tools};
+pub use agent_models::yaml::{YamlMapping, YamlType, YamlValue};
 pub use agents_md::{Conflict, Placement, SAFETY_BLOCK, Shim, place, refresh, shim};
 pub use arguments::SplitError;
 pub use bootstrap::checkout::{
