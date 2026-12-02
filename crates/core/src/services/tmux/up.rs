@@ -16,15 +16,28 @@ use super::launch::{LaunchAction, LaunchLine, preflight, scope_environment, scop
 use super::processes::{OsProcessTable, ProcessTable, terminate};
 use super::selection::{Selected, declared_in, select_target};
 use crate::diagnostics;
-use crate::programs::Exit;
+use crate::programs::{Exit, Group, Program};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::services::provider::{Invocation, ProviderFailure, Target, helper_call};
+
+/// The deadline of a dependency when the budget of `up` is zero.
+const DEFAULT_DEPENDENCY_WAIT: Duration = Duration::from_secs(120);
+/// The pause between two reads of a dependency's status.
+const DEPENDENCY_POLL: Duration = Duration::from_secs(1);
+
+/// What a start needs besides the declarations: the launch environment and the wait budget of a dependency.
+#[derive(Clone, Copy)]
+struct Launching<'l> {
+    env: &'l LaunchEnvironment,
+    budget: Duration,
+}
 
 /// Starts what `target` selects in its scope.
 pub(super) fn up(
     call: &mut Invocation<'_, '_>,
     target: &Target,
     launch: &LaunchEnvironment,
+    budget: Duration,
 ) -> Result<(), ProviderFailure> {
     let declarations = declarations::load(call.files, call.root, call.diagnostics)
         .map_err(|error| error.failure(call.root))?;
@@ -61,7 +74,10 @@ pub(super) fn up(
             &declarations,
             scope,
             &services,
-            launch,
+            Launching {
+                env: launch,
+                budget,
+            },
         ),
         Ownership::Absent => fresh(
             call,
@@ -70,7 +86,10 @@ pub(super) fn up(
             &declarations,
             scope,
             &services,
-            launch,
+            Launching {
+                env: launch,
+                budget,
+            },
         ),
     }
 }
@@ -105,7 +124,7 @@ fn partial(
     declarations: &Declarations,
     scope: &str,
     services: &[&ServiceDecl],
-    launch: &LaunchEnvironment,
+    launch: Launching<'_>,
 ) -> Result<(), ProviderFailure> {
     let panes = client.panes(name)?;
     let table = OsProcessTable::new(call.programs, call.root);
@@ -129,8 +148,16 @@ fn partial(
         diagnostics::notice(call.diagnostics.err, &note);
         return Ok(());
     }
-    let lines = lines_of(call, declarations, scope, &launchable, launch)?;
-    send_all(call, client, name, scope, &launchable, &lines)?;
+    let lines = lines_of(call, declarations, scope, &launchable, launch.env)?;
+    send_all(
+        call,
+        client,
+        name,
+        scope,
+        &launchable,
+        &lines,
+        launch.budget,
+    )?;
     retry_startups(call, client, name, scope, &launchable, &lines, &panes)
 }
 
@@ -142,9 +169,9 @@ fn fresh(
     declarations: &Declarations,
     scope: &str,
     services: &[&ServiceDecl],
-    launch: &LaunchEnvironment,
+    launch: Launching<'_>,
 ) -> Result<(), ProviderFailure> {
-    let lines = lines_of(call, declarations, scope, services, launch)?;
+    let lines = lines_of(call, declarations, scope, services, launch.env)?;
     let hook = hook_path(call, declarations, scope);
     if let Some(path) = &hook
         && !(call.host.is_file(path) && call.host.is_executable(path))
@@ -160,7 +187,7 @@ fn fresh(
     }
     client.create(name, scope, &root)?;
     if let Some(path) = &hook {
-        run_hook(call, client, name, scope, &root, path, launch)?;
+        run_hook(call, client, name, scope, &root, path, launch.env)?;
     }
     let panes = match client.panes(name) {
         Ok(panes) => panes,
@@ -184,7 +211,7 @@ fn fresh(
         );
         return Err(teardown(client, name, message));
     }
-    send_all(call, client, name, scope, services, &lines)?;
+    send_all(call, client, name, scope, services, &lines, launch.budget)?;
     retry_startups(call, client, name, scope, services, &lines, &panes)
 }
 
@@ -208,6 +235,7 @@ fn send_all(
     scope: &str,
     services: &[&ServiceDecl],
     lines: &[LaunchLine],
+    budget: Duration,
 ) -> Result<(), ProviderFailure> {
     let logs = scope_root(call.root, scope).join(".winter").join("logs");
     call.host.create_dir_all(&logs, 0o777).map_err(|error| {
@@ -216,7 +244,18 @@ fn send_all(
             logs.display()
         ))
     })?;
-    for (service, line) in services.iter().zip(lines) {
+    for (at, (service, line)) in services.iter().zip(lines).enumerate() {
+        let waited = wait_for_dependencies(
+            call,
+            scope,
+            service,
+            budget,
+            &services[..at],
+            &services[at..],
+        )?;
+        if !waited {
+            return Ok(());
+        }
         let pane = format!("{}.{}", service.target.window, service.target.pane);
         client.send(name, &pane, &line.line)?;
     }
@@ -316,6 +355,110 @@ fn settle_service(
         }
     }
     Err(format!("no process started after {retries} retries"))
+}
+
+/// The readiness wait of each `depends_on` entry of `service`, in declared order, before its line is sent.
+/// `sent` and `unsent` are the services of this `up` before and from `service`, for the failure of a missed
+/// deadline. Answers `false` when an interrupt is pending, which ends `up` without another send.
+fn wait_for_dependencies(
+    call: &mut Invocation<'_, '_>,
+    scope: &str,
+    service: &ServiceDecl,
+    budget: Duration,
+    sent: &[&ServiceDecl],
+    unsent: &[&ServiceDecl],
+) -> Result<bool, ProviderFailure> {
+    let allowed = if budget.is_zero() {
+        DEFAULT_DEPENDENCY_WAIT
+    } else {
+        budget
+    };
+    for dependency in &service.depends_on {
+        let pattern = if dependency.contains('/') {
+            dependency.clone()
+        } else {
+            format!("{scope}/{dependency}")
+        };
+        diagnostics::notice(
+            call.diagnostics.err,
+            &format!("waiting for dependency {pattern}"),
+        );
+        let deadline = call.host.monotonic() + allowed;
+        loop {
+            let ready = poll_ready(call, &pattern)?;
+            if call.interrupts.pending() {
+                return Ok(false);
+            }
+            if ready {
+                break;
+            }
+            if call.host.monotonic() >= deadline {
+                let names = |held: &[&ServiceDecl]| -> String {
+                    let names: Vec<&str> = held.iter().map(|held| held.name.as_str()).collect();
+                    if names.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        names.join(", ")
+                    }
+                };
+                return Err(refusal(format!(
+                    "{scope}: service '{}' timed out waiting for dependency {pattern}; sent: {}; not sent: {}",
+                    service.name,
+                    names(sent),
+                    names(unsent)
+                )));
+            }
+            call.host.sleep(DEPENDENCY_POLL);
+        }
+    }
+    Ok(true)
+}
+
+/// One `winter service status <pattern> --json` read: whether the service of `pattern` is ready. A read that
+/// cannot be started is a failure; one that ends otherwise than with a status document naming the service is
+/// not ready.
+fn poll_ready(call: &Invocation<'_, '_>, pattern: &str) -> Result<bool, ProviderFailure> {
+    let args = [
+        OsStr::new("service"),
+        OsStr::new("status"),
+        OsStr::new(pattern),
+        OsStr::new("--json"),
+    ];
+    let mut poll = helper_call(&args, call.root);
+    poll.program = Program::Winter;
+    poll.group = Group::Shared;
+    poll.interrupts = Some(call.interrupts);
+    let finished = call.programs.run(&poll).map_err(|error| {
+        refusal(format!(
+            "could not start `winter service status {pattern} --json` to wait for dependency {pattern}: {error}"
+        ))
+    })?;
+    if finished.exit != Exit::Code(0) {
+        return Ok(false);
+    }
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(&finished.stdout) else {
+        return Ok(false);
+    };
+    let (env, service) = pattern.split_once('/').unwrap_or(("", pattern));
+    let field = |value: &serde_json::Value, key: &str| -> Option<String> {
+        value.get(key)?.as_str().map(str::to_owned)
+    };
+    let found = document
+        .get("envs")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|held| field(held, "env").as_deref() == Some(env))
+        .filter_map(|held| held.get("services")?.as_array())
+        .flatten()
+        .find(|held| field(held, "name").as_deref() == Some(service));
+    let Some(found) = found else {
+        return Ok(false);
+    };
+    let health = field(found, "health");
+    let state = field(found, "state");
+    Ok(health.as_deref() == Some("healthy")
+        || (health.as_deref() == Some("unknown") && state.as_deref() == Some("running")))
 }
 
 /// The pane `service` is declared at, when the session holds it.
@@ -590,6 +733,10 @@ mod tests {
         remove: Vec<String>,
         inherits: bool,
         cwd: String,
+        program: String,
+        shared: bool,
+        interruptible: bool,
+        null_stdin: bool,
     }
 
     #[derive(Default)]
@@ -658,6 +805,10 @@ mod tests {
                 remove: call.remove.iter().map(|name| text(name)).collect(),
                 inherits: matches!(call.stdin, Stdin::Inherit),
                 cwd: call.cwd.to_string_lossy().into_owned(),
+                program: call.program.name().to_owned(),
+                shared: matches!(call.group, crate::programs::Group::Shared),
+                interruptible: call.interrupts.is_some(),
+                null_stdin: matches!(call.stdin, Stdin::Null),
             });
             for (pattern, queue) in self.sequences.lock().expect("sequences").iter_mut() {
                 if line.contains(*pattern) {
@@ -689,6 +840,13 @@ mod tests {
         }
     }
 
+    /// A status document of `env` holding `name`.
+    fn status(env: &str, name: &str, state: &str, health: &str) -> Finished {
+        done(&format!(
+            "{{\"envs\":[{{\"env\":\"{env}\",\"services\":[{{\"name\":\"{name}\",\"state\":\"{state}\",\"health\":\"{health}\"}}]}}]}}"
+        ))
+    }
+
     fn ended(code: i32, stderr: &str) -> Finished {
         Finished {
             exit: crate::programs::Exit::Code(code),
@@ -704,6 +862,10 @@ mod tests {
             .answering("list-panes", done("0.0 101\n0.1 102\n0.2 103\n"))
             .answering("list-windows", done("0\n"))
             .answering("display-message", done("/tmp/tmux-1/winter,4242,$7\n"))
+            .answering(
+                "service status alpha/db",
+                status("alpha", "db", "running", "healthy"),
+            )
     }
 
     struct Started {
@@ -848,7 +1010,10 @@ mod tests {
         let started = start(&programs, None);
 
         assert_eq!(started.answer, Ok(()));
-        assert_eq!(started.err, "started in session winter-alpha\n");
+        assert_eq!(
+            started.err,
+            "waiting for dependency alpha/db\nstarted in session winter-alpha\n"
+        );
         let lines = programs.lines();
         let create = lines
             .iter()
@@ -865,6 +1030,213 @@ mod tests {
         assert!(sent[1].contains("=winter-alpha:0.2") && sent[1].contains("=== web ==="));
         assert!(sent[2].contains("=winter-alpha:0.0") && sent[2].contains("=== api ==="));
         assert!(started.host.is_dir(Path::new("/ws/alpha/.winter/logs")));
+    }
+
+    fn start_budget(
+        host: MemoryHost,
+        programs: &Script,
+        config: &str,
+        budget: Duration,
+    ) -> Started {
+        let files = MemoryFiles::default().with(CONFIG, config.as_bytes());
+        let snapshot = ProcessEnv::from_vars([("PATH".into(), "/usr/bin".into())]);
+        let interrupts = Interrupts::new();
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut call = Invocation {
+            root: Path::new("/ws"),
+            service_prefix: "winter",
+            ports_per_env: 10,
+            snapshot: &snapshot,
+            files: &files,
+            host: &host,
+            programs,
+            interrupts: &interrupts,
+            diagnostics: &mut diagnostics,
+        };
+        let target = Target {
+            scope: "alpha".to_owned(),
+            service: None,
+        };
+        let launch = LaunchEnvironment {
+            remove: Vec::new(),
+            env: Vec::new(),
+        };
+        let provider: &dyn ServiceProvider = &Tmux;
+        let answer = provider.up(&mut call, &target, &launch, budget);
+        Started {
+            answer,
+            err: String::from_utf8(err).expect("utf-8"),
+            host,
+        }
+    }
+
+    #[test]
+    fn a_dependency_healthy_on_the_second_poll_is_followed_by_the_send_after_one_second() {
+        let programs = serving("").sequenced(
+            "service status alpha/db",
+            vec![
+                status("alpha", "db", "running", "unhealthy"),
+                status("alpha", "db", "running", "healthy"),
+            ],
+        );
+        let started = start_budget(host(), &programs, &declared(), Duration::from_secs(30));
+
+        assert_eq!(started.answer, Ok(()));
+        let lines = programs.lines();
+        let polls: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].contains("service status"))
+            .collect();
+        assert_eq!(polls.len(), 2);
+        let api = lines
+            .iter()
+            .position(|l| l.contains("send-keys") && l.contains("=== api ==="))
+            .expect("api sent");
+        assert!(polls[1] < api);
+        assert_eq!(started.host.monotonic(), Duration::from_secs(1));
+        let poll = &programs.calls()[polls[0]];
+        assert_eq!(poll.program, "winter");
+        assert_eq!(poll.line, "service status alpha/db --json");
+        assert_eq!(poll.cwd, "/ws");
+        assert!(poll.shared && poll.interruptible && poll.null_stdin);
+    }
+
+    fn readiness(state: &str, health: &str) -> bool {
+        let programs = serving("").overriding(
+            "service status alpha/db",
+            status("alpha", "db", state, health),
+        );
+        let started = start_budget(host(), &programs, &declared(), Duration::from_secs(1));
+        started.answer.is_ok()
+    }
+
+    #[test]
+    fn unknown_health_is_ready_only_while_running() {
+        assert!(readiness("running", "healthy"));
+        assert!(readiness("running", "unknown"));
+        assert!(!readiness("stopped", "unknown"));
+        assert!(!readiness("running", "unhealthy"));
+    }
+
+    #[test]
+    fn a_failed_exit_or_unparseable_stdout_or_another_service_is_not_ready() {
+        for answer in [
+            ended(1, "no"),
+            done("not json"),
+            status("alpha", "cache", "running", "healthy"),
+            status("beta", "db", "running", "healthy"),
+        ] {
+            let programs = serving("").overriding("service status alpha/db", answer);
+            let started = start_budget(host(), &programs, &declared(), Duration::from_secs(1));
+            assert!(started.answer.is_err());
+        }
+    }
+
+    #[test]
+    fn a_dependency_never_ready_fails_naming_the_service_and_the_sent_and_unsent_and_kills_nothing()
+    {
+        let programs = serving("").overriding("service status alpha/db", ended(1, "no"));
+        let started = start_budget(host(), &programs, &declared(), Duration::from_secs(2));
+
+        assert_eq!(
+            failure(&started),
+            "alpha: service 'api' timed out waiting for dependency alpha/db; sent: db, web; not sent: api"
+        );
+        assert_eq!(started.host.monotonic(), Duration::from_secs(2));
+        assert!(!programs.ran("kill-"));
+        assert_eq!(programs.sent().len(), 2);
+    }
+
+    #[test]
+    fn a_zero_budget_waits_one_hundred_and_twenty_seconds() {
+        let programs = serving("").overriding("service status alpha/db", ended(1, "no"));
+        let started = start_budget(host(), &programs, &declared(), Duration::ZERO);
+
+        assert!(started.answer.is_err());
+        assert_eq!(started.host.monotonic(), Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_pattern_with_a_scope_is_polled_as_given() {
+        let config = [
+            service("api", "0.0", "depends_on = [\"workspace/db\"]"),
+            service("db", "0.1", ""),
+        ]
+        .concat();
+        let programs = serving("").answering(
+            "service status workspace/db",
+            status("workspace", "db", "running", "healthy"),
+        );
+        let started = start_budget(host(), &programs, &config, Duration::from_secs(1));
+
+        assert_eq!(started.answer, Ok(()));
+        assert!(programs.ran("service status workspace/db --json"));
+        assert!(started.err.contains("waiting for dependency workspace/db"));
+    }
+
+    #[test]
+    fn a_winter_that_cannot_be_started_fails_at_once_naming_the_pattern() {
+        let mut programs = serving("");
+        programs.answers.insert(
+            0,
+            (
+                "service status",
+                Err(io::Error::new(io::ErrorKind::NotFound, "no winter")),
+            ),
+        );
+        let started = start_budget(host(), &programs, &declared(), Duration::from_secs(30));
+
+        let message = failure(&started);
+        assert!(message.contains("winter") && message.contains("alpha/db"));
+        assert_eq!(started.host.monotonic(), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_interrupt_pending_after_a_poll_returns_without_another_send() {
+        let programs = serving("");
+        let host = host();
+        let files = MemoryFiles::default().with(CONFIG, declared().as_bytes());
+        let snapshot = ProcessEnv::from_vars([("PATH".into(), "/usr/bin".into())]);
+        let interrupts = Interrupts::new();
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut call = Invocation {
+            root: Path::new("/ws"),
+            service_prefix: "winter",
+            ports_per_env: 10,
+            snapshot: &snapshot,
+            files: &files,
+            host: &host,
+            programs: &programs,
+            interrupts: &interrupts,
+            diagnostics: &mut diagnostics,
+        };
+        let target = Target {
+            scope: "alpha".to_owned(),
+            service: None,
+        };
+        let launch = LaunchEnvironment {
+            remove: Vec::new(),
+            env: Vec::new(),
+        };
+        // The interrupt lands once the dependency's own line was sent, while the poll runs.
+        interrupts.note();
+        let answer = (&Tmux as &dyn ServiceProvider).up(
+            &mut call,
+            &target,
+            &launch,
+            Duration::from_secs(30),
+        );
+
+        assert_eq!(answer, Ok(()));
+        assert!(programs.sent().len() < 3);
+        assert!(!programs.sent().iter().any(|l| l.contains("=== api ===")));
     }
 
     #[test]
