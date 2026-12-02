@@ -4,12 +4,11 @@
 //! Pure: it reads no session and starts no program. The owned scopes a scope glob expands over come from the
 //! caller, and every glob is the `fnmatchcase` of the provider contract.
 
+use super::client::owns;
 use super::declarations::{Declarations, ServiceDecl};
 use crate::pattern_match::{fnmatchcase, is_glob};
+use crate::scope_env::WORKSPACE_SCOPE as WORKSPACE;
 use crate::services::provider::ProviderFailure;
-
-/// The name of the workspace scope.
-const WORKSPACE: &str = "workspace";
 
 /// The services of one scope an action covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +36,8 @@ fn declared_in<'d>(declarations: &'d Declarations, scope: &str) -> &'d [ServiceD
     }
 }
 
-/// What `service` selects among the `declared` services of `scope`, for `up` and `down` when
-/// `with_dependencies` is set for `up`, and for `status` when it is not.
+/// What `service` selects among the `declared` services of `scope`. `with_dependencies` is set for `up` and
+/// clear for `down` and `status`.
 ///
 /// An absent service or `*` is `Whole`; a glob selects the names it matches. `up` adds, transitively, every
 /// service a selected one names locally in `depends_on`: bare, or qualified by this scope. A selection that
@@ -174,7 +173,7 @@ pub fn owned_scopes(rows: &[super::client::SessionRow], root: &str, prefix: &str
         .filter(|row| {
             !row.scope.is_empty()
                 && row.scope != WORKSPACE
-                && row.workspace == root
+                && owns(row, root, &row.scope)
                 && row.name == format!("{prefix}-{}", row.scope)
         })
         .map(|row| row.scope.clone())
