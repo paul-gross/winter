@@ -1221,9 +1221,30 @@ impl EnvError {
     }
 }
 
+/// A hook failure, retaining rendered operating-system causes for clonable repository errors.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HookError {
+    #[error("{0}")]
+    Manifest(ManifestError),
+    #[error("hook {hook} resolves outside the extension")]
+    EscapesExtension { hook: String },
+    #[error("hook {hook} not found at {}", .path.display())]
+    NotFound { hook: String, path: PathBuf },
+    #[error("hook {hook} is not executable")]
+    NotExecutable { hook: String },
+    #[error("hook {name} could not be started: {cause}")]
+    Spawn { name: String, cause: String },
+    #[error("hook {name} output could not be read: {cause}")]
+    Read { name: String, cause: String },
+    #[error("hook {name} exited with code {code}")]
+    Exit { name: String, code: i32 },
+}
+
 /// What a repo error reports. A caller matches the variant, never the text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepoMessage {
+    #[error("{0}")]
+    Hook(HookError),
     #[error("{0}")]
     Manifest(ManifestError),
     /// A git call made for `operation` on the repository `repo` failed.
@@ -1686,6 +1707,69 @@ impl Error for InternalError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_messages_keep_typed_causes_equality_and_text() {
+        let cases = [
+            (
+                HookError::Manifest(ManifestError::File {
+                    cause: "unreadable".into(),
+                }),
+                "cannot read winter-ext.toml: unreadable",
+            ),
+            (
+                HookError::EscapesExtension {
+                    hook: "on_env_init".into(),
+                },
+                "hook on_env_init resolves outside the extension",
+            ),
+            (
+                HookError::NotFound {
+                    hook: "on_env_init".into(),
+                    path: "/ext/missing".into(),
+                },
+                "hook on_env_init not found at /ext/missing",
+            ),
+            (
+                HookError::NotExecutable {
+                    hook: "on_env_init".into(),
+                },
+                "hook on_env_init is not executable",
+            ),
+            (
+                HookError::Spawn {
+                    name: "on_env_init".into(),
+                    cause: "spawn cause".into(),
+                },
+                "hook on_env_init could not be started: spawn cause",
+            ),
+            (
+                HookError::Read {
+                    name: "on_env_init".into(),
+                    cause: "read cause".into(),
+                },
+                "hook on_env_init output could not be read: read cause",
+            ),
+            (
+                HookError::Exit {
+                    name: "on_env_init".into(),
+                    code: -9,
+                },
+                "hook on_env_init exited with code -9",
+            ),
+        ];
+        fn equal_clone<T: Clone + Eq + std::fmt::Debug>(value: &T) {
+            assert_eq!(value, &value.clone());
+        }
+        for (cause, text) in cases {
+            equal_clone(&cause);
+            assert_eq!(cause.to_string(), text);
+            let message = RepoMessage::Hook(cause.clone());
+            equal_clone(&message);
+            assert_eq!(message.to_string(), text);
+            assert!(matches!(message, RepoMessage::Hook(actual) if actual == cause));
+        }
+    }
 
     fn usage_of_index() -> Usage {
         Usage {

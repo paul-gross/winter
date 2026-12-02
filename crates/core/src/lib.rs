@@ -38,6 +38,7 @@ mod groups;
 #[allow(dead_code, reason = "projection passes consume this shared seam")]
 mod harness;
 mod history;
+mod hooks;
 mod index_lookup;
 mod init_events;
 mod integration;
@@ -64,10 +65,6 @@ mod registry;
 mod repository_catalog;
 mod restack;
 mod scope_env;
-#[allow(
-    dead_code,
-    reason = "hook dispatch and check runners consume this seam"
-)]
 mod scripts;
 mod services;
 mod state_registry;
@@ -152,6 +149,7 @@ pub use history::checkout::CheckoutError as HistoryCheckoutError;
 pub use history::clean::{CleanError, Parse, Removed, list, parse as parse_clean, remove};
 pub use history::reset::ResetError;
 pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
+pub use hooks::{Phase as HookPhase, Scope as HookScope, dispatch as dispatch_hooks};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
@@ -299,8 +297,8 @@ pub use targets::{
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
     ConfigError, ConfigFileName, ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault,
-    FileCause, GitOperation, InternalError, MergedTable, ModelTierFault, NestedExcludedKey,
-    NestedOnlyKey, ParseFault, PathField, ProvisionCause, ProvisionCommandError,
+    FileCause, GitOperation, HookError, InternalError, MergedTable, ModelTierFault,
+    NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, ProvisionCause, ProvisionCommandError,
     ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
     ReservedLocation, SelectionError, StatusCollectionError, StrictPhase, Termination, TokenFault,
     TomlParseError, TypedKey, UnsafeReason, Usage, UsageError, UsageRule, ValueType,

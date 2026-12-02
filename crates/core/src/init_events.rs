@@ -47,6 +47,8 @@ pub enum InitEvent {
 /// What was done to a repository or to the workspace. The `detail` of the event is empty unless stated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    /// `detail`: the hook phase. The location is the hook's working directory.
+    HookRan,
     Cloned,
     Exists,
     /// `detail`: the appended entries joined by `, `.
@@ -142,6 +144,7 @@ impl Action {
     /// The action name in a reconciliation event's JSON representation.
     pub fn wire_name(self) -> &'static str {
         match self {
+            Self::HookRan => "hook_ran",
             Self::Cloned => "cloned",
             Self::Exists => "exists",
             Self::ExcludesUpdated => "excludes_updated",
