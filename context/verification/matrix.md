@@ -118,6 +118,43 @@ changing `env`, its shell renderer, scope computation, or served guidance. Autom
 and executable tiers; SIGINT is manual only. This Linux/Bash method also needs GNU `timeout`, `setsid`, and `ps`.
 No service or remote is needed. Complete the feature environment's provision step before building there.
 
+**Verification plan.**
+
+Use the whole procedure below when verifying shell exports and failure handling, not only the successful export
+commands. For a read-only planning task, describe how you will perform these steps and retain their evidence; do not
+run them or report them as passed. The shell blocks supply the fixture and supervisor, rather than leaving either to
+be improvised.
+
+1. [Prepare the fixture](#environment-inspection-setup). Build in the provisioned checkout and resolve the binary to
+   an absolute path before changing directory. Check the scratch base and **every ancestor through `/`** for
+   `.winter/config.toml`, `.git` (file or directory), and bare-repository markers `HEAD`, `objects`, `refs`.
+   Create a fresh tree only after that check; invoke the binary only from its fixture workspace.
+2. Name the fixture placement in the verification plan: `ws=$tree/workspace` and `evidence=$tree/evidence` are
+   **siblings**, not evidence nested in the workspace. Streams, statuses, lookup markers, and snapshots go in
+   `evidence/` so they cannot change the workspace being observed. Use the setup's `pin` environment and `run`
+   wrapper for ordinary invocations.
+   Bound invocations with `timeout -k 2s 15s`; a timeout is a failed exercise, not an expected refusal.
+   Compare the before/after workspace snapshots for every case, including failures.
+3. [Check export values](#environment-inspection-export-values) in a clean, non-login Bash, sourcing only inspected
+   fixture output. Write the special-character value with `printf "%s"` to a file and use `cmp` against the expected
+   bytes, including its trailing newline; command substitution would hide a lost newline.
+4. [Check failures](#environment-inspection-failures) with one fault at a time and restore the baseline between cases.
+   Capture `exports=$(…)`, immediately save `status=$?`, retain both, and evaluate exports only when that saved
+   status is zero. Never use `eval "$(…)"` as the producer's success check.
+5. [Interrupt the owned fixture session](#environment-inspection-interrupt) using the supplied supervisor, not a
+   live process or an arbitrary PID. Keep its leader reserved, verify its start identity, SID and PGID before signalling
+   the owned group, and bound readiness and exit waits. Require exit 1, zero stdout bytes, exactly `aborted\n`,
+   unchanged workspace, and no session or lookup-group survivors (including zombies). Release and reap only after
+   those checks; never signal a released ID or the separate lookup group. On failure use only the ownership-checked
+   cleanup, retain the tree, and report survivors. Restore the fast lookup and verify recovery.
+6. [Inspect served guidance](#environment-inspection-guidance) through root/env help and root/env context topics.
+   Check the stated shell-consumption and terminal policies against the exercise, and perform registration separately
+   in its own disposable checkout.
+7. [Retain evidence and clean up](#environment-inspection-evidence) only after all processes are gone. Report observed
+   results separately from proposed or blocked checks.
+
+<a id="environment-inspection-setup"></a>
+
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run.
 Run from the checkout after bootstrap, keeping the same Bash shell throughout. Do not enable `set -e`;
@@ -126,7 +163,7 @@ to `/`, including Git markers, before any product invocation. Never substitute t
 
 ```bash
 cargo build --workspace --locked || exit 1
-binary=$(realpath target/debug/winter-workspace)
+binary=$(realpath target/debug/winter-workspace) || exit 1
 base=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}") || exit 1
 p=$base
 while :; do
@@ -197,6 +234,11 @@ printf 'called\n' | cmp - "$evidence/lookup.calls"
 ```
 
 Every comparison must pass, including later failures: no state allocation, lock, logs, directories, or file rewrites.
+
+<a id="environment-inspection-export-values"></a>
+
+**Export values.**
+
 Timeout exits 124/137 are exercise failures, never expected product exits. The four runs exit 0 with empty stderr and
 only shell `export` statements on stdout. Inspect the output, then source only these trusted fixture exports in a clean
 shell to check their values:
@@ -250,6 +292,8 @@ printf 'service_prefix = "local"\n' >"$ws/.winter/config.local.toml"
 ```
 
 Both exits are 0: the local feature band replaces, rather than recursively merges, the shared feature band.
+
+<a id="environment-inspection-failures"></a>
 
 **Failures and read-only inspection.** Run these in order, restoring the baseline between faults:
 
@@ -306,6 +350,8 @@ cp "$evidence/config.good" "$ws/.winter/config.toml"
 - The directory-only unknown scope's assignment exits 1 even though its captured text is empty. `eval "$(…)"` alone is not a safe success check:
   `eval` of empty text can return 0 after the producer failed.
 - All per-run snapshots compare equal. The fixture edits between runs are intentional and excluded from each comparison.
+
+<a id="environment-inspection-interrupt"></a>
 
 **Interrupt a slow lookup.** The lookup marks readiness outside the workspace, then blocks. A manual Bash supervisor
 reserves its own session/group ID until explicitly released; the product runs as its foreground child with normal SIGINT
@@ -419,6 +465,8 @@ chmod +x "$tree/bin/env-probe"
 run recovered env alpha --resolve
 ```
 
+<a id="environment-inspection-guidance"></a>
+
 **Discovery and guidance.**
 
 ```bash
@@ -443,6 +491,8 @@ evidence; printing env exports does not prove registration failure behavior.
 
 **Cold routing probe.** The evaluator runs and scores the separate read-only probe using
 [cold-evaluation.md](./cold-evaluation.md#environment-routing), with its file-access restriction for sampled agents.
+
+<a id="environment-inspection-evidence"></a>
 
 **Success.** Retain exits, streams, source-value comparisons, snapshots, guidance observations, and the cold
 probe's reached/behaved results. After all processes are confirmed gone, archive `evidence/` outside `$tree`, record that

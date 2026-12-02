@@ -35,20 +35,7 @@ Choose the lowest tier that can make the claim:
   exporter variables in `crates/cli/src/trace.rs`; and the tracer of that file under the handler, whose test holds the
   `Collector` its child exports to and writes the certificate file the child reads. A child that takes an interrupt
   raises the signal on itself, and the test sends none.
-- Unit tests of `crates/cli/src/http.rs` may use `TempTree`, `Collector`, and `RefusedEndpoint` to exercise the
-  HTTP adapter. They build and call the real client only in an ignored, guarded child test of their own test executable,
-  started through `invoke` under the tree's pinned environment, using the pattern in
-  [Tests that must fail](#tests-that-must-fail). The parent writes the compiled-in certificate from
-  `crates/cli/tests/data/trust-root.pem` into its `TempTree` and sets the child's `SSL_CERT_FILE` to it; it sets no
-  `SSL_CERT_DIR`. A proxy-isolation fixture explicitly receives `HTTP_PROXY` naming a held `RefusedEndpoint`,
-  while the call receives its explicit `Proxies`. No test mutates the parent process environment or resolves a name.
-  Redirect fixtures use only the sockets permitted under [The trace collector](#the-trace-collector).
-  HTTP initializer deadline tests may read the monotonic clock and wait on bounded channels. Hold initialization
-  until the call has timed out, rather than releasing it after a fixed sleep; the guarded child and `invoke`'s outer
-  deadline contain a regression that waits forever. Repeated probes while held must not start further initializers.
-  Release the initializer before checking recovery with a fresh proxy snapshot, and assert no late request at the
-  owned endpoints. A socket-free initializer value with a drop notification may test eventual cleanup in that child;
-  release its hold on failure as well, and bound the wait for that notification. Provider/domain time remains scripted.
+- Unit tests of `crates/cli/src/http.rs` follow the [HTTP adapter exception](#http-adapter-exception).
 - Mechanical OS-host unit checks in `programs.rs` may read its clocks, check that two monotonic reads do not decrease,
   check that `sleep(10 ms)` advances monotonic time by at least 10 ms, and compare `os` with `std::env::consts::OS`.
   This is not permission for provider or domain tests to use real time: they script time through the in-memory host.
@@ -131,6 +118,31 @@ Each test file is named for its subject and is its own test target, so one file 
 
 `crates/cli/tests/scenarios.rs` is not a tier to add tests to. It is the target the full gate's last step runs, and
 [development.md](../tooling/development.md#the-gates) describes it.
+
+## HTTP adapter exception
+
+Real-client tests belong beside `crates/cli/src/http.rs`, under this unit-tier exception to the socket and
+process-environment prohibitions. A test plan names this exception and its fixtures explicitly; an unspecified local
+HTTP server is not sufficient confinement. Provider and domain tests remain socket-free and script their host.
+An HTTP test plan must state that any new socket or process-environment exception is documented here before adding
+tests that use it, even when the cases in the plan fit the existing exception.
+
+- Use `TempTree` for files, `Collector` for HTTP replies, and a held `RefusedEndpoint` for refused connections.
+  [The trace collector](#the-trace-collector) owns the permitted sockets and endpoint lifetimes, including the narrow
+  redirect-listener exception; it grants no general-purpose listener.
+- Build and call the real client only in an ignored, guarded child test of the test's own executable, started through
+  `invoke` under the tree's pinned environment, following [Tests that must fail](#tests-that-must-fail).
+  The parent may read its own test executable's path. The child may read its pinned process environment; the parent
+  never mutates its own environment. No test resolves a name.
+- The parent writes the compiled-in certificate from `crates/cli/tests/data/trust-root.pem` into its `TempTree` and sets
+  the child's `SSL_CERT_FILE` to it, with no `SSL_CERT_DIR`. A proxy-isolation fixture explicitly receives `HTTP_PROXY`
+  naming a held `RefusedEndpoint`, while the call receives its explicit `Proxies`.
+- Initializer deadline tests may read the monotonic clock and wait on bounded channels. Hold initialization until the
+  call has timed out, rather than releasing it after a fixed sleep; the guarded child and `invoke`'s outer deadline
+  contain a regression that waits forever. Repeated probes while held must not start further initializers.
+  Release the initializer before checking recovery with a fresh proxy snapshot, and assert no late request at the
+  owned endpoints. A socket-free initializer value with a drop notification may test eventual cleanup in that child;
+  release its hold on failure as well, and bound the wait for that notification. Provider/domain time remains scripted.
 
 ## The isolated tree
 
