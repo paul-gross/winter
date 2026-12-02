@@ -384,27 +384,33 @@ mod tests {
 
     #[test]
     fn missing_manifest_is_a_file_error() {
-        assert!(matches!(
+        assert_eq!(
             load(&MemoryFiles::default(), &extension(), true),
-            Err(ManifestError::File { .. })
-        ));
+            Err(ManifestError::File {
+                cause: FileCause::Io(io::ErrorKind::NotFound.into()).to_string(),
+            })
+        );
     }
 
     #[test]
     fn directory_manifest_is_a_file_error() {
-        assert!(matches!(
+        assert_eq!(
             load(&MemoryFiles::default().dir(MANIFEST), &extension(), true),
-            Err(ManifestError::File { .. })
-        ));
+            Err(ManifestError::File {
+                cause: FileCause::Io(io::ErrorKind::IsADirectory.into()).to_string(),
+            })
+        );
     }
 
     #[test]
     fn unreadable_manifest_is_a_file_error() {
         let files = MemoryFiles::default().failing(MANIFEST, io::ErrorKind::PermissionDenied);
-        assert!(matches!(
+        assert_eq!(
             load(&files, &extension(), true),
-            Err(ManifestError::File { .. })
-        ));
+            Err(ManifestError::File {
+                cause: FileCause::Io(io::ErrorKind::PermissionDenied.into()).to_string(),
+            })
+        );
     }
 
     #[test]
@@ -412,10 +418,13 @@ mod tests {
         let mut entry = extension();
         entry.prefix = Some("a/b".into());
         let files = MemoryFiles::default().with(MANIFEST, b"name = [");
-        assert!(matches!(
+        let parse_error = toml::from_str::<Table>("name = [").unwrap_err();
+        assert_eq!(
             load(&files, &entry, true),
-            Err(ManifestError::File { .. })
-        ));
+            Err(ManifestError::File {
+                cause: FileCause::Toml(TomlParseError::from(parse_error)).to_string(),
+            })
+        );
     }
 
     #[test]
