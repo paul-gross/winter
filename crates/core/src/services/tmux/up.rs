@@ -13,7 +13,7 @@ use super::SOCKET;
 use super::client::{Ownership, Pane, SessionName, TmuxClient, session_name};
 use super::declarations::{self, Declarations, ServiceDecl};
 use super::launch::{LaunchAction, LaunchLine, preflight, scope_environment, scope_root};
-use super::processes::{OsProcessTable, ProcessTable};
+use super::processes::{OsProcessTable, ProcessTable, terminate};
 use super::selection::{Selected, declared_in, select_target};
 use crate::diagnostics;
 use crate::programs::Exit;
@@ -130,7 +130,8 @@ fn partial(
         return Ok(());
     }
     let lines = lines_of(call, declarations, scope, &launchable, launch)?;
-    send_all(call, client, name, scope, &launchable, &lines)
+    send_all(call, client, name, scope, &launchable, &lines)?;
+    retry_startups(call, client, name, scope, &launchable, &lines, &panes)
 }
 
 /// `up` into a session that does not exist.
@@ -183,7 +184,8 @@ fn fresh(
         );
         return Err(teardown(client, name, message));
     }
-    send_all(call, client, name, scope, services, &lines)
+    send_all(call, client, name, scope, services, &lines)?;
+    retry_startups(call, client, name, scope, services, &lines, &panes)
 }
 
 /// The launch preflight of `services`, with the scope environment of this call.
@@ -221,6 +223,99 @@ fn send_all(
     let note = format!("started in session {}", name.as_str());
     diagnostics::notice(call.diagnostics.err, &note);
     Ok(())
+}
+
+/// The settle before the first look for a child of a pane.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// Step 11 of `up`: a launched service with retries whose pane process has no child after the settle is
+/// terminated and sent its line again, up to `startup.retries` times. Every service never up fails the step
+/// by name with its failure; the others keep running.
+fn retry_startups(
+    call: &mut Invocation<'_, '_>,
+    client: &TmuxClient<'_>,
+    name: &SessionName,
+    scope: &str,
+    services: &[&ServiceDecl],
+    lines: &[LaunchLine],
+    panes: &[Pane],
+) -> Result<(), ProviderFailure> {
+    let candidates: Vec<(&ServiceDecl, &LaunchLine, &Pane, u32, f64)> = services
+        .iter()
+        .zip(lines)
+        .filter(|(service, _)| !service.cmd.is_empty())
+        .filter_map(|(service, line)| {
+            let startup = service
+                .startup
+                .as_ref()
+                .filter(|startup| startup.retries > 0)?;
+            let pane = pane_of(panes, service)?;
+            let retries = u32::try_from(startup.retries).ok()?;
+            Some((*service, line, pane, retries, startup.retry_delay))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    call.host.sleep(SETTLE);
+    let table = OsProcessTable::new(call.programs, call.root);
+    let mut failed: Vec<String> = Vec::new();
+    for (service, line, pane, retries, delay) in candidates {
+        if let Err(reason) = settle_service(
+            call, client, name, &table, service, &line.line, pane, retries, delay,
+        ) {
+            failed.push(format!("{}: {reason}", service.name));
+        }
+    }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(refusal(format!(
+        "{scope}: did not stay up after its startup retries: {}",
+        failed.join("; ")
+    )))
+}
+
+/// Retries one service until its pane process has a child; the reason when it never does.
+#[allow(clippy::too_many_arguments)]
+fn settle_service(
+    call: &mut Invocation<'_, '_>,
+    client: &TmuxClient<'_>,
+    name: &SessionName,
+    table: &dyn ProcessTable,
+    service: &ServiceDecl,
+    line: &str,
+    pane: &Pane,
+    retries: u32,
+    delay: f64,
+) -> Result<(), String> {
+    let up = |table: &dyn ProcessTable| -> Result<bool, String> {
+        table
+            .children(pane.pid)
+            .map(|children| !children.is_empty())
+            .map_err(|error| format!("could not tell whether its pane is busy: {error}"))
+    };
+    if up(table)? {
+        return Ok(());
+    }
+    for attempt in 1..=retries {
+        let terminated = terminate(table, call.host, &[pane.pid])
+            .map_err(|failure| format!("could not stop it for a retry: {failure}"))?;
+        for warning in terminated.warnings() {
+            diagnostics::notice(call.diagnostics.err, &warning);
+        }
+        let note = format!("retrying {} (attempt {attempt}/{retries})", service.name);
+        diagnostics::notice(call.diagnostics.err, &note);
+        let pane_at = format!("{}.{}", service.target.window, service.target.pane);
+        client
+            .send(name, &pane_at, line)
+            .map_err(|failure| failure.message)?;
+        call.host.sleep(Duration::from_secs_f64(delay));
+        if up(table)? {
+            return Ok(());
+        }
+    }
+    Err(format!("no process started after {retries} retries"))
 }
 
 /// The pane `service` is declared at, when the session holds it.
@@ -500,12 +595,22 @@ mod tests {
     #[derive(Default)]
     struct Script {
         answers: Vec<(&'static str, io::Result<Finished>)>,
+        /// Answers taken in turn per pattern, the last one repeating; they take precedence.
+        sequences: Mutex<Vec<(&'static str, std::collections::VecDeque<Finished>)>>,
         calls: Mutex<Vec<Recorded>>,
     }
 
     impl Script {
         fn answering(mut self, pattern: &'static str, finished: Finished) -> Self {
             self.answers.push((pattern, Ok(finished)));
+            self
+        }
+
+        fn sequenced(self, pattern: &'static str, answers: Vec<Finished>) -> Self {
+            self.sequences
+                .lock()
+                .expect("sequences")
+                .push((pattern, answers.into()));
             self
         }
 
@@ -554,6 +659,16 @@ mod tests {
                 inherits: matches!(call.stdin, Stdin::Inherit),
                 cwd: call.cwd.to_string_lossy().into_owned(),
             });
+            for (pattern, queue) in self.sequences.lock().expect("sequences").iter_mut() {
+                if line.contains(*pattern) {
+                    let next = if queue.len() > 1 {
+                        queue.pop_front().expect("answer")
+                    } else {
+                        queue.front().expect("answer").clone()
+                    };
+                    return Ok(next);
+                }
+            }
             for (pattern, answer) in &self.answers {
                 if line.contains(pattern) {
                     return match answer {
@@ -863,6 +978,146 @@ mod tests {
             "{message}"
         );
         assert!(programs.sent().is_empty());
+    }
+
+    fn retrying(extra: &str) -> String {
+        service(
+            "api",
+            "0.0",
+            &format!("startup = {{ retries = 2 }}\n{extra}"),
+        )
+    }
+
+    fn start_retrying(host: MemoryHost, programs: &Script, config: &str) -> Started {
+        start_with(host, programs, config, "alpha", None)
+    }
+
+    #[test]
+    fn a_pane_with_a_child_after_the_settle_is_not_retried() {
+        let programs = serving("").answering("pgrep -P 101", done("201\n"));
+        let started = start_retrying(host(), &programs, &retrying(""));
+
+        assert_eq!(started.answer, Ok(()));
+        assert_eq!(programs.sent().len(), 1);
+        assert!(!started.err.contains("retrying"));
+        assert!(started.host.monotonic() >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_pane_that_never_gets_a_child_is_terminated_and_sent_again_per_retry_then_up_fails() {
+        let programs = serving("").answering("pgrep -P 101", ended(1, ""));
+        let started = start_retrying(host(), &programs, &retrying(""));
+
+        let message = failure(&started);
+        assert!(message.contains("api"), "{message}");
+        assert_eq!(programs.sent().len(), 3);
+        let first = started.err.find("retrying api (attempt 1/2)").expect("1/2");
+        let second = started.err.find("retrying api (attempt 2/2)").expect("2/2");
+        assert!(first < second);
+        assert!(!started.err.contains("attempt 3/2"));
+    }
+
+    #[test]
+    fn a_child_after_the_first_attempt_stops_the_retries() {
+        let programs = serving("").sequenced(
+            "pgrep -P 101",
+            vec![ended(1, ""), ended(1, ""), ended(1, ""), done("201\n")],
+        );
+        let started = start_retrying(host(), &programs, &retrying(""));
+
+        assert_eq!(started.answer, Ok(()));
+        assert_eq!(programs.sent().len(), 2);
+        assert!(started.err.contains("retrying api (attempt 1/2)"));
+        assert!(!started.err.contains("attempt 2/2"));
+    }
+
+    #[test]
+    fn an_unsupported_os_sends_nothing_more_and_fails_naming_the_service_and_the_failure() {
+        let host = host();
+        host.state.lock().expect("state").os = "macos";
+        let programs = serving("").answering("pgrep -P 101", ended(1, ""));
+        let started = start_retrying(host, &programs, &retrying(""));
+
+        let message = failure(&started);
+        assert!(
+            message.contains("api") && message.contains("not supported on macos"),
+            "{message}"
+        );
+        assert_eq!(programs.sent().len(), 1);
+    }
+
+    #[test]
+    fn a_process_error_ends_the_attempts_of_that_service() {
+        let programs = serving("").answering("pgrep -P 101", ended(2, "bad option"));
+        let started = start_retrying(host(), &programs, &retrying(""));
+
+        let message = failure(&started);
+        assert!(
+            message.contains("api") && message.contains("bad option"),
+            "{message}"
+        );
+        assert_eq!(programs.sent().len(), 1);
+        assert!(!started.err.contains("retrying"));
+    }
+
+    #[test]
+    fn an_interactive_service_and_one_without_retries_are_not_candidates() {
+        let config = [
+            "[[service]]\nname = \"api\"\ntarget = \"0.0\"\nscope = \"project\"\ncmd = \"\"\n"
+                .to_owned(),
+            service("db", "0.1", "startup = { retries = 0 }"),
+            service("web", "0.2", ""),
+        ]
+        .concat();
+        let programs = serving("");
+        let started = start_retrying(host(), &programs, &config);
+
+        assert_eq!(started.answer, Ok(()));
+        assert!(!programs.ran("pgrep"));
+        assert!(started.host.monotonic() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_failing_service_does_not_stop_the_others_and_each_is_named() {
+        let config = [
+            service("api", "0.0", "startup = { retries = 1 }"),
+            service("db", "0.1", "startup = { retries = 1 }"),
+            service("web", "0.2", "startup = { retries = 1 }"),
+        ]
+        .concat();
+        let programs = serving("")
+            .answering("pgrep -P 102", done("201\n"))
+            .answering("pgrep", ended(1, ""));
+        let started = start_retrying(host(), &programs, &config);
+
+        let message = failure(&started);
+        assert!(
+            message.contains("api") && message.contains("web") && !message.contains("db"),
+            "{message}"
+        );
+        assert!(started.err.contains("retrying web (attempt 1/1)"));
+    }
+
+    #[test]
+    fn a_partial_up_retries_only_the_services_it_launched() {
+        let config = [
+            service("api", "0.0", "startup = { retries = 1 }"),
+            service("db", "0.1", "startup = { retries = 1 }"),
+            service("web", "0.2", ""),
+        ]
+        .concat();
+        let programs = serving(OWNED)
+            .sequenced("pgrep -P 101", vec![done("201\n")])
+            .answering("pgrep -P 102", ended(1, ""));
+        let started = start_with(host(), &programs, &config, "alpha", Some("db"));
+
+        let message = failure(&started);
+        assert!(
+            message.contains("db") && !message.contains("api"),
+            "{message}"
+        );
+        assert!(started.err.contains("retrying db (attempt 1/1)"));
+        assert!(!programs.ran("pgrep -P 101"));
     }
 
     #[test]
