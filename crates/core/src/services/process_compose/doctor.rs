@@ -5,11 +5,13 @@
 use std::cmp::Ordering;
 
 use super::instance::{CallEnvironment, Supervisor, presence};
-use super::lifecycle::INSTALL_URL;
 use crate::services::provider::{CheckStatus, DoctorCheck, Invocation};
 
 /// The oldest process-compose the provider drives.
 pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 122, 0);
+
+/// Where process-compose is installed from.
+pub(super) const INSTALL_URL: &str = "https://f1bonacc1.github.io/process-compose/installation/";
 
 /// The one check of the provider.
 pub(crate) fn doctor(call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
@@ -49,7 +51,7 @@ pub(crate) fn doctor(call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
     vec![check]
 }
 
-fn min_text() -> String {
+pub(super) fn min_text() -> String {
     let (major, minor, patch) = MIN_VERSION;
     format!("{major}.{minor}.{patch}")
 }

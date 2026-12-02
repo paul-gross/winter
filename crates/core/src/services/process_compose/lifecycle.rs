@@ -2,12 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::doctor::{INSTALL_URL, min_text};
 use crate::programs::Exit;
 use crate::services::provider::ProviderFailure;
-
-/// Where process-compose is installed from, and the oldest version the provider drives.
-pub(super) const INSTALL_URL: &str = "https://f1bonacc1.github.io/process-compose/installation/";
-pub(super) const REQUIRED_VERSION: &str = "1.122.0";
 
 /// Why a process-compose action ended; every failure exits 1.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,8 +67,9 @@ pub enum PcFailure {
 }
 
 fn binary_missing(left: Option<&(String, PathBuf)>) -> String {
+    let required = min_text();
     let mut message = format!(
-        "process-compose is not on PATH; install process-compose {REQUIRED_VERSION} or newer from \
+        "process-compose is not on PATH; install process-compose {required} or newer from \
          {INSTALL_URL} and put it on PATH"
     );
     if let Some((scope, socket)) = left {
