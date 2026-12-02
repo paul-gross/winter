@@ -368,6 +368,27 @@ mod tests {
     }
 
     impl WriteFiles for Writes {
+        fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> io::Result<()> {
+            unreachable!()
+        }
+        fn writable_mode(&self, _: &Path) -> io::Result<u32> {
+            unreachable!()
+        }
         fn create_dir_all(&self, path: &Path) -> io::Result<()> {
             Err(self.refuse(path))
         }

@@ -330,6 +330,27 @@ mod tests {
     struct Unwritable;
 
     impl WriteFiles for Unwritable {
+        fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+            unreachable!()
+        }
         fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
             unreachable!("the registry only updates its file")
         }

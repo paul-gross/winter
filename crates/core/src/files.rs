@@ -338,6 +338,40 @@ pub trait WriteFiles: Sync {
     /// `None`, neither is an error: nothing is to be written, and the call reports that the file was not
     /// replaced.
     fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool>;
+
+    /// Creates a symbolic link at `link` holding the text `target` as given, resolved against nothing. It never
+    /// replaces: anything already at `link`, a link included, is an error that leaves that entry as it was.
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()>;
+
+    /// Renames `from` to `to`. A file or a symbolic link at `to` is replaced, the link itself and never what it
+    /// points to; a directory at `to` that holds anything is an error (`ENOTEMPTY`).
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Renames `from` to `to` only when nothing is at `to`: anything there, a dangling link and an empty
+    /// directory included, is an `EEXIST` error and both entries remain. The check and the rename are one
+    /// system call (`renameat2` with `RENAME_NOREPLACE`, `renamex_np` with `RENAME_EXCL`).
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Swaps two entries of one directory in one system call (`RENAME_EXCHANGE`, `RENAME_SWAP`). A missing
+    /// entry is an error that changes nothing, and so is a filesystem that cannot swap: its `EINVAL` or
+    /// `ENOTSUP` is returned as it is.
+    fn exchange(&self, first: &Path, second: &Path) -> io::Result<()>;
+
+    /// Copies the tree at `from` to `to`, which must not exist. Symbolic links are followed, so each one
+    /// becomes what it points to, and a link that dangles is an error. Permission bits and modification times
+    /// are kept.
+    fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Writes `content` to `path` through a temporary file beside it, renamed over whatever is there; a
+    /// symbolic link is replaced, never followed. The new file gets the permission bits `mode`, or those of a
+    /// plain create without one. It takes the directory lock [`update`](Self::update) takes, and a temporary
+    /// file does not outlive a failed call.
+    fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()>;
+
+    /// The permission bits of `path`, which must be a file that can be opened for writing. A rename asks only
+    /// the directory for permission, so this is how a file that refuses a plain write is told from one that
+    /// does not.
+    fn writable_mode(&self, path: &Path) -> io::Result<u32>;
 }
 
 /// Makes scratch files: a file in a directory of its own, which is removed with its handle.
@@ -564,12 +598,14 @@ impl WriteFiles for OsFiles {
             None => None,
         };
         // Asked of the file just read, and answered only when there is something to write.
-        let kept_mode = resolved.as_deref().map(writable_mode);
+        let kept_mode = resolved
+            .as_deref()
+            .map(|resolved| self.writable_mode(resolved));
         let Some(replacement) = edit(current.as_deref()) else {
             return Ok(false);
         };
         match resolved {
-            Some(target) => replace(&target, kept_mode.transpose()?, &replacement)?,
+            Some(target) => replace_unlocked(&target, kept_mode.transpose()?, &replacement)?,
             // Nothing resolves, yet an entry is there: a symbolic link to a file that does not exist. Renaming
             // over it would replace the link itself.
             None if std::fs::symlink_metadata(path).is_ok() => {
@@ -578,19 +614,110 @@ impl WriteFiles for OsFiles {
                     "a symbolic link to a file that does not exist",
                 ));
             }
-            None => replace(path, None, &replacement)?,
+            None => replace_unlocked(path, None, &replacement)?,
         }
         Ok(true)
     }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        rename_flagged(from, to, Swap::NoReplace)
+    }
+
+    fn exchange(&self, first: &Path, second: &Path) -> io::Result<()> {
+        rename_flagged(first, second, Swap::Exchange)
+    }
+
+    fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
+        copy_entry(from, to)
+    }
+
+    fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+        let directory = path
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // The lock ends when this handle closes, which is when the function returns.
+        let lock = std::fs::File::open(directory)?;
+        lock_exclusive(&lock)?;
+        replace_unlocked(path, mode, content)
+    }
+
+    fn writable_mode(&self, path: &Path) -> io::Result<u32> {
+        let file = std::fs::OpenOptions::new().write(true).open(path)?;
+        Ok(file.metadata()?.permissions().mode() & 0o7777)
+    }
 }
 
-/// The permission bits of `target`, which must be a file that can be opened for writing.
-///
-/// A rename asks only the directory for permission, so without this a file that refuses a plain write would
-/// be replaced all the same.
-fn writable_mode(target: &Path) -> io::Result<u32> {
-    let file = std::fs::OpenOptions::new().write(true).open(target)?;
-    Ok(file.metadata()?.permissions().mode() & 0o7777)
+/// What a flagged rename refuses or does.
+#[derive(Clone, Copy)]
+enum Swap {
+    /// Fail when anything is at the destination.
+    NoReplace,
+    /// Swap the two entries.
+    Exchange,
+}
+
+#[cfg(target_os = "linux")]
+fn rename_flagged(from: &Path, to: &Path, swap: Swap) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    let flags = match swap {
+        Swap::NoReplace => RenameFlags::NOREPLACE,
+        Swap::Exchange => RenameFlags::EXCHANGE,
+    };
+    renameat_with(CWD, from, CWD, to, flags).map_err(io::Error::from)
+}
+
+#[cfg(target_os = "macos")]
+fn rename_flagged(from: &Path, to: &Path, swap: Swap) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let (from, to) = (c_path(from)?, c_path(to)?);
+    let flags = match swap {
+        Swap::NoReplace => libc::RENAME_EXCL,
+        Swap::Exchange => libc::RENAME_SWAP,
+    };
+    // SAFETY: both arguments are NUL-terminated strings that outlive the call.
+    match unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Copies one entry, following links, and keeps its permission bits and modification time.
+fn copy_entry(from: &Path, to: &Path) -> io::Result<()> {
+    let metadata = std::fs::metadata(from)?;
+    let modified = metadata.modified()?;
+    if metadata.is_dir() {
+        std::fs::create_dir(to)?;
+        // Held across the copy, since a directory that refuses reads could not be opened afterwards.
+        let handle = std::fs::File::open(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let name = entry?.file_name();
+            copy_entry(&from.join(&name), &to.join(&name))?;
+        }
+        handle.set_modified(modified)?;
+        // The permissions come last: a directory that refuses writes could not be filled.
+        std::fs::set_permissions(to, metadata.permissions())
+    } else {
+        let mut source = std::fs::File::open(from)?;
+        let mut copy = std::fs::File::create_new(to)?;
+        io::copy(&mut source, &mut copy)?;
+        copy.set_permissions(metadata.permissions())?;
+        copy.set_modified(modified)
+    }
 }
 
 /// Takes the exclusive advisory lock of `directory`, waiting for as long as another handle holds it.
@@ -605,7 +732,7 @@ fn lock_exclusive(directory: &std::fs::File) -> io::Result<()> {
 
 /// Replaces `target` with `content` through a temporary file beside it, which does not outlive the call.
 /// The new file gets the permission bits `mode`, or those of a plain create without one.
-fn replace(target: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+fn replace_unlocked(target: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(target)?;
     let replaced =
         write_whole(file, mode, content).and_then(|()| std::fs::rename(&temporary, target));
@@ -1508,5 +1635,214 @@ mod tests {
             .expect("a listed directory");
         entries.sort();
         assert_eq!(entries, ["absolute", "again", "loop", "up"]);
+    }
+
+    fn tree_with(files: &[(&str, &str)]) -> (TempTree, PathBuf) {
+        let tree = TempTree::new().expect("an isolated tree");
+        let root = tree.root().join("work");
+        std::fs::create_dir_all(&root).expect("root");
+        for (name, content) in files {
+            std::fs::write(root.join(name), content).expect("file");
+        }
+        (tree, root)
+    }
+
+    fn raw(error: io::Error) -> Option<i32> {
+        error.raw_os_error()
+    }
+
+    #[test]
+    fn a_symlink_keeps_its_target_text_and_never_replaces() {
+        let (_tree, root) = tree_with(&[("file", "bytes")]);
+        OsFiles
+            .symlink(Path::new("../nowhere/x"), &root.join("new"))
+            .expect("a link");
+        assert_eq!(
+            std::fs::read_link(root.join("new")).expect("link"),
+            Path::new("../nowhere/x")
+        );
+        std::fs::create_dir(root.join("dir")).expect("dir");
+        for name in ["file", "dir", "new"] {
+            let error = OsFiles
+                .symlink(Path::new("other"), &root.join(name))
+                .expect_err("occupied");
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{name}");
+        }
+        assert_eq!(std::fs::read(root.join("file")).expect("file"), b"bytes");
+        assert!(root.join("dir").is_dir());
+        assert_eq!(
+            std::fs::read_link(root.join("new")).expect("link"),
+            Path::new("../nowhere/x")
+        );
+    }
+
+    #[test]
+    fn a_rename_replaces_a_link_itself_and_refuses_a_non_empty_directory() {
+        let (tree, root) = tree_with(&[("from", "new")]);
+        let outside = tree.root().join("outside");
+        std::fs::write(&outside, "kept").expect("outside");
+        std::os::unix::fs::symlink(&outside, root.join("link")).expect("link");
+        OsFiles
+            .rename(&root.join("from"), &root.join("link"))
+            .expect("renamed");
+        assert!(
+            !std::fs::symlink_metadata(root.join("link"))
+                .expect("entry")
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(root.join("link")).expect("bytes"), b"new");
+        assert_eq!(std::fs::read(&outside).expect("outside"), b"kept");
+
+        std::fs::create_dir(root.join("again")).expect("dir");
+        std::fs::create_dir(root.join("full")).expect("dir");
+        std::fs::write(root.join("full/inside"), "x").expect("inside");
+        let error = OsFiles
+            .rename(&root.join("again"), &root.join("full"))
+            .expect_err("not empty");
+        assert_eq!(raw(error), Some(rustix::io::Errno::NOTEMPTY.raw_os_error()));
+        assert!(root.join("again").exists() && root.join("full/inside").exists());
+    }
+
+    #[test]
+    fn a_rename_new_fails_on_anything_at_the_destination() {
+        let (_tree, root) = tree_with(&[("from", "moved"), ("taken", "old")]);
+        std::fs::create_dir(root.join("empty")).expect("dir");
+        std::os::unix::fs::symlink("missing", root.join("dangling")).expect("link");
+        for name in ["taken", "empty", "dangling"] {
+            let error = OsFiles
+                .rename_new(&root.join("from"), &root.join(name))
+                .expect_err("occupied");
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{name}");
+            assert!(root.join("from").exists(), "{name}");
+        }
+        assert_eq!(std::fs::read(root.join("taken")).expect("old"), b"old");
+        assert!(root.join("empty").is_dir());
+        assert!(std::fs::symlink_metadata(root.join("dangling")).is_ok());
+
+        OsFiles
+            .rename_new(&root.join("from"), &root.join("free"))
+            .expect("a free name");
+        assert_eq!(std::fs::read(root.join("free")).expect("moved"), b"moved");
+        assert!(!root.join("from").exists());
+    }
+
+    #[test]
+    fn an_exchange_swaps_two_directories_and_fails_on_a_missing_name() {
+        let (_tree, root) = tree_with(&[]);
+        for (name, content) in [("a", "one"), ("b", "two")] {
+            std::fs::create_dir(root.join(name)).expect("dir");
+            std::fs::write(root.join(name).join("f"), content).expect("file");
+        }
+        OsFiles
+            .exchange(&root.join("a"), &root.join("b"))
+            .expect("swapped");
+        assert_eq!(std::fs::read(root.join("a/f")).expect("a"), b"two");
+        assert_eq!(std::fs::read(root.join("b/f")).expect("b"), b"one");
+
+        let error = OsFiles
+            .exchange(&root.join("a"), &root.join("missing"))
+            .expect_err("missing");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read(root.join("a/f")).expect("a"), b"two");
+        assert!(!root.join("missing").exists());
+    }
+
+    #[test]
+    fn a_copy_tree_follows_links_and_keeps_modes_and_times() {
+        let (tree, root) = tree_with(&[]);
+        let outside = tree.root().join("outside");
+        std::fs::write(&outside, "linked bytes").expect("outside");
+        let source = root.join("src");
+        std::fs::create_dir_all(source.join("nested/deeper")).expect("tree");
+        std::fs::write(source.join("nested/deeper/leaf"), "leaf").expect("leaf");
+        std::os::unix::fs::symlink(&outside, source.join("link")).expect("link");
+        let script = source.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh").expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o750)).expect("mode");
+        let stamp = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for path in [&script, &source.join("nested/deeper/leaf")] {
+            std::fs::File::open(path)
+                .expect("open")
+                .set_modified(stamp)
+                .expect("time");
+        }
+
+        let copy = root.join("copy");
+        OsFiles.copy_tree(&source, &copy).expect("copied");
+        let linked = std::fs::symlink_metadata(copy.join("link")).expect("linked");
+        assert!(linked.is_file());
+        assert_eq!(
+            std::fs::read(copy.join("link")).expect("bytes"),
+            b"linked bytes"
+        );
+        let run = std::fs::metadata(copy.join("run.sh")).expect("script");
+        assert_eq!(run.permissions().mode() & 0o7777, 0o750);
+        assert_eq!(run.modified().expect("time"), stamp);
+        assert_eq!(
+            std::fs::read(copy.join("nested/deeper/leaf")).expect("leaf"),
+            b"leaf"
+        );
+
+        let error = OsFiles.copy_tree(&source, &copy).expect_err("exists");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+
+        std::os::unix::fs::symlink("missing", source.join("dangling")).expect("dangling");
+        assert!(OsFiles.copy_tree(&source, &root.join("second")).is_err());
+    }
+
+    #[test]
+    fn a_replace_writes_a_regular_file_over_a_link_and_sets_the_mode() {
+        let (tree, root) = tree_with(&[]);
+        let outside = tree.root().join("outside");
+        std::fs::write(&outside, "kept").expect("outside");
+        let target = root.join("target");
+        std::os::unix::fs::symlink(&outside, &target).expect("link");
+        OsFiles.replace(&target, None, b"fresh").expect("replaced");
+        let metadata = std::fs::symlink_metadata(&target).expect("entry");
+        assert!(metadata.is_file());
+        assert_eq!(std::fs::read(&target).expect("bytes"), b"fresh");
+        assert_eq!(std::fs::read(&outside).expect("outside"), b"kept");
+
+        let plain = root.join("plain");
+        std::fs::File::create(&plain).expect("plain create");
+        let plain_mode = std::fs::metadata(&plain).expect("mode").mode() & 0o7777;
+        assert_eq!(metadata.mode() & 0o7777, plain_mode);
+
+        OsFiles
+            .replace(&target, Some(0o640), b"again")
+            .expect("replaced");
+        assert_eq!(
+            std::fs::metadata(&target).expect("mode").mode() & 0o7777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn a_failed_replace_leaves_no_temporary_file() {
+        let (_tree, root) = tree_with(&[]);
+        let target = root.join("target");
+        std::fs::create_dir(&target).expect("dir");
+        std::fs::write(target.join("inside"), "x").expect("inside");
+        assert!(OsFiles.replace(&target, None, b"new").is_err());
+        let mut names: Vec<_> = std::fs::read_dir(&root)
+            .expect("listing")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["target"]);
+    }
+
+    #[test]
+    fn a_writable_mode_is_the_permission_bits_of_a_writable_file() {
+        let (_tree, root) = tree_with(&[("file", "x")]);
+        let file = root.join("file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        assert_eq!(OsFiles.writable_mode(&file).expect("mode"), 0o644);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).expect("mode");
+        // A superuser opens a read-only file for writing all the same.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        assert!(OsFiles.writable_mode(&file).is_err());
     }
 }

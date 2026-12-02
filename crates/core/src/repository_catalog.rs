@@ -629,6 +629,27 @@ mod tests {
     }
 
     impl WriteFiles for Held {
+        fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+            unreachable!()
+        }
         fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
             unreachable!("catalog only updates files")
         }
@@ -887,6 +908,27 @@ name = \"web\"
     }
 
     impl WriteFiles for Stored {
+        fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+            unreachable!()
+        }
         fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
             unreachable!("catalog only updates files")
         }
@@ -1141,6 +1183,27 @@ name = \"web\"
     struct Failing(std::io::ErrorKind);
 
     impl WriteFiles for Failing {
+        fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+            unreachable!()
+        }
+        fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+            unreachable!()
+        }
         fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
             unreachable!("catalog only updates files")
         }
@@ -1873,6 +1936,27 @@ path = \"vendor\"
             };
             struct Gone(Held);
             impl WriteFiles for Gone {
+                fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+                    unreachable!()
+                }
+                fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+                    unreachable!()
+                }
                 fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
                     unreachable!("catalog only updates files")
                 }
@@ -1947,6 +2031,27 @@ path = \"vendor\"
         }
 
         impl WriteFiles for Raced {
+            fn symlink(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn rename(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn rename_new(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn exchange(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn copy_tree(&self, _: &Path, _: &Path) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> std::io::Result<()> {
+                unreachable!()
+            }
+            fn writable_mode(&self, _: &Path) -> std::io::Result<u32> {
+                unreachable!()
+            }
             fn create_dir_all(&self, _: &Path) -> std::io::Result<()> {
                 unreachable!("catalog only updates files")
             }

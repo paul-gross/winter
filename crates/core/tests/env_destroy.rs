@@ -814,6 +814,27 @@ fn a_state_file_that_cannot_be_edited_fails_the_target_after_the_removals() {
 struct Stuck;
 
 impl WriteFiles for Stuck {
+    fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn writable_mode(&self, _: &Path) -> io::Result<u32> {
+        unreachable!()
+    }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         OsFiles.create_dir_all(path)
     }
@@ -999,6 +1020,27 @@ fn an_exclude_file_without_the_block_is_not_written() {
 struct Unwritable(PathBuf);
 
 impl WriteFiles for Unwritable {
+    fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn writable_mode(&self, _: &Path) -> io::Result<u32> {
+        unreachable!()
+    }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         OsFiles.create_dir_all(path)
     }
@@ -1123,6 +1165,27 @@ fn a_directory_that_cannot_be_listed_after_the_removals_fails_the_target_and_the
 struct ReadOnly;
 
 impl WriteFiles for ReadOnly {
+    fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn replace(&self, _: &Path, _: Option<u32>, _: &[u8]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn writable_mode(&self, _: &Path) -> io::Result<u32> {
+        unreachable!()
+    }
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         panic!("a directory made at {}", path.display())
     }

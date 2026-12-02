@@ -2108,6 +2108,7 @@ dependencies = [
  "clap",
  "fancy-regex",
  "fastrand",
+ "libc",
  "pulldown-cmark",
  "rustix",
  "serde",
