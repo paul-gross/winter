@@ -232,10 +232,12 @@ pub use services::tmux::declarations::{
 };
 pub use services::tmux::{
     LogPattern as TmuxLogPattern, LogPatternError as TmuxLogPatternError,
-    OsProcessTable as TmuxOsProcessTable, ProcessError as TmuxProcessError,
-    ProcessTable as TmuxProcessTable, Terminated as TmuxTerminated,
-    TerminationFailure as TmuxTerminationFailure, Tmux, base_environment as tmux_base_environment,
-    log_pattern as tmux_log_pattern, terminate as tmux_terminate,
+    OsProcessTable as TmuxOsProcessTable, Ownership as TmuxOwnership, Pane as TmuxPane,
+    ProcessError as TmuxProcessError, ProcessTable as TmuxProcessTable,
+    SessionName as TmuxSessionName, SessionRow as TmuxSessionRow, Terminated as TmuxTerminated,
+    TerminationFailure as TmuxTerminationFailure, Tmux, TmuxClient,
+    base_environment as tmux_base_environment, log_pattern as tmux_log_pattern,
+    session_name as tmux_session_name, terminate as tmux_terminate,
 };
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
