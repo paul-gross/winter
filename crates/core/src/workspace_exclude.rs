@@ -12,7 +12,7 @@ use crate::git::{self, GitFailure};
 use crate::managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
 use crate::ports::Ports;
 use crate::programs::RunPrograms;
-use crate::termination::InternalError;
+use crate::termination::{InternalError, Termination};
 use crate::trace::CommandTracer;
 
 /// The repository a git call made here is reported for.
@@ -44,9 +44,11 @@ pub struct Eligible {
     pub name: String,
     /// Its directory, relative to the root.
     pub relative: String,
-    /// The lines of the block after the one of its directory.
-    pub extra: Vec<String>,
 }
+
+/// The lines of an eligible extension's block after the one of its directory, and whether they were all
+/// computed; a `false` marks a failure the callback already reported.
+pub type Extra<'a> = dyn FnMut(&Eligible) -> Result<(Vec<String>, bool), Termination> + 'a;
 
 /// What [`finalize`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,48 +187,70 @@ pub(crate) fn remove_block(
 }
 
 /// Brings the blocks of the extensions in the exclude file of the workspace at `root` to those of
-/// `eligible`, in one update of the file, and writes the `winter-config` block.
+/// `eligible`, and writes the `winter-config` block.
+///
+/// Once the file is located, the `winter-config` block is written by one update. Under any mode but
+/// [`AdoptExtensions::None`] `extra` is then called per eligible repository, in order, and the extension
+/// blocks, each the line of its directory then the lines `extra` answered, are written by a second update. The
+/// `bool` is the and of every `extra`'s; it is true when no callback ran. An `Err` of `extra` is returned at
+/// once, before the second update.
 ///
 /// A block whose name holds no `/` is the block of an extension: it is stripped unless its name is
-/// `winter-config`, one of `eligible`, or one of `keep`. Under [`AdoptExtensions::None`] the `winter-config`
-/// block is written and nothing else is touched.
+/// `winter-config`, one of `eligible`, or one of `keep`.
 pub fn finalize(
     ports: &Ports<'_>,
     root: &Path,
     mode: AdoptExtensions,
     eligible: &[Eligible],
+    extra: &mut Extra<'_>,
     keep: &[String],
-) -> Result<Finalized, GitFailure> {
-    let Located::File(file) = locate_for_write(ports.programs, ports.tracer, ports.files, root)?
-    else {
-        return Ok(Finalized::NotARepository);
+) -> Result<Result<(Finalized, bool), GitFailure>, Termination> {
+    let file = match locate_for_write(ports.programs, ports.tracer, ports.files, root) {
+        Ok(Located::File(file)) => file,
+        Ok(Located::NotARepository) => return Ok(Ok((Finalized::NotARepository, true))),
+        Err(failure) => return Ok(Err(failure)),
     };
+    let config = Markers::exclude(CONFIG_BLOCK);
+    if let Err(failure) = rewrite(ports.writer, &file, &mut |existing| {
+        replace_or_insert(existing, &config, &[CONFIG_LINE], Position::Append)
+    }) {
+        return Ok(Err(failure));
+    }
+    if mode == AdoptExtensions::None {
+        return Ok(Ok((Finalized::Unchanged, true)));
+    }
+    let mut complete = true;
+    let mut lines = Vec::with_capacity(eligible.len());
+    for entry in eligible {
+        let (computed, ok) = extra(entry)?;
+        complete &= ok;
+        lines.push(computed);
+    }
     let mut updated = false;
-    rewrite(ports.writer, &file, &mut |existing| {
-        let base = replace_or_insert(
-            existing,
-            &Markers::exclude(CONFIG_BLOCK),
-            &[CONFIG_LINE],
-            Position::Append,
-        );
-        if mode == AdoptExtensions::None {
-            return base;
-        }
-        let content = extension_blocks(&base, eligible, keep);
-        updated = content != base;
+    let written = rewrite(ports.writer, &file, &mut |existing| {
+        let content = extension_blocks(existing, eligible, &lines, keep);
+        updated = content != existing;
         content
-    })?;
+    });
+    if let Err(failure) = written {
+        return Ok(Err(failure));
+    }
     if !updated {
-        return Ok(Finalized::Unchanged);
+        return Ok(Ok((Finalized::Unchanged, complete)));
     }
     let mut names: Vec<String> = eligible.iter().map(|entry| entry.name.clone()).collect();
     names.sort();
-    Ok(Finalized::Updated { file, names })
+    Ok(Ok((Finalized::Updated { file, names }, complete)))
 }
 
 /// `content` without the blocks of extensions that are neither eligible nor kept, and with the block of each
-/// eligible one.
-fn extension_blocks(content: &str, eligible: &[Eligible], keep: &[String]) -> String {
+/// eligible one, holding the corresponding entry of `lines` after the line of its directory.
+fn extension_blocks(
+    content: &str,
+    eligible: &[Eligible],
+    lines: &[Vec<String>],
+    keep: &[String],
+) -> String {
     let mut result = content.to_owned();
     for (name, _) in blocks(content) {
         let stays = name.contains('/')
@@ -237,10 +261,10 @@ fn extension_blocks(content: &str, eligible: &[Eligible], keep: &[String]) -> St
             result = strip(&result, &Markers::exclude(&name));
         }
     }
-    for entry in eligible {
+    for (entry, extra) in eligible.iter().zip(lines) {
         let directory = format!("/{}/", entry.relative);
         let body: Vec<&str> = std::iter::once(directory.as_str())
-            .chain(entry.extra.iter().map(String::as_str))
+            .chain(extra.iter().map(String::as_str))
             .collect();
         let markers = Markers::exclude(&entry.name);
         result = replace_or_insert(&result, &markers, &body, Position::Append);

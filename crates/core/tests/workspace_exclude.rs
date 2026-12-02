@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use winter_workspace_core::{
-    AdoptExtensions, Call, Eligible, Exit, Finalized, Finished, GitFailure, GitOperation, Located,
-    NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadFiles, RepoMessage, RunPrograms,
-    finalize, locate, locate_for_write, write_block,
+    AdoptExtensions, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure, GitOperation,
+    Located, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadFiles, RepoMessage,
+    RunPrograms, Termination, finalize, locate, locate_for_write, write_block,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, snapshot};
 
@@ -165,16 +165,48 @@ impl Fixture {
         eligible: &[Eligible],
         keep: &[&str],
     ) -> Finalized {
+        self.finalize_with(root, mode, eligible, &[], keep)
+    }
+
+    /// [`Fixture::finalize`] with a callback answering the lines of `lines` by extension name, and none for
+    /// another.
+    fn finalize_with(
+        &self,
+        root: &Path,
+        mode: AdoptExtensions,
+        eligible: &[Eligible],
+        lines: &[(&str, &[&str])],
+        keep: &[&str],
+    ) -> Finalized {
+        let mut extra = |entry: &Eligible| {
+            let found = lines.iter().find(|(name, _)| *name == entry.name);
+            let own = found.map_or(&[][..], |(_, own)| *own);
+            Ok((own.iter().map(|line| (*line).to_owned()).collect(), true))
+        };
+        let (finalized, complete) = self.finalize_by(root, mode, eligible, &mut extra, keep);
+        assert!(complete);
+        finalized
+    }
+
+    fn finalize_by(
+        &self,
+        root: &Path,
+        mode: AdoptExtensions,
+        eligible: &[Eligible],
+        extra: &mut Extra<'_>,
+        keep: &[&str],
+    ) -> (Finalized, bool) {
         let keep: Vec<String> = keep.iter().map(|name| (*name).to_owned()).collect();
-        finalize(&self.ports(), root, mode, eligible, &keep).expect("a finalized file")
+        finalize(&self.ports(), root, mode, eligible, extra, &keep)
+            .expect("no termination")
+            .expect("a finalized file")
     }
 }
 
-fn eligible(name: &str, extra: &[&str]) -> Eligible {
+fn eligible(name: &str) -> Eligible {
     Eligible {
         name: name.to_owned(),
         relative: format!(".winter/ext/{name}"),
-        extra: extra.iter().map(|line| (*line).to_owned()).collect(),
     }
 }
 
@@ -258,7 +290,7 @@ fn a_root_without_a_git_entry_is_no_repository_and_nothing_runs_or_is_written() 
         None
     );
     assert_eq!(
-        f.finalize(&root, AdoptExtensions::All, &[eligible("alpha", &[])], &[]),
+        f.finalize(&root, AdoptExtensions::All, &[eligible("alpha")], &[]),
         Finalized::NotARepository
     );
 
@@ -439,22 +471,24 @@ fn finalize_replaces_the_block_of_an_eligible_extension_that_changed_where_it_st
     let f = fixture();
     let root = f.plain();
     let file = f.exclude_of(&root);
-    let beta = eligible("beta", &[]);
-    f.finalize(
+    let beta = eligible("beta");
+    f.finalize_with(
         &root,
         AdoptExtensions::All,
-        &[eligible("alpha", &["/old"]), beta.clone()],
+        &[eligible("alpha"), beta.clone()],
+        &[("alpha", &["/old"])],
         &[],
     );
-    let mut alpha = eligible("alpha", &["/new"]);
+    let mut alpha = eligible("alpha");
 
     for relative in [".winter/ext/alpha", "elsewhere/alpha"] {
         alpha.relative = relative.to_owned();
 
-        let answer = f.finalize(
+        let answer = f.finalize_with(
             &root,
             AdoptExtensions::All,
             &[alpha.clone(), beta.clone()],
+            &[("alpha", &["/new"])],
             &[],
         );
 
@@ -473,11 +507,12 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
     seed(&file, USER_LINE);
     f.write_block(&root, "winter-dir/projects", &["/projects/"]);
     let projects = block("winter-dir/projects", &["/projects/"]);
-    let both = [eligible("beta", &["/two", "/one"]), eligible("alpha", &[])];
+    let both = [eligible("beta"), eligible("alpha")];
+    let lines: &[(&str, &[&str])] = &[("beta", &["/two", "/one"])];
     let beta = block("beta", &["/.winter/ext/beta/", "/two", "/one"]);
     let alpha = standalone("alpha");
 
-    let first = f.finalize(&root, AdoptExtensions::All, &both, &[]);
+    let first = f.finalize_with(&root, AdoptExtensions::All, &both, lines, &[]);
 
     assert_eq!(first, updated(&file, &["alpha", "beta"]));
     assert_eq!(
@@ -485,7 +520,7 @@ fn finalize_strips_the_block_of_an_extension_that_is_no_longer_eligible() {
         format!("{USER_LINE}\n{projects}\n{CONFIG_BLOCK}\n{beta}\n{alpha}")
     );
     assert_eq!(
-        f.finalize(&root, AdoptExtensions::All, &both, &[]),
+        f.finalize_with(&root, AdoptExtensions::All, &both, lines, &[]),
         Finalized::Unchanged
     );
 
@@ -530,7 +565,7 @@ fn finalize_under_no_adoption_writes_the_config_block_alone() {
     seed(&file, "");
     f.write_block(&root, "other", &["/other/"]);
 
-    let answer = f.finalize(&root, AdoptExtensions::None, &[eligible("alpha", &[])], &[]);
+    let answer = f.finalize(&root, AdoptExtensions::None, &[eligible("alpha")], &[]);
 
     assert_eq!(answer, Finalized::Unchanged);
     let other = block("other", &["/other/"]);
@@ -670,7 +705,15 @@ fn a_file_that_is_not_utf8_is_refused_and_keeps_its_bytes() {
     seed(&file, bytes);
 
     let written = write_block(&f.ports(), &root, "name", &["/a/".to_owned()]);
-    let finalized = finalize(&f.ports(), &root, AdoptExtensions::All, &[], &[]);
+    let finalized = finalize(
+        &f.ports(),
+        &root,
+        AdoptExtensions::All,
+        &[],
+        &mut |_| Ok((Vec::new(), true)),
+        &[],
+    )
+    .expect("no termination");
 
     for failure in [written.map(drop), finalized.map(drop)] {
         let Err(GitFailure::Internal(error)) = failure else {
@@ -681,4 +724,148 @@ fn a_file_that_is_not_utf8_is_refused_and_keeps_its_bytes() {
         assert!(message.contains(&expected), "{message}");
     }
     assert_eq!(std::fs::read(&file).expect("the file"), bytes);
+}
+
+#[test]
+fn finalize_calls_extra_once_per_eligible_repository_in_order_after_the_config_block() {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    seed(&file, USER_LINE);
+    let both = [eligible("beta"), eligible("alpha")];
+    let mut seen = Vec::new();
+    let mut extra = |entry: &Eligible| {
+        assert!(
+            read(&file).contains(CONFIG_BLOCK),
+            "the config block is written first"
+        );
+        seen.push(entry.name.clone());
+        Ok((vec![format!("/{}-line", entry.name)], true))
+    };
+
+    let (finalized, complete) = f.finalize_by(&root, AdoptExtensions::All, &both, &mut extra, &[]);
+
+    assert_eq!(seen, ["beta", "alpha"]);
+    assert!(complete);
+    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    let beta = block("beta", &["/.winter/ext/beta/", "/beta-line"]);
+    let alpha = block("alpha", &["/.winter/ext/alpha/", "/alpha-line"]);
+    assert_eq!(
+        read(&file),
+        format!("{USER_LINE}\n{CONFIG_BLOCK}\n{beta}\n{alpha}")
+    );
+}
+
+#[test]
+fn finalize_runs_no_callback_under_no_adoption_or_at_a_root_without_git() {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    let mut calls = 0;
+    let mut extra = |_: &Eligible| {
+        calls += 1;
+        Ok((vec!["/x".to_owned()], false))
+    };
+
+    let (none, complete) = f.finalize_by(
+        &root,
+        AdoptExtensions::None,
+        &[eligible("alpha")],
+        &mut extra,
+        &[],
+    );
+
+    assert_eq!((none, complete), (Finalized::Unchanged, true));
+    assert_eq!(read(&file), CONFIG_BLOCK);
+
+    let bare = f.tree.root().join("bare");
+    std::fs::create_dir_all(&bare).expect("a directory");
+    let (absent, complete) = f.finalize_by(
+        &bare,
+        AdoptExtensions::All,
+        &[eligible("alpha")],
+        &mut extra,
+        &[],
+    );
+
+    assert_eq!((absent, complete), (Finalized::NotARepository, true));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn a_false_from_extra_makes_the_answer_false_while_every_block_is_written() {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    let both = [eligible("alpha"), eligible("beta")];
+    let mut extra = |entry: &Eligible| Ok((Vec::new(), entry.name != "alpha"));
+
+    let (finalized, complete) = f.finalize_by(&root, AdoptExtensions::All, &both, &mut extra, &[]);
+
+    assert!(!complete);
+    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    let blocks = format!("{}\n{}", standalone("alpha"), standalone("beta"));
+    assert_eq!(read(&file), format!("{CONFIG_BLOCK}\n{blocks}"));
+}
+
+#[test]
+fn an_err_from_extra_is_returned_with_the_config_block_written_and_the_extension_blocks_as_they_were()
+ {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    seed(&file, "");
+    f.write_block(&root, "alpha", &["/old/"]);
+    let before = block("alpha", &["/old/"]);
+    let both = [eligible("alpha"), eligible("beta")];
+    let mut failing = |_: &Eligible| Err(Termination::Reported);
+
+    let answer = finalize(
+        &f.ports(),
+        &root,
+        AdoptExtensions::All,
+        &both,
+        &mut failing,
+        &[],
+    );
+
+    assert!(matches!(answer, Err(Termination::Reported)));
+    assert_eq!(read(&file), format!("{before}\n{CONFIG_BLOCK}"));
+
+    let (finalized, complete) = f.finalize_by(
+        &root,
+        AdoptExtensions::All,
+        &both,
+        &mut |_| Ok((Vec::new(), true)),
+        &[],
+    );
+
+    assert!(complete);
+    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    let (alpha, beta) = (standalone("alpha"), standalone("beta"));
+    assert_eq!(read(&file), format!("{alpha}\n{CONFIG_BLOCK}\n{beta}"));
+}
+
+#[test]
+fn finalize_keeps_a_user_line_and_an_unterminated_block_byte_for_byte() {
+    let f = fixture();
+    let root = f.plain();
+    let file = f.exclude_of(&root);
+    let open = "# >>> stray (managed by winter)\n/stray/\nuser line in it\n";
+    seed(&file, format!("{USER_LINE}{open}"));
+
+    let (finalized, _) = f.finalize_by(
+        &root,
+        AdoptExtensions::All,
+        &[eligible("alpha")],
+        &mut |_| Ok((Vec::new(), true)),
+        &["stray"],
+    );
+
+    assert_eq!(finalized, updated(&file, &["alpha"]));
+    let content = read(&file);
+    assert!(
+        content.starts_with(&format!("{USER_LINE}{open}")),
+        "{content}"
+    );
 }

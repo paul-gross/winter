@@ -514,7 +514,6 @@ pub(crate) fn eligible(ports: &Ports<'_>, workspace: &Workspace) -> Vec<Eligible
             Some(Eligible {
                 name: name.clone(),
                 relative: relative.display().to_string(),
-                extra: Vec::new(),
             })
         })
         .collect()
@@ -643,9 +642,18 @@ fn reconcile_loaded(
     } else {
         Vec::new()
     };
-    let finalized =
-        workspace_exclude::finalize(ports, root, config.adopt_extensions, &eligible, &[]);
-    standalone_ok &= finalized.is_ok();
+    let (finalized, complete) = match workspace_exclude::finalize(
+        ports,
+        root,
+        config.adopt_extensions,
+        &eligible,
+        &mut |_| Ok((Vec::new(), true)),
+        &[],
+    )? {
+        Ok((finalized, complete)) => (Ok(finalized), complete),
+        Err(failure) => (Err(failure), true),
+    };
+    standalone_ok &= finalized.is_ok() && complete;
     if let Some(event) = finalized_event(finalized) {
         emit(event)?;
     }
