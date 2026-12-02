@@ -171,6 +171,15 @@ fn the_declared_exit_and_stdout_are_what_the_caller_sees() {
 }
 
 #[test]
+fn a_call_with_no_argument_records_an_empty_argv() {
+    let root = Root::new(DOCKER, "docker\n");
+
+    let calls = calls_of(&root.scenario());
+
+    assert_eq!(calls[0].argv, [] as [&str; 0]);
+}
+
+#[test]
 fn the_stdin_of_a_call_is_counted() {
     let root = Root::new(DOCKER, "printf 'abcde' | docker\n");
 
