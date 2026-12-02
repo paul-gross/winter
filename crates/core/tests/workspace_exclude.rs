@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use winter_workspace_core::{
-    AdoptExtensions, BlockChange, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure, GitOperation,
-    Located, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadFiles, RepoMessage,
-    RunPrograms, Termination, finalize, locate, locate_for_write, write_block,
+    AdoptExtensions, BlockChange, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure,
+    GitOperation, Located, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, ReadFiles,
+    RepoMessage, RunPrograms, Termination, finalize, locate, locate_for_write, write_block,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, snapshot};
 
@@ -574,12 +574,12 @@ fn finalize_lists_the_added_blocks_in_file_order_and_then_the_removed_one() {
     let f = fixture();
     let root = f.plain();
     let file = f.exclude_of(&root);
-    f.finalize(&root, AdoptExtensions::All, &[eligible("alpha", &[])], &[]);
+    f.finalize(&root, AdoptExtensions::All, &[eligible("alpha")], &[]);
 
     let answer = f.finalize(
         &root,
         AdoptExtensions::All,
-        &[eligible("gamma", &[]), eligible("beta", &[])],
+        &[eligible("gamma"), eligible("beta")],
         &[],
     );
 
@@ -806,7 +806,17 @@ fn finalize_calls_extra_once_per_eligible_repository_in_order_after_the_config_b
 
     assert_eq!(seen, ["beta", "alpha"]);
     assert!(complete);
-    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    assert_eq!(
+        finalized,
+        updated(
+            &file,
+            &["alpha", "beta"],
+            &[
+                ("beta", BlockChange::Created),
+                ("alpha", BlockChange::Created)
+            ]
+        )
+    );
     let beta = block("beta", &["/.winter/ext/beta/", "/beta-line"]);
     let alpha = block("alpha", &["/.winter/ext/alpha/", "/alpha-line"]);
     assert_eq!(
@@ -862,7 +872,17 @@ fn a_false_from_extra_makes_the_answer_false_while_every_block_is_written() {
     let (finalized, complete) = f.finalize_by(&root, AdoptExtensions::All, &both, &mut extra, &[]);
 
     assert!(!complete);
-    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    assert_eq!(
+        finalized,
+        updated(
+            &file,
+            &["alpha", "beta"],
+            &[
+                ("alpha", BlockChange::Created),
+                ("beta", BlockChange::Created)
+            ]
+        )
+    );
     let blocks = format!("{}\n{}", standalone("alpha"), standalone("beta"));
     assert_eq!(read(&file), format!("{CONFIG_BLOCK}\n{blocks}"));
 }
@@ -900,7 +920,17 @@ fn an_err_from_extra_is_returned_with_the_config_block_written_and_the_extension
     );
 
     assert!(complete);
-    assert_eq!(finalized, updated(&file, &["alpha", "beta"]));
+    assert_eq!(
+        finalized,
+        updated(
+            &file,
+            &["alpha", "beta"],
+            &[
+                ("alpha", BlockChange::Updated),
+                ("beta", BlockChange::Created)
+            ]
+        )
+    );
     let (alpha, beta) = (standalone("alpha"), standalone("beta"));
     assert_eq!(read(&file), format!("{alpha}\n{CONFIG_BLOCK}\n{beta}"));
 }
@@ -921,7 +951,10 @@ fn finalize_keeps_a_user_line_and_an_unterminated_block_byte_for_byte() {
         &["stray"],
     );
 
-    assert_eq!(finalized, updated(&file, &["alpha"]));
+    assert_eq!(
+        finalized,
+        updated(&file, &["alpha"], &[("stray", BlockChange::Updated)])
+    );
     let content = read(&file);
     assert!(
         content.starts_with(&format!("{USER_LINE}{open}")),
