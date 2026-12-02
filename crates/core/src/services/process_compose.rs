@@ -54,11 +54,11 @@ impl ServiceProvider for ProcessCompose {
 
     fn down(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
+        env: &LaunchEnvironment,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("down")
+        lifecycle::down(call, target, env).map_err(ProviderFailure::from)
     }
 
     fn status(
@@ -187,14 +187,6 @@ mod tests {
             provider.up(call, &target(), &environment(), Duration::from_secs(1))
         });
         assert_unbuilt(answer, "up");
-    }
-
-    #[test]
-    fn down_fails_naming_the_action() {
-        let answer = calling(&ProcessCompose, |provider, call| {
-            provider.down(call, &target(), &environment())
-        });
-        assert_unbuilt(answer, "down");
     }
 
     #[test]

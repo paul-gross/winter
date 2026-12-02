@@ -2,12 +2,20 @@
 
 use std::path::{Path, PathBuf};
 
+use super::declarations::{self, PcDeclarationError};
 use super::doctor::{INSTALL_URL, min_text};
+use super::instance::{
+    CallEnvironment, Instance, PcScope, Supervisor, alive, has_state, inspect, lock_or_unlocked,
+    presence, read_state, reap, recover, remove_files, socket_path,
+};
+use crate::diagnostics;
+use crate::pattern_match::fnmatchcase;
 use crate::programs::Exit;
-use crate::services::provider::ProviderFailure;
+use crate::scope_env::LaunchEnvironment;
+use crate::services::provider::{Invocation, ProviderFailure, Target};
 
 /// Why a process-compose action ended; every failure exits 1.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PcFailure {
     /// The root of the scope is gone, and a removed root is never recreated.
     #[error("scope {scope}: its root {} does not exist", root.display())]
@@ -60,6 +68,28 @@ pub enum PcFailure {
         sid: u32,
         socket: PathBuf,
     },
+    /// The instance answered its list call with something that is not a process list.
+    #[error(
+        "scope {scope}: the daemon at {} answered with a process list that cannot be read: {cause}",
+        socket.display()
+    )]
+    Malformed {
+        scope: String,
+        socket: PathBuf,
+        cause: String,
+    },
+    /// The declaration file could not be loaded.
+    #[error("{}", error.failure(root).message)]
+    Declarations {
+        root: PathBuf,
+        error: PcDeclarationError,
+    },
+    /// No declared service of the scope matches the pattern.
+    #[error("scope {scope}: no declared service matches `{pattern}`")]
+    NoMatch { scope: String, pattern: String },
+    /// Declared services match the pattern, and the live instance lists none of them.
+    #[error("scope {scope}: no running service matches `{pattern}`")]
+    NoLiveMatch { scope: String, pattern: String },
     #[error("process-compose could not be started: {cause}")]
     Start { cause: String },
     #[error("{}: {cause}", path.display())]
@@ -108,6 +138,137 @@ impl From<PcFailure> for ProviderFailure {
             exit: 1,
             message: failure.to_string(),
         }
+    }
+}
+
+/// Stops the services of `target`: the whole instance of its scope, or those a pattern selects. Takes the
+/// scope lock, or warns that it runs without it.
+pub fn down(
+    call: &mut Invocation<'_, '_>,
+    target: &Target,
+    env: &LaunchEnvironment,
+) -> Result<(), PcFailure> {
+    let scope = PcScope::of(call.root, &target.scope);
+    let socket = socket_path(&scope, call)?;
+    if !call.host.is_dir(&scope.root) && !call.host.exists(&socket) {
+        warn_nothing_running(call, &scope);
+        return Ok(());
+    }
+    let _guard = lock_or_unlocked(&scope, call)?;
+    let socket_exists = call.host.exists(&socket);
+    if !socket_exists && !has_state(&scope, call.host) {
+        warn_nothing_running(call, &scope);
+        return Ok(());
+    }
+    let linux = call.host.os() == "linux";
+    if socket_exists && presence(call.snapshot, call.root, call.host).is_err() {
+        return down_without_binary(call, &scope, &socket, linux);
+    }
+    let mut supervisor = Supervisor {
+        programs: call.programs,
+        environment: CallEnvironment::Launch(env),
+        diagnostics: &mut *call.diagnostics,
+        root: call.root,
+    };
+    let instance = inspect(&socket, &mut supervisor, call.host)?;
+    let processes = match &instance {
+        Instance::Live { processes, .. } => processes,
+        Instance::Absent { .. } | Instance::Stale { .. } => {
+            return recover(&scope, &instance, call.host, call.diagnostics);
+        }
+        Instance::Malformed { cause, .. } => {
+            return Err(PcFailure::Malformed {
+                scope: scope.name,
+                socket,
+                cause: cause.clone(),
+            });
+        }
+    };
+    match target.service.as_deref().filter(|&pattern| pattern != "*") {
+        None => {
+            supervisor.down(&socket)?;
+            if linux
+                && let Some(state) = read_state(&scope, call.host)
+                && !alive(call.host, state.sid)
+            {
+                reap(call.host, state.sid);
+            }
+            remove_files(&scope, &socket, call.host)
+        }
+        Some(pattern) => {
+            let declarations = declarations::load(call.files, call.root, supervisor.diagnostics)
+                .map_err(|error| PcFailure::Declarations {
+                    root: call.root.to_path_buf(),
+                    error,
+                })?;
+            let declared = if scope.is_workspace() {
+                &declarations.workspace_services
+            } else {
+                &declarations.services
+            };
+            let matched: Vec<&str> = declared
+                .iter()
+                .map(|service| service.name.as_str())
+                .filter(|name| fnmatchcase(name, pattern))
+                .collect();
+            if matched.is_empty() {
+                return Err(PcFailure::NoMatch {
+                    scope: scope.name,
+                    pattern: pattern.to_owned(),
+                });
+            }
+            let live: Vec<&str> = processes
+                .iter()
+                .map(|process| process.name.as_str())
+                .filter(|name| matched.contains(name))
+                .collect();
+            if live.is_empty() {
+                return Err(PcFailure::NoLiveMatch {
+                    scope: scope.name,
+                    pattern: pattern.to_owned(),
+                });
+            }
+            for name in live {
+                supervisor.stop(&socket, name)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn warn_nothing_running(call: &mut Invocation<'_, '_>, scope: &PcScope) {
+    diagnostics::notice(
+        call.diagnostics.err,
+        &format!("warning: scope {}: nothing is running", scope.name),
+    );
+}
+
+/// The `down` of a socket file with no supervisor binary to ask: a daemon recorded as dead is reaped and its
+/// files removed; anything else is left alone and named.
+fn down_without_binary(
+    call: &mut Invocation<'_, '_>,
+    scope: &PcScope,
+    socket: &Path,
+    linux: bool,
+) -> Result<(), PcFailure> {
+    if !linux {
+        return Err(PcFailure::RecoveryUnsupported {
+            scope: scope.name.clone(),
+            socket: socket.to_path_buf(),
+        });
+    }
+    match read_state(scope, call.host) {
+        Some(state) if !alive(call.host, state.sid) => recover(
+            scope,
+            &Instance::Absent {
+                socket: socket.to_path_buf(),
+            },
+            call.host,
+            call.diagnostics,
+        ),
+        _ => Err(PcFailure::BinaryMissing {
+            left: Some((scope.name.clone(), socket.to_path_buf())),
+        }),
     }
 }
 
@@ -245,6 +406,391 @@ mod tests {
         .to_string();
         for part in ["alpha", "4242", "/ws/alpha/pc.sock"] {
             assert!(message.contains(part), "{message}");
+        }
+    }
+
+    mod down {
+        use std::ffi::OsString;
+        use std::path::Path;
+
+        use super::super::PcFailure;
+        use crate::diagnostics::Diagnostics;
+        use crate::files::MemoryFiles;
+        use crate::logging::Log;
+        use crate::process::{Interrupts, ProcessEnv};
+        use crate::scope_env::LaunchEnvironment;
+        use crate::services::host::{MemoryHost, ProcStat, ProviderHost, Signal, SignalError};
+        use crate::services::process_compose::ProcessCompose;
+        use crate::services::provider::{Invocation, ProviderFailure, ServiceProvider, Target};
+        use crate::services::testing::{Scripted, ended};
+
+        const STATE_DIR: &str = "/ws/alpha/.winter/process-compose";
+        const SOCK: &str = "/ws/alpha/.winter/process-compose/pc.sock";
+        const STATE: &str = "/ws/alpha/.winter/process-compose/state.json";
+        const DECLARATIONS: &str = "/ws/.winter/config/service-process-compose/config.toml";
+
+        fn services(names: &[&str]) -> String {
+            names
+                .iter()
+                .map(|name| format!("[[service]]\nname = \"{name}\"\ncmd = \"run\"\n"))
+                .collect()
+        }
+
+        fn list(names: &[&str]) -> String {
+            let items: Vec<String> = names
+                .iter()
+                .map(|name| format!("{{\"name\":\"{name}\",\"status\":\"Running\"}}"))
+                .collect();
+            format!("[{}]", items.join(","))
+        }
+
+        /// A host with the state directory of `alpha`, the supervisor on `PATH`, and a daemon recorded as
+        /// session 7 that is gone.
+        fn host(socket: bool, state: bool) -> MemoryHost {
+            let host = MemoryHost::default();
+            host.create_dir_all(Path::new(STATE_DIR), 0o700)
+                .expect("dir");
+            host.state
+                .lock()
+                .expect("state")
+                .executable
+                .insert("/bin/process-compose".into());
+            if socket {
+                host.replace(Path::new(SOCK), b"").expect("socket");
+            }
+            if state {
+                host.replace(Path::new(STATE), b"{\"sid\": 7, \"socket\": \"/s\"}")
+                    .expect("state");
+            }
+            host.state.lock().expect("state").signal_results.insert(
+                (7, Signal::Probe),
+                Box::new(|| Err(SignalError::NoSuchProcess)),
+            );
+            host
+        }
+
+        fn leader(host: &MemoryHost, pid: u32) {
+            let mut inner = host.state.lock().expect("state");
+            inner.pids.push(pid);
+            inner
+                .cmdlines
+                .insert(pid, vec![b"process-compose".to_vec()]);
+            inner.stats.insert(
+                pid,
+                ProcStat {
+                    state: 'S',
+                    ppid: 1,
+                    pgrp: pid,
+                    session: pid,
+                    start_ticks: 0,
+                },
+            );
+            inner.signal_results.remove(&(pid, Signal::Probe));
+        }
+
+        fn run(
+            host: &MemoryHost,
+            files: &MemoryFiles,
+            programs: &Scripted,
+            vars: &[(&str, &str)],
+            target: &Target,
+        ) -> (Result<(), ProviderFailure>, String) {
+            let snapshot = ProcessEnv::from_vars(
+                vars.iter()
+                    .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+            );
+            let interrupts = Interrupts::new();
+            let environment = LaunchEnvironment {
+                remove: Vec::new(),
+                env: vec![("MARK".to_owned(), "1".to_owned())],
+            };
+            let mut err = Vec::new();
+            let answer = {
+                let mut diagnostics = Diagnostics {
+                    err: &mut err,
+                    log: Log::DEFAULT,
+                };
+                let mut call = Invocation {
+                    root: Path::new("/ws"),
+                    service_prefix: "acme",
+                    ports_per_env: 10,
+                    snapshot: &snapshot,
+                    files,
+                    host,
+                    programs,
+                    interrupts: &interrupts,
+                    diagnostics: &mut diagnostics,
+                };
+                ProcessCompose.down(&mut call, target, &environment)
+            };
+            (answer, String::from_utf8(err).expect("utf-8"))
+        }
+
+        fn target(scope: &str, service: Option<&str>) -> Target {
+            Target {
+                scope: scope.to_owned(),
+                service: service.map(str::to_owned),
+            }
+        }
+
+        fn declared(names: &[&str]) -> MemoryFiles {
+            MemoryFiles::default().with(DECLARATIONS, services(names).as_bytes())
+        }
+
+        fn args(programs: &Scripted) -> Vec<String> {
+            programs
+                .made()
+                .iter()
+                .map(|made| {
+                    made.args
+                        .iter()
+                        .skip(4)
+                        .map(|word| word.to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        }
+
+        fn gone(host: &MemoryHost) -> bool {
+            !host.exists(Path::new(SOCK)) && !host.exists(Path::new(STATE))
+        }
+
+        #[test]
+        fn a_whole_scope_down_of_a_live_instance_stops_it_with_the_launch_environment_and_clears_its_files()
+         {
+            let host = host(true, true);
+            let broken = MemoryFiles::default().with(DECLARATIONS, b"not [toml");
+            let programs = Scripted::answering([ended(0, &list(&["api"]), ""), ended(0, "", "")]);
+            let (answer, _) = run(
+                &host,
+                &broken,
+                &programs,
+                &[("PATH", "/bin")],
+                &target("alpha", None),
+            );
+            assert_eq!(answer, Ok(()));
+            assert_eq!(args(&programs), ["process list -o json", "down"]);
+            for made in programs.made() {
+                assert_eq!(made.env, [("MARK".into(), "1".into())]);
+            }
+            assert!(gone(&host));
+        }
+
+        #[test]
+        fn a_failing_supervisor_down_keeps_the_files() {
+            let host = host(true, true);
+            let programs =
+                Scripted::answering([ended(0, &list(&["api"]), ""), ended(2, "", "boom")]);
+            let (answer, _) = run(
+                &host,
+                &MemoryFiles::default(),
+                &programs,
+                &[("PATH", "/bin")],
+                &target("alpha", Some("*")),
+            );
+            let failure = answer.expect_err("fails");
+            assert!(
+                failure.message.contains("down failed"),
+                "{}",
+                failure.message
+            );
+            assert!(host.exists(Path::new(SOCK)) && host.exists(Path::new(STATE)));
+        }
+
+        fn pattern_run(
+            pattern: &str,
+            listed: &[&str],
+            declared_names: &[&str],
+            extra: Vec<std::io::Result<crate::programs::Finished>>,
+        ) -> (Result<(), ProviderFailure>, Vec<String>) {
+            let host = host(true, true);
+            let mut answers = vec![ended(0, &list(listed), "")];
+            answers.extend(extra);
+            let programs = Scripted::answering(answers);
+            let (answer, _) = run(
+                &host,
+                &declared(declared_names),
+                &programs,
+                &[("PATH", "/bin")],
+                &target("alpha", Some(pattern)),
+            );
+            (answer, args(&programs))
+        }
+
+        #[test]
+        fn a_pattern_down_stops_the_declared_matches_the_instance_lists_and_no_others() {
+            let (answer, calls) = pattern_run(
+                "api*",
+                &["web", "api", "api-worker", "api-old"],
+                &["api", "api-worker", "web"],
+                vec![ended(0, "", ""), ended(0, "", "")],
+            );
+            assert_eq!(answer, Ok(()));
+            assert_eq!(
+                calls,
+                [
+                    "process list -o json",
+                    "process stop api",
+                    "process stop api-worker"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_pattern_no_declared_name_matches_is_no_match() {
+            let (answer, calls) = pattern_run("zzz*", &["api"], &["api"], vec![]);
+            assert_eq!(
+                answer.expect_err("no match").message,
+                PcFailure::NoMatch {
+                    scope: "alpha".into(),
+                    pattern: "zzz*".into()
+                }
+                .to_string()
+            );
+            assert_eq!(calls.len(), 1);
+        }
+
+        #[test]
+        fn a_declared_name_the_instance_does_not_list_is_no_live_match() {
+            let (answer, calls) = pattern_run("api", &["web"], &["api", "web"], vec![]);
+            assert_eq!(
+                answer.expect_err("no live").message,
+                PcFailure::NoLiveMatch {
+                    scope: "alpha".into(),
+                    pattern: "api".into()
+                }
+                .to_string()
+            );
+            assert_eq!(calls.len(), 1);
+        }
+
+        #[test]
+        fn a_failing_stop_ends_the_action_before_the_next_name() {
+            let (answer, calls) = pattern_run(
+                "api*",
+                &["api", "api-worker"],
+                &["api", "api-worker"],
+                vec![ended(1, "", "no")],
+            );
+            assert!(answer.is_err());
+            assert_eq!(calls, ["process list -o json", "process stop api"]);
+        }
+
+        #[test]
+        fn without_the_binary_a_dead_leader_is_reaped_and_both_files_removed() {
+            let host = host(true, true);
+            let programs = Scripted::default();
+            let (answer, _) = run(
+                &host,
+                &MemoryFiles::default(),
+                &programs,
+                &[("PATH", "/nowhere")],
+                &target("alpha", None),
+            );
+            assert_eq!(answer, Ok(()));
+            assert!(gone(&host));
+            assert!(programs.made().is_empty());
+        }
+
+        #[test]
+        fn without_the_binary_a_live_leader_or_no_state_is_binary_missing_and_signals_nothing() {
+            for state in [true, false] {
+                let host = host(true, state);
+                if state {
+                    leader(&host, 7);
+                }
+                let programs = Scripted::default();
+                let (answer, _) = run(
+                    &host,
+                    &MemoryFiles::default(),
+                    &programs,
+                    &[("PATH", "/nowhere")],
+                    &target("alpha", None),
+                );
+                let message = answer.expect_err("missing").message;
+                assert!(
+                    message.contains("not on PATH") && message.contains("alpha"),
+                    "{message}"
+                );
+                assert!(message.contains(SOCK), "{message}");
+                assert!(host.exists(Path::new(SOCK)));
+                let signals = host.state.lock().expect("state").signals.clone();
+                assert!(signals.iter().all(|(_, signal)| *signal == Signal::Probe));
+            }
+        }
+
+        #[test]
+        fn no_root_and_no_socket_is_ok_with_one_warning() {
+            let host = MemoryHost::default();
+            host.state
+                .lock()
+                .expect("state")
+                .executable
+                .insert("/bin/process-compose".into());
+            let programs = Scripted::default();
+            let (answer, warned) = run(
+                &host,
+                &MemoryFiles::default(),
+                &programs,
+                &[("PATH", "/bin")],
+                &target("alpha", None),
+            );
+            assert_eq!(answer, Ok(()));
+            assert_eq!(warned.matches("warning:").count(), 1, "{warned}");
+            assert!(programs.made().is_empty());
+        }
+
+        #[test]
+        fn no_socket_and_no_state_is_ok_with_one_warning() {
+            let host = host(false, false);
+            let programs = Scripted::default();
+            let (answer, warned) = run(
+                &host,
+                &MemoryFiles::default(),
+                &programs,
+                &[("PATH", "/bin")],
+                &target("alpha", None),
+            );
+            assert_eq!(answer, Ok(()));
+            assert_eq!(warned.matches("warning:").count(), 1, "{warned}");
+            assert!(programs.made().is_empty());
+        }
+
+        #[test]
+        fn no_root_with_a_fallback_socket_runs_unlocked_and_signals_nothing_for_missing_state() {
+            let scope = "x".repeat(90);
+            let host = MemoryHost::default();
+            host.state
+                .lock()
+                .expect("state")
+                .executable
+                .insert("/bin/process-compose".into());
+            let socket = {
+                use sha2::{Digest, Sha256};
+                let digest = Sha256::digest(format!("/ws/{scope}").as_bytes());
+                let name: String = digest[..8]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                format!("/run/u/winter-pc-1000/{name}.sock")
+            };
+            host.create_dir_all(Path::new(&socket).parent().expect("dir"), 0o700)
+                .expect("dir");
+            host.replace(Path::new(&socket), b"").expect("socket");
+            let programs = Scripted::answering([ended(1, "", "no daemon")]);
+            let (answer, warned) = run(
+                &host,
+                &MemoryFiles::default(),
+                &programs,
+                &[("PATH", "/bin"), ("XDG_RUNTIME_DIR", "/run/u")],
+                &target(&scope, None),
+            );
+            assert_eq!(answer, Ok(()));
+            assert!(warned.contains("not a directory"), "{warned}");
+            assert!(!host.exists(Path::new(&socket)));
+            let signals = host.state.lock().expect("state").signals.clone();
+            assert!(signals.iter().all(|(_, signal)| *signal == Signal::Probe));
         }
     }
 }

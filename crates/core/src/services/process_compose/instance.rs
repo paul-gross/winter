@@ -655,7 +655,16 @@ pub fn recover(
             );
         }
     }
-    for path in [socket.clone(), state_path(scope)] {
+    remove_files(scope, socket, host)
+}
+
+/// Removes the socket file and `state.json` of `scope`; one already gone is not a failure.
+pub fn remove_files(
+    scope: &PcScope,
+    socket: &Path,
+    host: &dyn ProviderHost,
+) -> Result<(), PcFailure> {
+    for path in [socket.to_path_buf(), state_path(scope)] {
         host.remove(&path).or_else(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 Ok(())
@@ -665,6 +674,11 @@ pub fn recover(
         })?;
     }
     Ok(())
+}
+
+/// Whether `state.json` of `scope` exists, readable or not.
+pub fn has_state(scope: &PcScope, host: &dyn ProviderHost) -> bool {
+    host.exists(&state_path(scope))
 }
 
 /// The last lines of the daemon's log; none when it cannot be read.
