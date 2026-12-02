@@ -29,6 +29,7 @@ mod env_list;
 mod env_name;
 mod env_selection;
 mod environments;
+mod extensions;
 mod fan_out;
 mod files;
 mod fingerprint;
@@ -108,6 +109,10 @@ pub use env_index::{
 pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
+pub use extensions::{
+    Extension, ExtensionKind, ExtensionSet, Membership, refresh_manifest,
+    resolve as resolve_extensions,
+};
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
 pub use files::{
     LockGuard, OsFiles, OsProviderHost, ReadFiles, ScratchFile, ScratchFiles, WriteFiles,
