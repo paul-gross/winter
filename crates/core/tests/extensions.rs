@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
@@ -101,6 +102,7 @@ fn membership_provenance_and_refresh_are_independent_of_adoption_mode() {
 struct Counting {
     files: AtomicUsize,
     reads: AtomicUsize,
+    paths: Mutex<Vec<PathBuf>>,
 }
 impl ReadFiles for Counting {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -109,6 +111,7 @@ impl ReadFiles for Counting {
     }
     fn is_file(&self, path: &Path) -> bool {
         self.files.fetch_add(1, Ordering::SeqCst);
+        self.paths.lock().expect("paths").push(path.to_owned());
         OsFiles.is_file(path)
     }
     fn exists(&self, path: &Path) -> bool {
@@ -158,11 +161,90 @@ name = "f"
     let files = Counting {
         files: AtomicUsize::new(0),
         reads: AtomicUsize::new(0),
+        paths: Mutex::new(Vec::new()),
     };
     resolve_extensions(&files, &workspace);
     assert_eq!(files.files.load(Ordering::SeqCst), 6);
     assert_eq!(files.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        *files.paths.lock().expect("paths"),
+        [
+            "a",
+            "b",
+            "projects/c",
+            "projects/d",
+            "projects/e",
+            "projects/f"
+        ]
+        .map(|p| root.join(p).join("winter-ext.toml"))
+    );
     assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn duplicate_projects_coalesce_and_any_declaration_can_opt_out() {
+    for mode in ["none", "winter", "all"] {
+        let tree = TempTree::new().expect("tree");
+        let root = WorkspaceBuilder::new(&tree)
+            .config(&format!(
+                r#"
+adopt_extensions = "{mode}"
+[[standalone_repository]]
+name = "both"
+[[project_repository]]
+name = "both"
+load = "lazy"
+[[project_repository]]
+name = "project"
+load = "lazy"
+entry = ["first"]
+[[project_repository]]
+name = "both"
+extension = false
+entry = ["later"]
+[[project_repository]]
+name = "project"
+load = "eager"
+entry = ["second"]
+[[project_repository]]
+name = "disabled"
+[[project_repository]]
+name = "disabled"
+extension = false
+"#
+            ))
+            .file("projects/project/winter-ext.toml", b"")
+            .file("projects/disabled/winter-ext.toml", b"")
+            .build()
+            .expect("workspace")
+            .root;
+        let workspace = load_workspace(&OsFiles, &root).expect("configuration");
+        let before = snapshot(&root);
+        let files = Counting {
+            files: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            paths: Mutex::new(Vec::new()),
+        };
+        let set = resolve_extensions(&files, &workspace);
+        assert_eq!(names(&set.extensions), ["project"]);
+        assert_eq!(names(&set.opted_out), ["both", "disabled"]);
+        assert_eq!(set.opted_out[0].kind, ExtensionKind::Standalone);
+        assert_eq!(set.opted_out[0].load, Some(LoadMode::Lazy));
+        assert_eq!(set.opted_out[0].entry.as_ref().unwrap(), &["later"]);
+        assert_eq!(set.extensions[0].load, Some(LoadMode::Lazy));
+        assert_eq!(set.extensions[0].entry.as_ref().unwrap(), &["first"]);
+        assert_eq!(files.files.load(Ordering::SeqCst), 3);
+        assert_eq!(files.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *files.paths.lock().expect("paths"),
+            [
+                root.join("both/winter-ext.toml"),
+                root.join("projects/project/winter-ext.toml"),
+                root.join("projects/disabled/winter-ext.toml"),
+            ]
+        );
+        assert_eq!(snapshot(&root), before);
+    }
 }
 
 #[test]
