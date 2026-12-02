@@ -131,6 +131,8 @@ pub enum Action {
     WouldProvisionTeardown,
     /// `detail`: `ok` or `error`. The location is the environment.
     ProvisionTeardownFinished,
+    /// `detail`: the warning. The repo is the extension's name and the location its source.
+    ExtensionWarning,
 }
 
 impl Action {
@@ -172,6 +174,7 @@ impl Action {
             Self::ProvisionHandlerWarn => "provision_handler_warn",
             Self::WouldProvisionTeardown => "would_provision_teardown",
             Self::ProvisionTeardownFinished => "provision_teardown_finished",
+            Self::ExtensionWarning => "extension_warning",
         }
     }
 }
@@ -316,6 +319,7 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                     Stdout,
                     format!("would destroy nested env {detail} at {location}"),
                 ),
+                Action::ExtensionWarning => (Stderr, format!("extension warning: {detail}")),
                 Action::WouldStopNestedServices => (
                     Stdout,
                     format!("would stop nested workspace services at {location}"),
@@ -843,6 +847,7 @@ mod tests {
                 Action::ProvisionTeardownFinished,
                 "provision_teardown_finished",
             ),
+            (Action::ExtensionWarning, "extension_warning"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -886,6 +891,7 @@ mod tests {
             Action::ProvisionHandlerWarn,
             Action::WouldProvisionTeardown,
             Action::ProvisionTeardownFinished,
+            Action::ExtensionWarning,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -1050,6 +1056,7 @@ mod tests {
                 Stdout,
                 "provision_teardown_finished d",
             ),
+            (Action::ExtensionWarning, Stderr, "extension warning: d"),
         ] {
             let event = InitEvent::RepoAction {
                 repo: "api".into(),
