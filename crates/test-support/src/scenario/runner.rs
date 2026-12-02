@@ -55,8 +55,7 @@
 //! [`replay_all`] replays every entry discovery reports under a scenarios root, or those the filters
 //! choose, and each ends in exactly one way. It is deferred, and nothing is run for it, when it needs a
 //! facility that is not in [`SUPPORTED`], whether it has a record or not. It fails without a tree and
-//! without a start of the executable when it is malformed, has no `record/`, has a `[[stub]]` while
-//! [`CALL_CAPTURE`] is false, has a step that is refused without a tree, has a record that is stale or
+//! without a start of the executable when it is malformed, has no `record/`, has a step that is refused without a tree, has a record that is stale or
 //! does not read whole, or has an expectation that cannot be laid over its record. Otherwise its fixture
 //! is built in a tree of its own, and it fails when the fixture is not built or is not the one the record
 //! holds from before its first step, when a step gives no observation, or when
@@ -98,8 +97,9 @@ use super::model::{
     self, Discovered, Facility, Meta, Reference, Scenario, State, StdoutMode, Step,
 };
 use super::normalize;
-use super::record::{STEPS_DIRECTORY, STUB_KEY};
+use super::record::{CALLS_DIRECTORY, STEPS_DIRECTORY};
 use super::snapshot::{self, AFTER, BEFORE, Snapshot, SnapshotError};
+use super::stub::{self, Call};
 use crate::env::PinnedEnv;
 use crate::process::{FailureKind, InvocationFailure, invoke};
 use crate::tree::{TempTree, Use};
@@ -108,7 +108,7 @@ use crate::tree::{TempTree, Use};
 pub const SUPPORTED: &[Facility] = &[];
 
 /// Whether the calls of the programs a scenario stubs are captured.
-pub const CALL_CAPTURE: bool = false;
+pub const CALL_CAPTURE: bool = true;
 
 /// The key of a step that names its working directory.
 pub(super) const CWD_KEY: &str = "cwd";
@@ -180,6 +180,9 @@ pub enum RunFailure {
         step: Option<u32>,
         error: SnapshotError,
     },
+    /// The calls a step made to stubbed programs could not be read: one never finished, or its facts do
+    /// not decode. No call is dropped.
+    Calls { step: u32, error: String },
 }
 
 impl fmt::Display for RunFailure {
@@ -224,6 +227,9 @@ impl fmt::Display for RunFailure {
             Self::Snapshot { step: None, error } => {
                 write!(f, "the state before the first step was not taken: {error}")
             }
+            Self::Calls { step, error } => {
+                write!(f, "the calls of step {step} could not be read: {error}")
+            }
         }
     }
 }
@@ -239,7 +245,8 @@ impl std::error::Error for RunFailure {
             | Self::Spawn { .. }
             | Self::Timeout { .. }
             | Self::OutputLimit { .. }
-            | Self::Cleanup { .. } => None,
+            | Self::Cleanup { .. }
+            | Self::Calls { .. } => None,
         }
     }
 }
@@ -322,6 +329,11 @@ pub fn run_steps_within(
 
         let after =
             snapshot::take(tree, &scenario.compare, Some(&before)).map_err(taken(Some(number)))?;
+        let calls =
+            stub::collect(tree.root(), &scenario.stubs).map_err(|error| RunFailure::Calls {
+                step: number,
+                error: error.to_string(),
+            })?;
         let stdout = normalize::root(&observation.stdout, tree.root());
         let stdout_json = normalize::stdout_json(&stdout, step.stdout).ok().flatten();
         // The state before the next step is this one, which stores no content a second time.
@@ -336,6 +348,7 @@ pub fn run_steps_within(
             stdout_json,
             before: std::mem::replace(&mut before, next),
             after,
+            calls,
         });
     }
     Ok(records)
@@ -780,10 +793,6 @@ fn replay_one(
         Standing::Unrecorded(scenario) => (scenario, false),
         Standing::Recorded(scenario) => (scenario, true),
     };
-    if !CALL_CAPTURE && !scenario.stubs.is_empty() {
-        let reason = "the calls of a stubbed program are not captured".to_owned();
-        return Verdict::Failed(Failure::of(vec![malformed(STUB_KEY, reason)]));
-    }
     if !has_record {
         let unrecorded = difference(
             Dimension::Malformed,
@@ -965,6 +974,7 @@ fn stored_steps(scenario: &Scenario) -> Result<Vec<StepRecord>, Difference> {
             STDOUT_JSON_FILE,
             BEFORE,
             AFTER,
+            CALLS_DIRECTORY,
         ];
         let held = stray(Some(number), &directory, &known)?;
         let file = |name: &str| {
@@ -994,6 +1004,15 @@ fn stored_steps(scenario: &Scenario) -> Result<Vec<StepRecord>, Difference> {
         let before = state(BEFORE, previous.as_ref())?;
         let after = state(AFTER, Some(&before))?;
         previous = Some(after.clone());
+        let calls = match held.contains(CALLS_DIRECTORY) {
+            true if scenario.stubs.is_empty() => {
+                let reason = "the scenario stubs no program, so no call is recorded".to_owned();
+                return Err(unreadable(&directory.join(CALLS_DIRECTORY), reason));
+            }
+            true => stored_calls(&directory.join(CALLS_DIRECTORY))
+                .map_err(|(path, reason)| unreadable(&path, reason))?,
+            false => Vec::new(),
+        };
         recorded.push(StepRecord {
             exit,
             stdout: file(STDOUT_FILE)?,
@@ -1001,9 +1020,29 @@ fn stored_steps(scenario: &Scenario) -> Result<Vec<StepRecord>, Difference> {
             stdout_json,
             before,
             after,
+            calls,
         });
     }
     Ok(recorded)
+}
+
+/// The calls a step's `calls/` holds: `001.json`, `002.json`, … with no gap and no other entry.
+fn stored_calls(directory: &Path) -> Result<Vec<Call>, (PathBuf, String)> {
+    let held = names(directory).map_err(|error| (directory.to_path_buf(), error))?;
+    let mut calls = Vec::with_capacity(held.len());
+    for index in 1..=held.len() {
+        let name = format!("{index:03}.json");
+        let path = directory.join(&name);
+        if !held.contains(&name) {
+            let reason = format!("holds {held:?}, and no call is numbered {index:03}");
+            return Err((directory.to_path_buf(), reason));
+        }
+        let bytes = regular(&path).map_err(|error| (path.clone(), error))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| (path.clone(), "the file is not UTF-8".to_owned()))?;
+        calls.push(Call::from_json(&text).map_err(|error| (path.clone(), error))?);
+    }
+    Ok(calls)
 }
 
 /// The files of `expected/` of `scenario`, by the number of their step and by their path under the
@@ -1179,6 +1218,13 @@ fn unobserved(
             );
             (untaken, None)
         }
+        RunFailure::Calls { step, .. } => (
+            at_step(
+                difference(Dimension::Calls, None, "calls", NOTHING.to_owned(), reason),
+                step,
+            ),
+            None,
+        ),
         RunFailure::Snapshot { step: None, .. } => {
             let untaken = difference(
                 Dimension::Fixture,

@@ -2,6 +2,9 @@
 //! and worktrees, the commit of the workspace root, its raw git calls, the files of `dirty/`, and the
 //! directories it makes read-only, in that order.
 //!
+//! The recording programs of the scenario's `[[stub]]` entries are written into `bin/` of the tree first,
+//! before anything else, by [`super::stub::script`].
+//!
 //! A tree with a read-only directory cannot be removed as it is, so whoever holds one built here makes those
 //! directories writable again, with [`restore_writable`], before the tree is dropped or kept. A build that
 //! fails leaves none read-only.
@@ -13,7 +16,6 @@
 //!
 //! Before any directory is made and before git is started:
 //!
-//! - a scenario with a `[[stub]]` is refused, since nothing here captures the calls of a program;
 //! - a checkout names a declared remote, and a worktree a declared checkout;
 //! - a branch, a tag, a start point, and a default branch are no option and no path: none is empty, starts
 //!   with `-`, `/`, or `~`, or has `.` or `..` as a segment;
@@ -240,14 +242,6 @@ impl Plan {
             key: key.to_owned(),
             reason: format!("in {place}: {reason}"),
         };
-        if !scenario.stubs.is_empty() {
-            return Err(refuse(
-                "stub",
-                "[[stub]] 1",
-                "the fixture builder captures no program call, so a scenario with a stub is not built"
-                    .to_owned(),
-            ));
-        }
         let path = |key: &str, place: &str, value: &str| {
             normalized(value).ok_or_else(|| {
                 refuse(
@@ -469,6 +463,7 @@ impl<'a> Builder<'a> {
                 .bare_remote(&remote.name, &remote.default_branch, &remote.commits)
                 .map_err(|error| self.failed("name", &remote.place, error))?;
         }
+        self.stubs()?;
         self.copy("files")?;
         for checkout in &plan.checkouts {
             self.checkout(checkout)?;
@@ -642,6 +637,18 @@ impl<'a> Builder<'a> {
             }
             Err(error) => Err(self.failed("cwd", place, error)),
         }
+    }
+
+    /// Writes the recording program of each stub into `bin/` of the tree.
+    fn stubs(&self) -> Result<(), FixtureError> {
+        for stub in &self.scenario.stubs {
+            let path = self.tree.root().join("bin").join(&stub.name);
+            let script = super::stub::script(stub, self.tree.root());
+            self.tree
+                .executable(&path, &script)
+                .map_err(|error| self.unread("name", &path, error))?;
+        }
+        Ok(())
     }
 
     /// Copies the directory `name` of the scenario directory, `files` or `dirty`, into the workspace

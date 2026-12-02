@@ -29,6 +29,7 @@ scenarios/
           exit-code  stdout  stderr
           stdout.json        only for a step whose stdout mode stores JSON
           before/  after/    state snapshots: tree.txt, git.txt, files/
+          calls/<nnn>.json   one per call to a stubbed program; present only when the step made one
       expected/              optional; written by hand, together with [deviation]
         steps/<nn>/...
 ```
@@ -93,8 +94,12 @@ What to know when writing one:
   malformed, and no step of it is started. Most are found by reading the description, before anything runs. A `cwd` that
   leaves the tree through a link, and an argument that leads out of the tree from that directory, are found on the built
   fixture: after the fixture's git calls and, at record, after the reference was asked for its version.
-- A `[[stub]]` is read by the format, and the runner captures no program calls: a scenario that has one is refused at
-  record and fails at replay.
+- A `[[stub]]` declares a program the steps may call: `name` (one path segment), `exit` (0 to 255), `stdout` (printed
+  verbatim), and `env` (the variable names to record, each `[A-Za-z_][A-Za-z0-9_]*`; a name is declared once). The
+  fixture builder writes a recording program of that name first on the step's `PATH`. Each call leaves
+  `calls/<nnn>.json`, numbered from `001` in start order within the step: `program`, `argv`, `cwd` (with `<ROOT>`),
+  `env` (exactly the listed variables that were set; an unset one is absent, an empty one is kept), and `stdin_bytes`
+  (stored, never compared). A step with no call has no `calls/`, and neither has a scenario without a stub.
 - The runner puts no `winter` on a step's `PATH` for a nested workspace, so a child call that gets past its refusal fails
   to start, and can end with the same events, exit code, and state as the refusal. Where the error text is relaxed or not
   compared, a scenario cannot tell the two apart. Which refusal was made, and that no child ran, are proved by crate
@@ -169,7 +174,7 @@ The whole run is refused, before the reference is started, when:
 The reference is then asked for its version, once. When that call fails or prints no line, the run is reported as
 refused in the same way and records nothing, though the reference was started.
 
-One scenario is refused, and the others of the run are still recorded, when it is malformed, has a `[[stub]]`, has
+One scenario is refused, and the others of the run are still recorded, when it is malformed, has
 `record/` while `--rerecord` was not given, or has a `record-*` entry in its directory. A run in which every scenario is
 refused or skipped does not start the reference.
 
@@ -258,11 +263,10 @@ blocks stand the first lines of what each such step wrote to stdout and stderr.
 | `Tree`        | The entries under the root after a step: a path added, missing, or changed.                                                 | `record/steps/<nn>/after/tree.txt`.                                                                            |
 | `Files`       | The content of a file after a step; the subject is its path. Semantic TOML differences may appear only here, not in `Tree`. | `record/steps/<nn>/after/files/`.                                                                              |
 | `Git`         | A block of a repository after a step: refs, status, config, log, and so on.                                                 | `record/steps/<nn>/after/git.txt`.                                                                             |
+| `Calls`       | The calls a step made to stubbed programs: subject `count` when the numbers differ, else the call number.                   | `record/steps/<nn>/calls/`.                                                                                    |
 | `Fixture`     | The freshly built fixture is not the one the record started from.                                                           | The binary was not run. The fixture builder or git changed: record again.                                      |
 | `StaleRecord` | `reference_commit`, `environment`, or `description` of `record/meta.toml`, or the file does not read.                       | The binary was not run. Record again.                                                                          |
 | `Malformed`   | The scenario itself; the subject is the key or the name at fault.                                                           | `scenario.toml`, or the entry named. An unrecorded scenario and a record that lost or gained a file land here. |
-
-`Calls` is a dimension of the format for the calls of stubbed programs, which the runner does not capture.
 
 Two lost files of a record land elsewhere: a lost `meta.toml` is `StaleRecord`, and a lost `stdout.json` is `Json` with
 the recorded value `absent`.

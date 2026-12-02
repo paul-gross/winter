@@ -232,14 +232,9 @@ fn a_scenario_that_needs_a_facility_is_deferred_and_not_run() {
 }
 
 #[test]
-fn an_unrecorded_a_malformed_and_a_stubbed_scenario_each_fail_and_are_not_run() {
+fn an_unrecorded_and_a_malformed_scenario_each_fail_and_are_not_run() {
     let root = Root::new();
     root.describe("a-cmd/malformed", "bogus = 1\n", "");
-    root.describe(
-        "a-cmd/stubbed",
-        "",
-        "[[stub]]\nname = \"docker\"\nexit = 0\nenv = []\n",
-    );
     root.describe("a-cmd/unrecorded", "", "");
 
     let (report, output) = root.replay();
@@ -262,7 +257,6 @@ fn an_unrecorded_a_malformed_and_a_stubbed_scenario_each_fail_and_are_not_run() 
         subjects,
         [
             ("a-cmd/malformed", Dimension::Malformed, "bogus"),
-            ("a-cmd/stubbed", Dimension::Malformed, "stub"),
             ("a-cmd/unrecorded", Dimension::Malformed, "record"),
         ]
     );
@@ -273,18 +267,14 @@ fn an_unrecorded_a_malformed_and_a_stubbed_scenario_each_fail_and_are_not_run() 
         "{output:?}"
     );
     assert!(
-        output.contains(&"  a-cmd/stubbed: Malformed, no step, stub"),
-        "{output:?}"
-    );
-    assert!(
         output.contains(&"    recorded: unrecorded: the scenario directory holds no record/"),
         "{output:?}"
     );
     assert_eq!(
         output.last(),
-        Some(&"scenarios: 0 passed, 3 failed, 0 deferred")
+        Some(&"scenarios: 0 passed, 2 failed, 0 deferred")
     );
-    for id in ["a-cmd/malformed", "a-cmd/stubbed", "a-cmd/unrecorded"] {
+    for id in ["a-cmd/malformed", "a-cmd/unrecorded"] {
         assert_eq!(root.runs(id), 0, "{id}");
     }
 }

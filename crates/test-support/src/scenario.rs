@@ -10,6 +10,7 @@ pub mod normalize;
 pub mod record;
 pub mod runner;
 pub mod snapshot;
+pub mod stub;
 
 pub use model::{
     Checkout, Commit, Compare, Deviation, Discovered, Facility, FanOut, FileMode, FileRule,

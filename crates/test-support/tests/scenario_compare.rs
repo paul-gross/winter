@@ -147,6 +147,7 @@ fn with_file(mut snapshot: Snapshot, path: &str, content: &[u8]) -> Snapshot {
 fn step(stdout: &str, mode: StdoutMode) -> StepRecord {
     let stdout_json = normalize::stdout_json(stdout.as_bytes(), mode).expect("a JSON stream");
     StepRecord {
+        calls: Vec::new(),
         exit: Exit::Code(0),
         stdout: stdout.as_bytes().to_vec(),
         stderr: Vec::new(),
@@ -159,6 +160,7 @@ fn step(stdout: &str, mode: StdoutMode) -> StepRecord {
 /// A step that printed nothing and left the state `after`.
 fn step_with(after: Snapshot) -> StepRecord {
     StepRecord {
+        calls: Vec::new(),
         after,
         ..step("", StdoutMode::Text)
     }
@@ -205,6 +207,7 @@ fn compared_output(
 #[test]
 fn equal_runs_have_no_difference() {
     let first = StepRecord {
+        calls: Vec::new(),
         after: with_file(base(), STATE, b"[env_index]\none = 1\n"),
         ..step(
             "{\"index\": 4, \"source\": \"suggested\"}\n",
@@ -212,6 +215,7 @@ fn equal_runs_have_no_difference() {
         )
     };
     let second = StepRecord {
+        calls: Vec::new(),
         exit: Exit::Signal(15),
         before: first.after.clone(),
         after: with_file(first.after.clone(), CONFIG, &[0xff, 0x00, 0xfe]),
@@ -232,6 +236,7 @@ fn another_exit_is_one_difference_of_the_exit() {
     let recorded = step("", StdoutMode::Text);
     for (exit, shown) in [(Exit::Code(1), "1"), (Exit::Signal(0), "signal:0")] {
         let observed = StepRecord {
+            calls: Vec::new(),
             exit,
             ..recorded.clone()
         };
@@ -440,6 +445,7 @@ fn a_stdout_json_that_is_absent_or_does_not_read_is_a_difference() {
         Some("{\"a\": 1} x".to_owned()),
     ] {
         let observed = StepRecord {
+            calls: Vec::new(),
             stdout_json,
             ..recorded.clone()
         };
@@ -458,6 +464,7 @@ fn a_stdout_json_that_is_absent_or_does_not_read_is_a_difference() {
 fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
     // An expectation that replaces `stdout.json` leaves the stdout of the record beside it.
     let recorded = StepRecord {
+        calls: Vec::new(),
         stdout_json: Some("{\"index\":41}\n".to_owned()),
         ..step("{\"index\": 40}", StdoutMode::Json)
     };
@@ -475,6 +482,7 @@ fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
     // expectation: an integer beyond 64 bits, a repeated key, and an object at `$text` against a line.
     let subjects = |stored: &str, observed: &str, mode: StdoutMode| -> Vec<String> {
         let expecting = StepRecord {
+            calls: Vec::new(),
             stdout_json: Some(stored.to_owned()),
             ..step("{\"other\": 0}\n", mode)
         };
@@ -501,6 +509,7 @@ fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
     // Read from `stdout.json`, an object at `$text` stands for a line that is not JSON, under `json-lines`
     // only.
     let stored = |mode: StdoutMode| StepRecord {
+        calls: Vec::new(),
         stdout_json: Some("{\"$text\":\"expected text\"}\n".to_owned()),
         ..step("", mode)
     };
@@ -638,6 +647,7 @@ fn a_file_only_one_run_changed_is_compared_by_its_hash() {
     let mut held = with_file(base(), STATE, content);
     held.files.clear();
     let observed = StepRecord {
+        calls: Vec::new(),
         before: held.clone(),
         after: held,
         ..step("", StdoutMode::Text)
@@ -650,6 +660,7 @@ fn a_file_only_one_run_changed_is_compared_by_its_hash() {
     let mut other = with_file(base(), STATE, b"[env_index]\none = 2\n");
     other.files.clear();
     let observed = StepRecord {
+        calls: Vec::new(),
         before: other.clone(),
         after: other,
         ..step("", StdoutMode::Text)
@@ -996,6 +1007,7 @@ fn a_rule_that_does_not_read_is_malformed_and_nothing_else_is_compared() {
         // The two runs differ in their exit, which is not reported beside the rule.
         let recorded = step("", StdoutMode::Text);
         let observed = StepRecord {
+            calls: Vec::new(),
             exit: Exit::Code(1),
             ..recorded.clone()
         };
@@ -1249,12 +1261,14 @@ fn a_toml_file_only_one_run_changed_is_parsed_from_the_step_that_stored_it() {
         let mut state = last.after.clone();
         state.files.clear();
         StepRecord {
+            calls: Vec::new(),
             before: state.clone(),
             after: state,
             ..step("", StdoutMode::Text)
         }
     };
     let rewrote = |last: &StepRecord, content: &[u8]| StepRecord {
+        calls: Vec::new(),
         before: kept(last).after,
         after: with_file(kept(last).after, STATE, content),
         ..step("", StdoutMode::Text)
@@ -1277,6 +1291,7 @@ fn a_toml_file_only_one_run_changed_is_parsed_from_the_step_that_stored_it() {
         let mut state = with_file(base(), STATE, content);
         state.files.clear();
         StepRecord {
+            calls: Vec::new(),
             before: state.clone(),
             after: state,
             ..step("", StdoutMode::Text)
@@ -1347,10 +1362,12 @@ fn presence_accepts_any_content_and_fails_on_absence_and_ignore_accepts_absence(
 #[test]
 fn stderr_and_text_stdout_are_never_a_difference() {
     let recorded = StepRecord {
+        calls: Vec::new(),
         stderr: b"warning: alpha is dirty\n".to_vec(),
         ..step("Indexed feature-one at 4\n", StdoutMode::Text)
     };
     let observed = StepRecord {
+        calls: Vec::new(),
         stderr: b"something else\n".to_vec(),
         ..step("{\"index\": 4}\n", StdoutMode::Text)
     };
@@ -1362,6 +1379,7 @@ fn stderr_and_text_stdout_are_never_a_difference() {
     // The error output of a step that prints JSON is no difference either.
     let recorded = step("{\"index\": 4}\n", StdoutMode::Json);
     let observed = StepRecord {
+        calls: Vec::new(),
         stderr: b"note\n".to_vec(),
         ..recorded.clone()
     };
@@ -1372,6 +1390,7 @@ fn stderr_and_text_stdout_are_never_a_difference() {
 
     // A `stdout.json` beside a step that prints text is not read.
     let observed = StepRecord {
+        calls: Vec::new(),
         stdout_json: Some("{\"index\":5}\n".to_owned()),
         ..step("{\"index\": 5}\n", StdoutMode::Text)
     };
@@ -1414,6 +1433,7 @@ fn an_expected_exit_replaces_the_recorded_one() {
     let expected = overlay(&record, &expectation(1, &[("exit-code", b"1\n")])).expect("it reads");
     let scenario = scenario(&[StdoutMode::Text], Compare::default());
     let as_expected = [StepRecord {
+        calls: Vec::new(),
         exit: Exit::Code(1),
         ..record[0].clone()
     }];

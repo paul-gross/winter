@@ -7,7 +7,8 @@
 //!
 //! [`differences`] compares, step by step and in this order: the exit; the JSON output of a step whose
 //! stdout mode stores JSON; and of the state after the step its listing, the content of its files, and the
-//! sections of its repositories. A rule of the scenario is the only thing that leaves a part of these out,
+//! sections of its repositories, and then the calls the step made to stubbed programs: their number, and
+//! each call's program, arguments, working directory, and variables. A rule of the scenario is the only thing that leaves a part of these out,
 //! and a rule is never dropped in silence:
 //!
 //! - a rule that does not read, a pointer that is neither empty nor starts with `/`, an escape `~` that
@@ -84,6 +85,7 @@ use std::path::PathBuf;
 use super::model::{self, Compare, FileMode, Meta, Reference, Scenario, StdoutMode};
 use super::normalize;
 use super::snapshot::{self, Entry, EntryKind, Repository, Snapshot, SnapshotError};
+use super::stub::Call;
 use crate::process::Exit;
 
 /// The file of a step directory that holds how the step ended.
@@ -162,6 +164,8 @@ pub struct StepRecord {
     pub before: Snapshot,
     /// The state after the step, its stored content that of the files the step changed.
     pub after: Snapshot,
+    /// The calls the step made to stubbed programs, in start order.
+    pub calls: Vec<Call>,
 }
 
 /// How `exit` is written in the exit file, without the line end: the code in decimal, or `signal:<n>`.
@@ -191,7 +195,7 @@ pub fn parse_exit(text: &str) -> Option<Exit> {
 /// and how a rule that does not read, or relaxes nothing, is answered.
 ///
 /// The differences are in the order of the steps, and within a step exit, JSON, listing, files,
-/// repositories; those that belong to no step come last.
+/// repositories, calls; those that belong to no step come last.
 pub fn differences(
     scenario: &Scenario,
     recorded: &[StepRecord],
@@ -245,6 +249,7 @@ pub fn differences(
         comparison.tree(number, &recorded.after, &observed.after);
         comparison.files(number, &recorded.after, &observed.after, &contents);
         comparison.git(number, &recorded.after, &observed.after);
+        comparison.calls(number, &recorded.calls, &observed.calls);
     }
     comparison.unused();
     comparison.found
@@ -1242,6 +1247,35 @@ impl Comparison {
     }
 
     /// The JSON output of the step `step`, whose stdout mode is `mode`.
+    /// The calls of a step: one difference of the subject `count` when the numbers differ, and otherwise one
+    /// for each call, by its number, that differs in program, arguments, working directory, or variables.
+    /// The count of the bytes of input is stored and not compared.
+    fn calls(&mut self, step: u32, recorded: &[Call], observed: &[Call]) {
+        if recorded.len() != observed.len() {
+            self.report(
+                Dimension::Calls,
+                Some(step),
+                "count",
+                recorded.len().to_string(),
+                observed.len().to_string(),
+            );
+            return;
+        }
+        for (index, (r, o)) in recorded.iter().zip(observed).enumerate() {
+            let same =
+                r.program == o.program && r.argv == o.argv && r.cwd == o.cwd && r.env == o.env;
+            if !same {
+                self.report(
+                    Dimension::Calls,
+                    Some(step),
+                    format!("{:03}", index + 1),
+                    shown_call(r),
+                    shown_call(o),
+                );
+            }
+        }
+    }
+
     fn json(&mut self, step: u32, mode: StdoutMode, recorded: &StepRecord, observed: &StepRecord) {
         /// The values of one side: those of its stdout where its `stdout.json` is the canonical form of
         /// it, and those of its `stdout.json` otherwise.
@@ -1781,6 +1815,24 @@ fn same_toml_value(a: &toml::Value, b: &toml::Value) -> bool {
         (toml::Value::Table(a), toml::Value::Table(b)) => same_toml_table(a, b),
         _ => a == b,
     }
+}
+
+/// A call over several lines, so that a unified diff shows the field that differs.
+fn shown_call(call: &Call) -> String {
+    let mut lines = vec![format!("program: {}", call.program)];
+    lines.extend(
+        call.argv
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| format!("argv[{index}]: {arg:?}")),
+    );
+    lines.push(format!("cwd: {}", call.cwd));
+    lines.extend(
+        call.env
+            .iter()
+            .map(|(name, value)| format!("env {name}: {value:?}")),
+    );
+    lines.join("\n")
 }
 
 #[cfg(test)]
