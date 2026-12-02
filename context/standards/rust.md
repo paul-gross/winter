@@ -127,8 +127,8 @@ domain entry that reports. An entry that writes only a notice reads the stderr h
 log for the entry that writes a record.
 
 The `harness` module temporarily allows dead code for its shared projection seam, which lands before its independent
-passes. Remove the allowance when those passes use the seam. The `scripts` module does the same for the call of a declared script: remove its allowance
-when hook dispatch and the check runners call it.
+passes. Remove the allowance when those passes use the seam. The `scripts` module does the same for the call of a declared script: remove its allowance when
+hook dispatch and the check runners call it.
 
 No other item of the library carries a lint attribute for code that nothing uses. Such code is not written until
 something uses it, apart from shared seams landing before parallel changes.
