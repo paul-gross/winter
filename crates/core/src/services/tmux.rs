@@ -60,12 +60,12 @@ impl ServiceProvider for Tmux {
 
     fn up(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
+        launch: &LaunchEnvironment,
         _: Duration,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("up")
+        up::up(call, target, launch)
     }
 
     fn down(
@@ -192,11 +192,22 @@ mod tests {
     }
 
     #[test]
-    fn up_fails_naming_the_action() {
+    fn up_runs_the_flow_of_the_tmux_provider() {
         let answer = calling(&Tmux, |tmux, call| {
             tmux.up(call, &target(), &environment(), Duration::from_secs(1))
         });
-        assert_unbuilt(answer, "up");
+        // The call has no declarations, which only the flow itself reads.
+        let failure = answer.expect_err("no declarations");
+        assert!(
+            failure.message.contains("config.toml"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("does not support"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]
