@@ -794,7 +794,18 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
         .sections("stub", &["name", "exit", "stdout", "env"])?
         .iter()
         .map(parse_stub)
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<Stub>, _>>()?;
+    for (index, stub) in stubs.iter().enumerate() {
+        if stubs[..index]
+            .iter()
+            .any(|earlier| earlier.name == stub.name)
+        {
+            return Err(top.invalid(
+                "stub",
+                format!("[[stub]] {} repeats the name {:?}", index + 1, stub.name),
+            ));
+        }
+    }
 
     let deviation = top
         .section("deviation", &["decision"])?
@@ -1001,11 +1012,18 @@ fn parse_stub(section: &Section<'_>) -> Result<Stub, InvalidKey> {
     let exit = section.required_integer("exit")?;
     let exit = u8::try_from(exit)
         .map_err(|_| section.invalid("exit", format!("{exit} is not an exit code, 0 to 255")))?;
+    let env = section.strs("env")?;
+    if let Some(name) = env.iter().find(|name| !super::stub::is_variable_name(name)) {
+        return Err(section.invalid(
+            "env",
+            format!("{name:?} is not a variable name, [A-Za-z_][A-Za-z0-9_]*"),
+        ));
+    }
     Ok(Stub {
         name: section.one_segment("name")?,
         exit,
         stdout: section.str("stdout")?.map(str::to_owned),
-        env: section.strs("env")?,
+        env,
     })
 }
 

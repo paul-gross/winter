@@ -3,7 +3,7 @@
 //! when they agree.
 //!
 //! Nothing is run for a description that may not be: [`record`] refuses a scenario that does not parse,
-//! one with a `[[stub]]` while no call is captured, and one whose step asks for what the runner refuses
+//! and one whose step asks for what the runner refuses
 //! without a tree, each before any tree exists and before the executable is started. A step whose working
 //! directory or argument the runner refuses on the built tree ends the record likewise, as a malformed
 //! scenario.
@@ -42,6 +42,7 @@ use super::model::{self, Facility, InvalidKey, Malformed, Meta, Scenario};
 use super::normalize;
 use super::runner::{self, RunFailure};
 use super::snapshot::{self, AFTER, BEFORE, EntryKind, Snapshot, SnapshotError};
+use super::stub::Call;
 use crate::env::PinnedEnv;
 use crate::git::{Git, GitError};
 use crate::tree::TempTree;
@@ -49,11 +50,11 @@ use crate::tree::TempTree;
 /// The directory of a record that holds its steps.
 pub(super) const STEPS_DIRECTORY: &str = "steps";
 
+/// The directory of a step that holds its calls to stubbed programs, one file for each.
+pub(super) const CALLS_DIRECTORY: &str = "calls";
+
 /// What `git --version` writes before the version.
 const GIT_VERSION_PREFIX: &str = "git version ";
-
-/// The key of a description that declares a stubbed program.
-pub(super) const STUB_KEY: &str = "stub";
 
 /// What a record is made with.
 #[derive(Clone, Debug)]
@@ -79,7 +80,7 @@ pub struct RecordOptions {
 #[derive(Debug)]
 pub enum RecordError {
     /// The scenario may not be recorded as it is described: it does not parse, names something that does
-    /// not stay inside its tree, has a `[[stub]]` while no call is captured, or has a step that asks for
+    /// not stay inside its tree, or has a step that asks for
     /// what the runner refuses.
     Malformed(Malformed),
     /// The scenario needs these facilities, which the runner does not have. Nothing was started.
@@ -168,10 +169,6 @@ pub fn record(scenario_dir: &Path, options: &RecordOptions) -> Result<(), Record
             reason,
         })
     };
-    if !runner::CALL_CAPTURE && !scenario.stubs.is_empty() {
-        let reason = "the calls of a stubbed program are not captured".to_owned();
-        return Err(malformed(STUB_KEY, reason));
-    }
     let not_run = |failure: RunFailure| match failure {
         RunFailure::Unconfined { step, cwd } => malformed(
             runner::CWD_KEY,
@@ -357,6 +354,17 @@ fn redacted(
             })
     };
     let text = |text: &str| String::from_utf8_lossy(&bytes(text.as_bytes())).into_owned();
+    let call = |call: Call| Call {
+        program: text(&call.program),
+        argv: call.argv.iter().map(|arg| text(arg)).collect(),
+        cwd: text(&call.cwd),
+        env: call
+            .env
+            .iter()
+            .map(|(name, value)| (name.clone(), text(value)))
+            .collect(),
+        stdin_bytes: call.stdin_bytes,
+    };
 
     // A hash stands for a content, so one content a redaction changes has one new hash wherever it is
     // listed, at the step that stored it and at every later one.
@@ -422,6 +430,7 @@ fn redacted(
             stdout_json,
             before,
             after,
+            calls: step.calls.into_iter().map(call).collect(),
         });
     }
     redacted
@@ -455,6 +464,14 @@ fn write(directory: &Path, steps: &[StepRecord], meta: &Meta) -> Result<(), Reco
         file(step_directory.join(STDERR_FILE), &step.stderr)?;
         if let Some(json) = &step.stdout_json {
             file(step_directory.join(STDOUT_JSON_FILE), json.as_bytes())?;
+        }
+        for (index, call) in step.calls.iter().enumerate() {
+            let directory = step_directory.join(CALLS_DIRECTORY);
+            std::fs::create_dir_all(&directory).map_err(unwritten(&directory))?;
+            file(
+                directory.join(format!("{:03}.json", index + 1)),
+                call.to_json().as_bytes(),
+            )?;
         }
         let (before, after) = (step_directory.join(BEFORE), step_directory.join(AFTER));
         step.before.write(&before).map_err(RecordError::Snapshot)?;

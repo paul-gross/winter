@@ -653,18 +653,16 @@ fn a_copied_file_through_a_link_that_leads_out_of_the_tree_is_not_written() {
 }
 
 #[test]
-fn a_description_with_a_stub_is_refused_and_nothing_is_built() {
+fn a_stub_is_written_into_bin_as_a_program_that_can_be_started() {
     let fixture = format!("{REMOTE}\n[[stub]]\nname = \"docker\"\nexit = 0\n");
     let written = Written::new(&fixture).file("files/.winter/config.toml", CONFIG.as_bytes());
 
-    let (tree, error) = refused(&written);
+    let tree = build(&written.scenario()).expect("the fixture is built");
 
-    assert_malformed(&error, "stub");
-    assert_eq!(entries(&tree.root().join("bin")), [] as [&str; 0]);
-    assert_eq!(entries(&tree.workspace_dir()), [] as [&str; 0]);
-    assert_eq!(entries(&tree.root().join("remotes")), [] as [&str; 0]);
-    let error = build(&written.scenario()).expect_err("no tree is answered");
-    assert_malformed(&error, "stub");
+    let program = tree.root().join("bin/docker");
+    assert!(program.is_file());
+    assert_eq!(entries(&tree.root().join("bin")), ["docker"]);
+    assert_eq!(entries(&tree.root().join("calls")), [] as [&str; 0]);
 }
 
 #[test]

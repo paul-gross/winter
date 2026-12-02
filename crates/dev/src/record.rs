@@ -15,7 +15,7 @@
 //! when the canonical path of that checkout has a character outside `[A-Za-z0-9/._-]`; when the checkout's
 //! `HEAD` is not the commit `reference.toml` of the scenarios root names; and when a tracked file of the
 //! checkout is modified. It refuses one scenario when its description does not read as the model reads it,
-//! a path that is not confined included, when it has a `[[stub]]` while no call is captured, when it has
+//! a path that is not confined included, when it has
 //! a step that asks for what the runner refuses without a tree, a variable, a value, an argument that names
 //! an absolute path, or an input, when its directory has an entry whose name starts with `record-`, which
 //! only a run that did not end leaves there, and when it has `record/` and re-recording was not asked for.
@@ -75,9 +75,7 @@ use std::process::{Command, Output, Stdio};
 
 use winter_workspace_test_support::scenario::compare::Dimension;
 use winter_workspace_test_support::scenario::record::{RecordError, RecordOptions, record};
-use winter_workspace_test_support::scenario::runner::{
-    CALL_CAPTURE, RunFailure, SUPPORTED, refused,
-};
+use winter_workspace_test_support::scenario::runner::{RunFailure, SUPPORTED, refused};
 use winter_workspace_test_support::scenario::{
     Facility, Malformed, Reference, Scenario, State, discover,
 };
@@ -118,9 +116,6 @@ const RECORD: &str = "record";
 /// How the name of a directory starts that a run makes in a scenario directory and removes before it ends:
 /// those of the record step, and the one a record is set aside in.
 const UNENDED: &str = "record-";
-
-/// The key of a description that declares a stubbed program.
-const STUB_KEY: &str = "stub";
 
 /// How many lines the report of a changed checkout has before the rest is counted.
 const CHANGE_LINES: usize = 20;
@@ -586,14 +581,6 @@ fn verdict(id: &str, dir: &Path, rerecord: bool, additions: &[(String, String)])
         Ok(scenario) => scenario,
         Err(malformed) => return Verdict::Refused(malformed.to_string()),
     };
-    if !CALL_CAPTURE && !scenario.stubs.is_empty() {
-        let malformed = Malformed {
-            scenario: scenario.id,
-            key: STUB_KEY.to_owned(),
-            reason: "the calls of a stubbed program are not captured".to_owned(),
-        };
-        return Verdict::Refused(malformed.to_string());
-    }
     match refused(&scenario, additions) {
         None => {}
         Some(RunFailure::Refused { step, key, reason }) => {

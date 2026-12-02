@@ -580,14 +580,19 @@ fn a_scenario_with_what_a_run_that_did_not_end_left_is_refused_and_keeps_it() {
 }
 
 #[test]
-fn a_scenario_with_a_stub_is_refused() {
-    let stage = Stage::new("");
+fn a_scenario_with_a_stub_is_recorded_with_its_calls() {
+    let stage = Stage::new("docker compose up -d");
     let description = format!("{ONE_STEP}[[stub]]\nname = \"docker\"\nexit = 0\nenv = []\n");
     stage.scenario(ID, &description);
 
     let outcome = stage.run(&[ID]);
 
-    assert_refused(&stage, &outcome, &[ID, "stub"]);
+    assert_eq!(outcome.code, 0, "{outcome:?}");
+    assert!(stage.has_record(ID));
+    let call = std::fs::read_to_string(stage.dir(ID).join("record/steps/01/calls/001.json"))
+        .expect("the call is stored");
+    assert!(call.contains("\"compose\""), "{call}");
+    assert!(call.contains("<ROOT>/ws"), "{call}");
 }
 
 /// Asserts that the scenario of a stage described by `description` is refused as not confined at `key`,

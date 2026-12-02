@@ -271,9 +271,9 @@ fn is_alive(process: libc::pid_t) -> bool {
 }
 
 #[test]
-fn the_runner_declares_no_facility_and_no_call_capture() {
+fn the_runner_declares_no_facility_and_captures_calls() {
     assert_eq!(SUPPORTED, [] as [Facility; 0]);
-    assert_eq!([CALL_CAPTURE], [false]);
+    assert_eq!([CALL_CAPTURE], [true]);
 }
 
 #[test]
@@ -394,10 +394,6 @@ fn a_description_that_is_not_confined_is_refused_before_any_tree_exists() {
         (
             "[[step]]\nargs = [\"stand-in\", \"--out=/tmp/x\"]\n".to_owned(),
             "args",
-        ),
-        (
-            format!("{ONE_STEP}[[stub]]\nname = \"docker\"\nexit = 0\nenv = []\n"),
-            "stub",
         ),
     ];
     for (description, key) in cases {
