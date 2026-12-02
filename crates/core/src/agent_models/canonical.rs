@@ -1,7 +1,14 @@
 //! The canonical agent record an agent file is read into.
 
+use std::path::{Path, PathBuf};
+
 use super::yaml::{YamlError, YamlMapping, YamlType, YamlValue, read_yaml};
-use crate::config_model::Vendor;
+use crate::config_model::{AdoptExtensions, Vendor};
+use crate::extensions::{
+    Contribution, Extension, ExtensionManifest, ManifestError, adopts, load_manifest,
+};
+use crate::files::ReadFiles;
+use crate::termination::ValueType;
 
 /// An agent as its canonical file declares it.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +184,153 @@ pub fn parse(text: &str, stem: &str) -> Result<CanonicalAgent, ParseError> {
         body,
         blocks,
     })
+}
+
+/// An agent read from an extension, with where it came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownAgent {
+    pub extension: String,
+    pub prefix: String,
+    pub source: PathBuf,
+    pub agent: CanonicalAgent,
+}
+
+/// Why an agent file could not be read into a canonical agent.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error("cannot read the file: {0}")]
+    Read(std::io::Error),
+    #[error("the file is not UTF-8")]
+    NotUtf8,
+    #[error("{0}")]
+    Parse(ParseError),
+}
+
+/// An extension's `agents_dir` that is declared but is no string.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("agents_dir of {extension} must be a string, found {found}")]
+pub struct AgentsDirType {
+    pub extension: String,
+    pub found: ValueType,
+}
+
+/// An extension-level failure that is no agent file's, reported by the walk, which skips the extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Uncaught {
+    HooksNotTable { extension: String },
+    AgentsDir(AgentsDirType),
+}
+
+/// The directory of the extension's agent files: the manifest's `agents_dir` as declared, else `agents` then
+/// `.claude/agents`, the first that is a directory under the source; `None` when none is.
+pub fn agents_root(
+    files: &dyn ReadFiles,
+    extension: &Extension,
+    manifest: &ExtensionManifest,
+) -> Result<Option<PathBuf>, AgentsDirType> {
+    let candidates: Vec<&str> = match &manifest.agents_dir {
+        Some(Ok(declared)) => vec![declared.as_str()],
+        Some(Err(value)) => {
+            return Err(AgentsDirType {
+                extension: extension.name.clone(),
+                found: value.found,
+            });
+        }
+        None => vec!["agents", ".claude/agents"],
+    };
+    Ok(candidates
+        .into_iter()
+        .map(|candidate| extension.source.join(candidate))
+        .find(|path| files.is_dir(path)))
+}
+
+/// The agent files of `root`, sorted by name: the files, links followed, whose name ends `.md` and is not
+/// `README.md`. Nothing beneath a subdirectory; a directory that cannot be listed gives none.
+pub fn candidate_files(files: &dyn ReadFiles, root: &Path) -> Vec<PathBuf> {
+    let Ok(mut names) = files.entries(root) else {
+        return Vec::new();
+    };
+    names.sort();
+    names
+        .into_iter()
+        .filter(|name| {
+            let text = name.to_string_lossy();
+            text.ends_with(".md") && text != "README.md"
+        })
+        .map(|name| root.join(name))
+        .filter(|path| files.is_file(path))
+        .collect()
+}
+
+/// Reads the agent file at `path`: its text decoded as UTF-8 with line ends as `\n`, then [`parse`] with the
+/// file name stem.
+pub fn read_agent(files: &dyn ReadFiles, path: &Path) -> Result<CanonicalAgent, SourceError> {
+    let bytes = match files.read(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Err(SourceError::Read(std::io::Error::from(
+                std::io::ErrorKind::NotFound,
+            )));
+        }
+        Err(error) => return Err(SourceError::Read(error)),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| SourceError::NotUtf8)?;
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    parse(&text, &stem).map_err(SourceError::Parse)
+}
+
+/// Every agent of the extensions `mode` lets contribute agents, in walk order and undeduplicated.
+///
+/// An extension whose manifest `hooks` is no table, or whose `agents_dir` is no string, reaches `on_uncaught`
+/// and is skipped; another manifest failure skips it silently; a file that cannot be read reaches
+/// `on_unreadable` with the extension's name and the path, and the walk goes on.
+pub fn known_agents(
+    files: &dyn ReadFiles,
+    extensions: &[&Extension],
+    mode: AdoptExtensions,
+    on_unreadable: &mut dyn FnMut(&str, &Path, &SourceError),
+    on_uncaught: &mut dyn FnMut(&Uncaught),
+) -> Vec<KnownAgent> {
+    let mut known = Vec::new();
+    for extension in extensions {
+        if !adopts(mode, extension, Contribution::Agents) {
+            continue;
+        }
+        let manifest = match load_manifest(files, extension, extension.manifest) {
+            Ok(manifest) => manifest,
+            Err(ManifestError::HooksNotTable { .. }) => {
+                on_uncaught(&Uncaught::HooksNotTable {
+                    extension: extension.name.clone(),
+                });
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let root = match agents_root(files, extension, &manifest) {
+            Ok(Some(root)) => root,
+            Ok(None) => continue,
+            Err(cause) => {
+                on_uncaught(&Uncaught::AgentsDir(cause));
+                continue;
+            }
+        };
+        for path in candidate_files(files, &root) {
+            match read_agent(files, &path) {
+                Ok(agent) => known.push(KnownAgent {
+                    extension: extension.name.clone(),
+                    prefix: manifest.prefix.clone(),
+                    source: path,
+                    agent,
+                }),
+                Err(cause) => on_unreadable(&extension.name, &path, &cause),
+            }
+        }
+    }
+    known
 }
 
 /// Whether Python's `str.strip` strips the character: Unicode white space and the separators U+001C to U+001F.
@@ -422,5 +576,293 @@ mod tests {
             panic!("expected unbuildable");
         };
         assert_eq!(err(bad), ParseError::Unbuildable { message });
+    }
+
+    mod known {
+        use super::*;
+        use crate::extensions::{ExtensionKind, Membership};
+        use crate::files::MemoryFiles;
+        use crate::termination::ConfigValue;
+
+        fn extension(name: &str, manifest: bool) -> Extension {
+            Extension {
+                name: name.into(),
+                kind: ExtensionKind::Standalone,
+                membership: Membership::Adopted,
+                manifest,
+                source: format!("/ws/{name}").into(),
+                prefix: None,
+                load: None,
+                entry: None,
+                config_dir: PathBuf::new(),
+            }
+        }
+
+        fn manifest(agents_dir: Option<Result<String, ConfigValue>>) -> ExtensionManifest {
+            ExtensionManifest {
+                prefix: "p".into(),
+                skills_dir: None,
+                agents_dir,
+                hooks: vec![],
+                doctor: None,
+                lint: vec![],
+                requires: vec![],
+                description: None,
+                load: None,
+                exclude_paths: vec![],
+                exclude_space_kinds: vec![],
+            }
+        }
+
+        const AGENT: &[u8] = b"---\ndescription: d\n---\nbody\n";
+
+        #[test]
+        fn the_root_is_the_first_default_directory() {
+            let e = extension("x", true);
+            let both = MemoryFiles::default()
+                .dir("/ws/x/agents")
+                .dir("/ws/x/.claude/agents");
+            assert_eq!(
+                agents_root(&both, &e, &manifest(None)),
+                Ok(Some("/ws/x/agents".into()))
+            );
+            let claude = MemoryFiles::default().dir("/ws/x/.claude/agents");
+            assert_eq!(
+                agents_root(&claude, &e, &manifest(None)),
+                Ok(Some("/ws/x/.claude/agents".into()))
+            );
+            let none = MemoryFiles::default().dir("/ws/x");
+            assert_eq!(agents_root(&none, &e, &manifest(None)), Ok(None));
+        }
+
+        #[test]
+        fn a_declared_directory_leaves_the_defaults_unread() {
+            let e = extension("x", true);
+            let files = MemoryFiles::default()
+                .dir("/ws/x/agents")
+                .dir("/ws/x/custom");
+            assert_eq!(
+                agents_root(&files, &e, &manifest(Some(Ok("custom".into())))),
+                Ok(Some("/ws/x/custom".into()))
+            );
+            let files = MemoryFiles::default().dir("/ws/x/agents");
+            assert_eq!(
+                agents_root(&files, &e, &manifest(Some(Ok("custom".into())))),
+                Ok(None)
+            );
+        }
+
+        #[test]
+        fn a_link_to_a_directory_is_followed() {
+            let e = extension("x", true);
+            let files = MemoryFiles::default()
+                .dir("/ws/x/real")
+                .link("/ws/x/agents", "real");
+            assert_eq!(
+                agents_root(&files, &e, &manifest(None)),
+                Ok(Some("/ws/x/agents".into()))
+            );
+        }
+
+        #[test]
+        fn an_agents_dir_that_is_no_string_is_a_type_error() {
+            let e = extension("x", true);
+            let value = ConfigValue {
+                text: "3".into(),
+                found: ValueType::Integer,
+            };
+            assert_eq!(
+                agents_root(&MemoryFiles::default(), &e, &manifest(Some(Err(value)))),
+                Err(AgentsDirType {
+                    extension: "x".into(),
+                    found: ValueType::Integer
+                })
+            );
+        }
+
+        #[test]
+        fn candidates_are_the_markdown_files_sorted() {
+            let files = MemoryFiles::default()
+                .with("/r/b.md", b"")
+                .with("/r/a.md", b"")
+                .with("/r/README.md", b"")
+                .with("/r/notes.txt", b"")
+                .with("/r/X.MD", b"")
+                .with("/r/sub/c.md", b"")
+                .with("/r/target.txt", b"")
+                .link("/r/l.md", "target.txt");
+            let names: Vec<PathBuf> = ["a.md", "b.md", "l.md"]
+                .iter()
+                .map(|n| Path::new("/r").join(n))
+                .collect();
+            assert_eq!(candidate_files(&files, Path::new("/r")), names);
+        }
+
+        #[test]
+        fn an_unlistable_directory_has_no_candidates() {
+            let files =
+                MemoryFiles::default().failing_dir("/r", std::io::ErrorKind::PermissionDenied);
+            assert!(candidate_files(&files, Path::new("/r")).is_empty());
+        }
+
+        #[test]
+        fn the_stem_is_the_name_without_its_last_extension() {
+            for (file, stem) in [
+                ("app-runner.md", "app-runner"),
+                ("a.b.md", "a.b"),
+                (".md", ".md"),
+            ] {
+                let files = MemoryFiles::default().with(&format!("/r/{file}"), AGENT);
+                let agent = read_agent(&files, &Path::new("/r").join(file)).unwrap();
+                assert_eq!(agent.name, stem);
+            }
+        }
+
+        #[test]
+        fn line_ends_read_as_newlines() {
+            let files = MemoryFiles::default().with(
+                "/r/a.md",
+                b"---\r\ndescription: d\r\n---\r\none\rtwo\r\nthree",
+            );
+            let agent = read_agent(&files, Path::new("/r/a.md")).unwrap();
+            assert_eq!(agent.body, "one\ntwo\nthree");
+        }
+
+        #[test]
+        fn unreadable_files_are_source_errors() {
+            let files = MemoryFiles::default()
+                .with("/r/bin.md", b"---\n\xff\n---\n")
+                .with("/r/plain.md", b"no frontmatter");
+            assert!(matches!(
+                read_agent(&files, Path::new("/r/bin.md")),
+                Err(SourceError::NotUtf8)
+            ));
+            assert!(matches!(
+                read_agent(&files, Path::new("/r/plain.md")),
+                Err(SourceError::Parse(ParseError::NoFrontmatter))
+            ));
+            assert!(matches!(
+                read_agent(&files, Path::new("/r/missing.md")),
+                Err(SourceError::Read(_))
+            ));
+        }
+
+        type Unreadable = Vec<(String, PathBuf, String)>;
+
+        fn walk(
+            files: &MemoryFiles,
+            extensions: &[&Extension],
+            mode: AdoptExtensions,
+        ) -> (Vec<KnownAgent>, Unreadable, Vec<Uncaught>) {
+            let mut unreadable = Vec::new();
+            let mut uncaught = Vec::new();
+            let agents = known_agents(
+                files,
+                extensions,
+                mode,
+                &mut |e, p, c| unreadable.push((e.to_string(), p.to_path_buf(), c.to_string())),
+                &mut |u| uncaught.push(u.clone()),
+            );
+            (agents, unreadable, uncaught)
+        }
+
+        #[test]
+        fn adoption_decides_who_is_walked() {
+            let with = extension("with", true);
+            let without = extension("without", false);
+            let files = MemoryFiles::default()
+                .with("/ws/with/winter-ext.toml", b"prefix = 'w'")
+                .with("/ws/with/agents/a.md", AGENT)
+                .with("/ws/without/agents/b.md", AGENT);
+            let set = [&with, &without];
+            let (none, ..) = walk(&files, &set, AdoptExtensions::None);
+            assert!(none.is_empty());
+            let (winter, ..) = walk(&files, &set, AdoptExtensions::Winter);
+            assert_eq!(winter.len(), 1);
+            assert_eq!(winter[0].extension, "with");
+            assert_eq!(winter[0].prefix, "w");
+            assert_eq!(winter[0].source, Path::new("/ws/with/agents/a.md"));
+            assert_eq!(winter[0].agent.name, "a");
+        }
+
+        #[test]
+        fn extension_failures_skip_the_extension_only() {
+            let hooks = extension("hooks", true);
+            let dir = extension("dir", true);
+            let broken = extension("broken", true);
+            let fine = extension("fine", true);
+            let files = MemoryFiles::default()
+                .with("/ws/hooks/winter-ext.toml", b"hooks = true")
+                .with("/ws/hooks/agents/a.md", AGENT)
+                .with("/ws/dir/winter-ext.toml", b"agents_dir = 3")
+                .with("/ws/broken/winter-ext.toml", b"provides = false")
+                .with("/ws/broken/agents/a.md", AGENT)
+                .with("/ws/fine/winter-ext.toml", b"")
+                .with("/ws/fine/agents/a.md", AGENT);
+            let (agents, unreadable, uncaught) = walk(
+                &files,
+                &[&hooks, &dir, &broken, &fine],
+                AdoptExtensions::Winter,
+            );
+            assert_eq!(agents.len(), 1);
+            assert_eq!(agents[0].extension, "fine");
+            assert!(unreadable.is_empty());
+            assert_eq!(
+                uncaught,
+                [
+                    Uncaught::HooksNotTable {
+                        extension: "hooks".into()
+                    },
+                    Uncaught::AgentsDir(AgentsDirType {
+                        extension: "dir".into(),
+                        found: ValueType::Integer
+                    }),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_failing_file_is_reported_and_the_next_is_read() {
+            let e = extension("x", true);
+            let files = MemoryFiles::default()
+                .with("/ws/x/winter-ext.toml", b"")
+                .with("/ws/x/agents/a.md", b"no frontmatter")
+                .with("/ws/x/agents/b.md", b"---\n\xff\n---\n")
+                .with("/ws/x/agents/c.md", AGENT);
+            let (agents, unreadable, uncaught) = walk(&files, &[&e], AdoptExtensions::Winter);
+            assert_eq!(agents.len(), 1);
+            assert!(uncaught.is_empty());
+            let paths: Vec<&PathBuf> = unreadable.iter().map(|(_, p, _)| p).collect();
+            assert_eq!(
+                paths,
+                [
+                    Path::new("/ws/x/agents/a.md"),
+                    Path::new("/ws/x/agents/b.md")
+                ]
+            );
+            assert!(unreadable.iter().all(|(name, ..)| name == "x"));
+        }
+
+        #[test]
+        fn repeated_names_are_not_deduplicated() {
+            let one = extension("one", true);
+            let two = extension("two", true);
+            let named = b"---\nname: alpha\ndescription: d\n---\n";
+            let files = MemoryFiles::default()
+                .with("/ws/one/winter-ext.toml", b"")
+                .with("/ws/one/agents/a.md", named)
+                .with("/ws/one/agents/b.md", named)
+                .with("/ws/two/winter-ext.toml", b"")
+                .with("/ws/two/agents/c.md", named);
+            let (agents, ..) = walk(&files, &[&one, &two], AdoptExtensions::Winter);
+            let order: Vec<(&str, &str)> = agents
+                .iter()
+                .map(|a| (a.extension.as_str(), a.agent.name.as_str()))
+                .collect();
+            assert_eq!(
+                order,
+                [("one", "alpha"), ("one", "alpha"), ("two", "alpha")]
+            );
+        }
     }
 }
