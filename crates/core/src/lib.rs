@@ -84,7 +84,10 @@ mod workspace_exclude;
 mod workspace_files;
 mod workspace_root;
 
-pub use agent_models::canonical::{CanonicalAgent, ParseError, Tools, parse as parse_agent};
+pub use agent_models::canonical::{
+    AgentsDirType, CanonicalAgent, KnownAgent, ParseError, SourceError, Tools, Uncaught,
+    agents_root, candidate_files, known_agents, parse as parse_agent, read_agent,
+};
 pub use agent_models::native::{AgentError, NativeAgent, PermissionLoss, native, project};
 pub use agent_models::resolve::{
     AgentResolution, EffortLayer, EffortResolution, ModelResolution, OverrideModel,
