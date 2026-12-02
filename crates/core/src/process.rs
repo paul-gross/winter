@@ -26,6 +26,15 @@ pub struct Identity {
     pub version: &'static str,
 }
 
+/// The home directories a leading `~` names. The library reads no environment or password database: the binary
+/// builds this once and a test builds its own.
+pub struct Homes {
+    /// The home of the invoking user, or `None` when it has none.
+    pub own: Option<PathBuf>,
+    /// The home of the named user, or `None` when the name is unknown.
+    pub user: fn(&str) -> Option<PathBuf>,
+}
+
 /// A snapshot of the process environment, taken once by the binary.
 pub struct ProcessEnv(HashMap<OsString, OsString>);
 
