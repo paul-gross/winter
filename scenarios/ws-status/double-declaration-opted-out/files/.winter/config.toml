@@ -1,0 +1,7 @@
+# workspace configuration
+[[standalone_repository]]
+name = "kit"
+
+[[project_repository]]
+name = "kit"
+extension = false

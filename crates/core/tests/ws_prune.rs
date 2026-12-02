@@ -1140,3 +1140,35 @@ fn outside_a_workspace_the_run_ends_as_a_configuration_error() {
         "{termination:?}"
     );
 }
+
+#[test]
+fn blocks_of_declared_standalones_are_no_candidates_and_a_manifest_less_project_block_is() {
+    let tree = TempTree::new().expect("an isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config(&format!(
+            "{CONFIG}[[standalone_repository]]\nname = 'off'\nextension = false\n\
+             [[standalone_repository]]\nname = 'absent'\n"
+        ))
+        .remote("api", seed())
+        .project("api")
+        .root_repository("")
+        .build()
+        .expect("a workspace");
+    clone_at(&tree, "off", "off");
+    clone_at(&tree, "old", "old");
+    write_blocks(
+        &tree,
+        &[
+            ("off", &["/off/"]),
+            ("absent", &["/absent/"]),
+            ("api", &["/old/"]),
+        ],
+    );
+
+    let ended = prune(&tree, &["--dry-run"], "");
+
+    ended.assert_success("a dry run");
+    assert!(ended.stdout.contains("block api"), "{}", ended.stdout);
+    assert!(!ended.stdout.contains("block off"), "{}", ended.stdout);
+    assert!(!ended.stdout.contains("block absent"), "{}", ended.stdout);
+}

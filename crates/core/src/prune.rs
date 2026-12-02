@@ -14,6 +14,7 @@ use crate::bootstrap::{self, BootstrapError, InitEvent};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::diagnostics::{self, Diagnostics};
+use crate::extensions::{self, ExtensionKind, ExtensionSet};
 use crate::git::{self, GitFailure};
 use crate::managed_block::{Markers, Shape, blocks, shape};
 use crate::ports::Ports;
@@ -194,6 +195,7 @@ pub enum SurveyError {
 #[derive(Debug)]
 pub struct Survey {
     pub workspace: Workspace,
+    pub extensions: ExtensionSet,
     pub scan: Scan,
 }
 
@@ -243,8 +245,13 @@ pub fn survey(
     if request.json && !request.force && !request.dry_run {
         return Err(SurveyError::Refused(BootstrapError::JsonNeedsForce));
     }
-    let scan = scan(ports, diagnostics, &workspace);
-    Ok(Survey { workspace, scan })
+    let extensions = extensions::resolve(ports.files, &workspace);
+    let scan = scan(ports, diagnostics, &workspace, &extensions);
+    Ok(Survey {
+        workspace,
+        extensions,
+        scan,
+    })
 }
 
 /// Removes each candidate of `survey` in scan order, reporting each to `sink`, and then, when anything was
@@ -297,7 +304,12 @@ fn run(
         // A refresh would write into a malformed block, whose lines may be the user's.
         let refreshed = match holds_malformed_block(ports, &workspace.root) {
             Ok(true) => None,
-            Ok(false) => Some(reaggregate(ports, workspace, &retained_blocks)?),
+            Ok(false) => Some(reaggregate(
+                ports,
+                workspace,
+                &survey.extensions,
+                &retained_blocks,
+            )?),
             Err(failure) => Some(Err(failure)),
         };
         let Some(finalized) = refreshed else {
@@ -392,11 +404,21 @@ fn holds_retained(
 }
 
 /// The candidates of `workspace`, each with why it stays. Reads only.
-pub fn scan(ports: &Ports<'_>, diagnostics: &mut Diagnostics<'_>, workspace: &Workspace) -> Scan {
-    ports.in_own_repository(|ports| candidates(ports, diagnostics, workspace))
+pub fn scan(
+    ports: &Ports<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    workspace: &Workspace,
+    set: &ExtensionSet,
+) -> Scan {
+    ports.in_own_repository(|ports| candidates(ports, diagnostics, workspace, set))
 }
 
-fn candidates(ports: &Ports<'_>, diagnostics: &mut Diagnostics<'_>, workspace: &Workspace) -> Scan {
+fn candidates(
+    ports: &Ports<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    workspace: &Workspace,
+    set: &ExtensionSet,
+) -> Scan {
     let root = &workspace.root;
     let mut found = Found {
         ports,
@@ -417,7 +439,7 @@ fn candidates(ports: &Ports<'_>, diagnostics: &mut Diagnostics<'_>, workspace: &
         }
     }
 
-    let (stale, evidence) = stale_blocks(ports, diagnostics, workspace);
+    let (stale, evidence) = stale_blocks(ports, diagnostics, workspace, set);
     for (name, lines) in &stale {
         for group in lines.iter().filter_map(|line| clone_line(line)) {
             let path = ports.files.resolve(&root.join(group));
@@ -555,6 +577,7 @@ fn stale_blocks(
     ports: &Ports<'_>,
     diagnostics: &mut Diagnostics<'_>,
     workspace: &Workspace,
+    set: &ExtensionSet,
 ) -> (Vec<(String, Vec<String>)>, Evidence) {
     let root = &workspace.root;
     let mut unreadable = |cause: String| {
@@ -580,15 +603,15 @@ fn stale_blocks(
         },
         Err(cause) => return unreadable(format!("{}: {cause}", file.display())),
     };
-    let config = &workspace.config;
     let eligible = |name: &str| {
-        config
-            .standalone_repositories
+        set.extensions
             .iter()
-            .any(|standalone| standalone.common.name == name)
-            || config.project_repositories.iter().any(|project| {
-                project.common.name == name && bootstrap::extension(ports, root, project)
-            })
+            .chain(&set.opted_out)
+            .any(|member| member.kind == ExtensionKind::Standalone && member.name == name)
+            || set
+                .extensions
+                .iter()
+                .any(|member| member.kind == ExtensionKind::Project && member.name == name)
     };
     let mut stale = blocks(&content);
     let broken: BTreeSet<&str> = stale
@@ -773,6 +796,7 @@ fn unchanged(ports: &Ports<'_>, workspace: &Workspace, orphan: &Orphan) -> bool 
 pub fn reaggregate(
     ports: &Ports<'_>,
     workspace: &Workspace,
+    set: &ExtensionSet,
     retained_blocks: &[String],
 ) -> Result<Result<(Finalized, bool), GitFailure>, Termination> {
     ports.in_own_repository(|ports| {
@@ -780,7 +804,7 @@ pub fn reaggregate(
             ports,
             &workspace.root,
             workspace.config.adopt_extensions,
-            &bootstrap::eligible(ports, workspace),
+            &bootstrap::eligible(ports, workspace, set),
             &mut |_| Ok((Vec::new(), true)),
             retained_blocks,
         )

@@ -174,7 +174,10 @@ pub use provision::{
     Action as ProvisionAction, CHAIN as PROVISION_CHAIN, CheckMode, Handler, HandlerScope, Request,
     Stage, parse_handlers,
 };
-pub use prune::{Entry, Orphan, OrphanKind, Retained, Scanned};
+pub use prune::{
+    Entry, Orphan, OrphanKind, PruneEnd, PruneEvent, PruneSink, Request as PruneRequest, Retained,
+    Scanned, Survey, prune, survey,
+};
 pub use push::PinnedScopeError;
 pub use ref_tokens::{RefTokenError, expand};
 pub use refresh::tracking_operand;

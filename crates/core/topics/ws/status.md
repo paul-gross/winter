@@ -59,7 +59,8 @@ removed by `ws prune`.
   `local_only_commits` (on a local branch and on no remote-tracking one), `stashes`, and `drift`.
 - `standalones`: the same without `drift`, with `ahead_origin` and `behind_origin` against what the checked-out branch
   tracks.
-- `workspace`: `root_path`, `extensions`, `orphans` (`kind`, `path`, `safe_to_remove`, `notes`), `drift_missing`,
+- `workspace`: `root_path`, `extensions` (the standalones that act as extensions, from the configuration alone;
+  a standalone that it or a project entry of the same name opts out with `extension = false` is left out), `orphans` (`kind`, `path`, `safe_to_remove`, `notes`), `drift_missing`,
   `drift_undeclared`, and `standalone_pins` (`name`, `ref`, `kind`, `locked_commit`, `head_commit`, `config_ref_drift`,
   `head_drift`).
 - `dashboard`: `configured_layout` and `resolved_layout`.

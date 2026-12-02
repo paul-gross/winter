@@ -602,3 +602,32 @@ fn an_environment_with_every_worktree_missing_is_kept_only_without_patterns() {
     assert_eq!(scoped.snapshot().environments, []);
     assert_eq!(scoped.snapshot().unseen.missing_worktrees, 2);
 }
+
+/// The `workspace.extensions` of a collection over `CONFIG` followed by `extra`.
+fn listed(extra: &str) -> Vec<String> {
+    let fixture = Fixture::of(&format!("{CONFIG}{extra}"));
+    fixture.collect(&[]).snapshot().workspace.extensions.clone()
+}
+
+#[test]
+fn a_double_declaration_whose_project_entry_opts_out_is_left_out_of_the_extensions() {
+    let both =
+        "\n[[standalone_repository]]\nname = \"kit\"\n\n[[project_repository]]\nname = \"kit\"\n";
+    assert_eq!(listed(both), ["lib", "tools", "kit"]);
+    let opted = format!("{both}extension = false\n");
+    assert_eq!(listed(&opted), ["lib", "tools"]);
+}
+
+#[test]
+fn opted_out_standalones_are_absent_and_manifest_less_ones_listed_under_no_adoption() {
+    assert_eq!(
+        listed("\n[[standalone_repository]]\nname = \"off\"\nextension = false\n"),
+        ["lib", "tools"]
+    );
+    let fixture = Fixture::of(&format!("adopt_extensions = \"none\"\n{CONFIG}"));
+    fs::write(fixture.root.join("tools/winter-ext.toml"), "").expect("manifest");
+    assert_eq!(
+        fixture.collect(&[]).snapshot().workspace.extensions,
+        ["lib", "tools"]
+    );
+}
