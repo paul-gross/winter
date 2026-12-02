@@ -8,6 +8,8 @@ mod agent_models;
 mod agents_md;
 mod arguments;
 mod bootstrap;
+#[allow(dead_code, reason = "the probe and lint runners consume this seam")]
+mod checks;
 mod config_edit;
 mod config_file;
 mod config_load;

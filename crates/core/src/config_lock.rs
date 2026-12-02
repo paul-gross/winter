@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::config_model;
 use crate::files::{ReadFiles, WriteFiles};
 use crate::git::Sha;
-use crate::termination::{ConfigError, ConfigValue, FileCause, TomlParseError};
+use crate::termination::{ConfigError, ConfigValue, FileCause, TomlParseError, float_repr};
 use crate::workspace_files::LOCK_FILE;
 
 /// The first line of every written lock file.
@@ -178,31 +178,12 @@ fn python_str(value: &toml::Value) -> Option<String> {
     match value {
         toml::Value::String(text) => Some(text.clone()),
         toml::Value::Integer(number) => Some(number.to_string()),
-        toml::Value::Float(number) => Some(python_float(*number)),
+        toml::Value::Float(number) => Some(float_repr(*number)),
         toml::Value::Boolean(true) => Some("True".to_owned()),
         toml::Value::Boolean(false) => Some("False".to_owned()),
         toml::Value::Datetime(moment) => Some(moment.to_string()),
         toml::Value::Array(_) | toml::Value::Table(_) => None,
     }
-}
-
-/// A float as Python's `repr` renders it: the shortest round-trip digits, an exponent written `e+20` or `e-05`.
-fn python_float(number: f64) -> String {
-    if number.is_nan() {
-        return "nan".to_owned();
-    }
-    if number.is_infinite() {
-        return if number < 0.0 { "-inf" } else { "inf" }.to_owned();
-    }
-    let rendered = format!("{number:?}");
-    let Some((mantissa, exponent)) = rendered.split_once('e') else {
-        return rendered;
-    };
-    let (sign, digits) = match exponent.strip_prefix('-') {
-        Some(digits) => ('-', digits),
-        None => ('+', exponent),
-    };
-    format!("{mantissa}e{sign}{digits:0>2}")
 }
 
 /// The lock file text of `entries`, which are given in order of name.
@@ -385,19 +366,6 @@ mod tests {
             read_text(&lock_with("ref = true\nkind = \"tag\"\ncommit = false\n")).expect("a lock");
         assert_eq!(read["n"].r#ref, "True");
         assert_eq!(read["n"].commit, "False");
-    }
-
-    #[test]
-    fn floats_render_as_python_renders_them() {
-        for (number, text) in [
-            (1.0, "1.0"),
-            (1e20, "1e+20"),
-            (1e-5, "1e-05"),
-            (-2.5e-7, "-2.5e-07"),
-            (f64::INFINITY, "inf"),
-        ] {
-            assert_eq!(python_float(number), text);
-        }
     }
 
     #[test]
