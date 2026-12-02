@@ -80,7 +80,11 @@ pub fn script(stub: &Stub, root: &Path) -> String {
         "n=1\nwhile :; do\n  c=\"$d/$(printf '%03d' \"$n\")\"\n  mkdir \"$c\" 2>/dev/null && break\n  \
          n=$((n + 1))\n  [ \"$n\" -gt 9999 ] && exit 127\ndone\n",
     );
-    let _ = writeln!(text, "printf '%s\\0' \"$@\" > \"$c/{ARGV}\"");
+    let _ = writeln!(text, ": > \"$c/{ARGV}\"");
+    let _ = writeln!(
+        text,
+        "if [ \"$#\" -gt 0 ]; then printf '%s\\0' \"$@\" > \"$c/{ARGV}\"; fi"
+    );
     let _ = writeln!(
         text,
         "printf '%s' {} > \"$c/{PROGRAM}\"",
