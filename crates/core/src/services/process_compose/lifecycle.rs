@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use super::declarations::{self, PcDeclarationError};
 use super::doctor::{INSTALL_URL, min_text};
 use super::instance::{
-    CallEnvironment, Instance, PcScope, Supervisor, alive, has_state, inspect, lock_or_unlocked,
-    presence, read_state, reap, recover, remove_files, socket_path,
+    CallEnvironment, ControlFailure, Instance, PcScope, Supervisor, alive, has_state, inspect,
+    lock_or_unlocked, presence, read_state, reap, recover, remove_files, socket_path,
 };
 use crate::diagnostics;
 use crate::pattern_match::fnmatchcase;
@@ -17,6 +17,17 @@ use crate::services::provider::{Invocation, ProviderFailure, Target};
 /// Why a process-compose action ended; every failure exits 1.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PcFailure {
+    /// Inspection cannot present a stale daemon as stopped services.
+    #[error(
+        "scope {scope}: the daemon at {} is unreachable: {}; run `winter service up {scope}` or \
+         `winter service down {scope}` to recover the scope",
+        socket.display(), control_ending(cause)
+    )]
+    Unreachable {
+        scope: String,
+        socket: PathBuf,
+        cause: ControlFailure,
+    },
     /// The root of the scope is gone, and a removed root is never recreated.
     #[error("scope {scope}: its root {} does not exist", root.display())]
     MissingRoot { scope: String, root: PathBuf },
@@ -94,6 +105,12 @@ pub enum PcFailure {
     Start { cause: String },
     #[error("{}: {cause}", path.display())]
     Io { path: PathBuf, cause: String },
+}
+
+fn control_ending(cause: &ControlFailure) -> String {
+    match cause {
+        ControlFailure::Exit { exit, stderr } => ending(*exit, stderr),
+    }
 }
 
 fn binary_missing(left: Option<&(String, PathBuf)>) -> String {

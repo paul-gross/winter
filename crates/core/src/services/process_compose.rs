@@ -7,6 +7,8 @@ pub(crate) mod instance;
 pub(crate) mod lifecycle;
 pub(crate) mod logs;
 pub(crate) mod status;
+#[cfg(test)]
+mod status_tests;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +21,11 @@ use super::provider::{
 use crate::scope_env::LaunchEnvironment;
 
 /// The provider that runs services under one process-compose daemon per scope.
+///
+/// Status reads the launch environment's port base and inspects the scope without locking or writing.
+/// Declared services precede undeclared supervisor processes. An absent endpoint reports stopped services;
+/// stale and malformed endpoints fail with exit 1 rather than appearing ready. Declaration failures name
+/// the provider configuration file, and unreachable endpoints name the recovery commands.
 #[derive(Default)]
 pub struct ProcessCompose;
 
@@ -63,11 +70,11 @@ impl ServiceProvider for ProcessCompose {
 
     fn status(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
+        env: &LaunchEnvironment,
     ) -> Result<StatusDocument, ProviderFailure> {
-        unbuilt("status")
+        status::status(call, target, env).map_err(Into::into)
     }
 
     fn restart(&self, _: &mut Invocation<'_, '_>, _: &[String]) -> Result<(), ProviderFailure> {
@@ -187,14 +194,6 @@ mod tests {
             provider.up(call, &target(), &environment(), Duration::from_secs(1))
         });
         assert_unbuilt(answer, "up");
-    }
-
-    #[test]
-    fn status_fails_naming_the_action() {
-        let answer = calling(&ProcessCompose, |provider, call| {
-            provider.status(call, &target(), &environment())
-        });
-        assert_unbuilt(answer, "status");
     }
 
     #[test]
