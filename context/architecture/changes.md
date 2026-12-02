@@ -23,6 +23,7 @@ A visible command also has a topic, and the reference to that topic is a [shared
 | A domain module                           | One `mod` line in `crates/core/src/lib.rs`, or in the parent module's file                                                                                                                           |
 | A service interface item | Its module under `crates/core/src/services/`, and a named re-export on that module's `pub use` line in `lib.rs`; provider module boundaries are in [structure.md](./structure.md#modules). |
 | A provider host method | `crates/core/src/services/host.rs` and every implementation; OS ownership is in [structure.md](./structure.md#modules). |
+| A `Contribution` kind                     | `crates/core/src/extensions.rs`: the variant, and its arm in `extensions::adopts`                                                                                                                    |
 | A `Termination` variant                   | `crates/core/src/termination.rs`                                                                                                                                                                     |
 | A `CommandError` or `ConfigError` variant | `crates/core/src/termination.rs`                                                                                                                                                                     |
 | A port, or a field of `Context`           | `crates/core/src/context.rs` and `crates/core/src/process.rs`                                                                                                                                        |
@@ -406,9 +407,9 @@ Membership comes from the `ExtensionSet` that `extensions::resolve` answers for 
 once and hands that one set to every step that needs it, so that all of its steps act on one snapshot of the
 configuration. Two flows resolve more than once:
 
-- `ws init` resolves twice in `bootstrap::reconcile`: after the projects target, to decide the standalone target, and
-  again after the standalone fan-out, which may have cloned a checkout. `reconcile` keeps the second set bound, and
-  every later extension step of `ws init` takes that set and resolves nothing itself.
+- `ws init` resolves twice in `bootstrap::reconcile`, where [structure.md](./structure.md#modules) places the two
+  resolutions. `reconcile` keeps the second set bound, and every later extension step of `ws init` other than hook
+  dispatch takes that set and resolves nothing itself.
 - Hook dispatch resolves at each dispatch, so a command that dispatches for several targets resolves once per dispatch.
 
 A step never builds the membership itself from the repository entries of the configuration. After a checkout a step
@@ -419,25 +420,26 @@ Whether a step takes a contribution from one extension is the answer of `extensi
 `adopt_extensions` mode, that `Extension`, and the `Contribution` the step consumes. A step decides this for one
 extension from nothing else: not from `RepositoryCommon::extension`, not from the `adopt_extensions` mode read by
 itself, and not from whether `winter-ext.toml` is present, which `Extension::manifest` already holds and `adopts`
-already weighs. A contribution kind that is new is a new variant of `Contribution` with its row in `adopts`, not a test
-in the step.
+already weighs. A new contribution kind is a [shared edit](#what-stays-a-shared-edit), not a test in the step.
 
 `winter-ext.toml` is read only through `extensions::manifest::load`, which other modules call as
 `extensions::load_manifest`, with the member's `manifest` flag as `present`. No other code opens or parses the file.
-The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. It only reads:
-it starts none of the programs a manifest declares, so reading what is declared stays apart from acting on it.
+The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that
+acts on what a manifest declares, by writing a file or starting a program, does so in its own code after `load`
+returns, and adds nothing to `load` that writes or starts anything.
 
-A failed load is a `ManifestError`. A step that reports it does so as a `RepoError` whose `message` is
-`RepoMessage::Manifest` holding that error, and code that tells manifest failures apart matches the variant, never the
-rendered text. `ManifestError::ExcludesDeclaration`, a malformed `[excludes]` table, is its own kind: it is the one
-manifest error a run may fail on, and a step that treats it differently matches
-`RepoMessage::Manifest(ManifestError::ExcludesDeclaration(_))`. What a step does with a failed load, whether it fails
-the run, skips the extension, or carries on without what the manifest declares, is that step's own contract, and
-the load decides none of it.
+A failed load is a `ManifestError`. A step that reports it as a repository error does so as a `RepoError` whose
+`message` is `RepoMessage::Manifest` holding that error, except hook dispatch, which carries it inside the hook's own
+`RepoMessage` variant. Code that tells manifest failures apart matches the variant, never the rendered text.
+`ManifestError::ExcludesDeclaration`, a malformed `[excludes]` table, is its own kind, and a step that treats it
+differently matches `RepoMessage::Manifest(ManifestError::ExcludesDeclaration(_))`. What a step does with a failed load,
+whether it reports it in another shape, fails the run, skips the extension, or carries on without what the manifest
+declares, is that step's own contract, and the load decides none of it.
 
-A warning about one extension is an `InitEvent::RepoAction` whose `action` is `Action::ExtensionWarning`, with the
-extension's name as `repo`, its source as `location`, and the warning as `detail`. `bootstrap::text` writes it on
-stderr, and a step writes no warning line of its own.
+A warning about one extension that a step reports as an event is an `InitEvent::RepoAction` whose `action` is
+`Action::ExtensionWarning`, with the extension's name as `repo`, its source as `location`, and the warning as `detail`;
+`bootstrap::text` writes it on stderr. A step whose contract writes a WARNING log record instead writes it through the
+`Diagnostics` it is handed, never as a line of its own on stdout or stderr.
 
 ## A dependency
 
