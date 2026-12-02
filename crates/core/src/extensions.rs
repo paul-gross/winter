@@ -2,6 +2,11 @@
 
 mod manifest;
 
+pub use manifest::{
+    ExtensionManifest, ManifestError, RemovedManifestKey, SourceDirKey, load as load_manifest,
+    overlap,
+};
+
 use std::path::PathBuf;
 
 use crate::config_model::{
