@@ -70,6 +70,10 @@ mod tests {
             false
         }
 
+        fn is_executable(&self, _path: &Path) -> bool {
+            false
+        }
+
         fn entries(&self, _path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
             Err(std::io::ErrorKind::NotADirectory.into())
         }

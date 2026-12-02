@@ -3367,6 +3367,10 @@ mod tests {
             self.files.is_dir(path)
         }
 
+        fn is_executable(&self, path: &Path) -> bool {
+            self.files.is_executable(path)
+        }
+
         fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
             self.files.entries(path)
         }

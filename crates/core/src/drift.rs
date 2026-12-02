@@ -266,6 +266,10 @@ mod tests {
             true
         }
 
+        fn is_executable(&self, _path: &Path) -> bool {
+            false
+        }
+
         fn entries(&self, _path: &Path) -> std::io::Result<Vec<OsString>> {
             Ok(self.0.clone())
         }
