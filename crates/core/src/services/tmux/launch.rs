@@ -241,7 +241,7 @@ fn sources(scope: &str, service: &ServiceDecl) -> bool {
     scope != WORKSPACE_SCOPE || !service.env.is_empty()
 }
 
-fn scope_root(root: &Path, scope: &str) -> PathBuf {
+pub(super) fn scope_root(root: &Path, scope: &str) -> PathBuf {
     if scope == WORKSPACE_SCOPE {
         root.to_path_buf()
     } else {
