@@ -21,7 +21,10 @@ pub use process::{
     invoke_with_stdout,
 };
 pub use stacked::StackedEnvs;
-pub use tree::{Found, TempTree, snapshot, snapshot_outside_git};
+pub use tree::{
+    Found, TempTree, mode_of, modified_of, set_mode, set_modified_to, snapshot,
+    snapshot_outside_git,
+};
 pub use workspace::{
     Workspace, WorkspaceBuilder, read_workspace_file, rooted_workspace, stand_in_git,
     workspace_git, workspace_path,
