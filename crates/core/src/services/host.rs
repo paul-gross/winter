@@ -70,6 +70,9 @@ pub trait ProviderHost: Sync {
     fn is_writable_dir(&self, path: &Path) -> bool;
     /// The working directory of the invocation the host serves.
     fn working_dir(&self) -> &Path;
+    /// The path of the executable the invocation runs as, which a launch line names for the programs it pipes
+    /// through.
+    fn executable(&self) -> &Path;
     fn exists(&self, path: &Path) -> bool;
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Creates one level; `AlreadyExists` succeeds, including an existing file.
@@ -141,11 +144,23 @@ pub enum SignalError {
 
 /// A deterministic host shared by provider unit tests. Setup and recorded calls live in `state`.
 #[cfg(test)]
-#[derive(Default)]
 pub(crate) struct MemoryHost {
     pub(crate) state: std::sync::Mutex<MemoryState>,
     /// What `working_dir` answers; set by the test, outside the state because it is borrowed.
     pub(crate) working_dir: std::path::PathBuf,
+    /// What `executable` answers; a fixed path unless the test sets its own.
+    pub(crate) program: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl Default for MemoryHost {
+    fn default() -> Self {
+        Self {
+            state: Default::default(),
+            working_dir: Default::default(),
+            program: "/opt/winter/bin/winter-workspace".into(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -286,6 +301,10 @@ impl ProviderHost for MemoryHost {
 
     fn working_dir(&self) -> &Path {
         &self.working_dir
+    }
+
+    fn executable(&self) -> &Path {
+        &self.program
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -738,6 +757,10 @@ mod tests {
     fn writable_directories_and_the_working_directory_are_scripted() {
         let host = MemoryHost::at("/cwd");
         assert_eq!(host.working_dir(), Path::new("/cwd"));
+        assert_eq!(
+            host.executable(),
+            Path::new("/opt/winter/bin/winter-workspace")
+        );
         let directory = Path::new("/dir");
         host.create_dir(directory).expect("directory");
         assert!(!host.is_writable_dir(directory));

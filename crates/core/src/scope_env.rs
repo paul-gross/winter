@@ -321,6 +321,19 @@ pub fn print(
     }
 }
 
+/// Python's shlex.quote safe alphabet, preserving every other byte inside single quotes.
+pub(crate) fn quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
+    {
+        value.to_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\"'\"'"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -1070,5 +1083,21 @@ mod tests {
 
         assert_eq!(launch.remove, MANAGED_NAMES);
         assert_eq!(launch.env, managed_variables(&recorded(4)));
+    }
+
+    #[test]
+    fn quotes_match_shlex_exactly() {
+        for (value, expected) in [
+            ("", "''"),
+            ("a/b:c", "a/b:c"),
+            ("AZaz09_@%+=:,./-", "AZaz09_@%+=:,./-"),
+            ("it's", "'it'\"'\"'s'"),
+            ("one\ntwo", "'one\ntwo'"),
+            ("$HOME with space", "'$HOME with space'"),
+            ("é", "'é'"),
+            ("\\`\";\t", "'\\`\";\t'"),
+        ] {
+            assert_eq!(quote(value), expected, "{value:?}");
+        }
     }
 }

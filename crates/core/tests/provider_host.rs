@@ -20,7 +20,11 @@ use in_process::RefusingHttp;
 #[test]
 fn filesystem_operations_preserve_the_provider_contract() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let directory = tree.root().join("ws/private/nested");
     host.create_dir_all(&directory, 0o700)
         .expect("private directories");
@@ -73,7 +77,11 @@ fn filesystem_operations_preserve_the_provider_contract() {
 #[test]
 fn executable_access_distinguishes_regular_file_permissions() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let executable = tree.root().join("bin/provider");
     tree.executable(&executable, "#!/bin/sh\nexit 0\n")
         .expect("executable fixture");
@@ -92,13 +100,21 @@ fn lock_waits_for_the_other_guards_drop() {
     let tree = TempTree::new().expect("isolated tree");
     let path = tree.root().join("ws/provider.lock");
     let root = tree.root().to_path_buf();
-    let host = OsProviderHost::new(root.clone(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        root.clone(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let guard = host.lock(&path).expect("first lock");
     let (ready_tx, ready_rx) = mpsc::channel();
     let (locked_tx, locked_rx) = mpsc::channel();
     let waiter = std::thread::spawn(move || {
         ready_tx.send(()).expect("announce lock attempt");
-        let host = OsProviderHost::new(root, &RefusingHttp);
+        let host = OsProviderHost::new(
+            root,
+            "/opt/winter/bin/winter-workspace".into(),
+            &RefusingHttp,
+        );
         let _guard = host.lock(&path).expect("second lock");
         locked_tx.send(()).expect("announce acquired lock");
     });
@@ -120,7 +136,11 @@ fn lock_waits_for_the_other_guards_drop() {
 #[test]
 fn process_observation_and_signals_are_confined_to_an_owned_child() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     assert_eq!(host.uid(), rustix::process::getuid().as_raw());
     let own = std::process::id();
     let cmdline = host.cmdline(own).expect("our command line");
@@ -188,7 +208,11 @@ fn process_observation_and_signals_are_confined_to_an_owned_child() {
 #[test]
 fn stat_accepts_non_utf8_comm_and_preserves_each_field() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let name = OsStr::from_bytes(b"odd ) \xff");
     let executable = tree.root().join("bin").join(name);
     tree.executable(&executable, "#!/bin/sh\nkill -STOP $$\nexit 0\n")
@@ -247,7 +271,11 @@ fn stat_accepts_non_utf8_comm_and_preserves_each_field() {
 #[test]
 fn probe_reports_no_such_process_after_reaping_with_its_process_group_held() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let stopped_child = |group: u32| {
         let child = OwnedChild(
             Command::new("/bin/sh")
@@ -318,14 +346,22 @@ impl Drop for OwnedChild {
 #[test]
 fn working_directory_is_the_one_the_host_was_given() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().join("ws"), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().join("ws"),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     assert_eq!(host.working_dir(), tree.root().join("ws"));
 }
 
 #[test]
 fn writable_directory_needs_a_directory_with_write_access() {
     let tree = TempTree::new().expect("isolated tree");
-    let host = OsProviderHost::new(tree.root().to_path_buf(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        tree.root().to_path_buf(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let directory = tree.root().join("ws/open");
     host.create_dir_all(&directory, 0o700).expect("directory");
     let file = directory.join("file");
