@@ -1,5 +1,6 @@
 //! The resolved extension membership of declared repositories.
 
+pub(crate) mod context_file;
 mod manifest;
 
 pub use manifest::{
