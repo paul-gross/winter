@@ -234,10 +234,13 @@ pub use services::tmux::{
     LogPattern as TmuxLogPattern, LogPatternError as TmuxLogPatternError,
     OsProcessTable as TmuxOsProcessTable, Ownership as TmuxOwnership, Pane as TmuxPane,
     ProcessError as TmuxProcessError, ProcessTable as TmuxProcessTable,
-    SessionName as TmuxSessionName, SessionRow as TmuxSessionRow, Terminated as TmuxTerminated,
+    ScopeSelection as TmuxScopeSelection, Selected as TmuxSelected, SessionName as TmuxSessionName,
+    SessionRow as TmuxSessionRow, Terminated as TmuxTerminated,
     TerminationFailure as TmuxTerminationFailure, Tmux, TmuxClient,
     base_environment as tmux_base_environment, log_pattern as tmux_log_pattern,
-    session_name as tmux_session_name, terminate as tmux_terminate,
+    owned_scopes as tmux_owned_scopes, select_patterns as tmux_select_patterns,
+    select_target as tmux_select_target, session_name as tmux_session_name,
+    terminate as tmux_terminate,
 };
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
