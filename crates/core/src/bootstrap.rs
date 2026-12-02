@@ -5,8 +5,9 @@ use std::sync::mpsc;
 
 use crate::agents_md::{self, Placement};
 use crate::config_load;
-use crate::config_model::{LoadMode, ProjectRepository, Workspace, WorkspaceConfig};
+use crate::config_model::Workspace;
 use crate::diagnostics::Diagnostics;
+use crate::extensions::{self, ExtensionKind, ExtensionSet};
 use crate::git::GitFailure;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
@@ -432,11 +433,12 @@ pub fn reconcile(
 ) -> Result<RunEnd, InitError> {
     let workspace = config_load::load(ports.files, start)
         .map_err(|error| InitError::Config(Box::new(error)))?;
-    let mut emit = |event: InitEvent| sink(&event, diagnostics);
-    Ok(match reconcile_loaded(ports, env, &workspace, &mut emit) {
-        Ok(success) => RunEnd::Completed { success },
-        Err(ending) => RunEnd::Stopped(ending),
-    })
+    Ok(
+        match reconcile_loaded(ports, env, &workspace, diagnostics, sink) {
+            Ok(success) => RunEnd::Completed { success },
+            Err(ending) => RunEnd::Stopped(ending),
+        },
+    )
 }
 
 pub(crate) type Emit<'a> = dyn FnMut(InitEvent) -> Result<(), Termination> + 'a;
@@ -503,53 +505,41 @@ pub(crate) fn block(
     Ok(true)
 }
 
-/// Whether `project` is an extension: it does not opt out, and its checkout holds `winter-ext.toml`.
-pub(crate) fn extension(ports: &Ports<'_>, root: &Path, project: &ProjectRepository) -> bool {
-    project.common.extension
-        && ports.files.is_file(
-            &root
-                .join(PROJECTS_DIR)
-                .join(&project.common.name)
-                .join("winter-ext.toml"),
-        )
-}
-
-fn projects_only(config: &WorkspaceConfig) -> impl Iterator<Item = &ProjectRepository> {
-    config.project_repositories.iter().filter(|project| {
-        !config
-            .standalone_repositories
-            .iter()
-            .any(|standalone| standalone.common.name == project.common.name)
-    })
-}
-
-/// The extensions that get an exclude block of their own: each standalone whose location exists, then each
-/// project that is an extension, in merged order. A location outside the root is left out.
-pub(crate) fn eligible(ports: &Ports<'_>, workspace: &Workspace) -> Vec<Eligible> {
+/// The extensions that get an exclude block of their own: each declared standalone whose location exists,
+/// members of `set.extensions` and of `set.opted_out` alike, in the order of the configuration's entries, then
+/// each `Project` member of `set.extensions`. A location outside the root is left out.
+pub(crate) fn eligible(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    set: &ExtensionSet,
+) -> Vec<Eligible> {
     let root = &workspace.root;
-    let config = &workspace.config;
-    let standalone = config
+    let standalones = workspace
+        .config
         .standalone_repositories
         .iter()
-        .map(|repo| {
-            (
-                &repo.common.name,
-                standalone_location(root, &repo.common.name, &repo.path),
-            )
+        .filter_map(|repo| {
+            set.extensions.iter().chain(&set.opted_out).find(|member| {
+                member.kind == ExtensionKind::Standalone && member.name == repo.common.name
+            })
         })
-        .filter(|(_, location)| ports.files.exists(location));
-    let projects = projects_only(config)
-        .filter(|project| extension(ports, root, project))
-        .map(|project| {
-            (
-                &project.common.name,
-                root.join(PROJECTS_DIR).join(&project.common.name),
-            )
-        });
-    standalone
+        .collect::<Vec<_>>();
+    let mut seen: Vec<&str> = Vec::new();
+    let standalones = standalones.into_iter().filter(|member| {
+        let fresh = !seen.contains(&member.name.as_str());
+        seen.push(&member.name);
+        fresh
+    });
+    let projects = set
+        .extensions
+        .iter()
+        .filter(|member| member.kind == ExtensionKind::Project);
+    standalones
+        .filter(|member| ports.files.exists(&member.source))
         .chain(projects)
-        .filter_map(|(name, location)| {
-            let resolved = ports.files.resolve(&location);
+        .filter_map(|member| {
+            let location = &member.source;
+            let resolved = ports.files.resolve(location);
             let resolved_root = ports.files.resolve(root);
             if resolved == resolved_root || !resolved.starts_with(&resolved_root) {
                 return None;
@@ -558,7 +548,7 @@ pub(crate) fn eligible(ports: &Ports<'_>, workspace: &Workspace) -> Vec<Eligible
             // not the in-workspace directory to which that entry happens to point.
             let relative = location.strip_prefix(root).ok()?;
             Some(Eligible {
-                name: name.clone(),
+                name: member.name.clone(),
                 relative: relative.display().to_string(),
             })
         })
@@ -612,10 +602,13 @@ fn reconcile_loaded(
     ports: &Ports<'_>,
     env: &ProcessEnv,
     workspace: &Workspace,
-    emit: &mut Emit<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    sink: &mut InitSink<'_>,
 ) -> Result<bool, Termination> {
     let root = &workspace.root;
     let config = &workspace.config;
+    let mut emit = |event: InitEvent| sink(&event, diagnostics);
+    let emit: &mut Emit<'_> = &mut emit;
     emit(InitEvent::TargetStarted {
         target: "projects/".to_owned(),
     })?;
@@ -674,14 +667,10 @@ fn reconcile_loaded(
         success: projects_ok,
     })?;
 
-    let active = !config.standalone_repositories.is_empty()
-        || projects_only(config).any(|project| {
-            let common = &project.common;
-            !common.extension
-                || extension(ports, root, project)
-                || (common.load != Some(LoadMode::None)
-                    && (common.load.is_some() || common.entry.is_some()))
-        });
+    let first = extensions::resolve(ports.files, workspace);
+    let active = !(first.extensions.is_empty()
+        && first.context_only.is_empty()
+        && first.opted_out.is_empty());
     let mut standalone_ok = true;
     if active {
         emit(InitEvent::TargetStarted {
@@ -703,11 +692,8 @@ fn reconcile_loaded(
             .collect();
         standalone_ok &= fan_out(ports, env, &declared, &standalones, emit)?;
     }
-    let eligible = if active {
-        eligible(ports, workspace)
-    } else {
-        Vec::new()
-    };
+    let second = extensions::resolve(ports.files, workspace);
+    let eligible = eligible(ports, workspace, &second);
     let (finalized, complete) = match workspace_exclude::finalize(
         ports,
         root,

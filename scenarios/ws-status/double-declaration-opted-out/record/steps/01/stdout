@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "environments": [],
+  "projects": [],
+  "standalones": [
+    {
+      "repo": "kit",
+      "branch": "main",
+      "behind_origin": 0,
+      "ahead_origin": 0,
+      "dirty": 0,
+      "local_only_commits": 0,
+      "stashes": 0
+    }
+  ],
+  "workspace": {
+    "root_path": "<ROOT>/ws",
+    "extensions": [],
+    "orphans": [],
+    "drift_missing": [],
+    "drift_undeclared": [],
+    "standalone_pins": []
+  },
+  "dashboard": {
+    "configured_layout": "auto",
+    "resolved_layout": "repos-as-rows"
+  }
+}

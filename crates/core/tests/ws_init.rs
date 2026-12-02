@@ -383,3 +383,59 @@ fn eligibility_follows_links_for_confinement_but_keeps_the_declared_relative_pat
         assert!(!content.contains("/actual/"));
     }
 }
+
+#[test]
+fn an_opted_out_standalone_is_cloned_and_blocks_follow_the_order_of_the_entries() {
+    let tree = TempTree::new().expect("tree");
+    root(&tree);
+    remote(&tree, "a");
+    remote(&tree, "b");
+    config(
+        &tree,
+        "[[standalone_repository]]\nname = 'a'\nextension = false\nurl = 'https://fixture.invalid/a.git'\n[[standalone_repository]]\nname = 'b'\nurl = 'https://fixture.invalid/b.git'\n",
+    );
+    let (result, events) = run(&tree);
+    success(result);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, InitEvent::RepoAction { repo, action: Action::Cloned, .. } if repo == "a"))
+    );
+    let content = exclude(&tree);
+    let first = content
+        .find("# >>> a (managed by winter)\n/a/\n")
+        .expect("block a");
+    let second = content
+        .find("# >>> b (managed by winter)\n/b/\n")
+        .expect("block b");
+    assert!(first < second, "{content}");
+}
+
+#[test]
+fn a_manifest_less_project_starts_no_standalone_target_until_it_holds_a_manifest() {
+    let tree = TempTree::new().expect("tree");
+    root(&tree);
+    remote(&tree, "api");
+    config(
+        &tree,
+        "[[project_repository]]\nname = 'api'\nurl = 'https://fixture.invalid/api.git'\n",
+    );
+    let started = |events: &[InitEvent]| {
+        events.iter().any(
+            |event| matches!(event, InitEvent::TargetStarted { target } if target == "standalone/"),
+        )
+    };
+    let (result, events) = run(&tree);
+    success(result);
+    assert!(!started(&events));
+    assert!(!exclude(&tree).contains("# >>> api"));
+    fs::write(
+        tree.workspace_dir().join("projects/api/winter-ext.toml"),
+        "",
+    )
+    .expect("manifest");
+    let (result, events) = run(&tree);
+    success(result);
+    assert!(started(&events));
+    assert!(exclude(&tree).contains("# >>> api (managed by winter)\n/projects/api/\n"));
+}

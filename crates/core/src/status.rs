@@ -19,6 +19,7 @@ use crate::drift::{self, Drift};
 use crate::env_index;
 use crate::env_selection::EnvRule;
 use crate::environments;
+use crate::extensions::{self, ExtensionKind};
 use crate::fan_out::{Group, Message, STATUS_PROBES, fan_out};
 use crate::git::{self, GitFailure, REPO_ATTRIBUTE, REPO_ERROR_TYPE, STATUS_SPAN};
 use crate::locations;
@@ -838,13 +839,14 @@ fn gather(
         }
     }
 
-    let extensions = config
-        .standalone_repositories
+    let set = extensions::resolve(ports.files, workspace);
+    let extensions = set
+        .extensions
         .iter()
-        .filter(|standalone| standalone.common.extension)
-        .map(|standalone| standalone.common.name.clone())
+        .filter(|member| member.kind == ExtensionKind::Standalone)
+        .map(|member| member.name.clone())
         .collect();
-    let orphans = prune::scan(ports, diagnostics, workspace).orphans;
+    let orphans = prune::scan(ports, diagnostics, workspace, &set).orphans;
     let standalone_pins = snapshot(ports, diagnostics, root, &config.standalone_repositories);
 
     let configured = config.dashboard_layout;
