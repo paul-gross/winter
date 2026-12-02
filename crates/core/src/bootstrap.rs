@@ -100,6 +100,9 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                     Stdout,
                     format!("AGENTS.md safety rules updated at {location}"),
                 ),
+                Action::AgentsWinterUpdated => {
+                    (Stdout, format!("AGENTS.winter.md updated: {detail}"))
+                }
                 Action::WorktreeCreated => (Stdout, format!("worktree created at {location}")),
                 Action::UpstreamInferred => (Stdout, format!("inferred upstream set: {detail}")),
                 Action::PinnedTrackingSet => (Stdout, format!("pinned tracking set: {detail}")),
@@ -526,6 +529,7 @@ fn reconcile_loaded(
     for event in blocks {
         emit(event)?;
     }
+    standalone_ok &= extensions::context_file::render(ports, workspace, &second, emit)?;
     if active {
         emit(InitEvent::TargetCompleted {
             target: "standalone/".to_owned(),
@@ -676,6 +680,7 @@ mod tests {
             (Action::ExcludeBlockUpdated, "exclude_block_updated"),
             (Action::ExcludeBlockRemoved, "exclude_block_removed"),
             (Action::AgentsMdUpdated, "agents_md_updated"),
+            (Action::AgentsWinterUpdated, "agents_winter_updated"),
             (Action::WorktreeCreated, "worktree_created"),
             (Action::UpstreamInferred, "upstream_inferred"),
             (Action::PinnedTrackingSet, "pinned_tracking_set"),
@@ -741,6 +746,7 @@ mod tests {
             Action::ExcludeBlockUpdated,
             Action::ExcludeBlockRemoved,
             Action::AgentsMdUpdated,
+            Action::AgentsWinterUpdated,
             Action::WorktreeCreated,
             Action::UpstreamInferred,
             Action::PinnedTrackingSet,
@@ -907,6 +913,11 @@ mod tests {
                 Action::AgentsMdUpdated,
                 Stdout,
                 "AGENTS.md safety rules updated at /w/alpha/api",
+            ),
+            (
+                Action::AgentsWinterUpdated,
+                Stdout,
+                "AGENTS.winter.md updated: d",
             ),
             (
                 Action::WorktreeCreated,

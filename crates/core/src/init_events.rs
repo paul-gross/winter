@@ -62,6 +62,9 @@ pub enum Action {
     /// `detail`: the name of the extension block the workspace's exclude file lost.
     ExcludeBlockRemoved,
     AgentsMdUpdated,
+    /// `detail`: the names of the rendered extensions, sorted and joined by `, `. The repo is `winter-extensions`
+    /// and the location the file.
+    AgentsWinterUpdated,
     WorktreeCreated,
     /// `detail`: the upstream.
     UpstreamInferred,
@@ -148,6 +151,7 @@ impl Action {
             Self::ExcludeBlockUpdated => "exclude_block_updated",
             Self::ExcludeBlockRemoved => "exclude_block_removed",
             Self::AgentsMdUpdated => "agents_md_updated",
+            Self::AgentsWinterUpdated => "agents_winter_updated",
             Self::WorktreeCreated => "worktree_created",
             Self::UpstreamInferred => "upstream_inferred",
             Self::PinnedTrackingSet => "pinned_tracking_set",

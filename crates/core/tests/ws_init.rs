@@ -439,3 +439,114 @@ fn a_manifest_less_project_starts_no_standalone_target_until_it_holds_a_manifest
     assert!(started(&events));
     assert!(exclude(&tree).contains("# >>> api (managed by winter)\n/projects/api/\n"));
 }
+
+fn context_remote(tree: &TempTree, name: &str) {
+    Git::new(tree)
+        .expect("git")
+        .bare_remote(
+            name,
+            "main",
+            &[CommitSpec {
+                message: "seed".into(),
+                files: vec![("index.md".into(), b"context".to_vec())],
+                ..CommitSpec::default()
+            }],
+        )
+        .expect("seed remote");
+}
+
+fn context_updates(events: &[InitEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            InitEvent::RepoAction {
+                action: Action::AgentsWinterUpdated,
+                detail,
+                ..
+            } => Some(detail.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+const CONTEXT_CONFIG: &str = "[[standalone_repository]]\nname = 'tools'\nurl = 'https://fixture.invalid/tools.git'\nload = 'eager'\n";
+
+#[test]
+fn the_context_file_is_written_once_kept_when_unchanged_and_retained_without_rows() {
+    let tree = TempTree::new().expect("tree");
+    root(&tree);
+    context_remote(&tree, "tools");
+    config(&tree, CONTEXT_CONFIG);
+    let file = tree.workspace_dir().join("AGENTS.winter.md");
+
+    let (result, events) = run(&tree);
+    success(result);
+    assert_eq!(context_updates(&events), ["tools"]);
+    assert_eq!(
+        fs::read_to_string(&file).expect("file"),
+        "# Path notation resolution\n\n- **tools**: @tools/index.md\n"
+    );
+
+    let before = fs::metadata(&file).expect("metadata").mtime_nsec();
+    let (result, events) = run(&tree);
+    success(result);
+    assert!(context_updates(&events).is_empty());
+    assert_eq!(fs::metadata(&file).expect("metadata").mtime_nsec(), before);
+
+    config(&tree, &format!("{CONTEXT_CONFIG}extension = false\n"));
+    let (result, events) = run(&tree);
+    success(result);
+    assert!(context_updates(&events).is_empty());
+    assert!(fs::read_to_string(&file).expect("kept").contains("tools"));
+}
+
+#[test]
+fn adoption_off_leaves_the_context_file_alone_and_creates_none() {
+    for existing in [false, true] {
+        let tree = TempTree::new().expect("tree");
+        root(&tree);
+        context_remote(&tree, "tools");
+        config(
+            &tree,
+            &format!("adopt_extensions = 'none'\n{CONTEXT_CONFIG}"),
+        );
+        let file = tree.workspace_dir().join("AGENTS.winter.md");
+        if existing {
+            fs::write(&file, "hand written\n").expect("file");
+        }
+        let (result, events) = run(&tree);
+        success(result);
+        assert!(context_updates(&events).is_empty());
+        assert_eq!(file.exists(), existing);
+        if existing {
+            assert_eq!(fs::read_to_string(&file).expect("file"), "hand written\n");
+        }
+    }
+}
+
+#[test]
+fn an_unwritable_context_file_fails_the_standalone_target_and_stays_as_it_was() {
+    for directory in [false, true] {
+        let tree = TempTree::new().expect("tree");
+        root(&tree);
+        context_remote(&tree, "tools");
+        config(&tree, CONTEXT_CONFIG);
+        let file = tree.workspace_dir().join("AGENTS.winter.md");
+        if directory {
+            fs::create_dir(&file).expect("directory");
+        } else {
+            fs::write(&file, [0xff, 0xfe]).expect("bytes");
+        }
+        let (result, events) = run(&tree);
+        assert!(matches!(result, Ok(RunEnd::Completed { success: false })));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, InitEvent::RepoError { repo, error }
+            if repo == "winter-extensions" && error.starts_with("AGENTS.winter.md — ")))
+        );
+        if !directory {
+            assert_eq!(fs::read(&file).expect("bytes"), [0xff, 0xfe]);
+        }
+    }
+}
