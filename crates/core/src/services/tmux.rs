@@ -86,8 +86,12 @@ impl ServiceProvider for Tmux {
         unbuilt("status")
     }
 
-    fn restart(&self, _: &mut Invocation<'_, '_>, _: &[String]) -> Result<(), ProviderFailure> {
-        unbuilt("restart")
+    fn restart(
+        &self,
+        call: &mut Invocation<'_, '_>,
+        patterns: &[String],
+    ) -> Result<(), ProviderFailure> {
+        restart::run(call, patterns)
     }
 
     fn logs(
@@ -201,13 +205,5 @@ mod tests {
             tmux.status(call, &target(), &environment())
         });
         assert_unbuilt(answer, "status");
-    }
-
-    #[test]
-    fn restart_fails_naming_the_action() {
-        let answer = calling(&Tmux, |tmux, call| {
-            tmux.restart(call, &["alpha/api".to_owned()])
-        });
-        assert_unbuilt(answer, "restart");
     }
 }
