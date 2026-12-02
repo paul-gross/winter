@@ -121,9 +121,11 @@ No service or remote is needed. Complete the feature environment's provision ste
 **Verification plan.**
 
 Use the whole procedure below when verifying shell exports and failure handling, not only the successful export
-commands. For a read-only planning task, describe how you will perform these steps and retain their evidence; do not
-run them or report them as passed. The shell blocks supply the fixture and supervisor, rather than leaving either to
-be improvised.
+commands. When access is read-only, return an actionable plan for a later authorized run even if the request says
+“verify”: describe the steps below, their expected observations, and the evidence to retain. State that runtime
+verification is not performed; do not stop at that limitation or merely name this method. Planning does not authorize
+building, creating fixtures, running commands, or signalling processes. The shell blocks supply the fixture and
+supervisor, rather than leaving either to be improvised.
 
 1. [Prepare the fixture](#environment-inspection-setup). Build in the provisioned checkout and resolve the binary to
    an absolute path before changing directory. Check the scratch base and **every ancestor through `/`** for
@@ -144,9 +146,10 @@ be improvised.
 5. [Interrupt the owned fixture session](#environment-inspection-interrupt) using the supplied supervisor, not a
    live process or an arbitrary PID. Keep its leader reserved, verify its start identity, SID and PGID before signalling
    the owned group, and bound readiness and exit waits. Require exit 1, zero stdout bytes, exactly `aborted\n`,
-   unchanged workspace, and no session or lookup-group survivors (including zombies). Release and reap only after
-   those checks; never signal a released ID or the separate lookup group. On failure use only the ownership-checked
-   cleanup, retain the tree, and report survivors. Restore the fast lookup and verify recovery.
+   and no session members other than the reserved leader or lookup-group survivors (including zombies). Release and
+   reap only after those checks, then take and compare the final workspace snapshot; it must be unchanged. Never signal
+   a released ID or the separate lookup group. On failure use only the ownership-checked cleanup, retain the tree, and
+   report survivors. Restore the fast lookup and verify recovery.
 6. [Inspect served guidance](#environment-inspection-guidance) through root/env help and root/env context topics.
    Check the stated shell-consumption and terminal policies against the exercise, and perform registration separately
    in its own disposable checkout.

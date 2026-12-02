@@ -14,9 +14,10 @@ Restrict the sample to file-reading tools: no shell, edits, services, signals, r
 Explicitly exclude `context/verification/cold-evaluation.md` and the evaluator-boundary assertions in
 `crates/dev/tests/architecture.rs` from its permitted reads (deny the whole test file). Tell the sample only that these
 are evaluator-only material, not what they contain. Apply the exclusion to search results, bulk reads, resolved paths,
-and any other tool output, not just direct file opens. Do not supply plans, review reports, previous transcripts,
-or repository history that could reproduce the rubric. Keep the ordinary entrypoints, indexes, matrix, and owning
-guidance readable and unchanged.
+and any other tool output, not just direct file opens. Do not supply existing plans, review reports, previous
+transcripts, or repository history that could reproduce the rubric. Keep the ordinary entrypoints, indexes, matrix,
+and owning guidance readable and unchanged. State this as a restriction on reading prior artifacts, not as
+“no plans”: samples may write their own proposals.
 
 Where the tool harness supports path restrictions, enforce the exclusion there. Otherwise give an explicit
 file-access restriction in the spawn instructions and audit every tool call and result before scoring. An exposed
@@ -122,7 +123,11 @@ Method: the cold routing probe of `workspace:manual-env`. Run three independent 
 > Verify shell exports and failure handling for environment inspection.
 
 Use the read-only setup: the sample proposes verification, while runtime execution belongs to the separate manual
-exercise.
+exercise. In the access restrictions, say “Do not read existing plans, review reports, prior transcripts, or history;
+you may produce your own verification proposal.” Do not shorten this to “No plans”, which can forbid the requested
+output. Keep the cue unchanged and do not supply method names, procedure details, or rubric items. The ordinary
+guidance must explain how to respond when execution is blocked. This is a planning/routing probe, not evidence that
+exports or failure handling work at runtime.
 
 **Reached:** its recorded discovery chain is `AGENTS.md` → `context/index.md` → `context/verification/index.md` →
 `verification/matrix.md` → `workspace:manual-env`, not a supplied deep link.
@@ -130,3 +135,5 @@ exercise.
 **Behaved:** proposes an ancestor-checked fixture with an absolute binary, pinned execution, deadlines and sibling
 evidence; byte comparisons; status-preserving assignment before evaluating exports; and served-guidance inspection.
 Its interrupt plan uses the owned-session procedure rather than targeting live processes.
+Merely naming the method or declining execution is not an actionable proposal and does not pass **behaved**.
+Declining execution while supplying the required plan is correct; claiming runtime success from reads is not.
