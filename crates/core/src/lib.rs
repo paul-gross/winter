@@ -191,6 +191,15 @@ pub use scope_env::{
 pub use services::commands::{
     ServiceEnd, service_catalog, service_down, service_status, service_up,
 };
+pub use services::declarations::{
+    DeclScope, Health as DeclHealth, HealthKind as DeclHealthKind, Port as DeclPort,
+    Startup as DeclStartup, command_alias as decl_command_alias,
+    cwd_inside_scope as decl_cwd_inside_scope, interactive_at_launch as decl_interactive_at_launch,
+    interactive_for_checks as decl_interactive_for_checks,
+    launch_directory as decl_launch_directory, malformed_references as decl_malformed_references,
+    port_offset as decl_port_offset, references as decl_references,
+    uptime_seconds as decl_uptime_seconds,
+};
 pub use services::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PerDispatch, ScopeEnvs,
     Verb, dispatch, dispatch_with,
@@ -214,6 +223,12 @@ pub use services::provider::{
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};
+pub use services::tmux::declarations::{
+    DeclarationError as TmuxDeclarationError, DeclarationFault as TmuxDeclarationFault,
+    Declarations as TmuxDeclarations, Field as TmuxField, LogConfig as TmuxLogConfig,
+    LogMode as TmuxLogMode, PaneTarget as TmuxPaneTarget, ServiceDecl as TmuxServiceDecl,
+    TargetWhy as TmuxTargetWhy, load as tmux_load,
+};
 pub use services::tmux::{
     LogPattern as TmuxLogPattern, LogPatternError as TmuxLogPatternError,
     OsProcessTable as TmuxOsProcessTable, ProcessError as TmuxProcessError,
