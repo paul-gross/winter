@@ -139,8 +139,8 @@ pub use git::{
     set_config, set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
-pub use harness::drift::{DriftError, SkillDrift, SkillIssue, SkillScope, skill_drift};
 pub use harness::RetractOutcome;
+pub use harness::drift::{DriftError, SkillDrift, SkillIssue, SkillScope, skill_drift};
 pub use harness::skills::{
     InstallError, SkillTarget, SourceSkill, install as install_skills, retract_skills,
 };
