@@ -66,6 +66,10 @@ pub trait ProviderHost: Sync {
     fn is_file(&self, path: &Path) -> bool;
     /// Whether executable access is permitted.
     fn is_executable(&self, path: &Path) -> bool;
+    /// Whether `path` is a directory and write access is permitted.
+    fn is_writable_dir(&self, path: &Path) -> bool;
+    /// The working directory of the invocation the host serves.
+    fn working_dir(&self) -> &Path;
     fn exists(&self, path: &Path) -> bool;
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Creates one level; `AlreadyExists` succeeds, including an existing file.
@@ -140,6 +144,19 @@ pub enum SignalError {
 #[derive(Default)]
 pub(crate) struct MemoryHost {
     pub(crate) state: std::sync::Mutex<MemoryState>,
+    /// What `working_dir` answers; set by the test, outside the state because it is borrowed.
+    pub(crate) working_dir: std::path::PathBuf,
+}
+
+#[cfg(test)]
+impl MemoryHost {
+    /// An empty host whose working directory is `working_dir`.
+    pub(crate) fn at(working_dir: &str) -> Self {
+        Self {
+            working_dir: working_dir.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +177,8 @@ pub(crate) struct MemoryState {
     files: std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, FileId)>,
     directories: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) executable: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Paths with write access; `is_writable_dir` also requires a directory.
+    pub(crate) writable: std::collections::BTreeSet<std::path::PathBuf>,
     /// Persistent failure factories keyed by method and path. Each call returns a fresh owned
     /// error, preserving its OS code and custom payload/source without cloning or wrapping it.
     pub(crate) errors:
@@ -189,6 +208,7 @@ impl Default for MemoryState {
             files: Default::default(),
             directories: [std::path::PathBuf::from("/")].into(),
             executable: Default::default(),
+            writable: Default::default(),
             errors: Default::default(),
             pids: Vec::new(),
             cmdlines: Default::default(),
@@ -255,6 +275,17 @@ impl ProviderHost for MemoryHost {
     fn is_executable(&self, path: &Path) -> bool {
         let state = self.state.lock().expect("host state");
         state.check("is_executable", path).is_ok() && state.executable.contains(path)
+    }
+
+    fn is_writable_dir(&self, path: &Path) -> bool {
+        let state = self.state.lock().expect("host state");
+        state.check("is_writable_dir", path).is_ok()
+            && state.directories.contains(path)
+            && state.writable.contains(path)
+    }
+
+    fn working_dir(&self) -> &Path {
+        &self.working_dir
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -355,6 +386,7 @@ impl ProviderHost for MemoryHost {
         state.files.retain(|name, _| !name.starts_with(path));
         state.directories.retain(|name| !name.starts_with(path));
         state.executable.retain(|name| !name.starts_with(path));
+        state.writable.retain(|name| !name.starts_with(path));
         Ok(())
     }
 
@@ -700,6 +732,29 @@ mod tests {
                 .is_empty()
         );
         assert!(host.file_id(path).is_none());
+    }
+
+    #[test]
+    fn writable_directories_and_the_working_directory_are_scripted() {
+        let host = MemoryHost::at("/cwd");
+        assert_eq!(host.working_dir(), Path::new("/cwd"));
+        let directory = Path::new("/dir");
+        host.create_dir(directory).expect("directory");
+        assert!(!host.is_writable_dir(directory));
+        host.state
+            .lock()
+            .expect("state")
+            .writable
+            .insert(directory.into());
+        assert!(host.is_writable_dir(directory));
+        assert!(!host.is_writable_dir(Path::new("/missing")));
+        host.replace(Path::new("/file"), b"bytes").expect("file");
+        host.state
+            .lock()
+            .expect("state")
+            .writable
+            .insert("/file".into());
+        assert!(!host.is_writable_dir(Path::new("/file")));
     }
 
     #[test]

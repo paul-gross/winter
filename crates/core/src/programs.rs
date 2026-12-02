@@ -38,6 +38,10 @@ impl ProviderSystem {
         rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
     }
 
+    pub(crate) fn is_writable(&self, path: &Path) -> bool {
+        rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+
     pub(crate) fn uid(&self) -> u32 {
         rustix::process::getuid().as_raw()
     }

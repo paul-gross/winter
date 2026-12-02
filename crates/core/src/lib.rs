@@ -202,6 +202,11 @@ pub use services::host::{
 pub use services::logs::{LogBound, LogRequest, LogsEnd, logs as service_logs};
 pub use services::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 pub use services::process_compose::ProcessCompose;
+pub use services::process_compose::instance::{
+    PcScope, lock_or_unlocked as pc_lock_or_unlocked, socket_path as pc_socket_path,
+    take_lock as pc_take_lock,
+};
+pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{
     Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
     EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,

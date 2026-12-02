@@ -78,7 +78,7 @@ impl ServiceProvider for ProcessCompose {
 
     /// Never the fallback socket directory, which every scope of the user shares.
     fn env_state(&self, root: &Path, env: &str) -> Vec<PathBuf> {
-        vec![root.join(env).join(".winter/process-compose")]
+        vec![root.join(env).join(instance::STATE_DIR)]
     }
 }
 

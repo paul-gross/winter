@@ -227,7 +227,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
             };
             let programs = OsPrograms::new(&env, inherit_stdin)
                 .with_controlling_terminal(has_controlling_terminal);
-            let host = OsProviderHost::new(http);
+            let host = OsProviderHost::new(cwd.clone(), http);
             let mut cx = Context {
                 cwd: &cwd,
                 env: &env,
