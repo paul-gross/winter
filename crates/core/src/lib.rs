@@ -113,9 +113,10 @@ pub use env_list::EnvListError;
 pub use env_name::{Reserved, check};
 pub use env_selection::{EnvRule, ReachError, known_env, reach};
 pub use extensions::{
-    Contribution, Extension, ExtensionKind, ExtensionManifest, ExtensionSet, ManifestError,
-    Membership, RemovedManifestKey, SourceDirKey, adopts, load_manifest as load_extension_manifest,
-    overlap, refresh_manifest, resolve as resolve_extensions,
+    Contribution, ExcludesFault, ExcludesKey, ExcludesPathFault, Extension, ExtensionKind,
+    ExtensionManifest, ExtensionSet, ManifestError, Membership, RemovedManifestKey, SourceDirKey,
+    adopts, load_manifest as load_extension_manifest, overlap, refresh_manifest,
+    resolve as resolve_extensions,
 };
 pub use fan_out::{Group, Message, REMOTE_TASKS, STATUS_PROBES, Stream, fan_out};
 pub use files::{

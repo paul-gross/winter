@@ -3,8 +3,8 @@
 mod manifest;
 
 pub use manifest::{
-    ExtensionManifest, ManifestError, RemovedManifestKey, SourceDirKey, load as load_manifest,
-    overlap,
+    ExcludesFault, ExcludesKey, ExcludesPathFault, ExtensionManifest, ManifestError,
+    RemovedManifestKey, SourceDirKey, load as load_manifest, overlap,
 };
 
 use std::path::PathBuf;
