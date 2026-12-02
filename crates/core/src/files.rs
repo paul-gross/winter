@@ -19,13 +19,16 @@ use crate::services::host::{
 /// The operating system's provider host, with one monotonic origin per invocation.
 pub struct OsProviderHost<'a> {
     system: ProviderSystem,
+    working_dir: PathBuf,
     http: &'a dyn HttpGet,
 }
 
 impl<'a> OsProviderHost<'a> {
-    pub fn new(http: &'a dyn HttpGet) -> Self {
+    /// A host for the invocation whose working directory is `working_dir`, reading HTTP through `http`.
+    pub fn new(working_dir: PathBuf, http: &'a dyn HttpGet) -> Self {
         Self {
             system: ProviderSystem::new(),
+            working_dir,
             http,
         }
     }
@@ -46,6 +49,14 @@ impl ProviderHost for OsProviderHost<'_> {
 
     fn is_executable(&self, path: &Path) -> bool {
         self.system.is_executable(path)
+    }
+
+    fn is_writable_dir(&self, path: &Path) -> bool {
+        path.is_dir() && self.system.is_writable(path)
+    }
+
+    fn working_dir(&self) -> &Path {
+        &self.working_dir
     }
 
     fn exists(&self, path: &Path) -> bool {

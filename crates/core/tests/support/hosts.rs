@@ -43,6 +43,12 @@ impl ProviderHost for ScriptedHost {
     fn is_executable(&self, _: &Path) -> bool {
         unimplemented!()
     }
+    fn is_writable_dir(&self, _: &Path) -> bool {
+        unimplemented!()
+    }
+    fn working_dir(&self) -> &Path {
+        unimplemented!()
+    }
     fn exists(&self, _: &Path) -> bool {
         unimplemented!()
     }
