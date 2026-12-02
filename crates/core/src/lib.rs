@@ -63,6 +63,11 @@ mod registry;
 mod repository_catalog;
 mod restack;
 mod scope_env;
+#[allow(
+    dead_code,
+    reason = "hook dispatch and check runners consume this seam"
+)]
+mod scripts;
 mod services;
 mod state_registry;
 mod status;

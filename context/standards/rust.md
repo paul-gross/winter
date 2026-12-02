@@ -57,7 +57,8 @@ span, a child of the command span, for a command that wraps the calls of one ope
 context a child process continues; an open operation span answers the context a child of that operation continues.
 `trace.rs` holds the one rule by which such a context is laid, under the variable names it holds, over the environment
 of a child: `crates/core/src/nested.rs` lays that of the command span over a nested CLI call, and
-`crates/core/src/provision/execute.rs` that of an operation span over handler commands. The binary implements that port
+`crates/core/src/provision/execute.rs` that of an operation span over handler commands, and
+`crates/core/src/scripts.rs` that of the command span over a hook, probe, or lint script. The binary implements that port
 in `crates/cli/src/trace.rs`, the one source file that names a tracing crate. No source of the library or of the binary
 names an asynchronous runtime or starts one: the HTTP client of the exporter runs its own. This is checked in review.
 
@@ -126,7 +127,8 @@ domain entry that reports. An entry that writes only a notice reads the stderr h
 log for the entry that writes a record.
 
 The `harness` module temporarily allows dead code for its shared projection seam, which lands before its independent
-passes. Remove the allowance when those passes use the seam.
+passes. Remove the allowance when those passes use the seam. The `scripts` module does the same for the call of a declared script: remove its allowance
+when hook dispatch and the check runners call it.
 
 No other item of the library carries a lint attribute for code that nothing uses. Such code is not written until
 something uses it, apart from shared seams landing before parallel changes.
