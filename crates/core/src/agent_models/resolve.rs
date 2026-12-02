@@ -260,28 +260,18 @@ mod tests {
                 source: ConfigFileName::Shared
             })
         );
-        assert_eq!(
-            resolve(&a, Vendor::Claude, &tiers, &[])
-                .unwrap()
-                .model
-                .effective_layer,
-            ModelLayer::HarnessBlock
-        );
+        let model = resolve(&a, Vendor::Claude, &tiers, &[]).unwrap().model;
+        assert_eq!(model.effective, "block");
+        assert_eq!(model.effective_layer, ModelLayer::HarnessBlock);
         a.blocks.clear();
-        assert_eq!(
-            resolve(&a, Vendor::Claude, &tiers, &[])
-                .unwrap()
-                .model
-                .effective_layer,
-            ModelLayer::TierOverride
-        );
-        assert_eq!(
-            resolve(&a, Vendor::Claude, &TierTable::build(&[]), &[])
-                .unwrap()
-                .model
-                .effective_layer,
-            ModelLayer::CodeDefault
-        );
+        let model = resolve(&a, Vendor::Claude, &tiers, &[]).unwrap().model;
+        assert_eq!(model.effective, "remap");
+        assert_eq!(model.effective_layer, ModelLayer::TierOverride);
+        let model = resolve(&a, Vendor::Claude, &TierTable::build(&[]), &[])
+            .unwrap()
+            .model;
+        assert_eq!(model.effective, "opus");
+        assert_eq!(model.effective_layer, ModelLayer::CodeDefault);
     }
 
     #[test]
@@ -337,6 +327,24 @@ mod tests {
         .unwrap();
         assert_eq!(claude.effort.effective.as_deref(), Some("low"));
         assert_eq!(claude.effort.effective_layer, EffortLayer::HarnessBlock);
+        let effort = resolve(
+            &a,
+            Vendor::Claude,
+            &table,
+            &[profile(Vendor::Claude, None, Some("high"))],
+        )
+        .unwrap()
+        .effort;
+        assert_eq!(effort.effective.as_deref(), Some("high"));
+        assert_eq!(effort.effective_layer, EffortLayer::AgentOverride);
+        assert_eq!(effort.harness_block.as_deref(), Some("low"));
+        assert_eq!(
+            effort.agent_override,
+            Some(SourcedValue {
+                value: "high".into(),
+                source: ConfigFileName::Local,
+            })
+        );
     }
 
     #[test]
