@@ -8,6 +8,7 @@ mod repositories;
 mod settings;
 mod space;
 
+pub(crate) use agents::BUILT_IN_TIERS;
 pub(crate) use env_bands::is_variable_name;
 pub(crate) use repositories::standalone_checkouts;
 pub use space::space_dir;
@@ -16,7 +17,9 @@ use std::path::PathBuf;
 
 use toml::{Table, Value};
 
-use crate::termination::{ConfigError, ConfigValue, RepoKind, RepoRef, TypedKey, ValueType};
+use crate::termination::{
+    ConfigError, ConfigFileName, ConfigValue, RepoKind, RepoRef, TypedKey, ValueType,
+};
 
 /// The two kinds of repository, each with the top-level key of its array of entries, in the order they are
 /// read.
@@ -53,9 +56,10 @@ pub struct WorkspaceConfig {
     pub file_size_limits: FileSizeLimits,
     pub env: EnvBands,
     pub space: Space,
-    pub model_tiers: Vec<ModelTier>,
-    /// Each agent with its override.
-    pub agent_model_overrides: Vec<(String, AgentOverride)>,
+    /// The tiers `[model_tiers]` declares, each with its source; the built-in cells are not merged in.
+    pub model_tiers: Vec<DeclaredTier>,
+    /// Each agent with its override and source.
+    pub agent_model_overrides: Vec<DeclaredOverride>,
     /// The entries of the shared file, then those of the local file.
     pub project_repositories: Vec<ProjectRepository>,
     /// The entries of the shared file, then those of the local file.
@@ -160,13 +164,33 @@ pub enum EnvFormat {
     Json,
 }
 
-/// One model tier: its label and the model id of each vendor that has one.
+/// One tier `[model_tiers]` declares: its label, the model id of each vendor it names, and the file that
+/// declared it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelTier {
+pub struct DeclaredTier {
     pub label: String,
-    pub claude: Option<String>,
-    pub codex: Option<String>,
-    pub opencode: Option<String>,
+    pub cells: Vec<(Vendor, String)>,
+    pub source: ConfigFileName,
+}
+
+/// The override one agent declares and the file that declared it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredOverride {
+    pub agent: String,
+    pub value: AgentOverride,
+    pub source: ConfigFileName,
+}
+
+/// The keys the local file's two tables hold before the merge: the one input the merged table cannot answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Origins {
+    pub model_tiers: Vec<String>,
+    pub agent_model_overrides: Vec<String>,
+}
+
+/// The keys of the two tables of `local`; a table that is absent or not a table holds none.
+pub(crate) fn origins(local: &Table) -> Origins {
+    agents::origins(local)
 }
 
 /// The model override of one agent: a tier by its label, or a model for each vendor named.
@@ -250,7 +274,7 @@ pub struct RawTable(pub(crate) Table);
 /// the removed keys; `adopt_extensions`; `envs_per_workspace` against `env_aliases`; the
 /// workspace prefix against each standalone prefix; the file size limits, the env bands, the space, the model
 /// tiers, and the agent overrides; and last the types of `git_excludes` and of `main_branch`.
-pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
+pub(crate) fn build(merged: &Table, origins: &Origins) -> Result<WorkspaceConfig, ConfigError> {
     // A repository entry without a branch of its own takes the one of the workspace, so that is read first; a
     // value of a type it does not accept is still refused last.
     let (project_repositories, standalone_repositories) =
@@ -272,8 +296,8 @@ pub(crate) fn build(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
     let file_size_limits = settings::file_size_limits(merged);
     let env = env_bands::env_bands(merged)?;
     let space = settings::space(merged);
-    let model_tiers = agents::model_tiers(merged)?;
-    let agent_model_overrides = agents::agent_model_overrides(merged, &model_tiers)?;
+    let model_tiers = agents::model_tiers(merged, origins)?;
+    let agent_model_overrides = agents::agent_model_overrides(merged, &model_tiers, origins)?;
 
     let git_excludes = settings::git_excludes(merged)?;
     let main_branch = settings::main_branch(merged)?;
@@ -397,6 +421,12 @@ fn wrong_type(value: &Value, key: TypedKey, owner: Option<&RepoRef>) -> ConfigEr
         owner: owner.cloned(),
         found: value_type(value),
     }
+}
+
+/// The configuration of `merged` with no key declared by the local file.
+#[cfg(test)]
+pub(crate) fn build_unsourced(merged: &Table) -> Result<WorkspaceConfig, ConfigError> {
+    build(merged, &Origins::default())
 }
 
 /// The table `text` parses to.
@@ -549,7 +579,7 @@ mod tests {
 
     #[test]
     fn a_table_that_declares_nothing_builds_the_defaults() {
-        let config = build(&Table::new()).expect("a configuration");
+        let config = build(&Table::new(), &Origins::default()).expect("a configuration");
 
         assert_eq!(config.service_prefix, "winter");
         assert_eq!(config.main_branch, "main");
@@ -575,9 +605,10 @@ mod tests {
 
     #[test]
     fn an_invalid_adopt_extensions_is_reported_before_a_slot_count_that_is_too_small() {
-        let error = build(&table(
-            "adopt_extensions = \"some\"\nenvs_per_workspace = 3\n",
-        ))
+        let error = build(
+            &table("adopt_extensions = \"some\"\nenvs_per_workspace = 3\n"),
+            &Origins::default(),
+        )
         .expect_err("a refusal");
 
         assert!(
@@ -594,8 +625,11 @@ mod tests {
 
     #[test]
     fn a_slot_count_that_is_too_small_is_reported_before_the_type_of_git_excludes() {
-        let error =
-            build(&table("envs_per_workspace = 3\ngit_excludes = \"a\"\n")).expect_err("a refusal");
+        let error = build(
+            &table("envs_per_workspace = 3\ngit_excludes = \"a\"\n"),
+            &Origins::default(),
+        )
+        .expect_err("a refusal");
 
         assert!(
             matches!(error, ConfigError::EnvsPerWorkspaceTooSmall { .. }),
@@ -605,8 +639,11 @@ mod tests {
 
     #[test]
     fn the_type_of_git_excludes_is_reported_before_the_type_of_main_branch() {
-        let error =
-            build(&table("main_branch = 7\ngit_excludes = \"a\"\n")).expect_err("a refusal");
+        let error = build(
+            &table("main_branch = 7\ngit_excludes = \"a\"\n"),
+            &Origins::default(),
+        )
+        .expect_err("a refusal");
 
         assert!(
             matches!(

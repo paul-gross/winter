@@ -79,6 +79,7 @@ mod workspace_files;
 mod workspace_root;
 
 pub use agent_models::canonical::{CanonicalAgent, Tools};
+pub use agent_models::tiers::{ModelLayer, SourcedValue, TierCell, TierTable};
 pub use agent_models::yaml::{YamlError, YamlMapping, YamlType, YamlValue, read_yaml};
 pub use agents_md::{Conflict, Placement, SAFETY_BLOCK, Shim, place, refresh, shim};
 pub use arguments::SplitError;
@@ -94,10 +95,10 @@ pub use config_edit::{
 pub use config_load::load as load_workspace;
 pub use config_lock::{LockEntry, LockEntryFault, LockError, RefKind, read_lock, upsert_lock};
 pub use config_model::{
-    AdoptExtensions, AgentOverride, DashboardLayout, EnvBands, EnvCommand, EnvFormat, EnvValue,
-    EnvVar, FileSizeLimits, GitIdentity, Keybindings, LoadMode, ModelTier, Nested, Ports,
-    ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository, Vendor,
-    VendorModel, Workspace, WorkspaceConfig, space_dir,
+    AdoptExtensions, AgentOverride, DashboardLayout, DeclaredOverride, DeclaredTier, EnvBands,
+    EnvCommand, EnvFormat, EnvValue, EnvVar, FileSizeLimits, GitIdentity, Keybindings, LoadMode,
+    Nested, Ports, ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository,
+    Vendor, VendorModel, Workspace, WorkspaceConfig, space_dir,
 };
 pub use diagnostics::Diagnostics;
 pub use env_create::worktree::{

@@ -3,14 +3,16 @@
 
 use toml::{Table, Value};
 
-use super::{AgentOverride, ModelTier, Vendor, VendorModel, value_type};
-use crate::termination::{AgentOverrideFault, ConfigError, ModelTierFault};
+use super::{
+    AgentOverride, DeclaredOverride, DeclaredTier, Origins, Vendor, VendorModel, value_type,
+};
+use crate::termination::{AgentOverrideFault, ConfigError, ConfigFileName, ModelTierFault};
 
 /// The built-in tiers: each label with its model id for claude, codex, and opencode, in that order.
-const BUILT_IN_TIERS: [(&str, [&str; 3]); 4] = [
+pub(crate) const BUILT_IN_TIERS: [(&str, [&str; 3]); 4] = [
     (
         "fable",
-        ["fable", "gpt-6-astra", "anthropic/claude-fable-5-1"],
+        ["fable", "gpt-6-astra", "anthropic/claude-fable-5-2"],
     ),
     ("opus", ["opus", "gpt-6.1-sol", "anthropic/claude-opus-5-5"]),
     (
@@ -19,28 +21,28 @@ const BUILT_IN_TIERS: [(&str, [&str; 3]); 4] = [
     ),
     (
         "haiku",
-        ["haiku", "gpt-6-luna", "anthropic/claude-haiku-4-5"],
+        ["haiku", "gpt-6-luna", "anthropic/claude-haiku-5-5"],
     ),
 ];
 
 const PROFILE_MODEL: &str = "model";
 const PROFILE_EFFORT: &str = "effort";
 
-/// The effective model tiers of `merged`: the built-in tiers with `[model_tiers]` laid over them.
-///
-/// A label of the table that is a built-in one replaces the model id of each vendor it names and keeps the
-/// others; any other label adds a tier that holds the vendors it names alone. The built-in tiers come first,
-/// then the added ones in the order of the table. A `model_tiers` that is absent or not a table gives the
-/// built-in tiers alone.
+/// The tiers `[model_tiers]` of `merged` declares, each with the file it came from, in the order of the table.
+/// `origins` says which of them the local file declared. A `model_tiers` that is absent or not a table gives
+/// none.
 ///
 /// A label is refused with [`ConfigError::ModelTier`] when its value is not a table, when it names no vendor,
 /// and at the first of its vendors, in the order of the table, that is not a vendor or whose model id is not
 /// a non-empty string. A model id made of white space alone is accepted.
-pub(super) fn model_tiers(merged: &Table) -> Result<Vec<ModelTier>, ConfigError> {
-    let mut tiers = built_in_tiers();
+pub(super) fn model_tiers(
+    merged: &Table,
+    origins: &Origins,
+) -> Result<Vec<DeclaredTier>, ConfigError> {
     let Some(Value::Table(declared)) = merged.get("model_tiers") else {
-        return Ok(tiers);
+        return Ok(Vec::new());
     };
+    let mut tiers = Vec::new();
     for (label, value) in declared {
         let refused = |fault| ConfigError::ModelTier {
             label: label.clone(),
@@ -54,19 +56,7 @@ pub(super) fn model_tiers(merged: &Table) -> Result<Vec<ModelTier>, ConfigError>
         if vendors.is_empty() {
             return Err(refused(ModelTierFault::NoVendor));
         }
-        let at = match tiers.iter().position(|tier| tier.label == *label) {
-            Some(at) => at,
-            None => {
-                tiers.push(ModelTier {
-                    label: label.clone(),
-                    claude: None,
-                    codex: None,
-                    opencode: None,
-                });
-                tiers.len() - 1
-            }
-        };
-        let tier = &mut tiers[at];
+        let mut cells = Vec::new();
         for (name, model_id) in vendors {
             let Some(vendor) = vendor(name) else {
                 return Err(refused(ModelTierFault::UnknownVendor {
@@ -82,18 +72,41 @@ pub(super) fn model_tiers(merged: &Table) -> Result<Vec<ModelTier>, ConfigError>
                     }));
                 }
             };
-            *match vendor {
-                Vendor::Claude => &mut tier.claude,
-                Vendor::Codex => &mut tier.codex,
-                Vendor::Opencode => &mut tier.opencode,
-            } = Some(model_id);
+            cells.push((vendor, model_id));
         }
+        tiers.push(DeclaredTier {
+            label: label.clone(),
+            cells,
+            source: source_of(&origins.model_tiers, label),
+        });
     }
     Ok(tiers)
 }
 
-/// The model override of each agent of `merged`, in the order of `[agent_model_overrides]`. `tiers` are the
-/// tiers an override may name by label.
+/// The file a key of a merged table came from: the local one when it held the key, else the shared one.
+fn source_of(local_keys: &[String], key: &str) -> ConfigFileName {
+    if local_keys.iter().any(|local| local == key) {
+        ConfigFileName::Local
+    } else {
+        ConfigFileName::Shared
+    }
+}
+
+/// The keys the local file's `[model_tiers]` and `[agent_model_overrides]` hold; a table that is absent or not
+/// a table holds none.
+pub(super) fn origins(local: &Table) -> Origins {
+    let keys = |name: &str| match local.get(name) {
+        Some(Value::Table(table)) => table.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    Origins {
+        model_tiers: keys("model_tiers"),
+        agent_model_overrides: keys("agent_model_overrides"),
+    }
+}
+
+/// The model override of each agent of `merged`, in the order of `[agent_model_overrides]`, each with its
+/// source. `tiers` are the declared tiers; an override may name by label one of them or a built-in one.
 ///
 /// An override is a string, the label of one of `tiers`, or a table that gives each vendor it names a model
 /// id or a profile, a table of `model` and `effort`. A value that is not a table gives no override here; the
@@ -106,15 +119,20 @@ pub(super) fn model_tiers(merged: &Table) -> Result<Vec<ModelTier>, ConfigError>
 /// an `effort` that is not a string or is blank, or with neither. Blank is what [`is_blank`] says.
 pub(super) fn agent_model_overrides(
     merged: &Table,
-    tiers: &[ModelTier],
-) -> Result<Vec<(String, AgentOverride)>, ConfigError> {
+    tiers: &[DeclaredTier],
+    origins: &Origins,
+) -> Result<Vec<DeclaredOverride>, ConfigError> {
     let Some(Value::Table(declared)) = merged.get("agent_model_overrides") else {
         return Ok(Vec::new());
     };
     declared
         .iter()
         .map(|(agent, value)| match agent_override(value, tiers) {
-            Ok(read) => Ok((agent.clone(), read)),
+            Ok(value) => Ok(DeclaredOverride {
+                agent: agent.clone(),
+                value,
+                source: source_of(&origins.agent_model_overrides, agent),
+            }),
             Err(fault) => Err(ConfigError::AgentOverride {
                 agent: agent.clone(),
                 fault,
@@ -124,15 +142,18 @@ pub(super) fn agent_model_overrides(
 }
 
 /// The override `value` declares for one agent.
-fn agent_override(value: &Value, tiers: &[ModelTier]) -> Result<AgentOverride, AgentOverrideFault> {
+fn agent_override(
+    value: &Value,
+    tiers: &[DeclaredTier],
+) -> Result<AgentOverride, AgentOverrideFault> {
     match value {
         Value::String(label) if is_blank(label) => Err(AgentOverrideFault::EmptyValue),
-        Value::String(label) if tiers.iter().any(|tier| tier.label == *label) => {
+        Value::String(label) if known_labels(tiers).contains(label) => {
             Ok(AgentOverride::Tier(label.clone()))
         }
         Value::String(label) => Err(AgentOverrideFault::UnknownTier {
             label: label.clone(),
-            known: tiers.iter().map(|tier| tier.label.clone()).collect(),
+            known: known_labels(tiers),
         }),
         Value::Table(vendors) if vendors.is_empty() => Err(AgentOverrideFault::NoVendor),
         Value::Table(vendors) => vendors
@@ -221,16 +242,18 @@ fn is_blank(text: &str) -> bool {
         .all(|character| character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character))
 }
 
-fn built_in_tiers() -> Vec<ModelTier> {
-    BUILT_IN_TIERS
+/// The labels an override may name: the built-in ones, then the declared ones that are not built-in, each once.
+fn known_labels(tiers: &[DeclaredTier]) -> Vec<String> {
+    let mut known: Vec<String> = BUILT_IN_TIERS
         .iter()
-        .map(|(label, [claude, codex, opencode])| ModelTier {
-            label: (*label).to_owned(),
-            claude: Some((*claude).to_owned()),
-            codex: Some((*codex).to_owned()),
-            opencode: Some((*opencode).to_owned()),
-        })
-        .collect()
+        .map(|(label, _)| (*label).to_owned())
+        .collect();
+    for tier in tiers {
+        if !known.contains(&tier.label) {
+            known.push(tier.label.clone());
+        }
+    }
+    known
 }
 
 #[cfg(test)]
@@ -240,57 +263,25 @@ mod tests {
     use crate::config_merge;
     use crate::termination::ValueType;
 
-    fn tier(
-        label: &str,
-        claude: Option<&str>,
-        codex: Option<&str>,
-        opencode: Option<&str>,
-    ) -> ModelTier {
-        ModelTier {
+    fn declared(label: &str, cells: &[(Vendor, &str)], source: ConfigFileName) -> DeclaredTier {
+        DeclaredTier {
             label: label.to_owned(),
-            claude: claude.map(str::to_owned),
-            codex: codex.map(str::to_owned),
-            opencode: opencode.map(str::to_owned),
+            cells: cells.iter().map(|(v, id)| (*v, (*id).to_owned())).collect(),
+            source,
         }
     }
 
-    /// The twelve cells of the built-in table, written out.
-    fn built_in() -> Vec<ModelTier> {
-        vec![
-            tier(
-                "fable",
-                Some("fable"),
-                Some("gpt-6-astra"),
-                Some("anthropic/claude-fable-5-1"),
-            ),
-            tier(
-                "opus",
-                Some("opus"),
-                Some("gpt-6.1-sol"),
-                Some("anthropic/claude-opus-5-5"),
-            ),
-            tier(
-                "sonnet",
-                Some("sonnet"),
-                Some("gpt-6.1-terra"),
-                Some("anthropic/claude-sonnet-5-5"),
-            ),
-            tier(
-                "haiku",
-                Some("haiku"),
-                Some("gpt-6-luna"),
-                Some("anthropic/claude-haiku-4-5"),
-            ),
-        ]
+    fn no_origins() -> Origins {
+        Origins::default()
     }
 
-    fn tiers_of(text: &str) -> Vec<ModelTier> {
-        model_tiers(&table(text)).expect("the tiers")
+    fn tiers_of(text: &str) -> Vec<DeclaredTier> {
+        model_tiers(&table(text), &no_origins()).expect("the tiers")
     }
 
     /// The fault of the label `deep`, the one label each refused document of these tests declares.
     fn tier_fault(text: &str) -> ModelTierFault {
-        match model_tiers(&table(text)).expect_err("a refusal") {
+        match model_tiers(&table(text), &no_origins()).expect_err("a refusal") {
             ConfigError::ModelTier { label, fault } if label == "deep" => fault,
             other => panic!("{text}: {other:?}"),
         }
@@ -298,15 +289,19 @@ mod tests {
 
     fn overrides_of(text: &str) -> Vec<(String, AgentOverride)> {
         let merged = table(text);
-        let tiers = model_tiers(&merged).expect("the tiers");
-        agent_model_overrides(&merged, &tiers).expect("the overrides")
+        let tiers = model_tiers(&merged, &no_origins()).expect("the tiers");
+        agent_model_overrides(&merged, &tiers, &no_origins())
+            .expect("the overrides")
+            .into_iter()
+            .map(|declared| (declared.agent, declared.value))
+            .collect()
     }
 
     /// The fault of the agent `reviewer`, the one agent each refused document of these tests declares.
     fn override_fault(text: &str) -> AgentOverrideFault {
         let merged = table(text);
-        let tiers = model_tiers(&merged).expect("the tiers");
-        match agent_model_overrides(&merged, &tiers).expect_err("a refusal") {
+        let tiers = model_tiers(&merged, &no_origins()).expect("the tiers");
+        match agent_model_overrides(&merged, &tiers, &no_origins()).expect_err("a refusal") {
             ConfigError::AgentOverride { agent, fault } if agent == "reviewer" => fault,
             other => panic!("{text}: {other:?}"),
         }
@@ -317,71 +312,117 @@ mod tests {
     }
 
     #[test]
-    fn a_table_that_declares_no_tier_gives_the_twelve_built_in_cells() {
-        assert_eq!(tiers_of("# nothing declared\n"), built_in());
-        assert_eq!(tiers_of("[model_tiers]\n"), built_in());
+    fn a_table_that_declares_no_tier_declares_none() {
+        assert!(tiers_of("# nothing declared\n").is_empty());
+        assert!(tiers_of("[model_tiers]\n").is_empty());
     }
 
     #[test]
-    fn model_tiers_that_is_no_table_gives_the_built_in_table_and_no_error() {
+    fn model_tiers_that_is_no_table_declares_none_and_gives_no_error() {
         for text in [
             "model_tiers = \"x\"",
             "model_tiers = 7",
             "model_tiers = true",
             "model_tiers = [\"x\"]",
         ] {
-            assert_eq!(tiers_of(text), built_in(), "{text}");
+            assert!(tiers_of(text).is_empty(), "{text}");
         }
     }
 
     #[test]
-    fn a_built_in_label_takes_the_cells_declared_and_keeps_the_others() {
-        let mut expected = built_in();
-        expected[1].codex = Some("gpt-next".to_owned());
-
-        assert_eq!(
-            tiers_of("[model_tiers.opus]\ncodex = \"gpt-next\"\n"),
-            expected
-        );
-    }
-
-    #[test]
-    fn added_labels_follow_the_built_in_ones_in_document_order_with_their_own_cells_alone() {
-        let mut expected = built_in();
-        expected.push(tier("zeal", None, Some("z-1"), None));
-        expected.push(tier("deep", Some("d-1"), None, Some("d-3")));
-
+    fn declared_tiers_keep_their_labels_and_vendors_in_document_order() {
         assert_eq!(
             tiers_of(
                 "[model_tiers.zeal]\ncodex = \"z-1\"\n\n\
-                 [model_tiers.deep]\nopencode = \"d-3\"\nclaude = \"d-1\"\n"
+                 [model_tiers.opus]\nopencode = \"o-3\"\nclaude = \"o-1\"\n"
             ),
-            expected
+            [
+                declared("zeal", &[(Vendor::Codex, "z-1")], ConfigFileName::Shared),
+                declared(
+                    "opus",
+                    &[(Vendor::Opencode, "o-3"), (Vendor::Claude, "o-1")],
+                    ConfigFileName::Shared
+                ),
+            ]
         );
     }
 
     #[test]
-    fn a_local_label_replaces_the_shared_label_whole() {
+    fn a_local_label_replaces_the_shared_label_whole_and_is_sourced_local() {
+        let local = table(
+            "[model_tiers.opus]\nclaude = \"local-a\"\n\n\
+             [model_tiers.deep]\nopencode = \"local-f\"\n",
+        );
+        let origins = origins(&local);
         let merged = config_merge::merge(
             table(
                 "[model_tiers.opus]\nclaude = \"shared-a\"\ncodex = \"shared-b\"\n\n\
                  [model_tiers.deep]\nclaude = \"shared-c\"\ncodex = \"shared-d\"\n\n\
                  [model_tiers.wide]\nclaude = \"shared-e\"\n",
             ),
-            table(
-                "[model_tiers.opus]\nclaude = \"local-a\"\n\n\
-                 [model_tiers.deep]\nopencode = \"local-f\"\n",
-            ),
+            local,
         )
         .expect("a merged table");
 
-        // The shared codex cells of both labels are gone: `opus` falls back to its built-in cell, and
-        // `deep`, which has none, holds the local cell alone.
-        let mut expected = built_in();
-        expected[1].claude = Some("local-a".to_owned());
-        expected.push(tier("deep", None, None, Some("local-f")));
-        expected.push(tier("wide", Some("shared-e"), None, None));
-        assert_eq!(model_tiers(&merged).expect("the tiers"), expected);
+        assert_eq!(
+            model_tiers(&merged, &origins).expect("the tiers"),
+            [
+                declared(
+                    "opus",
+                    &[(Vendor::Claude, "local-a")],
+                    ConfigFileName::Local
+                ),
+                declared(
+                    "deep",
+                    &[(Vendor::Opencode, "local-f")],
+                    ConfigFileName::Local
+                ),
+                declared(
+                    "wide",
+                    &[(Vendor::Claude, "shared-e")],
+                    ConfigFileName::Shared
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn origins_are_the_keys_of_the_local_tables_and_none_for_a_value_that_is_no_table() {
+        assert_eq!(
+            origins(&table(
+                "[model_tiers.a]\nclaude = \"x\"\n[agent_model_overrides]\nw = \"opus\"\n"
+            )),
+            Origins {
+                model_tiers: vec!["a".to_owned()],
+                agent_model_overrides: vec!["w".to_owned()],
+            }
+        );
+        assert_eq!(
+            origins(&table("model_tiers = \"x\"\nagent_model_overrides = 3\n")),
+            Origins::default()
+        );
+    }
+
+    #[test]
+    fn an_override_is_sourced_local_when_the_local_file_held_its_agent() {
+        let local = table("[agent_model_overrides]\nwriter = \"opus\"\n");
+        let origins = origins(&local);
+        let merged = config_merge::merge(
+            table("[agent_model_overrides]\nwriter = \"haiku\"\nplanner = \"haiku\"\n"),
+            local,
+        )
+        .expect("a merged table");
+
+        let read = agent_model_overrides(&merged, &[], &origins).expect("the overrides");
+
+        let sources: Vec<_> = read.iter().map(|o| (o.agent.as_str(), o.source)).collect();
+        assert_eq!(
+            sources,
+            [
+                ("writer", ConfigFileName::Local),
+                ("planner", ConfigFileName::Shared)
+            ]
+        );
     }
 
     #[test]
@@ -438,7 +479,7 @@ mod tests {
                 ValueType::Boolean,
             ),
         ] {
-            let error = model_tiers(&table(text)).expect_err("a refusal");
+            let error = model_tiers(&table(text), &no_origins()).expect_err("a refusal");
 
             assert!(
                 matches!(
@@ -481,12 +522,13 @@ mod tests {
 
     #[test]
     fn a_model_id_of_white_space_alone_passes_in_a_tier() {
-        let mut expected = built_in();
-        expected.push(tier("deep", Some(" \t"), None, None));
-
         assert_eq!(
             tiers_of("[model_tiers.deep]\nclaude = \" \\t\"\n"),
-            expected
+            [declared(
+                "deep",
+                &[(Vendor::Claude, " \t")],
+                ConfigFileName::Shared
+            )]
         );
     }
 
@@ -729,9 +771,9 @@ mod tests {
     fn the_first_agent_at_fault_in_document_order_is_the_one_reported() {
         let merged =
             table("[agent_model_overrides]\nwriter = \"opus\"\nplanner = 7\nreviewer = \"huge\"\n");
-        let tiers = model_tiers(&merged).expect("the tiers");
+        let tiers = model_tiers(&merged, &no_origins()).expect("the tiers");
 
-        let error = agent_model_overrides(&merged, &tiers).expect_err("a refusal");
+        let error = agent_model_overrides(&merged, &tiers, &no_origins()).expect_err("a refusal");
 
         assert!(
             matches!(
@@ -751,10 +793,17 @@ mod tests {
             "[model_tiers.deep]\nclaude = \" \"\n\n[agent_model_overrides]\nreviewer = { claude = \" \" }\n",
         );
 
-        let tiers = model_tiers(&merged).expect("the tiers");
-        let error = agent_model_overrides(&merged, &tiers).expect_err("a refusal");
+        let tiers = model_tiers(&merged, &no_origins()).expect("the tiers");
+        let error = agent_model_overrides(&merged, &tiers, &no_origins()).expect_err("a refusal");
 
-        assert_eq!(tiers.last(), Some(&tier("deep", Some(" "), None, None)));
+        assert_eq!(
+            tiers.last(),
+            Some(&declared(
+                "deep",
+                &[(Vendor::Claude, " ")],
+                ConfigFileName::Shared
+            ))
+        );
         assert!(
             matches!(
                 &error,

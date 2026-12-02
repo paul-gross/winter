@@ -277,7 +277,7 @@ pub(super) fn provision(merged: &Table) -> RawTable {
 mod tests {
     use std::path::Path;
 
-    use super::super::{build, table};
+    use super::super::{build_unsourced, table};
     use super::*;
     use crate::config_load::load;
     use crate::files::MemoryFiles;
@@ -322,7 +322,7 @@ mod tests {
                     None,
                     "{text}"
                 );
-                assert!(build(&table(&text)).is_ok(), "{text}");
+                assert!(build_unsourced(&table(&text)).is_ok(), "{text}");
             }
         }
     }
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn a_table_or_a_sub_table_that_is_a_string_loads_as_the_defaults_of_its_keys() {
-        let defaults = build(&Table::new()).expect("the defaults");
+        let defaults = build_unsourced(&Table::new()).expect("the defaults");
 
         for text in [
             "keybindings = \"none\"\n",
@@ -913,11 +913,12 @@ mod tests {
 
     #[test]
     fn a_table_that_is_of_another_type_than_a_string_reads_as_absent_too() {
-        let defaults = build(&Table::new()).expect("the defaults");
+        let defaults = build_unsourced(&Table::new()).expect("the defaults");
 
         for key in ["keybindings", "tui", "core_checks", "space"] {
             for value in NOT_A_TABLE {
-                let config = build(&table(&format!("{key} = {value}\n"))).expect("a configuration");
+                let config = build_unsourced(&table(&format!("{key} = {value}\n")))
+                    .expect("a configuration");
 
                 assert_eq!(config, defaults, "{key} = {value}");
             }
@@ -926,11 +927,11 @@ mod tests {
 
     #[test]
     fn an_invalid_layout_is_reported_before_a_removed_key_and_that_before_adopt_extensions() {
-        let layout = build(&table(
+        let layout = build_unsourced(&table(
             "session_prefix = \"old\"\n\n[tui.dashboard]\nlayout = \"grid\"\n",
         ))
         .expect_err("a refusal");
-        let removed = build(&table(
+        let removed = build_unsourced(&table(
             "session_prefix = \"old\"\nadopt_extensions = \"some\"\n",
         ))
         .expect_err("a refusal");
@@ -953,7 +954,7 @@ mod tests {
 
     #[test]
     fn a_git_that_is_no_table_is_reported_before_an_invalid_layout() {
-        let error = build(&table(
+        let error = build_unsourced(&table(
             "git = \"x\"\n\n[tui.dashboard]\nlayout = \"grid\"\n",
         ))
         .expect_err("a refusal");

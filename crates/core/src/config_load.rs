@@ -68,8 +68,9 @@ fn build_workspace(root: PathBuf, shared: Table, local: Table) -> Result<Workspa
         repositories_are_arrays(file, table)?;
     }
 
+    let origins = config_model::origins(&local);
     let merged = config_merge::merge(shared, local)?;
-    let config = config_model::build(&merged)?;
+    let config = config_model::build(&merged, &origins)?;
     Ok(Workspace { root, config })
 }
 
@@ -537,5 +538,65 @@ mod tests {
             matches!(&error, ConfigError::FileRead { path, .. } if path == Path::new(SHARED)),
             "{error:?}"
         );
+    }
+
+    const TIER_SHARED: &str = "[model_tiers.haiku]\nopencode = \"shared-o\"\n\n\
+        [model_tiers.deep]\nclaude = \"d\"\n\n[agent_model_overrides]\nwriter = \"haiku\"\nplanner = \"deep\"\n";
+    const TIER_LOCAL: &str =
+        "[model_tiers.haiku]\ncodex = \"local-c\"\n\n[agent_model_overrides]\nwriter = \"opus\"\n";
+
+    type Sources = Vec<(String, ConfigFileName)>;
+
+    fn sources(workspace: &Workspace) -> (Sources, Sources) {
+        (
+            workspace
+                .config
+                .model_tiers
+                .iter()
+                .map(|tier| (tier.label.clone(), tier.source))
+                .collect(),
+            workspace
+                .config
+                .agent_model_overrides
+                .iter()
+                .map(|declared| (declared.agent.clone(), declared.source))
+                .collect(),
+        )
+    }
+
+    fn expected_sources() -> (Sources, Sources) {
+        (
+            vec![
+                ("haiku".to_owned(), ConfigFileName::Local),
+                ("deep".to_owned(), ConfigFileName::Shared),
+            ],
+            vec![
+                ("writer".to_owned(), ConfigFileName::Local),
+                ("planner".to_owned(), ConfigFileName::Shared),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_load_attributes_each_tier_and_override_to_the_file_that_declared_it() {
+        let workspace = loaded(TIER_SHARED, TIER_LOCAL);
+
+        assert_eq!(sources(&workspace), expected_sources());
+        // The local `haiku` replaced the shared one whole: its shared opencode cell is gone.
+        assert_eq!(
+            workspace.config.model_tiers[0].cells,
+            [(crate::Vendor::Codex, "local-c".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_reload_attributes_each_tier_and_override_as_the_load_does() {
+        let files = files(TIER_SHARED, TIER_LOCAL);
+
+        let from_shared = reloaded(&files, ConfigFileName::Shared, TIER_SHARED.as_bytes());
+        let from_local = reloaded(&files, ConfigFileName::Local, TIER_LOCAL.as_bytes());
+
+        assert_eq!(sources(&from_shared.expect("shared")), expected_sources());
+        assert_eq!(sources(&from_local.expect("local")), expected_sources());
     }
 }
