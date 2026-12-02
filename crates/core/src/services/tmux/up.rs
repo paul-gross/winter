@@ -369,7 +369,7 @@ fn run_hook(
             finished.exit.number(),
             String::from_utf8_lossy(&finished.stderr).trim()
         ),
-        Err(error) => format!("could not run it: {}", describe(&error)),
+        Err(error) => format!("could not run it: {error}"),
     };
     let windows = match client.windows(name) {
         Ok(windows) => windows,
@@ -399,17 +399,14 @@ fn run_hook(
     Err(teardown(client, name, message))
 }
 
-fn describe(error: &io::Error) -> String {
-    error.to_string()
-}
-
 /// Removes the rotated segments of the logs of every declared service of `scope` that are older than the
 /// retention. The first failure is one warning and ends the pruning.
 fn prune(call: &mut Invocation<'_, '_>, declarations: &Declarations, scope: &str, root: &Path) {
     let directory = root.join(".winter").join("logs");
     let services = declared_in(declarations, scope);
-    let cutoff = call.host.now()
-        - Duration::from_secs(u64::try_from(declarations.logs.retention_seconds).unwrap_or(0));
+    let retention =
+        Duration::from_secs(u64::try_from(declarations.logs.retention_seconds).unwrap_or(0));
+    let now = call.host.now();
     let outcome = (|| -> io::Result<()> {
         for entry in call.host.list_dir(&directory)? {
             let Some(file) = entry.to_str() else {
@@ -425,7 +422,7 @@ fn prune(call: &mut Invocation<'_, '_>, declarations: &Declarations, scope: &str
             let Some(id) = call.host.file_id(&path) else {
                 continue;
             };
-            if id.modified < cutoff {
+            if now - id.modified > retention {
                 match call.host.remove(&path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     other => other?,
@@ -1114,6 +1111,21 @@ mod tests {
                 "other.log.2"
             ]
         );
+    }
+
+    #[test]
+    fn an_enormous_retention_prunes_nothing_and_does_not_panic() {
+        let host = aged(1000);
+        let config = format!("[logs]\nretention_seconds = 9000000000000\n{}", declared());
+        let programs = serving("");
+        let started = start_with(host, &programs, &config, "alpha", None);
+
+        assert_eq!(started.answer, Ok(()));
+        let left = started
+            .host
+            .list_dir(Path::new("/ws/alpha/.winter/logs"))
+            .expect("list");
+        assert!(left.iter().any(|f| f == "api.log.1"));
     }
 
     #[test]

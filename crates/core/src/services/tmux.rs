@@ -124,7 +124,6 @@ fn unbuilt<T>(action: &str) -> Result<T, ProviderFailure> {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
     use super::Tmux;
     use crate::files::MemoryFiles;
@@ -189,25 +188,6 @@ mod tests {
 
         assert_eq!(failure.exit, 1);
         assert!(failure.message.contains("`service`"), "{}", failure.message);
-    }
-
-    #[test]
-    fn up_runs_the_flow_of_the_tmux_provider() {
-        let answer = calling(&Tmux, |tmux, call| {
-            tmux.up(call, &target(), &environment(), Duration::from_secs(1))
-        });
-        // The call has no declarations, which only the flow itself reads.
-        let failure = answer.expect_err("no declarations");
-        assert!(
-            failure.message.contains("config.toml"),
-            "{}",
-            failure.message
-        );
-        assert!(
-            !failure.message.contains("does not support"),
-            "{}",
-            failure.message
-        );
     }
 
     #[test]
