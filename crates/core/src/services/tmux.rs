@@ -89,12 +89,12 @@ impl ServiceProvider for Tmux {
 
     fn logs(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &[String],
-        _: &LogOptions,
-        _: &mut dyn LogSink,
+        call: &mut Invocation<'_, '_>,
+        patterns: &[String],
+        options: &LogOptions,
+        sink: &mut dyn LogSink,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("logs")
+        logs::run(call, patterns, options, sink)
     }
 
     fn doctor(&self, call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
@@ -122,9 +122,7 @@ mod tests {
     use super::Tmux;
     use crate::files::MemoryFiles;
     use crate::services::provider::*;
-    use crate::services::testing::{
-        Unread, assert_unbuilt, calling, calling_over, environment, target,
-    };
+    use crate::services::testing::{assert_unbuilt, calling, calling_over, environment, target};
 
     #[test]
     fn backend_is_tmux() {
@@ -208,20 +206,5 @@ mod tests {
             tmux.restart(call, &["alpha/api".to_owned()])
         });
         assert_unbuilt(answer, "restart");
-    }
-
-    #[test]
-    fn logs_fails_naming_the_action() {
-        let options = LogOptions {
-            tail: Tail::All,
-            since: None,
-            until: None,
-            follow: false,
-            timestamps: false,
-        };
-        let answer = calling(&Tmux, |tmux, call| {
-            tmux.logs(call, &["alpha/api".to_owned()], &options, &mut Unread)
-        });
-        assert_unbuilt(answer, "logs");
     }
 }
