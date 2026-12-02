@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::declarations::{Declarations, ServiceDecl, Violation, launch_violations};
 use super::processes::base_environment;
-use crate::programs::{Call, Exit, find_program};
+use crate::process::Interrupts;
+use crate::programs::{Call, Exit, Group, find_program};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE, quote};
 use crate::services::declarations::{DeclScope, launch_directory, reference_name};
 use crate::services::provider::{Invocation, ProviderFailure, helper_call};
@@ -70,21 +71,23 @@ pub fn scope_environment(
             }
             let what = format!("evaluate the environment of scope {scope}");
             let arguments = [OsStr::new(scope), OsStr::new("--resolve")];
-            run_source(
-                call,
-                scope,
-                &what,
-                SCOPE_SCRIPT,
-                &arguments,
-                &scope_root(call.root, scope),
-                &[],
-            )
+            let source = Source {
+                script: SCOPE_SCRIPT,
+                arguments: &arguments,
+                cwd: &scope_root(call.root, scope),
+                input: &[],
+                interrupts: None,
+            };
+            run_source(call, scope, &what, &source)
         }
     }
 }
 
 /// The runtime environment `R` of one `service` of `scope`: `s` laid over the base environment, then, when
 /// `env_file` is declared, the output of the env-file source run at the launch directory of the service.
+///
+/// With `interrupts`, the source runs in [`Group::Shared`] and defers an interrupt until it is reaped; the caller
+/// then reads [`Interrupts::pending`].
 ///
 /// # Errors
 ///
@@ -95,6 +98,7 @@ pub fn runtime_environment(
     service: &ServiceDecl,
     env_file: Option<&str>,
     s: &[(String, String)],
+    interrupts: Option<&Interrupts>,
 ) -> Result<BTreeMap<OsString, OsString>, ProviderFailure> {
     let mut runtime = base_environment(call.snapshot);
     for (key, value) in s {
@@ -112,15 +116,14 @@ pub fn runtime_environment(
     }
     let directory = service_directory(call.root, scope, service);
     let what = format!("source {}", file.display());
-    let sourced = run_source(
-        call,
-        scope,
-        &what,
-        ENV_FILE_SCRIPT,
-        &[file.as_os_str()],
-        &directory,
-        s,
-    )?;
+    let source = Source {
+        script: ENV_FILE_SCRIPT,
+        arguments: &[file.as_os_str()],
+        cwd: &directory,
+        input: s,
+        interrupts,
+    };
+    let sourced = run_source(call, scope, &what, &source)?;
     for (key, value) in sourced {
         runtime.insert(key.into(), value.into());
     }
@@ -169,8 +172,9 @@ pub fn preflight(
             }
         }
         if !service.env.is_empty() {
-            let runtime = runtime_environment(call, scope, service, decls.env_file.as_deref(), s)?;
-            unresolved(scope, service, &runtime)?;
+            let runtime =
+                runtime_environment(call, scope, service, decls.env_file.as_deref(), s, None)?;
+            resolve_mapping(scope, service, &runtime)?;
         }
         lines.push(LaunchLine {
             service: service.name.clone(),
@@ -237,7 +241,7 @@ pub fn launch_line(
 
 /// Whether the line of `service` sources the scope and the env file: a feature scope always, the workspace
 /// scope only for a service with an `[env]` mapping.
-fn sources(scope: &str, service: &ServiceDecl) -> bool {
+pub(super) fn sources(scope: &str, service: &ServiceDecl) -> bool {
     scope != WORKSPACE_SCOPE || !service.env.is_empty()
 }
 
@@ -249,7 +253,7 @@ pub(super) fn scope_root(root: &Path, scope: &str) -> PathBuf {
     }
 }
 
-fn service_directory(root: &Path, scope: &str, service: &ServiceDecl) -> PathBuf {
+pub(super) fn service_directory(root: &Path, scope: &str, service: &ServiceDecl) -> PathBuf {
     let env = (scope != WORKSPACE_SCOPE).then_some(scope);
     launch_directory(root, env, service.cwd.as_deref())
 }
@@ -293,13 +297,13 @@ fn refusal(violation: &Violation) -> String {
 }
 
 /// One run of a declared value: text, or a `${NAME}` reference.
-enum Part<'v> {
+pub(super) enum Part<'v> {
     Text(&'v str),
     Reference(&'v str),
 }
 
 /// `value` as its runs of text and references, in order.
-fn parts(value: &str) -> Vec<Part<'_>> {
+pub(super) fn parts(value: &str) -> Vec<Part<'_>> {
     let mut found = Vec::new();
     let mut rest = value;
     let mut text_from = 0;
@@ -338,14 +342,18 @@ fn value_text(value: &str) -> String {
         .collect()
 }
 
-/// Resolves each `[env]` entry of `service` in order against `runtime` and the entries before it, and fails
-/// naming every reference that has no value.
-fn unresolved(
+/// Resolves each `[env]` entry of `service` in order against `runtime` and the entries before it, and returns
+/// the resolved entries in order; fails naming every reference that has no value.
+///
+/// # Errors
+///
+/// A [`ProviderFailure`] naming the scope and the service when a reference has no value.
+pub(super) fn resolve_mapping(
     scope: &str,
     service: &ServiceDecl,
     runtime: &BTreeMap<OsString, OsString>,
-) -> Result<(), ProviderFailure> {
-    let mut resolved: Vec<(&str, String)> = Vec::new();
+) -> Result<Vec<(String, String)>, ProviderFailure> {
+    let mut resolved: Vec<(String, String)> = Vec::new();
     let mut missing = Vec::new();
     for (key, value) in &service.env {
         let mut text = String::new();
@@ -357,7 +365,7 @@ fn unresolved(
                     let held = resolved
                         .iter()
                         .rev()
-                        .find(|(held, _)| *held == name)
+                        .find(|(held, _)| held == name)
                         .map(|(_, value)| value.clone())
                         .or_else(|| {
                             runtime
@@ -375,11 +383,11 @@ fn unresolved(
             }
         }
         if complete {
-            resolved.push((key, text));
+            resolved.push((key.clone(), text));
         }
     }
     if missing.is_empty() {
-        return Ok(());
+        return Ok(resolved);
     }
     Err(failure(
         scope,
@@ -391,17 +399,30 @@ fn unresolved(
     ))
 }
 
-/// Runs a source script in `cwd` with `input` laid over the base environment and returns the environment it
-/// prints.
+/// One run of a source script.
+struct Source<'a> {
+    script: &'a str,
+    arguments: &'a [&'a OsStr],
+    cwd: &'a Path,
+    /// Laid over the base environment.
+    input: &'a [(String, String)],
+    interrupts: Option<&'a Interrupts>,
+}
+
+/// Runs a source script in its directory and returns the environment it prints.
 fn run_source(
     call: &Invocation<'_, '_>,
     scope: &str,
     what: &str,
-    script: &str,
-    arguments: &[&OsStr],
-    cwd: &Path,
-    input: &[(String, String)],
+    source: &Source<'_>,
 ) -> Result<Vec<(String, String)>, ProviderFailure> {
+    let Source {
+        script,
+        arguments,
+        cwd,
+        input,
+        interrupts,
+    } = *source;
     let Some(env) = find_program("env", Some(OsStr::new(ENV_PATH)), Path::new("/"), &|path| {
         call.host.is_executable(path)
     }) else {
@@ -422,10 +443,14 @@ fn run_source(
         .iter()
         .map(|(key, value)| (OsStr::new(key), OsStr::new(value)))
         .collect();
-    let started = Call {
+    let mut started = Call {
         env: &overlay,
         ..helper_call(&words, cwd)
     };
+    if let Some(interrupts) = interrupts {
+        started.group = Group::Shared;
+        started.interrupts = Some(interrupts);
+    }
     let finished = call
         .programs
         .run(&started)
@@ -484,6 +509,8 @@ mod tests {
         env: Vec<(String, String)>,
         remove: Vec<String>,
         stdin: Stdin,
+        group: Group,
+        deferring: bool,
     }
 
     /// A program port that records each call and gives it the next scripted answer.
@@ -519,6 +546,8 @@ mod tests {
                     .collect(),
                 remove: call.remove.iter().map(|word| text(word)).collect(),
                 stdin: call.stdin,
+                group: call.group,
+                deferring: call.interrupts.is_some(),
             });
             self.answers
                 .lock()
@@ -752,7 +781,7 @@ mod tests {
         let api = service("api", "run");
 
         let text = message(calling(&host, &programs, |call| {
-            runtime_environment(call, "alpha", &api, Some(".env"), &[])
+            runtime_environment(call, "alpha", &api, Some(".env"), &[], None)
         }));
 
         assert!(
@@ -773,7 +802,7 @@ mod tests {
         let s = vec![("WINTER_ENV".to_owned(), "alpha".to_owned())];
 
         let runtime = calling(&host, &programs, |call| {
-            runtime_environment(call, "alpha", &api, Some(".env"), &s)
+            runtime_environment(call, "alpha", &api, Some(".env"), &s, None)
         })
         .expect("R");
 
@@ -785,6 +814,56 @@ mod tests {
             ["winter-service-tmux-env", "/ws/alpha/.env"]
         );
         assert_eq!(started.env, s);
+    }
+
+    #[test]
+    fn the_env_file_source_is_shared_and_defers_only_with_interrupts() {
+        let host = host();
+        host.replace(Path::new("/ws/alpha/.env"), b"X=1\n")
+            .expect("file");
+        let programs = Recording::answering(vec![printed(&["X=1"]), printed(&["X=1"])]);
+        let api = service("api", "run");
+        let interrupts = Interrupts::new();
+
+        calling(&host, &programs, |call| {
+            runtime_environment(call, "alpha", &api, Some(".env"), &[], None)
+        })
+        .expect("preflight R");
+        calling(&host, &programs, |call| {
+            runtime_environment(call, "alpha", &api, Some(".env"), &[], Some(&interrupts))
+        })
+        .expect("status R");
+
+        let started = programs.started();
+        assert_eq!(
+            (started[0].group, started[0].deferring),
+            (Group::Inherit, false)
+        );
+        assert_eq!(
+            (started[1].group, started[1].deferring),
+            (Group::Shared, true)
+        );
+    }
+
+    #[test]
+    fn the_mapping_resolves_in_order_and_a_later_entry_sees_an_earlier_one() {
+        let api = mapped(
+            service("api", "run"),
+            &[("A", "${BASE}-a"), ("B", "${A}/b"), ("C", "plain")],
+        );
+        let runtime: BTreeMap<OsString, OsString> =
+            [("BASE".into(), "root".into())].into_iter().collect();
+
+        let resolved = resolve_mapping("alpha", &api, &runtime).expect("resolved");
+
+        assert_eq!(
+            resolved,
+            [
+                ("A".to_owned(), "root-a".to_owned()),
+                ("B".to_owned(), "root-a/b".to_owned()),
+                ("C".to_owned(), "plain".to_owned()),
+            ]
+        );
     }
 
     #[test]

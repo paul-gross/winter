@@ -79,11 +79,11 @@ impl ServiceProvider for Tmux {
 
     fn status(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
+        launch: &LaunchEnvironment,
     ) -> Result<StatusDocument, ProviderFailure> {
-        unbuilt("status")
+        status::status(call, target, launch)
     }
 
     fn restart(
@@ -113,14 +113,6 @@ impl ServiceProvider for Tmux {
     }
 }
 
-/// The failure of an action the provider does not perform yet.
-fn unbuilt<T>(action: &str) -> Result<T, ProviderFailure> {
-    Err(ProviderFailure {
-        exit: 1,
-        message: format!("the tmux provider does not support `{action}` yet"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -128,7 +120,7 @@ mod tests {
     use super::Tmux;
     use crate::files::MemoryFiles;
     use crate::services::provider::*;
-    use crate::services::testing::{assert_unbuilt, calling, calling_over, environment, target};
+    use crate::services::testing::calling_over;
 
     #[test]
     fn backend_is_tmux() {
@@ -188,13 +180,5 @@ mod tests {
 
         assert_eq!(failure.exit, 1);
         assert!(failure.message.contains("`service`"), "{}", failure.message);
-    }
-
-    #[test]
-    fn status_fails_naming_the_action() {
-        let answer = calling(&Tmux, |tmux, call| {
-            tmux.status(call, &target(), &environment())
-        });
-        assert_unbuilt(answer, "status");
     }
 }
