@@ -139,6 +139,16 @@ pub enum Action {
     ProvisionTeardownFinished,
     /// `detail`: the warning. The repo is the extension's name and the location its source.
     ExtensionWarning,
+    SkillCreated,
+    SkillUpdated,
+    SkillRemoved,
+    AgentCreated,
+    AgentUpdated,
+    AgentRemoved,
+    AgentParseWarning,
+    AgentRenderWarning,
+    /// `detail`: the workspace prefix and skill count.
+    WorkspaceSkillsInstalled,
 }
 
 impl Action {
@@ -184,6 +194,15 @@ impl Action {
             Self::WouldProvisionTeardown => "would_provision_teardown",
             Self::ProvisionTeardownFinished => "provision_teardown_finished",
             Self::ExtensionWarning => "extension_warning",
+            Self::SkillCreated => "skill_created",
+            Self::SkillUpdated => "skill_updated",
+            Self::SkillRemoved => "skill_removed",
+            Self::AgentCreated => "agent_created",
+            Self::AgentUpdated => "agent_updated",
+            Self::AgentRemoved => "agent_removed",
+            Self::AgentParseWarning => "agent_parse_warning",
+            Self::AgentRenderWarning => "agent_render_warning",
+            Self::WorkspaceSkillsInstalled => "workspace_skills_installed",
         }
     }
 }
@@ -332,6 +351,17 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                     format!("would destroy nested env {detail} at {location}"),
                 ),
                 Action::ExtensionWarning => (Stderr, format!("extension warning: {detail}")),
+                Action::SkillCreated => (Stdout, format!("skill created: {location}")),
+                Action::SkillUpdated => (Stdout, format!("skill updated: {location}")),
+                Action::SkillRemoved => (Stdout, format!("skill removed: {location}")),
+                Action::AgentCreated => (Stdout, format!("agent created: {location}")),
+                Action::AgentUpdated => (Stdout, format!("agent updated: {location}")),
+                Action::AgentRemoved => (Stdout, format!("agent removed: {location}")),
+                Action::AgentParseWarning
+                | Action::AgentRenderWarning
+                | Action::WorkspaceSkillsInstalled => {
+                    (Stdout, format!("{} {detail}", action.wire_name()))
+                }
                 Action::WouldStopNestedServices => (
                     Stdout,
                     format!("would stop nested workspace services at {location}"),
@@ -953,6 +983,93 @@ mod tests {
                 serde_json::json!({
                     "type": "repo_action", "repo": "api", "location": "/w/projects/api",
                     "action": action.wire_name(), "detail": "",
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn projection_actions_render_text_and_shape_c() {
+        for (repo, action, wire, detail, row) in [
+            (
+                "kit",
+                Action::SkillCreated,
+                "skill_created",
+                "",
+                "skill created: /path",
+            ),
+            (
+                "kit",
+                Action::SkillUpdated,
+                "skill_updated",
+                "",
+                "skill updated: /path",
+            ),
+            (
+                "kit",
+                Action::SkillRemoved,
+                "skill_removed",
+                "",
+                "skill removed: /path",
+            ),
+            (
+                "kit",
+                Action::AgentCreated,
+                "agent_created",
+                "",
+                "agent created: /path",
+            ),
+            (
+                "kit",
+                Action::AgentUpdated,
+                "agent_updated",
+                "",
+                "agent updated: /path",
+            ),
+            (
+                "kit",
+                Action::AgentRemoved,
+                "agent_removed",
+                "",
+                "agent removed: /path",
+            ),
+            (
+                "kit",
+                Action::AgentParseWarning,
+                "agent_parse_warning",
+                "detail",
+                "agent_parse_warning detail",
+            ),
+            (
+                "kit",
+                Action::AgentRenderWarning,
+                "agent_render_warning",
+                "detail",
+                "agent_render_warning detail",
+            ),
+            (
+                "workspace",
+                Action::WorkspaceSkillsInstalled,
+                "workspace_skills_installed",
+                "prefix=ws skills=2",
+                "workspace_skills_installed prefix=ws skills=2",
+            ),
+        ] {
+            let event = InitEvent::RepoAction {
+                repo: repo.into(),
+                location: "/path".into(),
+                action,
+                detail: detail.into(),
+            };
+            assert_eq!(
+                text(&event),
+                Some((TextStream::Stdout, format!("[{repo}] {row}")))
+            );
+            assert_eq!(
+                document(&event),
+                serde_json::json!({
+                    "type": "repo_action", "repo": repo, "location": "/path",
+                    "action": wire, "detail": detail,
                 })
             );
         }

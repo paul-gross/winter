@@ -125,5 +125,8 @@ One field carries the same attribute, for the same reason: `log` of `Diagnostics
 domain entry that reports. An entry that writes only a notice reads the stderr handle alone, and the borrow keeps the
 log for the entry that writes a record.
 
+The `harness` module temporarily allows dead code for its shared projection seam, which lands before its independent
+passes. Remove the allowance when those passes use the seam.
+
 No other item of the library carries a lint attribute for code that nothing uses. Such code is not written until
-something uses it.
+something uses it, apart from shared seams landing before parallel changes.
