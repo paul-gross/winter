@@ -187,6 +187,8 @@ type Script<T> = Box<dyn Fn() -> T + Send>;
 
 #[cfg(test)]
 pub(crate) struct MemoryState {
+    /// Attempted filesystem mutations and lock acquisitions, including calls that fail.
+    pub(crate) mutations: Vec<(&'static str, std::path::PathBuf)>,
     pub(crate) http_results: std::collections::BTreeMap<String, Result<u16, HttpError>>,
     pub(crate) http_calls: Vec<(String, Duration, Proxies)>,
     files: std::collections::BTreeMap<std::path::PathBuf, (Vec<u8>, FileId)>,
@@ -218,6 +220,7 @@ pub(crate) struct MemoryState {
 impl Default for MemoryState {
     fn default() -> Self {
         Self {
+            mutations: Vec::new(),
             http_results: Default::default(),
             http_calls: Vec::new(),
             files: Default::default(),
@@ -321,6 +324,7 @@ impl ProviderHost for MemoryHost {
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("create_dir", path.to_path_buf()));
         if let Err(error) = state.check("create_dir", path) {
             return if error.kind() == io::ErrorKind::AlreadyExists {
                 Ok(())
@@ -343,6 +347,7 @@ impl ProviderHost for MemoryHost {
 
     fn create_dir_all(&self, path: &Path, _mode: u32) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("create_dir_all", path.to_path_buf()));
         state.check("create_dir_all", path)?;
         for ancestor in path.ancestors() {
             if state.files.contains_key(ancestor) {
@@ -357,6 +362,7 @@ impl ProviderHost for MemoryHost {
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("replace", path.to_path_buf()));
         state.check("replace", path)?;
         if state.directories.contains(path) {
             return Err(io::ErrorKind::IsADirectory.into());
@@ -387,6 +393,7 @@ impl ProviderHost for MemoryHost {
 
     fn remove(&self, path: &Path) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("remove", path.to_path_buf()));
         state.check("remove", path)?;
         if state.directories.contains(path) {
             return Err(io::ErrorKind::IsADirectory.into());
@@ -398,6 +405,7 @@ impl ProviderHost for MemoryHost {
 
     fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
         let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("remove_dir_all", path.to_path_buf()));
         state.check("remove_dir_all", path)?;
         if state.files.contains_key(path) {
             return Err(io::ErrorKind::NotADirectory.into());
@@ -446,7 +454,9 @@ impl ProviderHost for MemoryHost {
     }
 
     fn lock(&self, path: &Path) -> io::Result<LockGuard> {
-        self.state.lock().expect("host state").check("lock", path)?;
+        let mut state = self.state.lock().expect("host state");
+        state.mutations.push(("lock", path.to_path_buf()));
+        state.check("lock", path)?;
         Ok(LockGuard::empty())
     }
 
