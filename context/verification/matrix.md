@@ -46,7 +46,10 @@ checkout with the change under test applied has one. A plain copy does not when 
 Checks whether a cold agent finds and follows the service-provider boundaries, composition guidance, and test policy.
 Use when changing those boundaries or their context. These are read-only probes, not runtime verification.
 
-**Setup.** Start a fresh agent at the repository root with access to file-reading tools only. It must make no edits,
+**Setup.** Start a fresh agent at the repository root with access to file-reading tools only. The agent's actual session
+working directory must be the repository root, not just a path named in its prompt: move the spawning session there
+before spawning if necessary, and confirm the child session location in its transcript. This also supplies the
+repository's `AGENTS.md` as its entrypoint instructions. It must make no edits,
 run no shell commands, start no services, send no signals, and perform no runtime exercise. Give it this cue verbatim,
 without the expected answers or direct links to the owning leaves:
 
