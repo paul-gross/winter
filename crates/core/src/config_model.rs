@@ -6,9 +6,11 @@ mod env_bands;
 mod ports;
 mod repositories;
 mod settings;
+mod space;
 
 pub(crate) use env_bands::is_variable_name;
 pub(crate) use repositories::standalone_checkouts;
+pub use space::space_dir;
 
 use std::path::PathBuf;
 

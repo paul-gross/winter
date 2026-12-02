@@ -91,7 +91,7 @@ pub use config_model::{
     AdoptExtensions, AgentOverride, DashboardLayout, EnvBands, EnvCommand, EnvFormat, EnvValue,
     EnvVar, FileSizeLimits, GitIdentity, Keybindings, LoadMode, ModelTier, Nested, Ports,
     ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository, Vendor,
-    VendorModel, Workspace, WorkspaceConfig,
+    VendorModel, Workspace, WorkspaceConfig, space_dir,
 };
 pub use diagnostics::Diagnostics;
 pub use env_create::worktree::{
@@ -136,7 +136,7 @@ pub use pins::repin::{EventSink, PinEvent, RunEnd, repin};
 pub use pins::resolve::{Resolution, resolve};
 pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
-pub use process::{Identity, Interrupts, Invocation, ProcessEnv, run};
+pub use process::{Homes, Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Ended, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms,
     Stdin,
