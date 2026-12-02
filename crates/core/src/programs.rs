@@ -182,6 +182,42 @@ impl Exit {
     }
 }
 
+/// Why a call of [`RunPrograms::stream`] failed, by whether its child came to exist.
+#[derive(Debug)]
+pub enum StreamError {
+    /// An error before a child exists: the program could not be started, the call is one a stream does not take, or
+    /// the port does not stream.
+    Start(io::Error),
+    /// An error after the spawn: the child's output or its end could not be read.
+    Read(io::Error),
+}
+
+impl StreamError {
+    /// The error, whichever side of the spawn it fell on.
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::Start(error) | Self::Read(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start(error) => write!(f, "the program could not be started: {error}"),
+            Self::Read(error) => write!(f, "the program's output could not be read: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for StreamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Start(error) | Self::Read(error) => Some(error),
+        }
+    }
+}
+
 /// How a call of [`RunPrograms::stream_until`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -238,12 +274,14 @@ pub trait RunPrograms: Sync {
     /// Delivers merged stdout and stderr live as byte lines, without newline delimiters. A final
     /// unterminated line is delivered too; bytes are not decoded. Completion retains code or signal.
     /// Implementations without streaming return `Unsupported` without starting a program. A stream has only
-    /// [`Group::Inherit`] and no [`Call::interrupts`]: any other call is `InvalidInput`, with nothing started.
-    fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
-        Err(io::Error::new(
+    /// [`Group::Inherit`] and no [`Call::interrupts`]: any other call is [`StreamError::Start`] of kind
+    /// `InvalidInput`, with nothing started. A failure to read after the spawn is [`StreamError::Read`], and the
+    /// child is still killed with its direct children and reaped.
+    fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
+        Err(StreamError::Start(io::Error::new(
             io::ErrorKind::Unsupported,
             "streaming programs",
-        ))
+        )))
     }
 
     /// As [`RunPrograms::stream`], for a program that is followed until the caller asks for its end. `stop` is
@@ -489,18 +527,20 @@ impl RunPrograms for OsPrograms {
         })
     }
 
-    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         if call.group != Group::Inherit || call.interrupts.is_some() {
-            return Err(invalid(
+            return Err(StreamError::Start(invalid(
                 "a streamed call takes neither a group nor the interrupt",
-            ));
+            )));
         }
-        let (mut reader, writer) = io::pipe()?;
+        let (mut reader, writer) = io::pipe().map_err(StreamError::Start)?;
         let mut child = self
-            .command(call)?
-            .stdout(writer.try_clone()?)
+            .command(call)
+            .map_err(StreamError::Start)?
+            .stdout(writer.try_clone().map_err(StreamError::Start)?)
             .stderr(writer)
-            .spawn()?;
+            .spawn()
+            .map_err(StreamError::Start)?;
         let deadline = call.timeout.map(|timeout| Instant::now() + timeout);
         let result = stream_lines(&mut reader, deadline, line).and_then(|expired| {
             match (expired, deadline) {
@@ -510,12 +550,13 @@ impl RunPrograms for OsPrograms {
             }
         });
         match result {
-            Ok(false) => exit_of(child.wait()?)
-                .ok_or_else(|| io::Error::other("program ended without a code or signal")),
+            Ok(false) => exit_of(child.wait().map_err(StreamError::Read)?).ok_or_else(|| {
+                StreamError::Read(io::Error::other("program ended without a code or signal"))
+            }),
             result => {
                 self.kill_tree(&mut child, call.cwd);
                 let _ = child.wait();
-                result.map(|_| Exit::Signal(9))
+                result.map(|_| Exit::Signal(9)).map_err(StreamError::Read)
             }
         }
     }
@@ -745,7 +786,7 @@ impl OsPrograms {
     }
 
     /// Kills a program that outlived its timeout, as GitPython's `kill_process` does: the direct children of
-    /// `child` are listed with `ps --ppid <pid>`, then `child` is sent SIGKILL, then each of them. A missing
+    /// `child` are listed with `ps -A -o pid= -o ppid=`, then `child` is sent SIGKILL, then each of them. A missing
     /// `ps`, a failed listing, and a failed kill are ignored.
     fn kill_tree(&self, child: &mut Child, cwd: &Path) {
         let children = self.children_of(child.id(), cwd);
@@ -763,7 +804,7 @@ impl OsPrograms {
             return Vec::new();
         };
         let Ok(listing) = std::process::Command::new(ps)
-            .args(["--ppid", &pid.to_string(), "-o", "pid="])
+            .args(["-A", "-o", "pid=", "-o", "ppid="])
             .current_dir(cwd)
             .env_clear()
             .envs(&self.environment)
@@ -773,11 +814,21 @@ impl OsPrograms {
         else {
             return Vec::new();
         };
-        String::from_utf8_lossy(&listing.stdout)
-            .split_whitespace()
-            .filter_map(|field| field.parse().ok())
-            .collect()
+        children_in_listing(&String::from_utf8_lossy(&listing.stdout), pid)
     }
+}
+
+/// The pids whose parent is `parent` in a `ps -A -o pid= -o ppid=` listing. Blank and malformed lines are skipped.
+fn children_in_listing(listing: &str, parent: u32) -> Vec<u32> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid: u32 = fields.next()?.parse().ok()?;
+            let ppid: u32 = fields.next()?.parse().ok()?;
+            (fields.next().is_none() && ppid == parent).then_some(pid)
+        })
+        .collect()
 }
 
 /// How long a wait for a child to end sleeps between two looks at it.
@@ -1314,6 +1365,7 @@ mod tests {
             CaptureOnly
                 .stream(&call, &mut |_| unreachable!("no output"))
                 .expect_err("unsupported")
+                .into_io()
                 .kind(),
             io::ErrorKind::Unsupported
         );
@@ -1326,5 +1378,12 @@ mod tests {
                 .kind(),
             io::ErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn the_children_of_a_listing_are_the_pids_whose_parent_is_it() {
+        let listing = "  12     1\n  13    12\n  14    13\n  15    12\n\nnot a line\n  x 12\n";
+        assert_eq!(children_in_listing(listing, 12), vec![13, 15]);
+        assert!(children_in_listing(listing, 99).is_empty());
     }
 }

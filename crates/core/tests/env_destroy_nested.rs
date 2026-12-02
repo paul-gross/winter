@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use winter_workspace_core::{
     Action, Call, Diagnostics, Exit, Finished, InitEvent, Log, Options, OsFiles, OsPrograms,
-    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, Termination, load_workspace,
+    PinPorts, ProcessEnv, Program, RunEnd, RunPrograms, StreamError, Termination, load_workspace,
 };
 use winter_workspace_test_support::{
     CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot_outside_git,
@@ -120,7 +120,7 @@ impl RunPrograms for Recording {
         self.0.run(call)
     }
 
-    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+    fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         self.note(call);
         let exit = self.0.stream(call, line);
         if matches!(call.program, Program::Winter) {

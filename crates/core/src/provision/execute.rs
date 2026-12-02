@@ -12,7 +12,7 @@ use crate::diagnostics::Diagnostics;
 use crate::git::{REPO_ATTRIBUTE, REPO_ERROR_TYPE};
 use crate::ports::Ports;
 use crate::process::Interrupts;
-use crate::programs::{Call, Exit, Group, Program, RunPrograms, Stdin};
+use crate::programs::{Call, Exit, Group, Program, RunPrograms, Stdin, StreamError};
 use crate::provision::events::{ProvisionEvent, ProvisionSink, WarnKind, missing_worktree};
 use crate::provision::plan::{Phase, PhaseScope, Plan, StagePlan, Step};
 use crate::provision::services::{self, CheckFailure, Started};
@@ -903,7 +903,7 @@ fn stream_command(
     });
     match refused {
         Some(termination) => Err(termination),
-        None => Ok(ended),
+        None => Ok(ended.map_err(StreamError::into_io)),
     }
 }
 
@@ -1130,7 +1130,11 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(
+            &self,
+            call: &Call<'_>,
+            line: &mut dyn FnMut(&[u8]),
+        ) -> Result<Exit, StreamError> {
             self.calls.lock().expect("the calls").push(Started {
                 program: call.program,
                 args: call.args.iter().map(|&arg| arg.to_owned()).collect(),
@@ -1149,7 +1153,7 @@ mod tests {
                 .cannot_start_in
                 .is_some_and(|cwd| call.cwd == Path::new(cwd))
             {
-                return Err(io::Error::other("no such directory"));
+                return Err(StreamError::Start(io::Error::other("no such directory")));
             }
             line(call.args[0].as_encoded_bytes());
             line(b"end");

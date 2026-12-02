@@ -1148,7 +1148,7 @@ mod tests {
 
     use super::*;
     use crate::files::{MemoryFiles, OsFiles};
-    use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
+    use crate::programs::{Call, Exit, Finished, Program, RunPrograms, StreamError};
     use crate::prune::{Entry, OrphanKind, Retained, Scanned};
     use crate::trace::NoTrace;
 
@@ -1623,7 +1623,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             unreachable!("a status read is not streamed")
         }
     }

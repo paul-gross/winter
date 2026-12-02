@@ -19,7 +19,7 @@ use crate::config_merge;
 use crate::config_model;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Group, Program, Stdin};
+use crate::programs::{Call, Exit, Finished, Group, Program, Stdin, StreamError};
 use crate::termination::{ConfigError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, lay_context};
 use crate::workspace_files::{
@@ -175,6 +175,7 @@ impl<'p> Nesting<'p> {
             self.ports
                 .programs
                 .stream(call, &mut |bytes| line(&String::from_utf8_lossy(bytes)))
+                .map_err(StreamError::into_io)
         })
         .map(Exit::number)
     }
@@ -435,7 +436,9 @@ mod tests {
 
     use super::*;
     use crate::files::{MemoryFiles, OsFiles, ReadFiles};
-    use crate::programs::{Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin};
+    use crate::programs::{
+        Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin, StreamError,
+    };
     use crate::trace::{NoTrace, TraceLog};
 
     /// A tracer whose child context is the one given.
@@ -517,7 +520,7 @@ mod tests {
             })
         }
 
-        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> io::Result<Exit> {
+        fn stream(&self, call: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
             self.note(call);
             Ok(Exit::Code(0))
         }
