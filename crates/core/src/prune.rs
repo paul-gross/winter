@@ -297,7 +297,7 @@ fn run(
         // A refresh would write into a malformed block, whose lines may be the user's.
         let refreshed = match holds_malformed_block(ports, &workspace.root) {
             Ok(true) => None,
-            Ok(false) => Some(reaggregate(ports, workspace, &retained_blocks)),
+            Ok(false) => Some(reaggregate(ports, workspace, &retained_blocks)?),
             Err(failure) => Some(Err(failure)),
         };
         let Some(finalized) = refreshed else {
@@ -306,7 +306,11 @@ fn run(
                 excludes_updated,
             });
         };
-        excludes_updated = finalized.is_ok();
+        let (finalized, complete) = match finalized {
+            Ok((finalized, complete)) => (Ok(finalized), complete),
+            Err(failure) => (Err(failure), true),
+        };
+        excludes_updated = finalized.is_ok() && complete;
         if let Some(event) = bootstrap::finalized_event(finalized) {
             sink(&PruneEvent::Reaggregated(&event), diagnostics)?;
         }
@@ -770,13 +774,14 @@ pub fn reaggregate(
     ports: &Ports<'_>,
     workspace: &Workspace,
     retained_blocks: &[String],
-) -> Result<Finalized, GitFailure> {
+) -> Result<Result<(Finalized, bool), GitFailure>, Termination> {
     ports.in_own_repository(|ports| {
         workspace_exclude::finalize(
             ports,
             &workspace.root,
             workspace.config.adopt_extensions,
             &bootstrap::eligible(ports, workspace),
+            &mut |_| Ok((Vec::new(), true)),
             retained_blocks,
         )
     })
