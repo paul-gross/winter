@@ -39,6 +39,7 @@ mod groups;
 mod harness;
 mod history;
 mod index_lookup;
+mod init_events;
 mod integration;
 mod load_select;
 mod locations;
