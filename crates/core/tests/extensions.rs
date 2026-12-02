@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
-    ExtensionKind, LoadMode, Membership, OsFiles, ReadFiles, load_workspace, refresh_manifest,
-    resolve_extensions,
+    AdoptExtensions, Contribution, ExtensionKind, LoadMode, Membership, OsFiles, ReadFiles, adopts,
+    load_workspace, refresh_manifest, resolve_extensions,
 };
 use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
 
@@ -312,5 +312,58 @@ name = "q"
         assert_eq!(set.context_only[0].kind, ExtensionKind::Project);
         assert_eq!(set.context_only[0].source, root.join("projects/shared"));
         assert_eq!(set.context_only[0].load, Some(LoadMode::Lazy));
+    }
+}
+
+fn gate(
+    config: &str,
+    manifests: &[&str],
+    name: &str,
+    mode: AdoptExtensions,
+    kind: Contribution,
+) -> bool {
+    let tree = TempTree::new().expect("tree");
+    let mut builder = WorkspaceBuilder::new(&tree).config(config);
+    for manifest in manifests {
+        builder = builder.file(manifest, b"");
+    }
+    let root = builder.build().expect("workspace").root;
+    let workspace = load_workspace(&OsFiles, &root).expect("configuration");
+    let set = resolve_extensions(&OsFiles, &workspace);
+    let extension = set
+        .extensions
+        .iter()
+        .chain(&set.context_only)
+        .chain(&set.opted_out)
+        .find(|e| e.name == name)
+        .expect("member");
+    adopts(mode, extension, kind)
+}
+
+#[test]
+fn the_gate_follows_the_declaration_and_the_manifest_after_resolve() {
+    use Contribution::{Agents, Doctor, ExcludeGlobs, Hooks, Lint, Requires, Retraction, Skills};
+    let plain = "[[standalone_repository]]\nname = \"s\"\n";
+    for kind in [Skills, Agents, ExcludeGlobs] {
+        assert!(gate(plain, &[], "s", AdoptExtensions::All, kind));
+    }
+    for kind in [Hooks, Doctor, Lint, Requires] {
+        assert!(!gate(plain, &[], "s", AdoptExtensions::All, kind));
+    }
+    assert!(!gate(plain, &[], "s", AdoptExtensions::Winter, Hooks));
+    for mode in [AdoptExtensions::Winter, AdoptExtensions::All] {
+        assert!(gate(plain, &["s/winter-ext.toml"], "s", mode, Hooks));
+    }
+    let off = "[[standalone_repository]]\nname = \"s\"\nextension = false\n";
+    assert!(gate(off, &[], "s", AdoptExtensions::All, Retraction));
+    for kind in [Skills, Agents, ExcludeGlobs, Hooks, Doctor, Lint, Requires] {
+        assert!(!gate(off, &[], "s", AdoptExtensions::All, kind));
+    }
+    let project = "[[project_repository]]\nname = \"p\"\nentry = [\"context\"]\n";
+    for mode in [AdoptExtensions::Winter, AdoptExtensions::All] {
+        assert!(gate(project, &[], "p", mode, Contribution::Context));
+        for kind in [Hooks, Skills, Agents] {
+            assert!(!gate(project, &[], "p", mode, kind));
+        }
     }
 }

@@ -4,7 +4,9 @@ mod manifest;
 
 use std::path::PathBuf;
 
-use crate::config_model::{LoadMode, ProjectRepository, StandaloneRepository, Workspace};
+use crate::config_model::{
+    AdoptExtensions, LoadMode, ProjectRepository, StandaloneRepository, Workspace,
+};
 use crate::files::ReadFiles;
 use crate::workspace_files::standalone_location;
 
@@ -43,6 +45,54 @@ pub struct ExtensionSet {
     pub extensions: Vec<Extension>,
     pub context_only: Vec<Extension>,
     pub opted_out: Vec<Extension>,
+}
+
+/// A kind of contribution an extension can make to the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contribution {
+    Skills,
+    Agents,
+    ExcludeGlobs,
+    Retraction,
+    Context,
+    Hooks,
+    Doctor,
+    Lint,
+    Requires,
+}
+
+/// The one adoption gate: whether `mode` lets `extension` make `contribution`.
+///
+/// A pure function of the mode and the extension's membership, manifest, load, and entry; a
+/// membership a kind does not name answers no.
+pub fn adopts(mode: AdoptExtensions, extension: &Extension, contribution: Contribution) -> bool {
+    use AdoptExtensions::{All, None as Off, Winter};
+    let manifest = extension.manifest;
+    match (contribution, extension.membership) {
+        (
+            Contribution::Skills | Contribution::Agents | Contribution::ExcludeGlobs,
+            Membership::Adopted,
+        )
+        | (Contribution::Retraction, Membership::OptedOut) => match mode {
+            Off => false,
+            Winter => manifest,
+            All => true,
+        },
+        (Contribution::Context, Membership::Adopted | Membership::ContextOnly) => {
+            let entry_asks = extension.load.is_some() || extension.entry.is_some();
+            extension.load != Some(LoadMode::None)
+                && match mode {
+                    Off => false,
+                    Winter => entry_asks || manifest,
+                    All => true,
+                }
+        }
+        (Contribution::Hooks | Contribution::Doctor | Contribution::Lint, Membership::Adopted) => {
+            mode != Off && manifest
+        }
+        (Contribution::Requires, Membership::Adopted) => manifest,
+        _ => false,
+    }
 }
 
 /// A repository's declarations and paths, before filesystem facts are obtained.
@@ -192,5 +242,127 @@ mod tests {
         assert_eq!(membership(&d, false), Some(Membership::Adopted));
         d.enabled = false;
         assert_eq!(membership(&d, true), Some(Membership::OptedOut));
+    }
+
+    fn member(membership: Membership, manifest: bool) -> Extension {
+        Extension {
+            name: "x".into(),
+            kind: ExtensionKind::Project,
+            membership,
+            manifest,
+            source: PathBuf::new(),
+            prefix: None,
+            load: None,
+            entry: None,
+            config_dir: PathBuf::new(),
+        }
+    }
+
+    const MODES: [AdoptExtensions; 3] = [
+        AdoptExtensions::None,
+        AdoptExtensions::Winter,
+        AdoptExtensions::All,
+    ];
+    const KINDS: [Contribution; 9] = [
+        Contribution::Skills,
+        Contribution::Agents,
+        Contribution::ExcludeGlobs,
+        Contribution::Retraction,
+        Contribution::Context,
+        Contribution::Hooks,
+        Contribution::Doctor,
+        Contribution::Lint,
+        Contribution::Requires,
+    ];
+
+    fn answers(e: &Extension, kind: Contribution) -> [bool; 3] {
+        MODES.map(|mode| adopts(mode, e, kind))
+    }
+
+    #[test]
+    fn adopted_members_answer_by_the_adoption_table() {
+        for manifest in [false, true] {
+            let e = member(Membership::Adopted, manifest);
+            let m = manifest;
+            for kind in [
+                Contribution::Skills,
+                Contribution::Agents,
+                Contribution::ExcludeGlobs,
+            ] {
+                assert_eq!(answers(&e, kind), [false, m, true]);
+            }
+            for kind in [
+                Contribution::Hooks,
+                Contribution::Doctor,
+                Contribution::Lint,
+            ] {
+                assert_eq!(answers(&e, kind), [false, m, m]);
+            }
+            assert_eq!(answers(&e, Contribution::Requires), [m, m, m]);
+            assert_eq!(answers(&e, Contribution::Retraction), [false; 3]);
+            assert_eq!(answers(&e, Contribution::Context), [false, m, true]);
+        }
+    }
+
+    #[test]
+    fn adopted_context_asks_when_the_entry_does() {
+        for manifest in [false, true] {
+            let mut e = member(Membership::Adopted, manifest);
+            e.entry = Some(vec![]);
+            assert_eq!(answers(&e, Contribution::Context), [false, true, true]);
+            e.entry = None;
+            e.load = Some(LoadMode::Eager);
+            assert_eq!(answers(&e, Contribution::Context), [false, true, true]);
+        }
+    }
+
+    #[test]
+    fn opted_out_members_answer_only_retraction() {
+        for manifest in [false, true] {
+            let e = member(Membership::OptedOut, manifest);
+            for kind in KINDS {
+                let expected = if kind == Contribution::Retraction {
+                    [false, manifest, true]
+                } else {
+                    [false; 3]
+                };
+                assert_eq!(answers(&e, kind), expected, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn load_none_withholds_context_alone() {
+        for manifest in [false, true] {
+            let plain = member(Membership::Adopted, manifest);
+            let mut none = plain.clone();
+            none.load = Some(LoadMode::None);
+            for kind in KINDS {
+                let expected = if kind == Contribution::Context {
+                    [false; 3]
+                } else {
+                    answers(&plain, kind)
+                };
+                assert_eq!(answers(&none, kind), expected, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn context_only_members_answer_context_under_winter_and_all() {
+        for manifest in [false, true] {
+            let mut e = member(Membership::ContextOnly, manifest);
+            e.load = Some(LoadMode::Lazy);
+            for kind in KINDS {
+                let expected = if kind == Contribution::Context {
+                    [false, true, true]
+                } else {
+                    [false; 3]
+                };
+                assert_eq!(answers(&e, kind), expected, "{kind:?}");
+            }
+            e.load = Some(LoadMode::None);
+            assert_eq!(answers(&e, Contribution::Context), [false; 3]);
+        }
     }
 }
