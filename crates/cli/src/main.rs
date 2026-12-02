@@ -52,7 +52,12 @@ fn main() -> ExitCode {
     interrupt::install(&interrupt::INTERRUPTS);
     install_panic_hook();
 
-    let args = std::env::args_os().skip(1).collect();
+    let mut argv = std::env::args_os();
+    let program = argv.next().unwrap_or_default();
+    let args = argv.collect();
+    // The path a launch line names for the log writer; where the system cannot say, the name the process was
+    // started as, so no command fails over a path only the tmux launch reads.
+    let executable = std::env::current_exe().unwrap_or_else(|_| program.into());
     let cwd = std::env::current_dir();
     let env = ProcessEnv::from_vars(std::env::vars_os());
     let stdout_is_terminal = io::stdout().is_terminal();
@@ -79,6 +84,7 @@ fn main() -> ExitCode {
                     program: "winter-workspace",
                     version: env!("CARGO_PKG_VERSION"),
                 },
+                executable,
                 stdin: &mut stdin,
                 inherit_stdin: true,
                 stdout: &mut stdout,

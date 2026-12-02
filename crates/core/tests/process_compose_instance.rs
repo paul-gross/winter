@@ -23,14 +23,22 @@ fn tree_with_scopes() -> TempTree {
 fn a_second_lock_of_one_scope_waits_for_the_first_guard() {
     let tree = tree_with_scopes();
     let root = tree.root().join("ws");
-    let host = OsProviderHost::new(root.clone(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        root.clone(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let scope = PcScope::of(&root, "alpha");
     let guard = pc_take_lock(&scope, &host).expect("first lock");
     let (ready_tx, ready_rx) = mpsc::channel();
     let (locked_tx, locked_rx) = mpsc::channel();
     let waiter = std::thread::spawn(move || {
         ready_tx.send(()).expect("announce attempt");
-        let host = OsProviderHost::new(root.clone(), &RefusingHttp);
+        let host = OsProviderHost::new(
+            root.clone(),
+            "/opt/winter/bin/winter-workspace".into(),
+            &RefusingHttp,
+        );
         let _guard = pc_take_lock(&PcScope::of(&root, "alpha"), &host).expect("second lock");
         locked_tx.send(()).expect("announce acquired lock");
     });
@@ -53,11 +61,19 @@ fn a_second_lock_of_one_scope_waits_for_the_first_guard() {
 fn locks_of_two_scopes_do_not_block_each_other() {
     let tree = tree_with_scopes();
     let root = tree.root().join("ws");
-    let host = OsProviderHost::new(root.clone(), &RefusingHttp);
+    let host = OsProviderHost::new(
+        root.clone(),
+        "/opt/winter/bin/winter-workspace".into(),
+        &RefusingHttp,
+    );
     let _alpha = pc_take_lock(&PcScope::of(&root, "alpha"), &host).expect("alpha");
     let (done_tx, done_rx) = mpsc::channel();
     let other = std::thread::spawn(move || {
-        let host = OsProviderHost::new(root.clone(), &RefusingHttp);
+        let host = OsProviderHost::new(
+            root.clone(),
+            "/opt/winter/bin/winter-workspace".into(),
+            &RefusingHttp,
+        );
         let _beta = pc_take_lock(&PcScope::of(&root, "beta"), &host).expect("beta");
         done_tx.send(()).expect("announce");
     });

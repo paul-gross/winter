@@ -80,22 +80,9 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     };
     let mut lines = String::new();
     for (key, value) in env.vars {
-        lines.push_str(&format!("export {key}={}\n", quote(&value)));
+        lines.push_str(&format!("export {key}={}\n", scope_env::quote(&value)));
     }
     output::text(cx.out, &lines)
-}
-
-/// Python's shlex.quote safe alphabet, preserving every other byte inside single quotes.
-fn quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
-    {
-        value.to_owned()
-    } else {
-        format!("'{}'", value.replace('\'', "'\"'\"'"))
-    }
 }
 
 #[cfg(test)]
@@ -141,22 +128,6 @@ mod tests {
             &["alpha", "--resolve", "--resolve"],
         ] {
             assert!(parsed(arguments).is_err(), "{arguments:?}");
-        }
-    }
-
-    #[test]
-    fn quotes_match_shlex_exactly() {
-        for (value, expected) in [
-            ("", "''"),
-            ("a/b:c", "a/b:c"),
-            ("AZaz09_@%+=:,./-", "AZaz09_@%+=:,./-"),
-            ("it's", "'it'\"'\"'s'"),
-            ("one\ntwo", "'one\ntwo'"),
-            ("$HOME with space", "'$HOME with space'"),
-            ("é", "'é'"),
-            ("\\`\";\t", "'\\`\";\t'"),
-        ] {
-            assert_eq!(quote(value), expected, "{value:?}");
         }
     }
 }

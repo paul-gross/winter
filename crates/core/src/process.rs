@@ -62,6 +62,8 @@ pub struct Invocation<'a> {
     pub cwd: io::Result<PathBuf>,
     pub env: ProcessEnv,
     pub identity: Identity,
+    /// The path of the running executable, which the OS provider host answers and a tmux launch line names.
+    pub executable: PathBuf,
     pub stdin: &'a mut dyn BufRead,
     /// Whether children may inherit the host's stdin descriptor, independently of this buffered reader.
     pub inherit_stdin: bool,
@@ -178,6 +180,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         cwd,
         env,
         identity,
+        executable,
         stdin,
         inherit_stdin,
         stdout,
@@ -227,7 +230,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
             };
             let programs = OsPrograms::new(&env, inherit_stdin)
                 .with_controlling_terminal(has_controlling_terminal);
-            let host = OsProviderHost::new(cwd.clone(), http);
+            let host = OsProviderHost::new(cwd.clone(), executable, http);
             let mut cx = Context {
                 cwd: &cwd,
                 env: &env,
@@ -276,6 +279,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
                 program: "winter-workspace",
                 version: "0.1.0",
             },
+            executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
             stdin: &mut stdin,
             inherit_stdin: false,
             stdout: &mut stdout,
@@ -586,6 +590,7 @@ mod tests {
                     program: "winter-workspace",
                     version: "0.1.0",
                 },
+                executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
                 stdin: &mut &b""[..],
                 inherit_stdin: false,
                 stdout: &mut stdout,
@@ -618,6 +623,51 @@ mod tests {
     }
 
     #[test]
+    fn dispatched_commands_read_the_invocations_executable_through_the_host() {
+        fn executable_run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
+            output::line(cx.out, &cx.host.executable().display().to_string())
+        }
+        static EXECUTABLE: Registration = Registration::Command {
+            args: show_args,
+            run: executable_run,
+            hidden: false,
+        };
+        let entries = [Entry {
+            path: &["executable"],
+            file: "crates/core/src/commands/executable.rs",
+            registration: &EXECUTABLE,
+        }];
+        let mut stdout = Vec::new();
+
+        let termination = run_with(
+            &entries,
+            Invocation {
+                args: vec!["executable".into()],
+                cwd: Ok(PathBuf::from("/")),
+                env: ProcessEnv::from_vars([]),
+                identity: Identity {
+                    program: "winter-workspace",
+                    version: "0.1.0",
+                },
+                executable: PathBuf::from("/opt/other/winter-workspace"),
+                stdin: &mut &b""[..],
+                inherit_stdin: false,
+                stdout: &mut stdout,
+                stderr: &mut Vec::new(),
+                stdout_is_terminal: false,
+                stderr_is_terminal: false,
+                has_controlling_terminal: false,
+                interrupts: &Interrupts::new(),
+                tracer: &crate::trace::NoTrace,
+                http: &crate::services::host::RefusingHttp,
+            },
+        );
+
+        assert!(matches!(termination, Termination::Success));
+        assert_eq!(stdout, b"/opt/other/winter-workspace\n");
+    }
+
+    #[test]
     fn the_programs_of_an_invocation_answer_its_controlling_terminal() {
         let entries = [Entry {
             path: &["terminal"],
@@ -639,6 +689,7 @@ mod tests {
                         program: "winter-workspace",
                         version: "0.1.0",
                     },
+                    executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
                     stdin: &mut stdin,
                     inherit_stdin: false,
                     stdout: &mut stdout,

@@ -861,6 +861,7 @@ mod tests {
                 program: "winter-workspace",
                 version: "0.1.0",
             },
+            executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
             stdin: &mut stdin,
             inherit_stdin: false,
             stdout: &mut Vec::new(),

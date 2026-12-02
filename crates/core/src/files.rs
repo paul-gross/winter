@@ -20,15 +20,18 @@ use crate::services::host::{
 pub struct OsProviderHost<'a> {
     system: ProviderSystem,
     working_dir: PathBuf,
+    executable: PathBuf,
     http: &'a dyn HttpGet,
 }
 
 impl<'a> OsProviderHost<'a> {
-    /// A host for the invocation whose working directory is `working_dir`, reading HTTP through `http`.
-    pub fn new(working_dir: PathBuf, http: &'a dyn HttpGet) -> Self {
+    /// A host for the invocation whose working directory is `working_dir` and whose executable is
+    /// `executable`, reading HTTP through `http`.
+    pub fn new(working_dir: PathBuf, executable: PathBuf, http: &'a dyn HttpGet) -> Self {
         Self {
             system: ProviderSystem::new(),
             working_dir,
+            executable,
             http,
         }
     }
@@ -57,6 +60,10 @@ impl ProviderHost for OsProviderHost<'_> {
 
     fn working_dir(&self) -> &Path {
         &self.working_dir
+    }
+
+    fn executable(&self) -> &Path {
+        &self.executable
     }
 
     fn exists(&self, path: &Path) -> bool {
