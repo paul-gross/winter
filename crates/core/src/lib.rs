@@ -231,18 +231,17 @@ pub use services::tmux::declarations::{
     env_file as tmux_env_file, load as tmux_load, validate as tmux_validate,
 };
 pub use services::tmux::{
-    LaunchAction as TmuxLaunchAction, LaunchLine as TmuxLaunchLine,
-    LogPattern as TmuxLogPattern, LogPatternError as TmuxLogPatternError,
-    OsProcessTable as TmuxOsProcessTable, Ownership as TmuxOwnership, Pane as TmuxPane,
-    ProcessError as TmuxProcessError, ProcessTable as TmuxProcessTable,
-    ScopeSelection as TmuxScopeSelection, Selected as TmuxSelected, SessionName as TmuxSessionName,
-    SessionRow as TmuxSessionRow, Terminated as TmuxTerminated,
-    TerminationFailure as TmuxTerminationFailure, Tmux, TmuxClient,
-    base_environment as tmux_base_environment, log_pattern as tmux_log_pattern,
-    owned_scopes as tmux_owned_scopes, select_patterns as tmux_select_patterns,
+    LaunchAction as TmuxLaunchAction, LaunchLine as TmuxLaunchLine, LogPattern as TmuxLogPattern,
+    LogPatternError as TmuxLogPatternError, OsProcessTable as TmuxOsProcessTable,
+    Ownership as TmuxOwnership, Pane as TmuxPane, ProcessError as TmuxProcessError,
+    ProcessTable as TmuxProcessTable, ScopeSelection as TmuxScopeSelection,
+    Selected as TmuxSelected, SessionName as TmuxSessionName, SessionRow as TmuxSessionRow,
+    Terminated as TmuxTerminated, TerminationFailure as TmuxTerminationFailure, Tmux, TmuxClient,
+    base_environment as tmux_base_environment, launch_line as tmux_launch_line,
+    log_pattern as tmux_log_pattern, owned_scopes as tmux_owned_scopes,
+    preflight as tmux_preflight, runtime_environment as tmux_runtime_environment,
+    scope_environment as tmux_scope_environment, select_patterns as tmux_select_patterns,
     select_target as tmux_select_target, session_name as tmux_session_name,
-    launch_line as tmux_launch_line, preflight as tmux_preflight,
-    runtime_environment as tmux_runtime_environment, scope_environment as tmux_scope_environment,
     terminate as tmux_terminate,
 };
 pub use services::{
