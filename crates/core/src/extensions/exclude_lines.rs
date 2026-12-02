@@ -46,7 +46,14 @@ fn normalized(path: &Path) -> Vec<OsString> {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                parts.pop();
+                if parts.last().is_some_and(|last| {
+                    Path::new(last)
+                        .components()
+                        .next()
+                        .is_some_and(|c| matches!(c, Component::Normal(_)))
+                }) {
+                    parts.pop();
+                }
             }
             other => parts.push(other.as_os_str().to_owned()),
         }
@@ -445,6 +452,15 @@ mod tests {
             assert!(out.holds && out.errors.is_empty());
             assert_eq!(out.writes, 0);
         }
+    }
+
+    #[test]
+    fn a_parent_beyond_the_filesystem_root_keeps_the_root() {
+        assert_eq!(normalized(Path::new("/..")), normalized(Path::new("/")));
+        assert_eq!(
+            normalized(Path::new("/a/../../b")),
+            normalized(Path::new("/b"))
+        );
     }
 
     #[test]
