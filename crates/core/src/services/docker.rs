@@ -4868,11 +4868,32 @@ mod tests {
         assert_eq!(programs.reaped.load(Ordering::SeqCst), 3);
     }
 
+    /// A sink that closes once every message of `wanted` has arrived, whatever else arrived before.
+    struct CloseWhenAll {
+        wanted: Vec<&'static str>,
+        records: Vec<LogRecord>,
+    }
+
+    impl LogSink for CloseWhenAll {
+        fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
+            self.records.push(record);
+            let arrived = |message: &str| self.records.iter().any(|record| record.msg == message);
+            if self.wanted.iter().all(|message| arrived(message)) {
+                Err(Closed)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
     #[test]
     fn follow_ends_one_reader_alone_and_carries_only_non_zero_codes() {
-        let mut sink = Collect {
-            limit: Some(3 * FOLLOW_CHANNEL_BOUND),
-            ..Collect::default()
+        // The sink waits for the two readers that end by themselves instead of counting records: the busy
+        // reader never ends, and which blocked sender the channel wakes first is not promised, so a count
+        // can be reached before either of the others is heard.
+        let mut sink = CloseWhenAll {
+            wanted: vec!["quiet", "fail"],
+            records: Vec::new(),
         };
         let (programs, answer) = followed(&["busy", "quiet", "fail"], &mut sink);
         let failed = answer.expect_err("a reader failed");
@@ -4881,7 +4902,6 @@ mod tests {
         assert!(!failed.message.contains("code 0"), "{}", failed.message);
         let messages: Vec<&str> = sink.records.iter().map(|r| r.msg.as_str()).collect();
         assert!(messages.contains(&"quiet") && messages.contains(&"fail"));
-        assert_eq!(sink.records.len(), 3 * FOLLOW_CHANNEL_BOUND);
         assert_eq!(programs.reaped.load(Ordering::SeqCst), 3);
     }
 }
