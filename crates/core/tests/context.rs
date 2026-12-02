@@ -229,11 +229,11 @@ fn service_orchestration_says_process_compose_is_not_yet_held() {
 }
 
 #[test]
-fn service_orchestration_says_tmux_is_not_yet_held() {
+fn service_orchestration_says_tmux_is_held() {
     assert_eq!(
         backend_lines("tmux"),
         [
-            "- `tmux`: this build does not yet hold this backend, so its configuration activates nothing."
+            "- `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it."
         ]
     );
 }
