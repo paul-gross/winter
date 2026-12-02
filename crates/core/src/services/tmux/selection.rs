@@ -28,7 +28,7 @@ pub struct ScopeSelection {
 }
 
 /// The declared services of `scope`: the workspace's, or those of a feature environment.
-fn declared_in<'d>(declarations: &'d Declarations, scope: &str) -> &'d [ServiceDecl] {
+pub(super) fn declared_in<'d>(declarations: &'d Declarations, scope: &str) -> &'d [ServiceDecl] {
     if scope == WORKSPACE {
         &declarations.workspace_services
     } else {
