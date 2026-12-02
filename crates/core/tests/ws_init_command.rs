@@ -240,6 +240,62 @@ fn failed_commands_continue_healthy_projects_standalones_finalization_and_refres
     }
 }
 
+/// The `winter-extensions` actions of a run, in order, as `(action, detail)`.
+fn extension_actions(rows: &[Value]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|e| e["type"] == "repo_action" && e["repo"] == "winter-extensions")
+        .map(|e| {
+            (
+                e["action"].as_str().expect("action").to_owned(),
+                e["detail"].as_str().expect("detail").to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn each_exclude_block_created_or_removed_is_reported_after_the_summary_and_a_repeat_reports_none() {
+    let tree = fixture(BOTH, true, false);
+    let first = run(&tree, true).events(0, "ws init");
+    assert_eq!(
+        extension_actions(&first),
+        [
+            ("workspace_excludes_updated", "tools"),
+            ("exclude_block_created", "tools"),
+        ]
+        .map(|(a, d)| (a.to_owned(), d.to_owned()))
+    );
+    let file = first
+        .iter()
+        .find(|e| e["action"] == "exclude_block_created")
+        .expect("the block event")["location"]
+        .clone();
+    assert!(file.as_str().expect("location").ends_with(EXCLUDE));
+    assert!(extension_actions(&run(&tree, true).events(0, "ws init")).is_empty());
+    let text = run(&tree, false);
+    assert!(!text.stdout.contains("exclude block"));
+
+    let projects = BOTH
+        .split("[[standalone_repository]]")
+        .next()
+        .expect("projects");
+    write(&tree, CONFIG, projects);
+    let rows = run(&tree, true).events(0, "ws init");
+    assert_eq!(
+        extension_actions(&rows),
+        [
+            ("workspace_excludes_updated", "cleared"),
+            ("exclude_block_removed", "tools"),
+        ]
+        .map(|(a, d)| (a.to_owned(), d.to_owned()))
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|e| e["type"] == "target_completed" && e["target"] == "standalone/")
+    );
+}
+
 #[test]
 fn removing_standalones_retracts_only_owned_blocks_not_checkouts() {
     let tree = fixture(BOTH, true, true);

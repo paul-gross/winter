@@ -57,10 +57,23 @@ pub enum Finalized {
     /// No block of an extension changed. A change to the `winter-config` block alone is among these.
     Unchanged,
     /// The blocks of the extensions changed; `names` are those of the eligible ones, sorted.
+    ///
+    /// `changes` lists each extension block that was created, updated, or removed: the blocks of the new
+    /// text in its order, then the removed ones in the order of the old. It is empty when the text differs
+    /// but no extension block's lines do.
     Updated {
         file: PathBuf,
         names: Vec<String>,
+        changes: Vec<(String, BlockChange)>,
     },
+}
+
+/// What happened to one extension block of the exclude file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockChange {
+    Created,
+    Updated,
+    Removed,
 }
 
 /// The exclude file of the workspace at `root`, an absolute path. The root itself is looked at, and no
@@ -227,9 +240,13 @@ pub fn finalize(
         lines.push(computed);
     }
     let mut updated = false;
+    let mut changes = Vec::new();
     let written = rewrite(ports.writer, &file, &mut |existing| {
         let content = extension_blocks(existing, eligible, &lines, keep);
         updated = content != existing;
+        if updated {
+            changes = block_changes(existing, &content);
+        }
         content
     });
     if let Err(failure) = written {
@@ -240,7 +257,38 @@ pub fn finalize(
     }
     let mut names: Vec<String> = eligible.iter().map(|entry| entry.name.clone()).collect();
     names.sort();
-    Ok(Ok((Finalized::Updated { file, names }, complete)))
+    Ok(Ok((
+        Finalized::Updated {
+            file,
+            names,
+            changes,
+        },
+        complete,
+    )))
+}
+
+/// The extension blocks that differ between `old` and `new`, matched by name. A name holding a `/` and the
+/// `winter-config` block are not extension blocks.
+fn block_changes(old: &str, new: &str) -> Vec<(String, BlockChange)> {
+    let listed = |name: &str| !name.contains('/') && name != CONFIG_BLOCK;
+    let before = blocks(old);
+    let after = blocks(new);
+    let mut changes = Vec::new();
+    for (name, lines) in after.iter().filter(|(name, _)| listed(name)) {
+        match before.iter().find(|(old_name, _)| old_name == name) {
+            None => changes.push((name.clone(), BlockChange::Created)),
+            Some((_, old_lines)) if old_lines != lines => {
+                changes.push((name.clone(), BlockChange::Updated));
+            }
+            Some(_) => {}
+        }
+    }
+    for (name, _) in before.iter().filter(|(name, _)| listed(name)) {
+        if !after.iter().any(|(new_name, _)| new_name == name) {
+            changes.push((name.clone(), BlockChange::Removed));
+        }
+    }
+    changes
 }
 
 /// `content` without the blocks of extensions that are neither eligible nor kept, and with the block of each
