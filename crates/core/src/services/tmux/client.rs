@@ -112,12 +112,17 @@ pub struct Pane {
     pub pid: u32,
 }
 
+/// Whether `row` is marked by the workspace at `root` for `scope`.
+pub(super) fn owns(row: &SessionRow, root: &str, scope: &str) -> bool {
+    !row.workspace.is_empty() && row.workspace == root && row.scope == scope
+}
+
 /// The ownership of `name` among `rows`, comparing names byte for byte.
 fn classify(rows: &[SessionRow], name: &SessionName, root: &str, scope: &str) -> Ownership {
     match rows.iter().find(|row| row.name == name.0) {
         None => Ownership::Absent,
         Some(row) if row.workspace.is_empty() => Ownership::Unmarked,
-        Some(row) if row.workspace == root && row.scope == scope => Ownership::Owned,
+        Some(row) if owns(row, root, scope) => Ownership::Owned,
         Some(row) => Ownership::Foreign {
             workspace: row.workspace.clone(),
         },
