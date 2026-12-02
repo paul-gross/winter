@@ -67,11 +67,11 @@ impl ServiceProvider for Tmux {
 
     fn down(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
         _: &LaunchEnvironment,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("down")
+        stop::down(call, target)
     }
 
     fn status(
@@ -192,14 +192,6 @@ mod tests {
             tmux.up(call, &target(), &environment(), Duration::from_secs(1))
         });
         assert_unbuilt(answer, "up");
-    }
-
-    #[test]
-    fn down_fails_naming_the_action() {
-        let answer = calling(&Tmux, |tmux, call| {
-            tmux.down(call, &target(), &environment())
-        });
-        assert_unbuilt(answer, "down");
     }
 
     #[test]
