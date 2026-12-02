@@ -63,9 +63,9 @@ impl ServiceProvider for Tmux {
         call: &mut Invocation<'_, '_>,
         target: &Target,
         launch: &LaunchEnvironment,
-        _: Duration,
+        budget: Duration,
     ) -> Result<(), ProviderFailure> {
-        up::up(call, target, launch)
+        up::up(call, target, launch, budget)
     }
 
     fn down(
