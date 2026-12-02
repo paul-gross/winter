@@ -23,10 +23,22 @@ use super::provider::{
 };
 use crate::scope_env::LaunchEnvironment;
 
+pub use client::{Ownership, Pane, SessionName, SessionRow, TmuxClient, session_name};
 pub use processes::{
     OsProcessTable, ProcessError, ProcessTable, Terminated, TerminationFailure, base_environment,
     terminate,
 };
+
+/// The socket of the tmux server every workspace of the user shares: `tmux -L winter`.
+pub(crate) const SOCKET: &str = "winter";
+/// The session option that holds the canonical root of the workspace.
+pub(crate) const MARK_WORKSPACE: &str = "@winter-workspace";
+/// The session option that holds the scope name.
+pub(crate) const MARK_SCOPE: &str = "@winter-scope";
+/// The width of a new session, in columns.
+pub(crate) const WIDTH: u16 = 200;
+/// The height of a new session, in rows.
+pub(crate) const HEIGHT: u16 = 50;
 
 /// The provider that runs services in tmux panes.
 pub struct Tmux;
