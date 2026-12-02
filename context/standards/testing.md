@@ -32,6 +32,12 @@ Choose the lowest tier that can make the claim:
   `SSL_CERT_DIR`. A proxy-isolation fixture explicitly receives `HTTP_PROXY` naming a held `RefusedEndpoint`,
   while the call receives its explicit `Proxies`. No test mutates the parent process environment or resolves a name.
   Redirect fixtures use only the sockets permitted under [The trace collector](#the-trace-collector).
+  HTTP initializer deadline tests may read the monotonic clock and wait on bounded channels. Hold initialization
+  until the call has timed out, rather than releasing it after a fixed sleep; the guarded child and `invoke`'s outer
+  deadline contain a regression that waits forever. Repeated probes while held must not start further initializers.
+  Release the initializer before checking recovery with a fresh proxy snapshot, and assert no late request at the
+  owned endpoints. A socket-free initializer value with a drop notification may test eventual cleanup in that child;
+  release its hold on failure as well, and bound the wait for that notification. Provider/domain time remains scripted.
 - Mechanical OS-host unit checks in `programs.rs` may read its clocks, check that two monotonic reads do not decrease,
   check that `sleep(10 ms)` advances monotonic time by at least 10 ms, and compare `os` with `std::env::consts::OS`.
   This is not permission for provider or domain tests to use real time: they script time through the in-memory host.
