@@ -27,11 +27,13 @@ A command writes its result to the stdout handle of its `Context` through `crate
 the module, and reads the environment and the working directory from the `Context`. A domain module starts a program
 through the program port it is handed, `cx.programs`, as [structure.md](../architecture/structure.md#modules) describes.
 
-`programs.rs` is the one library source that reads the monotonic clock and sleeps, and with it draws a random number, for
-the deadline and the pacing of a remote call; `harness/skills.rs` also draws one, for the suffix of a staging name. It also reads the wall clock and supplies monotonic time and sleep for the
-`ProviderHost` of `crates/core/src/services/host.rs`. Service modules take their clock and sleep from that host; a
-provider takes these through `call.host` and never reads a clock or sleeps itself. Provider and domain tests use
-scripted time. Other pacing consumers take the parameters the program port supplies. The library otherwise reads no clock.
+`programs.rs` is the one library source that reads the monotonic clock and sleeps, for the deadline and the pacing of a
+remote call. It and `harness/skills.rs` are the two sources that draw a random number: `programs.rs` for the jitter of
+that pacing, `harness/skills.rs` for the suffix of a staging name. `programs.rs` also reads the wall clock and supplies
+monotonic time and sleep for the `ProviderHost` of `crates/core/src/services/host.rs`. Service modules take their clock
+and sleep from that host; a provider takes these through `call.host` and never reads a clock or sleeps itself. Provider
+and domain tests use scripted time. Other pacing consumers take the parameters the program port supplies. The library
+otherwise reads no clock.
 
 The architecture test checks the token table by scanning each source as text. Nothing is exempt: a test module inside
 the library is checked like the rest, and so is a comment. A failure names the file, the line, and the token.

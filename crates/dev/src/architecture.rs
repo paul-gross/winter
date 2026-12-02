@@ -55,9 +55,10 @@ const FORBIDDEN_TOKENS: [&str; 15] = [
     "std::env::current_dir",
 ];
 
-/// The tokens each forbidden in every library source but the one named beside it: the file system, the start of
+/// The tokens each forbidden in every library source but the ones named beside it: the file system, the start of
 /// a process, and the clock, the sleep, the random draw, and the operating-system calls that the program port
-/// alone reads, waits on, and makes (the random draw is also the staging name of the skill links), the file port also making the calls that rename.
+/// alone reads, waits on, and makes, the file port also making the calls that rename. The random draw is also
+/// allowed in the skill links, for the suffix of a staging name.
 const PORT_TOKENS: [(&str, &[&str]); 6] = [
     ("std::fs", &["crates/core/src/files.rs"]),
     ("process::Command", &["crates/core/src/programs.rs"]),
