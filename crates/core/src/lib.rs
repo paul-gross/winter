@@ -79,7 +79,7 @@ mod workspace_files;
 mod workspace_root;
 
 pub use agent_models::canonical::{CanonicalAgent, Tools};
-pub use agent_models::yaml::{YamlMapping, YamlType, YamlValue};
+pub use agent_models::yaml::{YamlError, YamlMapping, YamlType, YamlValue, read_yaml};
 pub use agents_md::{Conflict, Placement, SAFETY_BLOCK, Shim, place, refresh, shim};
 pub use arguments::SplitError;
 pub use bootstrap::checkout::{
