@@ -5,15 +5,15 @@ use std::path::Path;
 
 use crate::files::{LogFiles, ReadFiles, ScratchFiles, WriteFiles};
 use crate::logging::Log;
-use crate::process::{Identity, Interrupts, ProcessEnv};
+use crate::process::{Homes, Identity, Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
 use crate::services::host::ProviderHost;
 use crate::termination::Usage;
 use crate::trace::CommandTracer;
 
 /// The working directory, environment, identity, and stream handles of one invocation, its file, scratch-file,
-/// log-file, and program ports, the tracer, the node being run, the root option values, what is logged, and the
-/// interrupt state of the process.
+/// log-file, and program ports, the tracer, the node being run, the root option values, what is logged, the
+/// interrupt state of the process, and the home directories a leading `~` names.
 #[allow(
     dead_code,
     reason = "the command contract: a field stays whether or not a present command reads it"
@@ -38,6 +38,7 @@ pub(crate) struct Context<'a> {
     pub root: &'a RootOptions,
     pub log: Log,
     pub interrupts: &'a Interrupts,
+    pub homes: &'a Homes,
 }
 
 /// The node being run, as the user typed it. For an alias the path holds the alias name.

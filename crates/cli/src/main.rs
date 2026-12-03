@@ -4,26 +4,31 @@
 //! removes from it the variables this file tells it to hide. Tests of the handler, tracer, and HTTP adapter start
 //! guarded fixtures using their own test executable; those fixtures read their pinned environment.
 //!
-//! `main` snapshots what the process supplies, detects whether the process has a controlling terminal, builds the
-//! tracer, and hands all of it to the run; [`conclude`] turns what the run answers, a panic included, into the last
-//! bytes on stderr and the exit code, and has the tracer end its span in between. `main` returns that exit code and
-//! joins no thread: the tracer's export and a timed-out HTTP client initializer may
-//! still be at work then, and end with the process. HTTP permits only one initializer
-//! at a time; an abandoned initializer can never send a request.
+//! `main` snapshots what the process supplies, builds the home directories a leading `~` names, its own from `HOME`
+//! (the password database when that is unset) and a named user's from the password database, detects whether the
+//! process has a controlling terminal, builds the tracer, and hands all of it to the run; [`conclude`] turns what the
+//! run answers, a panic included, into the last bytes on stderr and the exit code, and has the tracer end its span in
+//! between. `main` returns that exit code and joins no thread: the tracer's export and a timed-out HTTP client
+//! initializer may still be at work then, and end with the process. HTTP permits only one initializer at a time; an
+//! abandoned initializer can never send a request.
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use winter_workspace_core::{
-    Identity, InternalError, Invocation, ProcessEnv, Termination, TraceSettings, run, settings,
+    Homes, Identity, InternalError, Invocation, ProcessEnv, Termination, TraceSettings, run,
+    settings,
 };
 
 mod http;
@@ -60,6 +65,10 @@ fn main() -> ExitCode {
     let executable = std::env::current_exe().unwrap_or_else(|_| program.into());
     let cwd = std::env::current_dir();
     let env = ProcessEnv::from_vars(std::env::vars_os());
+    let homes = Homes {
+        own: std::env::home_dir(),
+        user: user_home,
+    };
     let stdout_is_terminal = io::stdout().is_terminal();
     let stderr_is_terminal = io::stderr().is_terminal();
     let has_controlling_terminal = has_controlling_terminal();
@@ -95,6 +104,7 @@ fn main() -> ExitCode {
                 interrupts: &interrupt::INTERRUPTS,
                 tracer: &tracer,
                 http: &http::Http,
+                homes,
             })
         },
         || io::stdout().flush(),
@@ -102,6 +112,48 @@ fn main() -> ExitCode {
         |error_type, stderr| tracer.finish(error_type, stderr),
     );
     ExitCode::from(code)
+}
+
+/// The home directory the password database records for the user `name`, or `None` when the name is unknown, holds
+/// a NUL byte, or the lookup fails.
+fn user_home(name: &str) -> Option<PathBuf> {
+    let name = CString::new(name).ok()?;
+    let mut size = 1024;
+    loop {
+        let mut buffer: Vec<libc::c_char> = vec![0; size];
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: `name` is a NUL-terminated string that outlives the call; `entry` is writable storage for one
+        // record; `buffer` is owned here and its length is the size passed with it, so the call writes only
+        // within it; `found` is a writable pointer. The record's strings point into `buffer`, which lives until
+        // the directory is copied out below, and `entry` is read only when `found` points at it.
+        let code = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if code == libc::ERANGE && size < 1 << 20 {
+            size *= 2;
+            continue;
+        }
+        if code != 0 || found.is_null() {
+            return None;
+        }
+        // SAFETY: a zero result with `found` non-null means the call filled `entry` and `found` points at it;
+        // `pw_dir` is null or a NUL-terminated string inside `buffer`, which is still alive.
+        let directory = unsafe {
+            let entry = entry.assume_init_ref();
+            if entry.pw_dir.is_null() {
+                return None;
+            }
+            CStr::from_ptr(entry.pw_dir)
+        };
+        return Some(PathBuf::from(OsStr::from_bytes(directory.to_bytes())));
+    }
 }
 
 /// Whether the process has a controlling terminal: `/dev/tty` opens only then. The file is closed at once, and

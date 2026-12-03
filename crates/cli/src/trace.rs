@@ -615,7 +615,7 @@ mod tests {
 
     use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
     use opentelemetry_sdk::error::OTelSdkError;
-    use winter_workspace_core::{Identity, Interrupts, Invocation, run, settings};
+    use winter_workspace_core::{Homes, Identity, Interrupts, Invocation, run, settings};
     use winter_workspace_test_support::{Answer, Collector, Exit, Observation, TempTree, invoke};
 
     use super::*;
@@ -872,6 +872,10 @@ mod tests {
             interrupts: &interrupts,
             tracer,
             http: &crate::RefusingHttp,
+            homes: Homes {
+                own: None,
+                user: |_| None,
+            },
         });
     }
 

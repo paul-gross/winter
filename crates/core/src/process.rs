@@ -88,6 +88,8 @@ pub struct Invocation<'a> {
     pub tracer: &'a dyn CommandTracer,
     /// The host's HTTP adapter, borrowed by the invocation's provider host.
     pub http: &'a dyn HttpGet,
+    /// The home directories a leading `~` names, which the binary built once.
+    pub homes: Homes,
 }
 
 /// Whether a command has taken the interrupt over, and whether an interrupt arrived.
@@ -200,6 +202,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         interrupts,
         tracer,
         http,
+        homes,
     } = invocation;
 
     let Parsed { stage, outcome } = parse::parse(entries, &identity, &args);
@@ -260,6 +263,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 root: &options,
                 log,
                 interrupts,
+                homes: &homes,
             };
             run(&matches, &mut cx)
         }
@@ -299,6 +303,10 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             interrupts: &interrupts,
             tracer: &crate::trace::NoTrace,
             http: &crate::services::host::RefusingHttp,
+            homes: Homes {
+                own: None,
+                user: |_| None,
+            },
         },
     );
     (
@@ -610,6 +618,10 @@ mod tests {
                 interrupts: &Interrupts::new(),
                 tracer: &crate::trace::NoTrace,
                 http: &http,
+                homes: Homes {
+                    own: None,
+                    user: |_| None,
+                },
             },
         );
         assert!(matches!(termination, Termination::Success));
@@ -669,6 +681,10 @@ mod tests {
                 interrupts: &Interrupts::new(),
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
+                homes: Homes {
+                    own: None,
+                    user: |_| None,
+                },
             },
         );
 
@@ -709,6 +725,10 @@ mod tests {
                     interrupts: &interrupts,
                     tracer: &crate::trace::NoTrace,
                     http: &crate::services::host::RefusingHttp,
+                    homes: Homes {
+                        own: None,
+                        user: |_| None,
+                    },
                 },
             );
 

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 use winter_workspace_core::{
-    CommandTracer, Identity, Interrupts, Invocation, ProcessEnv, Termination, TraceLog, run,
+    CommandTracer, Homes, Identity, Interrupts, Invocation, ProcessEnv, Termination, TraceLog, run,
 };
 use winter_workspace_test_support::{PinnedEnv, TempTree};
 
@@ -42,11 +42,17 @@ pub struct InProcess {
     stderr_is_terminal: bool,
     has_controlling_terminal: bool,
     interrupts: Interrupts,
+    homes: Homes,
+}
+
+/// No user is known: the default of an invocation, so no test reads the host's password database.
+fn no_user(_: &str) -> Option<PathBuf> {
+    None
 }
 
 impl InProcess {
     /// An invocation of `args` in the directory `/`, with an empty environment, an empty stdin, neither
-    /// output stream a terminal, and no interrupt pending.
+    /// output stream a terminal, no interrupt pending, and no home directory known.
     pub fn new(args: &[&str]) -> Self {
         Self {
             args: args.iter().map(OsString::from).collect(),
@@ -57,6 +63,10 @@ impl InProcess {
             stderr_is_terminal: false,
             has_controlling_terminal: false,
             interrupts: Interrupts::new(),
+            homes: Homes {
+                own: None,
+                user: no_user,
+            },
         }
     }
 
@@ -119,6 +129,15 @@ impl InProcess {
         self
     }
 
+    /// Sets the home directories a leading `~` names: `own` for the invoking user, `user` for a named one.
+    pub fn homes(mut self, own: Option<&Path>, user: fn(&str) -> Option<PathBuf>) -> Self {
+        self.homes = Homes {
+            own: own.map(Path::to_path_buf),
+            user,
+        };
+        self
+    }
+
     /// Makes the invocation one of a process that has a controlling terminal.
     pub fn controlling_terminal(mut self) -> Self {
         self.has_controlling_terminal = true;
@@ -163,6 +182,7 @@ impl InProcess {
             interrupts: &self.interrupts,
             tracer: &tracer,
             http: &RefusingHttp,
+            homes: self.homes,
         });
         Ended {
             termination,
