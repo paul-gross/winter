@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use super::declarations::{self, PcDeclarationError};
 use super::doctor::{INSTALL_URL, min_text};
 use super::instance::{
-    CallEnvironment, ControlFailure, Instance, PcScope, Supervisor, alive, has_state, inspect,
-    lock_or_unlocked, presence, read_state, reap, recover, remove_files, socket_path,
+    self, CallEnvironment, ControlFailure, Instance, PcScope, Supervisor, alive, has_state,
+    inspect, lock_or_unlocked, presence, read_state, reap, recover, remove_files, socket_path,
 };
 use crate::diagnostics;
-use crate::pattern_match::fnmatchcase;
+use crate::pattern_match::{fnmatchcase, is_glob};
 use crate::programs::Exit;
-use crate::scope_env::LaunchEnvironment;
+use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::services::provider::{Invocation, ProviderFailure, Target};
 
 /// Why a process-compose action ended; every failure exits 1.
@@ -101,6 +101,15 @@ pub enum PcFailure {
     /// Declared services match the pattern, and the live instance lists none of them.
     #[error("scope {scope}: no running service matches `{pattern}`")]
     NoLiveMatch { scope: String, pattern: String },
+    /// A restart operand names a scope that is empty or holds a wildcard.
+    #[error("{action}: scope '{scope}' must be one concrete scope, not empty or a pattern")]
+    ScopeNotConcrete { action: &'static str, scope: String },
+    /// The scope has no running instance to restart.
+    #[error("scope {scope}: no running instance to restart; run `winter service up {scope}` first")]
+    NothingToRestart { scope: String },
+    /// No service of the scope matches the restart patterns, or none of the matches is running.
+    #[error("scope {scope}: no service to restart matches {}", globs.join(", "))]
+    RestartNoMatch { scope: String, globs: Vec<String> },
     #[error("process-compose could not be started: {cause}")]
     Start { cause: String },
     #[error("{}: {cause}", path.display())]
@@ -146,6 +155,118 @@ fn launch_failed(headline: &str, tail: &[String]) -> String {
         headline.to_owned()
     } else {
         format!("{headline}; daemon log:\n{}", tail.join("\n"))
+    }
+}
+
+/// Reads a restart operand as its scope and service glob: a bare `<scope>` and `<scope>/` read as
+/// `<scope>/*`. A scope that is empty or holds a wildcard is refused as `action`.
+pub(crate) fn parse_pattern(
+    pattern: &str,
+    action: &'static str,
+) -> Result<(String, String), PcFailure> {
+    let (scope, glob) = match pattern.split_once('/') {
+        Some((scope, glob)) if !glob.is_empty() => (scope, glob),
+        Some((scope, _)) => (scope, "*"),
+        None => (pattern, "*"),
+    };
+    let scope = scope.to_owned();
+    if scope.is_empty() || is_glob(&scope) {
+        return Err(PcFailure::ScopeNotConcrete { action, scope });
+    }
+    Ok((scope, glob.to_owned()))
+}
+
+/// Restarts the declared services the patterns select, scope by scope, in the order the scopes were first
+/// given. Every operand is checked before any lock is taken or any process restarted.
+pub(crate) fn restart(call: &mut Invocation<'_, '_>, patterns: &[String]) -> Result<(), PcFailure> {
+    let mut scopes: Vec<(String, Vec<String>)> = Vec::new();
+    for pattern in patterns {
+        let (scope, glob) = parse_pattern(pattern, "restart")?;
+        match scopes.iter_mut().find(|(held, _)| *held == scope) {
+            Some((_, globs)) => globs.push(glob),
+            None => scopes.push((scope, vec![glob])),
+        }
+    }
+    instance::presence(call.snapshot, call.root, call.host)?;
+    let declarations =
+        declarations::load(call.files, call.root, call.diagnostics).map_err(|error| {
+            PcFailure::Declarations {
+                root: call.root.to_path_buf(),
+                error,
+            }
+        })?;
+    let mut resolved: Vec<Vec<String>> = Vec::new();
+    for (scope, globs) in &scopes {
+        let declared = if scope == WORKSPACE_SCOPE {
+            &declarations.workspace_services
+        } else {
+            &declarations.services
+        };
+        let names: Vec<String> = declared
+            .iter()
+            .filter(|service| globs.iter().any(|glob| fnmatchcase(&service.name, glob)))
+            .map(|service| service.name.clone())
+            .collect();
+        if names.is_empty() {
+            return Err(PcFailure::RestartNoMatch {
+                scope: scope.clone(),
+                globs: globs.clone(),
+            });
+        }
+        resolved.push(names);
+    }
+    for ((name, globs), names) in scopes.iter().zip(&resolved) {
+        restart_scope(call, name, globs, names)?;
+    }
+    Ok(())
+}
+
+/// Restarts, in the list order of the live instance of `name`, the `names` it lists.
+fn restart_scope(
+    call: &mut Invocation<'_, '_>,
+    name: &str,
+    globs: &[String],
+    names: &[String],
+) -> Result<(), PcFailure> {
+    let scope = PcScope::of(call.root, name);
+    let socket = instance::socket_path(&scope, call)?;
+    let nothing = || PcFailure::NothingToRestart {
+        scope: name.to_owned(),
+    };
+    if !call.host.is_dir(&scope.root) && !call.host.exists(&socket) {
+        return Err(nothing());
+    }
+    let _lock = instance::lock_or_unlocked(&scope, call)?;
+    let host = call.host;
+    let mut supervisor = Supervisor {
+        programs: call.programs,
+        environment: CallEnvironment::Base,
+        diagnostics: &mut *call.diagnostics,
+        root: call.root,
+    };
+    match instance::inspect(&socket, &mut supervisor, host)? {
+        Instance::Live { socket, processes } => {
+            let listed: Vec<&str> = processes
+                .iter()
+                .map(|process| process.name.as_str())
+                .filter(|listed| names.iter().any(|name| name == listed))
+                .collect();
+            if listed.is_empty() {
+                return Err(PcFailure::RestartNoMatch {
+                    scope: name.to_owned(),
+                    globs: globs.to_vec(),
+                });
+            }
+            listed
+                .into_iter()
+                .try_for_each(|listed| supervisor.restart(&socket, listed))
+        }
+        Instance::Malformed { socket, cause } => Err(PcFailure::Malformed {
+            scope: name.to_owned(),
+            socket,
+            cause,
+        }),
+        Instance::Absent { .. } | Instance::Stale { .. } => Err(nothing()),
     }
 }
 
@@ -293,7 +414,7 @@ fn down_without_binary(
 mod tests {
     use std::path::PathBuf;
 
-    use super::PcFailure;
+    use super::{PcFailure, parse_pattern};
     use crate::programs::Exit;
     use crate::services::provider::ProviderFailure;
 
@@ -423,6 +544,64 @@ mod tests {
         .to_string();
         for part in ["alpha", "4242", "/ws/alpha/pc.sock"] {
             assert!(message.contains(part), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_restart_refusals_name_their_parts_and_exit_1() {
+        let cases = [
+            (
+                PcFailure::ScopeNotConcrete {
+                    action: "restart",
+                    scope: "*".to_owned(),
+                },
+                vec!["restart", "'*'"],
+            ),
+            (
+                PcFailure::NothingToRestart {
+                    scope: "alpha".to_owned(),
+                },
+                vec!["alpha", "winter service up alpha"],
+            ),
+            (
+                PcFailure::RestartNoMatch {
+                    scope: "alpha".to_owned(),
+                    globs: vec!["a*".to_owned(), "b".to_owned()],
+                },
+                vec!["alpha", "a*, b"],
+            ),
+            (
+                PcFailure::Malformed {
+                    scope: "alpha".to_owned(),
+                    socket: PathBuf::from("/ws/alpha/pc.sock"),
+                    cause: "not a list".to_owned(),
+                },
+                vec!["alpha", "/ws/alpha/pc.sock", "not a list"],
+            ),
+        ];
+        for (failure, parts) in cases {
+            let converted = ProviderFailure::from(failure);
+            assert_eq!(converted.exit, 1);
+            for part in parts {
+                assert!(converted.message.contains(part), "{}", converted.message);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pattern_reads_its_scope_and_glob() {
+        let parsed = |pattern| parse_pattern(pattern, "restart");
+        assert_eq!(parsed("alpha"), Ok(("alpha".to_owned(), "*".to_owned())));
+        assert_eq!(parsed("alpha/"), Ok(("alpha".to_owned(), "*".to_owned())));
+        assert_eq!(
+            parsed("alpha/a/b"),
+            Ok(("alpha".to_owned(), "a/b".to_owned()))
+        );
+        for refused in ["", "*", "/api", "*/api", "a?/x", "a[b]"] {
+            assert!(
+                matches!(parsed(refused), Err(PcFailure::ScopeNotConcrete { .. })),
+                "{refused}"
+            );
         }
     }
 
