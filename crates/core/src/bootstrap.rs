@@ -12,6 +12,7 @@ use crate::extensions::{self, Extension, ExtensionKind, ExtensionSet};
 use crate::git::GitFailure;
 use crate::harness::init_steps;
 use crate::hooks::{self, Phase, Scope};
+use crate::harness::skills::{self, WorkspaceSkillsOutcome};
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
@@ -490,6 +491,7 @@ fn reconcile_loaded(
         })
         .collect();
     projects_ok &= fan_out(ports, env, &declared, &projects, &|_, _| true, emit)?;
+    let workspace_skills = skills::workspace_skills(ports, workspace, emit)?;
     let lines = [".claude/skills", ".codex/skills", ".opencode/skill"]
         .into_iter()
         .flat_map(|directory| {
@@ -499,14 +501,29 @@ fn reconcile_loaded(
             ]
         })
         .collect::<Vec<_>>();
-    projects_ok &= block(
-        ports,
-        root,
-        "winter-workspace/workspace-skills",
-        &lines,
-        false,
-        emit,
-    )?;
+    match workspace_skills {
+        WorkspaceSkillsOutcome::Failed => projects_ok = false,
+        WorkspaceSkillsOutcome::Installed { opencode_count } => {
+            let excluded = block(
+                ports,
+                root,
+                "winter-workspace/workspace-skills",
+                &lines,
+                false,
+                emit,
+            )?;
+            projects_ok &= excluded;
+            if excluded && opencode_count > 0 {
+                action(
+                    emit,
+                    "workspace",
+                    &root.join(&config.skills_dir),
+                    Action::WorkspaceSkillsInstalled,
+                    format!("prefix={} skills={opencode_count}", config.prefix),
+                )?;
+            }
+        }
+    }
     emit(InitEvent::TargetCompleted {
         target: "projects/".to_owned(),
         success: projects_ok,

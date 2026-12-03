@@ -11,13 +11,14 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::config_model::{AdoptExtensions, Vendor};
+use crate::config_model::{AdoptExtensions, Vendor, Workspace};
 use crate::extensions::{Extension, ExtensionManifest};
 use crate::files::{ReadFiles, WriteFiles};
 use crate::harness::skill_copy::{self, TreeHashError};
-use crate::harness::skill_guard::{GuardError, name_offenders};
+use crate::harness::skill_guard::{self, GuardError, name_offenders};
 use crate::harness::{self, HARNESSES, Install, PassOutcome, RetractOutcome};
 use crate::init_events::{Action, Emit, InitEvent};
+use crate::ports::Ports;
 use crate::termination::{ConfigValue, Termination, ValueType};
 
 /// One skill of a source skills directory and the name it is installed under.
@@ -82,6 +83,71 @@ pub(crate) fn skills_root(
         .into_iter()
         .map(|candidate| source.join(candidate))
         .find(|path| files.is_dir(path)))
+}
+
+/// Projection success carries the count for bootstrap to publish after its exclude step.
+pub(crate) enum WorkspaceSkillsOutcome {
+    Failed,
+    Installed { opencode_count: usize },
+}
+
+/// Projects only the configured workspace source, independently of extension adoption.
+/// Guard failures precede every harness effect; installer events are suppressed.
+pub(crate) fn workspace_skills(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    emit: &mut Emit<'_>,
+) -> Result<WorkspaceSkillsOutcome, Termination> {
+    let root = workspace.root.join(&workspace.config.skills_dir);
+    let source = ports.files.is_dir(&root).then_some(root.as_path());
+    let mut failed = |error: String| {
+        emit(InitEvent::RepoError {
+            repo: "workspace".to_owned(),
+            error,
+        })?;
+        Ok(WorkspaceSkillsOutcome::Failed)
+    };
+    if let Some(source) = source {
+        match skill_guard::name_offenders(ports.files, source) {
+            Ok(offenders) if offenders.is_empty() => {}
+            Ok(offenders) => return failed(offenders.join("\n")),
+            Err(GuardError::Io(error)) => {
+                return failed(format!("{}: {error}", source.display()));
+            }
+            Err(GuardError::NotUtf8 { path }) => {
+                return failed(format!("{}: SKILL.md is not UTF-8", path.display()));
+            }
+        }
+    }
+    let target = SkillTarget {
+        root: &workspace.root,
+        prefix: &workspace.config.prefix,
+        owner: "workspace",
+    };
+    let mut opencode_count = 0;
+    for vendor in HARNESSES {
+        let skills = match source
+            .map(|source| source_skills(ports.files, source, target.prefix))
+            .transpose()
+        {
+            Ok(skills) => skills,
+            Err(error) => return failed(format!("{}: {error}", root.display())),
+        };
+        if let Err(error) = install(
+            ports.files,
+            ports.writer,
+            vendor,
+            skills.as_deref(),
+            &target,
+            None,
+        )? {
+            return failed(error.to_string());
+        }
+        if vendor == Vendor::Opencode {
+            opencode_count = skills.as_ref().map_or(0, Vec::len);
+        }
+    }
+    Ok(WorkspaceSkillsOutcome::Installed { opencode_count })
 }
 
 /// Why a skill link or copy could not be installed or pruned.
@@ -363,8 +429,13 @@ fn stage_copy(
     };
     let file = staging.join("SKILL.md");
     let mut not_utf8 = false;
+    let mut missing = false;
     let written = writer.update(&file, &mut |bytes| {
-        let Ok(text) = std::str::from_utf8(bytes?) else {
+        let Some(bytes) = bytes else {
+            missing = true;
+            return None;
+        };
+        let Ok(text) = std::str::from_utf8(bytes) else {
             not_utf8 = true;
             return None;
         };
@@ -373,6 +444,7 @@ fn stage_copy(
         (named != current).then(|| named.into_bytes())
     });
     let error = match written {
+        Ok(_) if missing => io::Error::from_raw_os_error(2).into(),
         Ok(_) if !not_utf8 => return Ok(staging),
         Ok(_) => TreeHashError::NotUtf8(skill.dir.join("SKILL.md")).into(),
         Err(error) => error.into(),
@@ -418,6 +490,23 @@ fn swap_in(
     }
 }
 
+/// Detaches a prune candidate before recursively deleting it. A publisher can only rename its original
+/// staging name: once detached, even a remover holding an open directory cannot damage a published tree.
+/// Own-copy cleanup needs no detachment: its publisher has already finished or abandoned that staging name.
+fn remove_copy(writer: &dyn WriteFiles, dir: &Path, path: &Path, prefix: &str) -> io::Result<bool> {
+    for draw in 0..STAGING_DRAWS {
+        let quarantine = staging_name(dir, prefix);
+        match place_new(writer, path, &quarantine) {
+            Ok(()) => return writer.remove(&quarantine).map(|()| true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists && draw + 1 < STAGING_DRAWS => {}
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("the final draw returns its error")
+}
+
 /// Removes the directories of `dir`, links followed, sorted by name, that `prefix` owns and `kept` does not
 /// name, and says which. A link to a directory fails the pass. A failure carries those removed before it.
 fn prune_copies(
@@ -450,8 +539,9 @@ fn prune_copies(
             }
             Err(error) => return Err((removed, error.into())),
         }
-        match writer.remove(&path) {
-            Ok(()) => removed.push(path),
+        match remove_copy(writer, dir, &path, prefix) {
+            Ok(true) => removed.push(path),
+            Ok(false) => {}
             Err(error) => return Err((removed, error.into())),
         }
     }
