@@ -9,7 +9,7 @@ use super::processes::base_environment;
 use crate::process::Interrupts;
 use crate::programs::{Call, Exit, Group, find_program};
 use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE, quote};
-use crate::services::declarations::{DeclScope, launch_directory, reference_name};
+use crate::services::declarations::{DeclScope, Part, launch_directory, parts};
 use crate::services::provider::{Invocation, ProviderFailure, helper_call};
 
 /// The program name the shell of a source runs under, which its script reads its arguments after.
@@ -294,38 +294,6 @@ fn refusal(violation: &Violation) -> String {
         } => format!("service '{name}': env.{key} holds a malformed reference '{reference}'"),
         _ => unreachable!("`launch_violations` yields only cwd and env faults"),
     }
-}
-
-/// One run of a declared value: text, or a `${NAME}` reference.
-pub(super) enum Part<'v> {
-    Text(&'v str),
-    Reference(&'v str),
-}
-
-/// `value` as its runs of text and references, in order.
-pub(super) fn parts(value: &str) -> Vec<Part<'_>> {
-    let mut found = Vec::new();
-    let mut rest = value;
-    let mut text_from = 0;
-    let mut at = 0;
-    while let Some(offset) = value[at..].find("${") {
-        let start = at + offset;
-        if let Some(name) = reference_name(&value[start + 2..]) {
-            if text_from < start {
-                found.push(Part::Text(&value[text_from..start]));
-            }
-            found.push(Part::Reference(name));
-            at = start + 2 + name.len() + 1;
-            text_from = at;
-        } else {
-            at = start + 2;
-        }
-    }
-    rest = &rest[text_from..];
-    if !rest.is_empty() {
-        found.push(Part::Text(rest));
-    }
-    found
 }
 
 /// The text a launch line exports for the declared `value`: each reference as `"${NAME}"`, the rest quoted.

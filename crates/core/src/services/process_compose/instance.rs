@@ -77,8 +77,13 @@ impl PcScope {
         self.state_dir().join("config.json")
     }
 
+    /// The directory the supervisor writes each process's log in.
+    pub fn log_dir(&self) -> PathBuf {
+        self.state_dir().join("logs")
+    }
+
     pub fn log_path(&self, service: &str) -> PathBuf {
-        self.state_dir().join("logs").join(format!("{service}.log"))
+        self.log_dir().join(format!("{service}.log"))
     }
 }
 
@@ -144,16 +149,7 @@ fn runtime_dir(call: &Invocation<'_, '_>) -> Result<PathBuf, PcFailure> {
 pub fn take_lock(scope: &PcScope, host: &dyn ProviderHost) -> Result<LockGuard, PcFailure> {
     let state = scope.state_dir();
     for dir in [scope.root.join(".winter"), state.clone()] {
-        host.create_dir(&dir).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                PcFailure::MissingRoot {
-                    scope: scope.name.clone(),
-                    root: scope.root.clone(),
-                }
-            } else {
-                io_failure(&dir, &error)
-            }
-        })?;
+        create_below_root(scope, &dir, host)?;
     }
     let lock = state.join("lock");
     let guard = host
@@ -169,7 +165,31 @@ pub fn take_lock(scope: &PcScope, host: &dyn ProviderHost) -> Result<LockGuard, 
     Ok(guard)
 }
 
-fn io_failure(path: &Path, error: &io::Error) -> PcFailure {
+/// The failure of a scope whose root is gone; a removed root is never recreated.
+pub(crate) fn missing_root(scope: &PcScope) -> PcFailure {
+    PcFailure::MissingRoot {
+        scope: scope.name.clone(),
+        root: scope.root.clone(),
+    }
+}
+
+/// Creates the one directory `dir` under the root of `scope`, whose parent must exist: a missing parent means
+/// the root is gone.
+pub(crate) fn create_below_root(
+    scope: &PcScope,
+    dir: &Path,
+    host: &dyn ProviderHost,
+) -> Result<(), PcFailure> {
+    host.create_dir(dir).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            missing_root(scope)
+        } else {
+            io_failure(dir, &error)
+        }
+    })
+}
+
+pub(crate) fn io_failure(path: &Path, error: &io::Error) -> PcFailure {
     PcFailure::Io {
         path: path.to_path_buf(),
         cause: error.to_string(),
@@ -669,16 +689,24 @@ pub fn remove_files(
     socket: &Path,
     host: &dyn ProviderHost,
 ) -> Result<(), PcFailure> {
-    for path in [socket.to_path_buf(), state_path(scope)] {
-        host.remove(&path).or_else(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(io_failure(&path, &error))
-            }
-        })?;
-    }
-    Ok(())
+    remove_present(socket, host)?;
+    remove_state(scope, host)
+}
+
+/// Removes `state.json` of `scope`; one already gone is not a failure.
+pub(crate) fn remove_state(scope: &PcScope, host: &dyn ProviderHost) -> Result<(), PcFailure> {
+    remove_present(&state_path(scope), host)
+}
+
+/// Removes the file at `path`; one already gone is not a failure.
+fn remove_present(path: &Path, host: &dyn ProviderHost) -> Result<(), PcFailure> {
+    host.remove(path).or_else(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(io_failure(path, &error))
+        }
+    })
 }
 
 /// Whether `state.json` of `scope` exists, readable or not.

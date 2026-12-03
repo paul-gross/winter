@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::declarations::{PcService, Restart};
 use super::instance::PcScope;
 use crate::scope_env::quote;
-use crate::services::declarations::{Health, HealthKind, Startup, reference_name};
+use crate::services::declarations::{Health, HealthKind, Part, Startup, parts};
 
 /// What one render of a scope's project file is made from.
 pub(crate) struct RenderInput<'a> {
@@ -173,9 +173,12 @@ fn availability(restart: Option<&Restart>, startup: Option<&Startup>) -> Option<
     }))
 }
 
+/// 2^53: below it every whole `f64` is exactly an `i64`.
+const EXACT_WHOLE_LIMIT: f64 = 9_007_199_254_740_992.0;
+
 /// A number of seconds: an integer when it is whole, which the supervisor's integer fields read.
 fn number(seconds: f64) -> Value {
-    if seconds.fract() == 0.0 && seconds.abs() < 9_007_199_254_740_992.0 {
+    if seconds.fract() == 0.0 && seconds.abs() < EXACT_WHOLE_LIMIT {
         (seconds as i64).into()
     } else {
         seconds.into()
@@ -198,7 +201,7 @@ fn probe(
     }
     match health.kind {
         HealthKind::Url => {
-            let check = http_get(&target).ok_or_else(|| RenderError::ProbeUrl {
+            let check = http_get(&target).map_err(|InvalidPort| RenderError::ProbeUrl {
                 service: service.to_owned(),
                 target: target.clone(),
             })?;
@@ -218,33 +221,26 @@ fn substitute(
     environment: &[(OsString, OsString)],
 ) -> Result<String, RenderError> {
     let mut out = String::with_capacity(target.len());
-    let mut rest = target;
-    while let Some(at) = rest.find("${") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let Some(name) = reference_name(after) else {
-            out.push_str("${");
-            rest = after;
-            continue;
-        };
-        let value = environment
-            .iter()
-            .rev()
-            .find(|(key, _)| key.as_os_str() == name)
-            .ok_or_else(|| RenderError::UnsetProbeVariable {
-                service: service.to_owned(),
-                variable: name.to_owned(),
-            })?;
-        out.push_str(&value.1.to_string_lossy());
-        rest = &after[name.len() + 1..];
+    for part in parts(target) {
+        match part {
+            Part::Text(text) => out.push_str(text),
+            Part::Reference(name) => {
+                let (_, value) = environment
+                    .iter()
+                    .find(|(key, _)| key.as_os_str() == name)
+                    .ok_or_else(|| RenderError::UnsetProbeVariable {
+                        service: service.to_owned(),
+                        variable: name.to_owned(),
+                    })?;
+                out.push_str(&value.to_string_lossy());
+            }
+        }
     }
-    out.push_str(rest);
     Ok(out)
 }
 
-/// The `http_get` check of `url`, split as Python's `urllib.parse.urlsplit` splits it; none when its port is
-/// not a number in 0..=65535.
-fn http_get(url: &str) -> Option<Value> {
+/// The `http_get` check of `url`, split as Python's `urllib.parse.urlsplit` splits it.
+fn http_get(url: &str) -> Result<Value, InvalidPort> {
     let parts = urlsplit(url);
     let port = match parts.port()? {
         Some(port) if port != 0 => port,
@@ -266,7 +262,7 @@ fn http_get(url: &str) -> Option<Value> {
         parts.scheme.clone()
     };
     let host = parts.hostname().unwrap_or_else(|| "localhost".to_owned());
-    Some(json!({ "scheme": scheme, "host": host, "port": port, "path": path }))
+    Ok(json!({ "scheme": scheme, "host": host, "port": port, "path": path }))
 }
 
 /// The parts of a URL `urlsplit` answers that a probe uses.
@@ -333,18 +329,21 @@ impl UrlParts<'_> {
         (!host.is_empty()).then(|| host.to_lowercase())
     }
 
-    /// The explicit port, `Some(None)` when there is none, and `None` when it is not a number in 0..=65535.
-    fn port(&self) -> Option<Option<u16>> {
+    /// The explicit port, if any.
+    fn port(&self) -> Result<Option<u16>, InvalidPort> {
         let (_, port) = self.host_info();
         if port.is_empty() {
-            return Some(None);
+            return Ok(None);
         }
         if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
+            return Err(InvalidPort);
         }
-        port.parse::<u16>().ok().map(Some)
+        port.parse::<u16>().map(Some).map_err(|_| InvalidPort)
     }
 }
+
+/// A URL port that is not a number in 0..=65535.
+struct InvalidPort;
 
 #[cfg(test)]
 mod tests {
@@ -444,7 +443,7 @@ mod tests {
         let mut cache = service("cache");
         cache.cwd = Some("cache".to_owned());
         let mut api = service("api");
-        api.cwd = Some("sub/../app".to_owned());
+        api.cwd = Some("./sub/../app".to_owned());
         api.depends_on = vec!["db".to_owned(), "cache".to_owned()];
         let services = [db, cache, api];
         let environment = [("PORT", "5432")];
@@ -591,24 +590,40 @@ mod tests {
 
     #[test]
     fn retry_delay_defaults_to_two_seconds_from_a_loaded_declaration() {
+        let loaded =
+            loaded("[[service]]\nname = \"api\"\ncmd = \"run\"\nstartup = { retries = 3 }\n");
+        assert_eq!(
+            process_of(&loaded, "api", &[])["availability"],
+            json!({"restart": "on_failure", "backoff_seconds": 2, "max_restarts": 3})
+        );
+    }
+
+    #[test]
+    fn a_declared_cwd_with_a_leading_dot_renders_its_lexical_normal_form() {
+        let loaded = loaded("[[service]]\nname = \"api\"\ncmd = \"run\"\ncwd = \"./sub/../app\"\n");
+        assert_eq!(
+            process_of(&loaded, "api", &[])["working_dir"],
+            "/ws/alpha/app"
+        );
+    }
+
+    /// The project services `text` declares, as `load` reads them.
+    fn loaded(text: &str) -> Vec<PcService> {
         use crate::diagnostics::Diagnostics;
         use crate::files::MemoryFiles;
         use crate::logging::Log;
         let files = MemoryFiles::default().with(
             "/ws/.winter/config/service-process-compose/config.toml",
-            b"[[service]]\nname = \"api\"\ncmd = \"run\"\nstartup = { retries = 3 }\n",
+            text.as_bytes(),
         );
         let mut err = Vec::new();
         let mut diagnostics = Diagnostics {
             err: &mut err,
             log: Log::DEFAULT,
         };
-        let loaded = super::super::declarations::load(&files, Path::new("/ws"), &mut diagnostics)
-            .expect("loads");
-        assert_eq!(
-            process_of(&loaded.services, "api", &[])["availability"],
-            json!({"restart": "on_failure", "backoff_seconds": 2, "max_restarts": 3})
-        );
+        super::super::declarations::load(&files, Path::new("/ws"), &mut diagnostics)
+            .expect("loads")
+            .services
     }
 
     fn probe_of(target: &str, kind: HealthKind, budget: Duration) -> Result<Value, RenderError> {
@@ -764,6 +779,10 @@ mod tests {
         let root = Path::new("/ws/alpha");
         assert_eq!(working_dir(root, None), PathBuf::from("/ws/alpha"));
         assert_eq!(working_dir(root, Some("")), PathBuf::from("/ws/alpha"));
+        assert_eq!(
+            working_dir(root, Some("./sub/../app")),
+            PathBuf::from("/ws/alpha/app")
+        );
         assert_eq!(
             working_dir(root, Some("sub/..")),
             PathBuf::from("/ws/alpha")

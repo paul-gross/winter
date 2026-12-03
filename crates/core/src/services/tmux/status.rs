@@ -14,7 +14,7 @@ use fancy_regex::Regex;
 use super::client::{Ownership, Pane, SessionName, TmuxClient, session_name};
 use super::declarations::{self, LogMode, ServiceDecl};
 use super::launch::{
-    LaunchAction, Part, parts, resolve_mapping, runtime_environment, scope_environment, scope_root,
+    LaunchAction, resolve_mapping, runtime_environment, scope_environment, scope_root,
     service_directory, sources,
 };
 use super::processes::{OsProcessTable, ProcessTable};
@@ -24,7 +24,7 @@ use crate::process::ProcessEnv;
 use crate::programs::{Call, Exit, Group, Program, Stdin};
 use crate::scope_env::{LaunchEnvironment, MANAGED_NAMES, WORKSPACE_SCOPE};
 use crate::services::declarations::Health as DeclaredHealth;
-use crate::services::declarations::{HealthKind, Port, port_offset, uptime_seconds};
+use crate::services::declarations::{HealthKind, Part, Port, parts, port_offset, uptime_seconds};
 use crate::services::host::Proxies;
 use crate::services::provider::{
     EnvStatus, Health, Invocation, ProviderFailure, ServiceStatus, State, StatusDocument, Target,

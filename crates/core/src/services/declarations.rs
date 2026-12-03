@@ -179,6 +179,37 @@ pub fn malformed_references(value: &str) -> Vec<&str> {
         .collect()
 }
 
+/// One run of a declared value: text, or a `${NAME}` reference.
+pub enum Part<'v> {
+    Text(&'v str),
+    Reference(&'v str),
+}
+
+/// `value` as its runs of text and references, in order.
+pub fn parts(value: &str) -> Vec<Part<'_>> {
+    let mut found = Vec::new();
+    let mut text_from = 0;
+    let mut at = 0;
+    while let Some(offset) = value[at..].find("${") {
+        let start = at + offset;
+        if let Some(name) = reference_name(&value[start + 2..]) {
+            if text_from < start {
+                found.push(Part::Text(&value[text_from..start]));
+            }
+            found.push(Part::Reference(name));
+            at = start + 2 + name.len() + 1;
+            text_from = at;
+        } else {
+            at = start + 2;
+        }
+    }
+    let rest = &value[text_from..];
+    if !rest.is_empty() {
+        found.push(Part::Text(rest));
+    }
+    found
+}
+
 /// The name of the reference whose `${` precedes `rest`.
 pub(crate) fn reference_name(rest: &str) -> Option<&str> {
     let (name, _) = rest.split_once('}')?;
