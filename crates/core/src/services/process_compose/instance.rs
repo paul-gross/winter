@@ -72,6 +72,11 @@ impl PcScope {
         self.root.join(STATE_DIR)
     }
 
+    /// The project file the daemon is launched over and updated from.
+    pub fn config_path(&self) -> PathBuf {
+        self.state_dir().join("config.json")
+    }
+
     pub fn log_path(&self, service: &str) -> PathBuf {
         self.state_dir().join("logs").join(format!("{service}.log"))
     }
@@ -486,7 +491,7 @@ pub fn launch(
         headline: headline.to_owned(),
         daemon_log_tail: log_tail(host, &daemon_log),
     };
-    let launched = sup.launch(socket, &state.join("config.json"), &daemon_log)?;
+    let launched = sup.launch(socket, &scope.config_path(), &daemon_log)?;
     if launched.exit != Exit::Code(0) {
         return Err(failed("process-compose up failed"));
     }
