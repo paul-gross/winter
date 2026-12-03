@@ -8,14 +8,14 @@ use super::instance::{CallEnvironment, Supervisor, presence};
 use crate::services::provider::{CheckStatus, DoctorCheck, Invocation};
 
 /// The oldest process-compose the provider drives.
-pub(crate) const MIN_VERSION: (u32, u32, u32) = (1, 122, 0);
+pub(crate) const MIN_VERSION: &str = "1.122.0";
 
 /// Where process-compose is installed from.
 pub(super) const INSTALL_URL: &str = "https://f1bonacc1.github.io/process-compose/installation/";
 
 /// The one check of the provider.
 pub(crate) fn doctor(call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
-    let min = min_text();
+    let min = MIN_VERSION;
     let fail = |message: String| DoctorCheck {
         name: "process-compose",
         status: CheckStatus::Fail,
@@ -51,11 +51,6 @@ pub(crate) fn doctor(call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
     vec![check]
 }
 
-pub(super) fn min_text() -> String {
-    let (major, minor, patch) = MIN_VERSION;
-    format!("{major}.{minor}.{patch}")
-}
-
 /// The version of the first line of `stdout` matching `^Version:\s*v?([0-9][0-9.]*)`, or none.
 pub(crate) fn read_version(stdout: &[u8]) -> Option<String> {
     String::from_utf8_lossy(stdout).lines().find_map(|line| {
@@ -75,31 +70,25 @@ pub(crate) fn read_version(stdout: &[u8]) -> Option<String> {
 /// dot-separated fields compared as numbers from the left, empty fields dropped, a version that stops short of
 /// the other's fields being the lower.
 pub(crate) fn at_least_min(version: &str) -> bool {
-    let (major, minor, patch) = MIN_VERSION;
-    let min = [u128::from(major), u128::from(minor), u128::from(patch)];
-    let fields: Vec<u128> = version
-        .split('.')
-        .filter(|field| !field.is_empty())
-        .map(|field| field.parse().unwrap_or(u128::MAX))
-        .collect();
-    fields.cmp(&min.to_vec()) != Ordering::Less
+    let fields = |text: &str| -> Vec<u128> {
+        text.split('.')
+            .filter(|field| !field.is_empty())
+            .map(|field| field.parse().unwrap_or(u128::MAX))
+            .collect()
+    };
+    fields(version).cmp(&fields(MIN_VERSION)) != Ordering::Less
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
-    use crate::diagnostics::Diagnostics;
     use crate::files::MemoryFiles;
-    use crate::logging::Log;
-    use crate::process::{Interrupts, ProcessEnv};
     use crate::programs::{Group, Program, Stdin};
     use crate::scope_env::MANAGED_NAMES;
     use crate::services::host::MemoryHost;
     use crate::services::process_compose::ProcessCompose;
     use crate::services::provider::ServiceProvider;
-    use crate::services::testing::{Made, Scripted, ended};
+    use crate::services::testing::{Made, Scripted, ended, invoking};
 
     fn read(text: &str) -> Option<String> {
         read_version(text.as_bytes())
@@ -140,32 +129,19 @@ mod tests {
             .expect("state")
             .executable
             .insert("/bin/process-compose".into());
-        let vars = if present { "/bin" } else { "/nowhere" };
-        let snapshot = ProcessEnv::from_vars([("PATH".into(), vars.into())]);
+        let path = if present { "/bin" } else { "/nowhere" };
         let programs = Scripted::answering(answers);
-        let files = MemoryFiles::default();
-        let interrupts = Interrupts::new();
-        let mut err = Vec::new();
-        let checks = {
-            let mut diagnostics = Diagnostics {
-                err: &mut err,
-                log: Log::DEFAULT,
-            };
-            let mut call = Invocation {
-                root: Path::new("/ws"),
-                service_prefix: "acme",
-                ports_per_env: 10,
-                snapshot: &snapshot,
-                files: &files,
-                host: &host,
-                programs: &programs,
-                interrupts: &interrupts,
-                diagnostics: &mut diagnostics,
-            };
-            let provider: &dyn ServiceProvider = &ProcessCompose;
-            provider.doctor(&mut call)
-        };
-        assert_eq!(err, b"");
+        let (checks, err) = invoking(
+            &MemoryFiles::default(),
+            &host,
+            &programs,
+            &[("PATH", path)],
+            |call| {
+                let provider: &dyn ServiceProvider = &ProcessCompose;
+                provider.doctor(call)
+            },
+        );
+        assert_eq!(err, "");
         (checks, programs.made())
     }
 

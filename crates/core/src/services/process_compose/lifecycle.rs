@@ -3,19 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::config::{RenderError, RenderInput, render};
 use super::declarations::{self, PcDeclarationError, PcService};
-use super::doctor::{INSTALL_URL, at_least_min, min_text, read_version};
+use super::doctor::{INSTALL_URL, MIN_VERSION, at_least_min, read_version};
 use super::instance::{
-    self, CallEnvironment, ControlFailure, Instance, PcScope, Supervisor, alive, has_state,
-    inspect, launch, lock_or_unlocked, presence, read_state, reap, record_identity, recover,
-    remove_files, socket_path, take_lock,
+    self, CallEnvironment, ControlFailure, Instance, PcScope, Supervisor, alive, create_below_root,
+    has_state, inspect, io_failure, launch, lock_or_unlocked, missing_root, presence, read_state,
+    reap, record_identity, recover, remove_files, remove_state, socket_path, take_lock,
 };
-use crate::diagnostics;
+use crate::diagnostics::{self, Diagnostics};
+use crate::files::ReadFiles;
 use crate::pattern_match::{fnmatchcase, is_glob};
 use crate::process::ProcessEnv;
 use crate::programs::Exit;
@@ -112,7 +112,10 @@ pub enum PcFailure {
         "process-compose {found} is older than {required}; install process-compose {required} or newer \
          from {INSTALL_URL}"
     )]
-    VersionTooOld { found: String, required: String },
+    VersionTooOld {
+        found: String,
+        required: &'static str,
+    },
     /// `process-compose version` printed no version line.
     #[error("could not read the version that `process-compose version` printed: {stdout:?}")]
     VersionUnreadable { stdout: String },
@@ -144,7 +147,7 @@ fn control_ending(cause: &ControlFailure) -> String {
 }
 
 fn binary_missing(left: Option<&(String, PathBuf)>) -> String {
-    let required = min_text();
+    let required = MIN_VERSION;
     let mut message = format!(
         "process-compose is not on PATH; install process-compose {required} or newer from \
          {INSTALL_URL} and put it on PATH"
@@ -322,17 +325,7 @@ pub(crate) fn up(
     if !call.host.is_dir(&scope.root) {
         return Err(missing_root(&scope));
     }
-    let loaded = declarations::load(call.files, call.root, call.diagnostics).map_err(|error| {
-        PcFailure::Declarations {
-            root: call.root.to_path_buf(),
-            error,
-        }
-    })?;
-    let services = if scope.is_workspace() {
-        loaded.workspace_services
-    } else {
-        loaded.services
-    };
+    let services = scope_services(call.files, call.root, call.diagnostics, &scope)?;
     if services.is_empty() {
         diagnostics::notice(
             call.diagnostics.err,
@@ -347,10 +340,7 @@ pub(crate) fn up(
     presence(call.snapshot, call.root, call.host)?;
     version_gate(call)?;
     let pattern = target.service.as_deref().unwrap_or("*");
-    let selected = selection(&services, pattern).ok_or_else(|| PcFailure::NoMatch {
-        scope: scope.name.clone(),
-        pattern: pattern.to_owned(),
-    })?;
+    let selected = selection(&services, &scope, pattern)?;
     let socket = socket_path(&scope, call)?;
     let _guard = take_lock(&scope, call.host)?;
     let host = call.host;
@@ -372,14 +362,7 @@ pub(crate) fn up(
             });
         }
     }
-    let logs = scope.state_dir().join("logs");
-    host.create_dir(&logs).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            missing_root(&scope)
-        } else {
-            io_failure(&logs, &error)
-        }
-    })?;
+    create_below_root(&scope, &scope.log_dir(), host)?;
     let project = Project {
         scope: &scope,
         services: &services,
@@ -388,14 +371,7 @@ pub(crate) fn up(
         host,
     };
     project.write(&BTreeSet::new())?;
-    let state = scope.state_dir().join("state.json");
-    host.remove(&state).or_else(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(io_failure(&state, &error))
-        }
-    })?;
+    remove_state(&scope, host)?;
     launch(&scope, &socket, &mut supervisor, host)?;
     record_identity(&scope, &socket, host, supervisor.diagnostics)?;
     let mut enabled = BTreeSet::new();
@@ -407,17 +383,44 @@ pub(crate) fn up(
     Ok(Up::Started)
 }
 
-fn missing_root(scope: &PcScope) -> PcFailure {
-    PcFailure::MissingRoot {
-        scope: scope.name.clone(),
-        root: scope.root.clone(),
-    }
+/// The declared services of `scope`, in declaration order: the workspace's for the workspace scope, else a
+/// feature environment's.
+fn scope_services(
+    files: &dyn ReadFiles,
+    root: &Path,
+    diagnostics: &mut Diagnostics<'_>,
+    scope: &PcScope,
+) -> Result<Vec<PcService>, PcFailure> {
+    let loaded =
+        declarations::load(files, root, diagnostics).map_err(|error| PcFailure::Declarations {
+            root: root.to_path_buf(),
+            error,
+        })?;
+    Ok(if scope.is_workspace() {
+        loaded.workspace_services
+    } else {
+        loaded.services
+    })
 }
 
-fn io_failure(path: &Path, error: &io::Error) -> PcFailure {
-    PcFailure::Io {
-        path: path.to_path_buf(),
-        cause: error.to_string(),
+/// The declared names `pattern` matches, case-sensitively, in declaration order; none is `NoMatch`.
+fn matching<'s>(
+    services: &'s [PcService],
+    scope: &PcScope,
+    pattern: &str,
+) -> Result<Vec<&'s str>, PcFailure> {
+    let matched: Vec<&str> = services
+        .iter()
+        .map(|service| service.name.as_str())
+        .filter(|name| fnmatchcase(name, pattern))
+        .collect();
+    if matched.is_empty() {
+        Err(PcFailure::NoMatch {
+            scope: scope.name.clone(),
+            pattern: pattern.to_owned(),
+        })
+    } else {
+        Ok(matched)
     }
 }
 
@@ -455,23 +458,19 @@ fn version_gate(call: &mut Invocation<'_, '_>) -> Result<(), PcFailure> {
     } else {
         Err(PcFailure::VersionTooOld {
             found,
-            required: min_text(),
+            required: MIN_VERSION,
         })
     }
 }
 
-/// The declared names `pattern` matches, case-sensitively, with every service they transitively depend on;
-/// none when nothing matches.
-fn selection(services: &[PcService], pattern: &str) -> Option<BTreeSet<String>> {
+/// The declared names `pattern` matches, with every service they transitively depend on.
+fn selection(
+    services: &[PcService],
+    scope: &PcScope,
+    pattern: &str,
+) -> Result<BTreeSet<String>, PcFailure> {
     let mut selected = BTreeSet::new();
-    let mut pending: Vec<&str> = services
-        .iter()
-        .map(|service| service.name.as_str())
-        .filter(|name| fnmatchcase(name, pattern))
-        .collect();
-    if pending.is_empty() {
-        return None;
-    }
+    let mut pending = matching(services, scope, pattern)?;
     while let Some(name) = pending.pop() {
         if !selected.insert(name.to_owned()) {
             continue;
@@ -480,7 +479,7 @@ fn selection(services: &[PcService], pattern: &str) -> Option<BTreeSet<String>> 
             pending.extend(service.depends_on.iter().map(String::as_str));
         }
     }
-    Some(selected)
+    Ok(selected)
 }
 
 /// `names` grouped by dependency depth counted among `names` alone, shallowest first: each wave depends only
@@ -603,27 +602,8 @@ pub fn down(
             remove_files(&scope, &socket, call.host)
         }
         Some(pattern) => {
-            let declarations = declarations::load(call.files, call.root, supervisor.diagnostics)
-                .map_err(|error| PcFailure::Declarations {
-                    root: call.root.to_path_buf(),
-                    error,
-                })?;
-            let declared = if scope.is_workspace() {
-                &declarations.workspace_services
-            } else {
-                &declarations.services
-            };
-            let matched: Vec<&str> = declared
-                .iter()
-                .map(|service| service.name.as_str())
-                .filter(|name| fnmatchcase(name, pattern))
-                .collect();
-            if matched.is_empty() {
-                return Err(PcFailure::NoMatch {
-                    scope: scope.name,
-                    pattern: pattern.to_owned(),
-                });
-            }
+            let declared = scope_services(call.files, call.root, supervisor.diagnostics, &scope)?;
+            let matched = matching(&declared, &scope, pattern)?;
             let live: Vec<&str> = processes
                 .iter()
                 .map(|process| process.name.as_str())
@@ -1438,6 +1418,62 @@ mod tests {
         }
 
         #[test]
+        fn the_selection_closes_over_transitive_dependencies_one_wave_per_depth() {
+            let host = host();
+            let text = format!(
+                "{API_ON_DB}[[service]]\nname = \"web\"\ncmd = \"web\"\ndepends_on = [\"api\"]\n\
+                 [[service]]\nname = \"other\"\ncmd = \"other\"\n"
+            );
+            let programs = Watching::new(&host, fresh_answers(3));
+            let (answer, _) = up(&host, &declared(&text), &programs, Some("web"));
+            assert_eq!(answer, Ok(()));
+            assert_eq!(
+                programs.updates(),
+                [vec!["db"], vec!["api", "db"], vec!["api", "db", "web"]]
+            );
+        }
+
+        #[test]
+        fn a_fresh_start_removes_a_leftover_state_and_a_failed_launch_ends_the_action() {
+            let host = host();
+            host.create_dir_all(Path::new("/ws/alpha/.winter/process-compose"), 0o755)
+                .expect("state");
+            host.replace(Path::new(STATE), b"{\"sid\": 7, \"socket\": \"/old\"}")
+                .expect("state");
+            let programs = Watching::new(&host, vec![ended(0, VERSION, ""), ended(1, "", "bad")]);
+            let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert!(
+                answer
+                    .expect_err("launch")
+                    .message
+                    .contains("process-compose up failed")
+            );
+            assert!(!host.exists(Path::new(STATE)));
+            assert_eq!(programs.words(), FRESH[..2]);
+            let config: Value =
+                serde_json::from_slice(&host.read(Path::new(CONFIG)).expect("config"))
+                    .expect("json");
+            assert_eq!(enabled(&config), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_failed_update_ends_the_action_before_the_next_wave() {
+            let host = host();
+            let mut answers = fresh_answers(0);
+            answers.push(ended(1, "", "rejected"));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert!(
+                answer
+                    .expect_err("update")
+                    .message
+                    .contains("project update failed")
+            );
+            assert_eq!(programs.words(), FRESH[..4]);
+            assert_eq!(programs.updates(), [vec!["db"]]);
+        }
+
+        #[test]
         fn declaration_order_does_not_change_the_waves() {
             for text in [API_ON_DB, DB_THEN_API] {
                 let host = host();
@@ -1513,14 +1549,14 @@ mod tests {
                     "Version: v1.121.0\n",
                     PcFailure::VersionTooOld {
                         found: "1.121.0".to_owned(),
-                        required: "1.122.0".to_owned(),
+                        required: "1.122.0",
                     },
                 ),
                 (
                     "Version: 1.122\n",
                     PcFailure::VersionTooOld {
                         found: "1.122".to_owned(),
-                        required: "1.122.0".to_owned(),
+                        required: "1.122.0",
                     },
                 ),
                 (
@@ -1543,7 +1579,7 @@ mod tests {
         fn a_too_old_version_names_both_versions_and_where_to_install() {
             let message = PcFailure::VersionTooOld {
                 found: "1.121.0".to_owned(),
-                required: "1.122.0".to_owned(),
+                required: "1.122.0",
             }
             .to_string();
             for part in [
@@ -1561,6 +1597,9 @@ mod tests {
             host.create_dir_all(Path::new("/ws/alpha/.winter/process-compose"), 0o755)
                 .expect("state");
             host.replace(Path::new(SOCK), b"").expect("socket");
+            host.replace(Path::new(CONFIG), b"{\"old\": 1}")
+                .expect("config");
+            host.replace(Path::new(STATE), b"old state").expect("state");
             let programs = Watching::new(
                 &host,
                 vec![ended(0, VERSION, ""), ended(0, "{\"no\": 1}", "")],
@@ -1569,7 +1608,12 @@ mod tests {
             let message = answer.expect_err("malformed").message;
             assert!(message.contains("cannot be read"), "{message}");
             assert_eq!(programs.words(), ["version", "process list -o json"]);
-            assert!(!host.exists(Path::new(CONFIG)));
+            assert_eq!(
+                host.read(Path::new(CONFIG)).expect("config"),
+                b"{\"old\": 1}"
+            );
+            assert_eq!(host.read(Path::new(STATE)).expect("state"), b"old state");
+            assert!(host.exists(Path::new(SOCK)));
             assert!(!host.exists(Path::new("/ws/alpha/.winter/process-compose/logs")));
         }
 
@@ -1626,8 +1670,13 @@ mod tests {
         }
 
         #[test]
-        fn an_unset_probe_variable_of_an_unselected_service_fails_before_any_write_or_launch() {
+        fn an_unset_probe_variable_of_an_unselected_service_fails_before_config_json_is_replaced_or_any_launch()
+         {
             let host = host();
+            host.create_dir_all(Path::new("/ws/alpha/.winter/process-compose"), 0o755)
+                .expect("state");
+            host.replace(Path::new(CONFIG), b"{\"old\": 1}")
+                .expect("config");
             let text = "[[service]]\nname = \"api\"\ncmd = \"api\"\n\
                  [[service]]\nname = \"db\"\ncmd = \"db\"\nhealth = { type = \"cmd\", target = \"ready ${UNSET}\" }\n";
             let programs = Watching::new(&host, vec![ended(0, VERSION, "")]);
@@ -1638,7 +1687,10 @@ mod tests {
                 "{message}"
             );
             assert_eq!(programs.words(), ["version"]);
-            assert!(!host.exists(Path::new(CONFIG)));
+            assert_eq!(
+                host.read(Path::new(CONFIG)).expect("config"),
+                b"{\"old\": 1}"
+            );
         }
 
         #[test]
