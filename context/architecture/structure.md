@@ -179,19 +179,20 @@ not provider tests. That owner specifies the socket and process-environment perm
 ### Process-boundary access
 
 Outside their test modules, the process-boundary responsibilities are divided as follows. `main.rs` alone names the
-process streams, reads the process environment, and answers the exit code of an ending. Three files read the clock:
-`main.rs`, for the instant the trace settings are read at, `trace.rs`, for the instant a span ends, and `http.rs`, for
-the shared redirect timeout. The instant a span the sampler records starts at, when the settings give no launch time, is
-read by the tracing SDK when the span is opened, and by no source of the binary. `interrupt.rs` alone reads or changes
-the disposition of a signal, writes to a file descriptor by its number, and ends the process without returning. In the
-binary, `trace.rs` alone removes a variable from the process environment. `trace.rs` and `http.rs` start the export and
-client-initialization threads respectively. Socket access belongs only to `trace.rs`, through the exporter, and
-`http.rs`, through its HTTP client. That is why a test can call `run` with in-memory handles and injected ports and
-observe everything a command does. The test modules of `interrupt.rs` and `trace.rs` are the exceptions: a test of the
-handler, of the hiding of the variables, or of the tracer under an interrupt reads the path of its own test executable
-to start its fixture, and the fixture reads the variable that names it and writes its lines to the process stdout,
-because the test that started it reads them there. The fixtures of `trace.rs` also read the environment they were
-started with, and the one of the tracer sets the disposition of SIGINT and raises the signal on itself.
+process streams, reads the process environment, reads the password database, through `getpwnam_r` for a named user's
+home, and answers the exit code of an ending. Three files read the clock: `main.rs`, for the instant the trace settings
+are read at, `trace.rs`, for the instant a span ends, and `http.rs`, for the shared redirect timeout. The instant a span
+the sampler records starts at, when the settings give no launch time, is read by the tracing SDK when the span is
+opened, and by no source of the binary. `interrupt.rs` alone reads or changes the disposition of a signal, writes to a
+file descriptor by its number, and ends the process without returning. In the binary, `trace.rs` alone removes a
+variable from the process environment. `trace.rs` and `http.rs` start the export and client-initialization threads
+respectively. Socket access belongs only to `trace.rs`, through the exporter, and `http.rs`, through its HTTP client.
+That is why a test can call `run` with in-memory handles and injected ports and observe everything a command does. The
+test modules of `interrupt.rs` and `trace.rs` are the exceptions: a test of the handler, of the hiding of the variables,
+or of the tracer under an interrupt reads the path of its own test executable to start its fixture, and the fixture
+reads the variable that names it and writes its lines to the process stdout, because the test that started it reads them
+there. The fixtures of `trace.rs` also read the environment they were started with, and the one of the tracer sets the
+disposition of SIGINT and raises the signal on itself.
 
 The test module of `http.rs` follows the [HTTP adapter exception](../standards/testing.md#http-adapter-exception)
 for access outside injected ports; it grants no host access to provider tests.
