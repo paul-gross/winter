@@ -1,13 +1,17 @@
 //! The check of `[agent_model_overrides]` against the agents the extensions declare.
+//!
+//! Beyond the boundary of `agent_models`, it may call `bootstrap` for `InitSink`, `init_events`, `diagnostics`, and
+//! `logging` for `Level`.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use super::canonical::{SourceError, Uncaught, known_agents};
-use crate::bootstrap::{Action, InitEvent, InitSink};
+use crate::bootstrap::InitSink;
 use crate::config_model::{AdoptExtensions, Workspace};
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::extensions::{Extension, ExtensionSet};
+use crate::init_events::{Action, InitEvent};
 use crate::logging::Level;
 use crate::ports::Ports;
 use crate::termination::Termination;
@@ -92,7 +96,7 @@ fn uncaught_message(uncaught: &Uncaught) -> String {
         Uncaught::HooksNotTable { extension } => {
             format!("{extension}: the manifest's `hooks` is not a table")
         }
-        Uncaught::AgentsDir(cause) => format!("{}: {cause}", cause.extension),
+        Uncaught::AgentsDir(cause) => cause.to_string(),
     }
 }
 
