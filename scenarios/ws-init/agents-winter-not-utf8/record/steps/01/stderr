@@ -1,0 +1,48 @@
+Traceback (most recent call last):
+  File "<REFERENCE>/.venv/bin/winter", line 10, in <module>
+    sys.exit(cli())
+             ~~~^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/cli.py", line 431, in cli
+    exit_code = _cli_group.main(standalone_mode=False, obj=CliContext(container_source))
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/core.py", line 1560, in main
+    rv = self.invoke(ctx)
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/cli.py", line 223, in invoke
+    result = super().invoke(ctx)
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/core.py", line 2054, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/core.py", line 2054, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/core.py", line 1414, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/core.py", line 911, in invoke
+    return callback(*args, **kwargs)
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/click/decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/command.py", line 149, in ws_init
+    handler.run(InitParams(target=target, all=all_flag, output_json=output_json))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/handlers/init_handler.py", line 47, in run
+    success = self._init_service.reconcile_workspace(reporter)
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 351, in reconcile_workspace
+    if not self.reconcile_standalones(reporter):
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 217, in reconcile_standalones
+    if not self._extension_agentsmd_svc.finalize_agentsmd(present_extension_repos, reporter):
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/extension_agentsmd_service.py", line 203, in finalize_agentsmd
+    existing_agents = self._fs.read_text(agents_path) if self._fs.exists(agents_path) else ""
+                      ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "<REFERENCE>/.venv/lib/python3.13/site-packages/winter_cli/core/internal/local_filesystem.py", line 41, in read_text
+    return path.read_text()
+           ~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/pathlib/_local.py", line 546, in read_text
+    return PathBase.read_text(self, encoding, errors, newline)
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/pathlib/_abc.py", line 633, in read_text
+    return f.read()
+           ~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 28: invalid start byte

@@ -1,0 +1,8 @@
+{"target":"projects/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/projects/notes","repo":"notes","type":"repo_action"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"cleared","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"exclude_block_removed","detail":"kit","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"agents_winter_updated","detail":"notes","location":"<ROOT>/ws/AGENTS.winter.md","repo":"winter-extensions","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}

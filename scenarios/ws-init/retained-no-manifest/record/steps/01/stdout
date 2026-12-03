@@ -1,0 +1,9 @@
+→ projects/
+[winter] workspace excludes updated: /projects/
+[winter] workspace excludes updated: /.winter/logs/
+✓ projects/ done
+→ standalone/
+[plain] cloned to <ROOT>/ws/plain
+[winter-extensions] workspace excludes updated: plain
+[winter-extensions] AGENTS.winter.md removed: no eligible extensions
+✓ standalone/ done

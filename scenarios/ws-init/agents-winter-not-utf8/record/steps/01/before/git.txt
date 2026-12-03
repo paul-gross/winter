@@ -1,0 +1,51 @@
+repository
+    remotes/notes.git
+    kind: bare
+head
+    3c87e9ab3261bec6bb7a86f5c05dac4b9901c59e
+    refs/heads/main
+refs
+    refs/heads/main 3c87e9ab3261bec6bb7a86f5c05dac4b9901c59e  
+worktrees
+    worktree <ROOT>/remotes/notes.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    3c87e9ab3261bec6bb7a86f5c05dac4b9901c59e  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial notes
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    a6eda21ae7d0ba9f8feb120fc7407e91aa6a3640
+    refs/heads/main
+refs
+    refs/heads/main a6eda21ae7d0ba9f8feb120fc7407e91aa6a3640  
+worktrees
+    worktree <ROOT>/ws
+    HEAD a6eda21ae7d0ba9f8feb120fc7407e91aa6a3640
+    branch refs/heads/main
+    
+status
+    # branch.oid a6eda21ae7d0ba9f8feb120fc7407e91aa6a3640
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    a6eda21ae7d0ba9f8feb120fc7407e91aa6a3640  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root

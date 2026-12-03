@@ -1,0 +1,4 @@
+description = "Kit fixture extension"
+
+[excludes]
+paths = ["kit-cache/"]

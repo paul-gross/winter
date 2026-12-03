@@ -1,0 +1,51 @@
+repository
+    remotes/pkg.git
+    kind: bare
+head
+    74da5bdd5c7d4bf0d723dd328fffcfa0ecb7608e
+    refs/heads/main
+refs
+    refs/heads/main 74da5bdd5c7d4bf0d723dd328fffcfa0ecb7608e  
+worktrees
+    worktree <ROOT>/remotes/pkg.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    74da5bdd5c7d4bf0d723dd328fffcfa0ecb7608e  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial pkg
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    ddb7b7ca4fd586f766b512db0a84b074a6e2db73
+    refs/heads/main
+refs
+    refs/heads/main ddb7b7ca4fd586f766b512db0a84b074a6e2db73  
+worktrees
+    worktree <ROOT>/ws
+    HEAD ddb7b7ca4fd586f766b512db0a84b074a6e2db73
+    branch refs/heads/main
+    
+status
+    # branch.oid ddb7b7ca4fd586f766b512db0a84b074a6e2db73
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    ddb7b7ca4fd586f766b512db0a84b074a6e2db73  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root

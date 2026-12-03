@@ -1,0 +1,18 @@
+summary = "An AGENTS.winter.md that a standalone without a manifest no longer renders a row into under winter keeps its bytes."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "plain"
+
+[[fixture.remote.commit]]
+message = "Initial plain"
+files = { "index.md" = "# Plain\n" }
+
+[[step]]
+args = ["ws", "init"]
+stdout = "text"
+
+[deviation]
+decision = "decision:agent-ready-operation/extension-management/context-file-retention"

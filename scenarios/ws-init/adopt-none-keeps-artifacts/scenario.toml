@@ -1,0 +1,47 @@
+summary = "With adopt_extensions = \"none\" every extension block and the context file stay as a run under winter left them."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\n\n[excludes]\npaths = [\"kit-cache/\"]\n", "index.md" = "# Kit\n" }
+
+[[fixture.remote]]
+name = "notes"
+
+[[fixture.remote.commit]]
+message = "Initial notes"
+files = { "index.md" = "# Notes\n" }
+
+[[fixture.checkout]]
+remote = "notes"
+path = "projects/notes"
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+# files/exclude-seed becomes the exclude file a run under `winter` left with kit adopted.
+[[fixture.git]]
+cwd = "."
+args = ["config", "alias.seed", "!mkdir -p .git/info && mv exclude-seed .git/info/exclude"]
+
+[[fixture.git]]
+cwd = "."
+args = ["seed"]
+
+[[fixture.git]]
+cwd = "."
+args = ["config", "--unset", "alias.seed"]
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"

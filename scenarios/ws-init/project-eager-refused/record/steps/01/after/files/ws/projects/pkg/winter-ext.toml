@@ -1,0 +1,4 @@
+description = "Pkg fixture extension"
+
+[excludes]
+paths = ["pkg-cache/"]

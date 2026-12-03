@@ -1,0 +1,29 @@
+summary = "An extension whose entry sets load = \"none\" renders no context row while its exclude block keeps its globs."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\n\n[excludes]\npaths = [\"kit-cache/\"]\n", "index.md" = "# Kit\n" }
+
+[[fixture.remote]]
+name = "notes"
+
+[[fixture.remote.commit]]
+message = "Initial notes"
+files = { "index.md" = "# Notes\n" }
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

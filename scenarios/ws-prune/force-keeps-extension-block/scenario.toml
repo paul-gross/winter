@@ -1,0 +1,37 @@
+summary = "--force with an extension declared keeps its exclude block's globs and declared lines while it removes an undeclared clone."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\n\n[excludes]\npaths = [\"kit-cache/\"]\n", "index.md" = "# Kit\n" }
+
+[[fixture.remote]]
+name = "old"
+
+[[fixture.remote.commit]]
+message = "Initial old"
+files = { "README.md" = "old fixture\n" }
+
+[[fixture.checkout]]
+remote = "old"
+path = "projects/old"
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "prune", "--force", "--json"]
+stdout = "json"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

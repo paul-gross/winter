@@ -1,0 +1,34 @@
+# >>> winter-dir/projects (managed by winter)
+/projects/
+# <<< winter-dir/projects
+
+# >>> winter-workspace/artifacts (managed by winter)
+/.winter/logs/
+# <<< winter-workspace/artifacts
+
+# >>> winter-workspace/workspace-skills (managed by winter)
+.claude/skills/ws-*
+.claude/skills/ws
+.codex/skills/ws-*
+.codex/skills/ws
+.opencode/skill/ws-*
+.opencode/skill/ws
+# <<< winter-workspace/workspace-skills
+
+# >>> winter-config (managed by winter)
+.winter/config/**/*.local.*
+# <<< winter-config
+
+# >>> kit (managed by winter)
+/kit/
+.claude/skills/kit-*
+.claude/skills/kit
+.codex/skills/kit-*
+.codex/skills/kit
+.opencode/skill/kit-*
+.opencode/skill/kit
+.claude/agents/kit-*
+.codex/agents/kit-*
+.opencode/agent/kit-*
+/kit-cache/
+# <<< kit
