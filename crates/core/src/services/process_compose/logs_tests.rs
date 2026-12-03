@@ -194,6 +194,71 @@ fn equal_times_keep_the_order_of_the_file() {
 }
 
 #[test]
+fn ties_across_services_keep_the_sorted_service_order() {
+    let host = host();
+    put(&host, ALPHA_LOGS, "web", &["w-plain".into(), at(1, "w1")]);
+    put(&host, ALPHA_LOGS, "api", &[at(1, "a1"), "a-plain".into()]);
+    let mut sink = Kept::default();
+    let (answer, _) = logs(
+        &declaration(),
+        &host,
+        &["alpha"],
+        &options(Tail::All),
+        &mut sink,
+    );
+    answer.expect("logs");
+    assert_eq!(
+        sink.shown(),
+        [
+            "alpha/api: a-plain",
+            "alpha/web: w-plain",
+            "alpha/api: a1",
+            "alpha/web: w1",
+        ]
+    );
+}
+
+#[test]
+fn a_file_longer_than_one_read_is_read_to_its_end() {
+    let host = host();
+    let lines: Vec<String> = (0..1000)
+        .map(|index| format!("line {index:04} {}", "x".repeat(90)))
+        .collect();
+    let total: usize = lines.iter().map(|line| line.len() + 1).sum();
+    assert!(total > 65_536, "{total}");
+    put(&host, ALPHA_LOGS, "api", &lines);
+    let mut sink = Kept::default();
+    let (answer, _) = logs(
+        &declaration(),
+        &host,
+        &["alpha/api"],
+        &options(Tail::All),
+        &mut sink,
+    );
+    answer.expect("logs");
+    let read: Vec<&str> = sink
+        .records
+        .iter()
+        .map(|record| record.msg.as_str())
+        .collect();
+    assert_eq!(read, lines);
+}
+
+#[test]
+fn the_bounds_apply_before_the_tail() {
+    let host = host();
+    put(&host, ALPHA_LOGS, "api", &[at(1, "inside"), at(5, "after")]);
+    let bounded = LogOptions {
+        until: Some(second(3)),
+        ..options(Tail::Last(1))
+    };
+    let mut sink = Kept::default();
+    let (answer, _) = logs(&declaration(), &host, &["alpha/api"], &bounded, &mut sink);
+    answer.expect("logs");
+    assert_eq!(sink.shown(), ["alpha/api: inside"]);
+}
+
+#[test]
 fn last_1_keeps_the_last_line_of_each_service() {
     let host = host();
     put(&host, ALPHA_LOGS, "api", &[at(1, "a1"), at(5, "a5")]);
@@ -293,10 +358,16 @@ fn the_log_file_of_an_undeclared_service_is_read_and_other_entries_are_not() {
     put(&host, ALPHA_LOGS, "api", &[at(2, "a2")]);
     host.replace(&Path::new(ALPHA_LOGS).join("notes.txt"), b"skip\n")
         .expect("other");
-    host.create_dir_all(&Path::new(ALPHA_LOGS).join("dir.log"), 0o700)
-        .expect("a directory");
+    let directory = Path::new(ALPHA_LOGS).join("dir.log");
+    host.create_dir_all(&directory, 0o700).expect("a directory");
+    let bare = Path::new(ALPHA_LOGS).join(".log");
+    host.replace(&bare, b"no stem\n").expect("bare");
+    for path in [&directory, &bare] {
+        tripwire(&host, "file_id", path);
+        tripwire(&host, "read_from", path);
+    }
     let mut sink = Kept::default();
-    let (answer, _) = logs(
+    let (answer, written) = logs(
         &declaration(),
         &host,
         &["alpha"],
@@ -304,6 +375,7 @@ fn the_log_file_of_an_undeclared_service_is_read_and_other_entries_are_not() {
         &mut sink,
     );
     answer.expect("logs");
+    assert_eq!(written, "");
     assert_eq!(sink.shown(), ["alpha/extra: x1", "alpha/api: a2"]);
 }
 
