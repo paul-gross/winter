@@ -15,9 +15,10 @@ Without a target, the command loads the workspace configuration before changing 
 
 1. **Projects:** create `projects/`, maintain workspace exclude blocks, and reconcile each declared project there.
 2. **Standalones:** reconcile declared standalones at their configured locations, then finalize workspace exclude
-   ownership. This target is skipped when there are no standalones or qualifying projects; finalization still runs.
-   When the target runs, after finalization, the entries of `[agent_model_overrides]` naming no installed agent are
-   warned of on stdout; the warning does not change the target's success.
+   ownership and `AGENTS.winter.md`, as [Extensions](#extensions) describes. This target is skipped when there are no
+   standalones or qualifying projects; finalization still runs. When the target runs, after finalization, the entries
+   of `[agent_model_overrides]` naming no installed agent are warned of on stdout; the warning does not change the
+   target's success.
 3. **Safety rules:** refresh an existing managed safety block in `AGENTS.md`. An unowned file is not adopted or
    replaced; a conflicting block is reported without replacement.
 
@@ -33,6 +34,28 @@ For each repository, in order:
 
 At most four repositories run at once. Events from different repositories may interleave; each repository's steps stay
 ordered. A failed step prevents that repository's later steps, not other repositories, finalization, or safety refresh.
+
+## Extensions
+
+Finalization gives each declared standalone whose checkout exists, and each project adopted as an extension, a block of
+its own in the workspace exclude file, named for the repository, and writes `AGENTS.winter.md` at the workspace root:
+
+- A block holds the line of the repository's path, then, for an adopted extension, the skill and agent globs of its
+  prefix under `.claude`, `.codex`, and `.opencode`, then the lines its `winter-ext.toml` declares under `[excludes]`:
+  each path, and a rule for each space kind whose directory lies inside the workspace. A repository opted out with
+  `extension = false` keeps its path line alone.
+- A malformed `[excludes]` table, or a space kind whose directory is the workspace root, fails the run. Any other
+  manifest failure is reported and does not: the block keeps its path line alone, and `AGENTS.winter.md` keeps the
+  repository's row at the defaults of its kind.
+- `AGENTS.winter.md` holds one row per repository that delivers context: an `@` import for an eager standalone, a link
+  for a lazy one, and a `<env>/<name>/` path for a project. A harness reads it only where the authored `AGENTS.md`
+  imports it, as `@AGENTS.winter.md`; winter never adds that import.
+- The run reports each exclude block it creates, updates, or removes (`exclude_block_created`, `exclude_block_updated`,
+  `exclude_block_removed`) and the context file when it writes it (`agents_winter_updated`). A block or file left as it
+  is has no event.
+- With `adopt_extensions = "none"`, every extension's block and `AGENTS.winter.md` stay as they are.
+- Withdrawing the last row leaves `AGENTS.winter.md` in place with its last rows, and `CLAUDE.winter.md` is never read,
+  written, or removed: delete either by hand once it is no longer wanted.
 
 ## One feature environment
 

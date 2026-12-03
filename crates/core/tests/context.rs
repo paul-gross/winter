@@ -273,3 +273,19 @@ fn the_service_topics_say_docker_and_tmux_are_built_in() {
         assert!(!flat.contains("or tmux configuration still"), "{topic}");
     }
 }
+
+#[test]
+fn the_ws_init_topic_names_the_context_file_its_adoption_mode_and_the_legacy_file() {
+    let stdout = printed(&["ws/init"]);
+
+    for name in ["AGENTS.winter.md", "adopt_extensions", "CLAUDE.winter.md"] {
+        assert!(stdout.contains(name), "{name}: {stdout}");
+    }
+}
+
+#[test]
+fn the_ws_prune_topic_names_the_declared_excludes() {
+    let stdout = printed(&["ws/prune"]);
+
+    assert!(stdout.contains("[excludes]"), "{stdout}");
+}
