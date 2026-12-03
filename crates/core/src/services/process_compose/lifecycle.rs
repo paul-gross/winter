@@ -303,24 +303,15 @@ impl From<PcFailure> for ProviderFailure {
     }
 }
 
-/// What an `up` that did not fail found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Up {
-    /// The selected services were started, or the scope declares none.
-    Started,
-    /// The scope's instance is live, which this `up` does not update yet; nothing was called after the list.
-    Live,
-}
-
-/// Starts the services `target` selects, with the dependencies they need, under a daemon of their scope
-/// launched for them. Takes the scope lock. A failure ends the action at once and nothing done before it is
-/// undone.
+/// Starts the services `target` selects, with the dependencies they need: under a daemon of their scope
+/// launched for them when none is live, else by updating the live one and starting those of them that have
+/// stopped. Takes the scope lock. A failure ends the action at once and nothing done before it is undone.
 pub(crate) fn up(
     call: &mut Invocation<'_, '_>,
     target: &Target,
     env: &LaunchEnvironment,
     budget: Duration,
-) -> Result<Up, PcFailure> {
+) -> Result<(), PcFailure> {
     let scope = PcScope::of(call.root, &target.scope);
     if !call.host.is_dir(&scope.root) {
         return Err(missing_root(&scope));
@@ -334,7 +325,7 @@ pub(crate) fn up(
                 scope.name
             ),
         );
-        return Ok(Up::Started);
+        return Ok(());
     }
     let environment = launch_environment(call.snapshot, env);
     presence(call.snapshot, call.root, call.host)?;
@@ -350,10 +341,13 @@ pub(crate) fn up(
         diagnostics: &mut *call.diagnostics,
         root: call.root,
     };
-    match inspect(&socket, &mut supervisor, host)? {
-        Instance::Absent { .. } => {}
-        stale @ Instance::Stale { .. } => recover(&scope, &stale, host, supervisor.diagnostics)?,
-        Instance::Live { .. } => return Ok(Up::Live),
+    let live = match inspect(&socket, &mut supervisor, host)? {
+        Instance::Absent { .. } => None,
+        stale @ Instance::Stale { .. } => {
+            recover(&scope, &stale, host, supervisor.diagnostics)?;
+            None
+        }
+        Instance::Live { processes, .. } => Some(processes),
         Instance::Malformed { cause, .. } => {
             return Err(PcFailure::Malformed {
                 scope: scope.name,
@@ -361,7 +355,7 @@ pub(crate) fn up(
                 cause,
             });
         }
-    }
+    };
     create_below_root(&scope, &scope.log_dir(), host)?;
     let project = Project {
         scope: &scope,
@@ -370,17 +364,40 @@ pub(crate) fn up(
         budget,
         host,
     };
-    project.write(&BTreeSet::new())?;
-    remove_state(&scope, host)?;
-    launch(&scope, &socket, &mut supervisor, host)?;
-    record_identity(&scope, &socket, host, supervisor.diagnostics)?;
-    let mut enabled = BTreeSet::new();
+    let Some(processes) = live else {
+        project.write(&BTreeSet::new())?;
+        remove_state(&scope, host)?;
+        launch(&scope, &socket, &mut supervisor, host)?;
+        record_identity(&scope, &socket, host, supervisor.diagnostics)?;
+        return project.enable(&mut supervisor, &socket, BTreeSet::new(), &selected);
+    };
+    let running: BTreeSet<String> = processes
+        .iter()
+        .filter(|process| !stopped(&process.status))
+        .map(|process| process.name.clone())
+        .collect();
+    let to_enable: BTreeSet<String> = selected.difference(&running).cloned().collect();
+    project.enable(&mut supervisor, &socket, running, &to_enable)?;
+    let processes = match inspect(&socket, &mut supervisor, host)? {
+        Instance::Live { processes, .. } => processes,
+        Instance::Absent { .. } | Instance::Stale { .. } | Instance::Malformed { .. } => Vec::new(),
+    };
     for wave in waves(&services, &selected) {
-        enabled.extend(wave);
-        project.write(&enabled)?;
-        supervisor.update(&socket, &scope.config_path())?;
+        for name in &wave {
+            if processes
+                .iter()
+                .any(|process| process.name == *name && stopped(&process.status))
+            {
+                supervisor.start(&socket, name)?;
+            }
+        }
     }
-    Ok(Up::Started)
+    Ok(())
+}
+
+/// Whether a supervisor status names a process that is not running and will not run unless started.
+fn stopped(status: &str) -> bool {
+    matches!(status, "Completed" | "Error" | "Skipped" | "Disabled")
 }
 
 /// The declared services of `scope`, in declaration order: the workspace's for the workspace scope, else a
@@ -544,6 +561,23 @@ impl Project<'_> {
         self.host
             .replace(&path, file.to_string().as_bytes())
             .map_err(|error| io_failure(&path, &error))
+    }
+
+    /// Enables `to_enable` beside `enabled` one dependency level at a time, applying the project file after
+    /// each level; nothing to enable still applies it once.
+    fn enable(
+        &self,
+        supervisor: &mut Supervisor<'_, '_>,
+        socket: &Path,
+        mut enabled: BTreeSet<String>,
+        to_enable: &BTreeSet<String>,
+    ) -> Result<(), PcFailure> {
+        for wave in waves(self.services, to_enable) {
+            enabled.extend(wave);
+            self.write(&enabled)?;
+            supervisor.update(socket, &self.scope.config_path())?;
+        }
+        Ok(())
     }
 }
 
@@ -1693,22 +1727,229 @@ mod tests {
             );
         }
 
-        #[test]
-        fn a_live_instance_answers_exit_1_naming_up_with_no_call_after_the_list() {
+        /// A process list with each name at its status.
+        fn listed(processes: &[(&str, &str)]) -> String {
+            let items: Vec<String> = processes
+                .iter()
+                .map(|(name, status)| format!("{{\"name\":\"{name}\",\"status\":\"{status}\"}}"))
+                .collect();
+            format!("[{}]", items.join(","))
+        }
+
+        /// A host whose `alpha` instance is live at the socket.
+        fn live_host() -> MemoryHost {
             let host = host();
             host.create_dir_all(Path::new("/ws/alpha/.winter/process-compose"), 0o755)
                 .expect("state");
             host.replace(Path::new(SOCK), b"").expect("socket");
+            host
+        }
+
+        const UPDATE: &str = "project update -f /ws/alpha/.winter/process-compose/config.json";
+        const LIST: &str = "process list -o json";
+
+        /// Declares `db`, `api` on `db`, and `web`.
+        fn three() -> String {
+            format!("{API_ON_DB}[[service]]\nname = \"web\"\ncmd = \"web\"\n")
+        }
+
+        #[test]
+        fn a_live_update_keeps_an_unselected_running_service_enabled_and_an_unselected_stopped_one_disabled()
+         {
+            let host = live_host();
+            let processes = listed(&[("api", "Running"), ("db", "Running"), ("web", "Disabled")]);
             let programs = Watching::new(
                 &host,
-                vec![ended(0, VERSION, ""), ended(0, "[{\"name\":\"db\"}]", "")],
+                vec![
+                    ended(0, VERSION, ""),
+                    ended(0, &processes, ""),
+                    ended(0, "", ""),
+                    ended(0, &processes, ""),
+                ],
+            );
+            let (answer, _) = up(&host, &declared(&three()), &programs, Some("db"));
+            assert_eq!(answer, Ok(()));
+            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+            assert_eq!(programs.updates(), [vec!["api", "db"]]);
+            let config: Value =
+                serde_json::from_slice(&host.read(Path::new(CONFIG)).expect("config"))
+                    .expect("json");
+            assert_eq!(config["processes"]["web"]["disabled"], true);
+            assert!(!host.exists(Path::new(STATE)));
+        }
+
+        #[test]
+        fn a_live_update_with_nothing_new_to_enable_applies_the_file_once() {
+            let host = live_host();
+            let processes = listed(&[("api", "Running"), ("db", "Running"), ("web", "Pending")]);
+            let programs = Watching::new(
+                &host,
+                vec![
+                    ended(0, VERSION, ""),
+                    ended(0, &processes, ""),
+                    ended(0, "", ""),
+                    ended(0, &processes, ""),
+                ],
+            );
+            let (answer, _) = up(&host, &declared(&three()), &programs, None);
+            assert_eq!(answer, Ok(()));
+            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+            assert_eq!(programs.updates(), [vec!["api", "db", "web"]]);
+        }
+
+        #[test]
+        fn a_live_update_enables_the_rest_of_the_selection_one_level_per_update_then_starts_a_completed_one()
+         {
+            let host = live_host();
+            let programs = Watching::new(
+                &host,
+                vec![
+                    ended(0, VERSION, ""),
+                    ended(0, &listed(&[("db", "Disabled"), ("web", "Running")]), ""),
+                    ended(0, "", ""),
+                    ended(0, "", ""),
+                    ended(
+                        0,
+                        &listed(&[("api", "Completed"), ("db", "Running"), ("web", "Running")]),
+                        "",
+                    ),
+                    ended(0, "", ""),
+                ],
+            );
+            let (answer, _) = up(&host, &declared(&three()), &programs, Some("api"));
+            assert_eq!(answer, Ok(()));
+            assert_eq!(
+                programs.words(),
+                ["version", LIST, UPDATE, UPDATE, LIST, "process start api"]
+            );
+            assert_eq!(
+                programs.updates(),
+                [vec!["db", "web"], vec!["api", "db", "web"]]
+            );
+        }
+
+        #[test]
+        fn stopped_selected_services_are_started_in_wave_order_with_names_sorted_within_a_wave() {
+            let host = live_host();
+            let text = format!(
+                "{API_ON_DB}[[service]]\nname = \"worker\"\ncmd = \"w\"\ndepends_on = [\"db\"]\n\
+                 [[service]]\nname = \"cron\"\ncmd = \"c\"\n"
+            );
+            let processes = listed(&[
+                ("worker", "Error"),
+                ("api", "Completed"),
+                ("db", "Skipped"),
+                ("cron", "Running"),
+            ]);
+            let mut answers = vec![
+                ended(0, VERSION, ""),
+                ended(0, &processes, ""),
+                ended(0, "", ""),
+                ended(0, "", ""),
+                ended(0, &processes, ""),
+            ];
+            answers.extend((0..3).map(|_| ended(0, "", "")));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up(&host, &declared(&text), &programs, Some("[aw]*"));
+            assert_eq!(answer, Ok(()));
+            assert_eq!(
+                programs.words()[5..],
+                [
+                    "process start db",
+                    "process start api",
+                    "process start worker"
+                ]
+            );
+            assert_eq!(
+                programs.updates(),
+                [vec!["cron", "db"], vec!["api", "cron", "db", "worker"]]
+            );
+        }
+
+        #[test]
+        fn a_malformed_or_failed_second_list_starts_nothing() {
+            for second in [ended(0, "{\"no\": 1}", ""), ended(1, "", "gone")] {
+                let host = live_host();
+                let programs = Watching::new(
+                    &host,
+                    vec![
+                        ended(0, VERSION, ""),
+                        ended(0, &listed(&[("api", "Completed"), ("db", "Running")]), ""),
+                        ended(0, "", ""),
+                        second,
+                    ],
+                );
+                let (answer, _) = up(&host, &declared(API_ON_DB), &programs, Some("api"));
+                assert_eq!(answer, Ok(()));
+                assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+            }
+        }
+
+        #[test]
+        fn a_failed_start_fails_the_up_before_the_next_name() {
+            let host = live_host();
+            let processes = listed(&[("api", "Error"), ("db", "Error")]);
+            let programs = Watching::new(
+                &host,
+                vec![
+                    ended(0, VERSION, ""),
+                    ended(0, &processes, ""),
+                    ended(0, "", ""),
+                    ended(0, "", ""),
+                    ended(0, &processes, ""),
+                    ended(1, "", "no"),
+                ],
             );
             let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
-            let failure = answer.expect_err("live");
-            assert_eq!(failure.exit, 1);
-            assert!(failure.message.contains("`up`"), "{}", failure.message);
-            assert_eq!(programs.words(), ["version", "process list -o json"]);
-            assert!(!host.exists(Path::new(CONFIG)));
+            let message = answer.expect_err("start").message;
+            assert!(message.contains("start db failed"), "{message}");
+            assert_eq!(
+                programs.words().last().map(String::as_str),
+                Some("process start db")
+            );
+        }
+
+        #[test]
+        fn a_second_up_takes_the_lock_again_finds_the_first_instance_live_and_launches_nothing() {
+            let host = host();
+            let mut answers = fresh_answers(2);
+            answers.extend([
+                ended(0, VERSION, ""),
+                ended(0, &listed(&[("api", "Running"), ("db", "Running")]), ""),
+                ended(0, "", ""),
+                ended(0, &listed(&[("api", "Running"), ("db", "Running")]), ""),
+            ]);
+            let programs = Watching::new(&host, answers);
+            let lock = Path::new("/ws/alpha/.winter/process-compose/lock");
+            let locks = || {
+                host.state
+                    .lock()
+                    .expect("state")
+                    .mutations
+                    .iter()
+                    .filter(|(kind, path)| *kind == "lock" && path == lock)
+                    .count()
+            };
+            let (first, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert_eq!(first, Ok(()));
+            assert_eq!(locks(), 1);
+            let state = host.read(Path::new(STATE)).expect("state");
+            let (second, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert_eq!(second, Ok(()));
+            assert_eq!(locks(), 2);
+            assert_eq!(
+                programs.words()[FRESH.len()..],
+                ["version", LIST, UPDATE, LIST]
+            );
+            assert_eq!(
+                programs
+                    .words()
+                    .iter()
+                    .filter(|words| words.starts_with("up "))
+                    .count(),
+                1
+            );
+            assert_eq!(host.read(Path::new(STATE)).expect("state"), state);
         }
 
         #[test]
