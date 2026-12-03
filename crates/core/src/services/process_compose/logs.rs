@@ -201,7 +201,7 @@ pub(crate) fn logs(
 /// The stems of the regular `*.log` files in the scope's log directory; an unreadable directory is warned and
 /// yields none.
 fn log_stems(call: &mut Invocation<'_, '_>, scope: &PcScope) -> Vec<String> {
-    let directory = scope.state_dir().join("logs");
+    let directory = scope.log_dir();
     let entries = match call.host.list_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -497,6 +497,21 @@ mod tests {
             cursor.identity.and_then(|identity| identity.first_line),
             Some(b"part\n".to_vec())
         );
+    }
+
+    #[test]
+    fn a_file_gone_before_its_read_reads_as_absent() {
+        let host = host();
+        put(&host, b"a\n");
+        let mut cursor = cursor();
+        polled(&host, &mut cursor);
+        host.rewrite(Path::new(FILE), b"a\nb\n");
+        host.state.lock().expect("state").errors.insert(
+            ("read_from", PathBuf::from(FILE)),
+            Box::new(|| std::io::ErrorKind::NotFound.into()),
+        );
+        assert!(polled(&host, &mut cursor).is_empty());
+        assert_eq!((cursor.offset, cursor.identity), (0, None));
     }
 
     #[test]
