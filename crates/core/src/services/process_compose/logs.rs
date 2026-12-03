@@ -439,11 +439,21 @@ mod tests {
     #[test]
     fn a_file_shorter_than_the_offset_is_read_from_0() {
         let host = host();
-        put(&host, b"longer line\n");
-        let mut cursor = cursor();
-        polled(&host, &mut cursor);
-        host.rewrite(Path::new(FILE), b"x\n");
-        assert_eq!(polled(&host, &mut cursor), ["x"]);
+        put(&host, b"first line\n");
+        let id = host.file_id(Path::new(FILE)).expect("id");
+        // A cursor that holds the file's identity and no first line: only the length tells the truncation.
+        let mut cursor = Cursor {
+            offset: 11,
+            identity: Some(FileIdentity {
+                dev: id.dev,
+                ino: id.ino,
+                first_line: None,
+            }),
+            ..cursor()
+        };
+        host.rewrite(Path::new(FILE), b"ab\n");
+        assert_eq!(polled(&host, &mut cursor), ["ab"]);
+        assert_eq!(cursor.offset, 3);
     }
 
     #[test]
