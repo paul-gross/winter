@@ -351,6 +351,8 @@ record queue for the calling thread to write; a final partial line is sent with 
 route diagnostics through the calling thread of its `logs`. Serial actions reborrow the command's diagnostics. These
 rules grant no thread permission outside `services/`.
 
+<a id="reconciliation-boundary"></a>
+
 `bootstrap::reconcile` owns configuration loading, target eligibility, scheduling, and persistence coordination. Target
 eligibility and the eligible exclude blocks come from `extensions::resolve`: one resolution after the projects target
 decides the standalone target, and a second after the standalone fan-out feeds `eligible`. Within the standalone target,
@@ -370,11 +372,17 @@ failure, and before the workspace-skills exclude step. Bootstrap owns that block
 of `WorkspaceSkillsInstalled` after a successful exclude step, including an unchanged step. Harness owns the
 successful OpenCode source count and suppresses installer `Skill*` events. A reported projection failure fails
 projects and skips writing the block without removing an existing block or stopping later targets. A sink ending
-still stops the run. The dependency is bootstrap → harness, never the reverse; both use lower-level `init_events`.
+still stops the run. The dependency is bootstrap → harness, never the reverse. Both depend on the shared lower-level
+`init_events` vocabulary (`InitEvent`, `Action`, `Emit`); harness uses that module directly, not bootstrap's re-exports,
+so reporting a projection event does not introduce a reverse dependency.
 Workspace name preflight precedes all projection effects, and filesystem effects use injected ports.
 Copy pruning first renames a candidate to a private staging name before recursive removal, so a competing publisher
 cannot move a tree being removed into a live destination. A staged copy whose skill file disappeared fails rather than
 publishing an incomplete tree.
+
+Verification of this boundary includes the built-binary exercise in
+[`workspace:manual-ws-init`](../verification/matrix.md#workspacemanual-ws-init), including its workspace skill projection
+cases. Component tests alone do not establish the CLI and recovery contract; follow that method's verification plan.
 
 `prune::survey` owns the load, the refusal of `--json` alone, and the scan, which only reads; `prune::prune` owns the
 removals, their order, and the refresh of the exclude blocks after them. What decides which extensions get a block, how
