@@ -919,11 +919,17 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
 
     let ended = run(&tree, true);
 
-    assert!(
-        repo_error(&in_process::parsed(&ended.stdout), "kit"),
-        "{}",
-        ended.stdout
-    );
+    // The exclude step's error alone precedes the refresh of the extension blocks.
+    let rows = in_process::parsed(&ended.stdout);
+    let refreshed = rows
+        .iter()
+        .position(|e| e["repo"] == "winter-extensions")
+        .expect("the refresh of the extension blocks");
+    let errors: Vec<usize> = (0..rows.len())
+        .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
+        .collect();
+    assert_eq!(errors.len(), 1, "{}", ended.stdout);
+    assert!(errors[0] < refreshed, "{}", ended.stdout);
     assert_block(&tree, &block("kit", None, &[]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
 }
@@ -957,4 +963,32 @@ fn a_declared_space_kind_gives_the_rule_of_its_directory_and_creates_none() {
     assert_block(&tree, &block("kit", Some("kit"), &["/.winter/notes/"]));
     assert!(!tree.workspace_dir().join(".winter/notes").exists());
     assert!(!tree.workspace_dir().join("notes").exists());
+}
+
+/// One named user, whose home lies outside every fixture workspace.
+fn elsewhere(name: &str) -> Option<std::path::PathBuf> {
+    (name == "elsewhere").then(|| std::path::PathBuf::from("/elsewhere-fixture-home"))
+}
+
+#[test]
+fn space_kinds_under_a_leading_tilde_resolve_through_the_invocations_homes() {
+    let tree = kit_fixture(
+        &kit_config(
+            "[space.kinds]\nmine = '~/art'\ntheirs = '~elsewhere/x'\nghost = '~nobody/y'\n",
+            "",
+        ),
+        "prefix = \"kit\"\n[excludes]\nspace_kinds = [\"mine\", \"theirs\", \"ghost\"]\n",
+    );
+    let home = tree.workspace_dir().join("home");
+
+    invocation(&tree, &["ws", "init", "--json"])
+        .homes(Some(&home), elsewhere)
+        .run()
+        .events(0, "ws init");
+
+    assert_block(
+        &tree,
+        &block("kit", Some("kit"), &["/home/art/", "/.winter/~nobody/y/"]),
+    );
+    assert!(!home.exists());
 }
