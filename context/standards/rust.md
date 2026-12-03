@@ -103,13 +103,15 @@ a test module included.
 
 ## Unsafe
 
-In the library and the binary, `unsafe` appears in `crates/cli/src/interrupt.rs` and `crates/cli/src/trace.rs` alone. In
-`interrupt.rs` it is where the disposition of SIGINT is read and the handler is installed, where the handler reads its
-state, writes its notice, and ends the process, and where its tests set the disposition and raise the signal. In
-`trace.rs` it is the one block that removes the generic exporter variables from the process environment, which is sound
-because `main` calls it while the process has one thread, and in its test module the fixture that sets the disposition
-of SIGINT and raises the signal on itself. Each block carries a comment that states why it is sound. This is checked in
-review.
+In the library and the binary, `unsafe` appears in `crates/cli/src/interrupt.rs`, `crates/cli/src/trace.rs`, and
+`crates/cli/src/main.rs` alone. In `interrupt.rs` it is where the disposition of SIGINT is read and the handler is
+installed, where the handler reads its state, writes its notice, and ends the process, and where its tests set the
+disposition and raise the signal. In `trace.rs` it is the one block that removes the generic exporter variables from the
+process environment, which is sound because `main` calls it while the process has one thread, and in its test module the
+fixture that sets the disposition of SIGINT and raises the signal on itself. In `main.rs` it is the `getpwnam_r` call
+that looks up a named user's home and the read of the record it fills, which is sound because the buffer is owned and
+sized for the call, the result pointer is checked before the record is read, and `ERANGE` grows the buffer and retries.
+Each block carries a comment that states why it is sound. This is checked in review.
 
 ## Lint attributes
 
