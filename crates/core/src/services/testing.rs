@@ -344,6 +344,16 @@ pub(crate) struct Made {
     pub interruptible: bool,
 }
 
+impl Made {
+    /// The command line, each word as UTF-8.
+    pub(crate) fn words(&self) -> Vec<&str> {
+        self.args
+            .iter()
+            .map(|word| word.to_str().expect("utf-8"))
+            .collect()
+    }
+}
+
 /// A program port that records each call and answers the next scripted result; a call beyond the script
 /// panics.
 #[derive(Default)]
@@ -408,6 +418,42 @@ impl LogSink for Unread {
     }
 }
 
+/// Runs `act` with an invocation in `/ws` over `files`, `host`, `programs`, and a snapshot of `vars`; answers it
+/// and what it wrote on stderr.
+pub(crate) fn invoking<T>(
+    files: &MemoryFiles,
+    host: &MemoryHost,
+    programs: &dyn RunPrograms,
+    vars: &[(&str, &str)],
+    act: impl FnOnce(&mut Invocation<'_, '_>) -> T,
+) -> (T, String) {
+    let snapshot = ProcessEnv::from_vars(
+        vars.iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+    );
+    let interrupts = Interrupts::new();
+    let mut err = Vec::new();
+    let answer = {
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let mut call = Invocation {
+            root: Path::new("/ws"),
+            service_prefix: "acme",
+            ports_per_env: 10,
+            snapshot: &snapshot,
+            files,
+            host,
+            programs,
+            interrupts: &interrupts,
+            diagnostics: &mut diagnostics,
+        };
+        act(&mut call)
+    };
+    (answer, String::from_utf8(err).expect("utf-8 diagnostics"))
+}
+
 /// Runs `act` on `provider` with an invocation over in-memory ports, and checks that it started no program and
 /// wrote no diagnostic.
 pub(crate) fn calling<T>(
@@ -425,29 +471,9 @@ pub(crate) fn calling_over<T>(
 ) -> T {
     let host = MemoryHost::default();
     let programs = Lookup::default();
-    let snapshot = ProcessEnv::from_vars([]);
-    let interrupts = Interrupts::new();
-    let mut err = Vec::new();
-    let answer = {
-        let mut diagnostics = Diagnostics {
-            err: &mut err,
-            log: Log::DEFAULT,
-        };
-        let mut call = Invocation {
-            root: Path::new("/ws"),
-            service_prefix: "acme",
-            ports_per_env: 10,
-            snapshot: &snapshot,
-            files: &files,
-            host: &host,
-            programs: &programs,
-            interrupts: &interrupts,
-            diagnostics: &mut diagnostics,
-        };
-        act(provider, &mut call)
-    };
+    let (answer, written) = invoking(&files, &host, &programs, &[], |call| act(provider, call));
     assert_eq!(programs.count(), 0);
-    assert_eq!(err, b"");
+    assert_eq!(written, "");
     answer
 }
 

@@ -1,4 +1,5 @@
-//! The failures of the process-compose provider's actions.
+//! The process-compose provider's actions and their failures: `down`, the read of a restart operand,
+//! `restart`, and `PcFailure` with its conversion to a `ProviderFailure`.
 
 use std::path::{Path, PathBuf};
 

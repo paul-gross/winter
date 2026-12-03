@@ -703,11 +703,10 @@ mod tests {
     use crate::diagnostics::Diagnostics;
     use crate::files::MemoryFiles;
     use crate::logging::Log;
-    use crate::process::{Interrupts, ProcessEnv};
     use crate::programs::{Group, Program, Stdin};
     use crate::scope_env::MANAGED_NAMES;
     use crate::services::host::MemoryHost;
-    use crate::services::testing::{Made, Scripted, ended};
+    use crate::services::testing::{Made, Scripted, ended, invoking};
 
     /// Runs `act` with an invocation over `host`, `programs`, and a snapshot of `vars`; answers it and what
     /// was warned.
@@ -717,32 +716,7 @@ mod tests {
         vars: &[(&str, &str)],
         act: impl FnOnce(&mut Invocation<'_, '_>) -> T,
     ) -> (T, String) {
-        let files = MemoryFiles::default();
-        let snapshot = ProcessEnv::from_vars(
-            vars.iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
-        );
-        let interrupts = Interrupts::new();
-        let mut err = Vec::new();
-        let answer = {
-            let mut diagnostics = Diagnostics {
-                err: &mut err,
-                log: Log::DEFAULT,
-            };
-            let mut call = Invocation {
-                root: Path::new("/ws"),
-                service_prefix: "acme",
-                ports_per_env: 10,
-                snapshot: &snapshot,
-                files: &files,
-                host,
-                programs,
-                interrupts: &interrupts,
-                diagnostics: &mut diagnostics,
-            };
-            act(&mut call)
-        };
-        (answer, String::from_utf8(err).expect("utf-8 warnings"))
+        invoking(&MemoryFiles::default(), host, programs, vars, act)
     }
 
     fn host_with_dirs(dirs: &[&str]) -> MemoryHost {
@@ -1084,10 +1058,7 @@ mod tests {
     }
 
     fn words(made: &Made) -> Vec<&str> {
-        made.args
-            .iter()
-            .map(|word| word.to_str().expect("utf-8"))
-            .collect()
+        made.words()
     }
 
     #[test]
