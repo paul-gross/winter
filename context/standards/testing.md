@@ -38,10 +38,12 @@ Choose the lowest tier that can make the claim:
 - Unit tests of `crates/cli/src/http.rs` follow the [HTTP adapter exception](#http-adapter-exception).
 - Mechanical OS-host unit checks in `programs.rs` may read its clocks, check that two monotonic reads do not decrease,
   check that `sleep(10 ms)` advances monotonic time by at least 10 ms, and compare `os` with `std::env::consts::OS`.
-  This is not permission for provider or domain tests to use real time: they script time through the in-memory host.
+  These real-clock checks are limited to mechanical host unit tests; provider and domain tests script time through the
+  in-memory host.
 - Direct OS-host component tests call the adapter re-exported by `lib.rs`, with files and locks inside a `TempTree`.
-  Process observations and owned-child fixtures follow the named
-  [OS-host/program-port exception](#os-hostprogram-port-exception), not arbitrary host inspection.
+  A test observing a live child needs a local owned-child fixture: `invoke` returns only after completion. Plan its
+  process observations and cleanup under the [OS-host/program-port exception](#os-hostprogram-port-exception), not
+  arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
   of the library reaches yet or that another epic's command calls. Two component tests call an entry a command does
   reach: the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception), and
@@ -190,7 +192,8 @@ child, because the child's environment is cleared first.
 ## The process runner
 
 `invoke` runs one `Invocation` to its end or to its deadline and returns an `Observation`: both streams and the exit. A
-non-zero exit is an observation, not a failure.
+non-zero exit is an observation, not a failure. For a live-child handle, see the
+[OS-host/program-port exception](#os-hostprogram-port-exception).
 
 - The executable and the working directory are absolute paths. Nothing is looked up on `PATH`, and no shell is involved.
 - The child leads its own process group. On the deadline, and on any way out of `invoke`, the group is killed and the

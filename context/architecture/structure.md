@@ -218,6 +218,11 @@ naming an adapter. The file and program ports, `Diagnostics`, `Log`, and the wor
 re-exported by `lib.rs`, so that an entry test can build them; the log-file port `LogFiles` is crate-private, as only
 the unit tests of `log_writer.rs` and `files.rs` use it.
 
+When planning provider or domain tests, inject a scripted host, including its time; real-clock unit checks are limited
+to the mechanical OS host. Direct OS-host component tests that observe a live child need a local owned-child fixture:
+`invoke` returns only after completion and supplies no live handle. The
+[testing standard](../standards/testing.md#os-hostprogram-port-exception) owns its permissions and cleanup.
+
 `CommandTracer` also accepts string attributes for its open command span; the binary applies them there and `NoTrace`
 ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are `Sync`, so their references may be
 shared with scoped workers. An operation span is created and dropped locally on its worker and need not be `Send`; the
@@ -227,6 +232,8 @@ exporter work. These bounds grant no permission to start a thread. `bootstrap.rs
 failure as on success. The service workers use `std::thread::scope`: status has at most eight cells active, logs follow
 has one worker per routed provider, and a provider may have follow readers inside its own module. `ServiceProvider`,
 `ProviderHost`, and `LogSink` are `Sync`, as are the shared `ReadFiles`, `RunPrograms`, `Interrupts`, and `ProcessEnv`.
+For worker-local diagnostics and their replay, follow [rust.md](../standards/rust.md#output-and-environment-access).
+Service test scaffolding likewise gives each caller worker buffered `Diagnostics` for replay on the calling thread.
 Reconciliation has at most four repositories active at once. Its workers send events and completion messages over a
 bounded channel, which backpressures producers when full; the calling thread alone delivers events to the sink in
 arrival order, preserving each repository's event order. A sink error stops admission and further output and disconnects
@@ -258,6 +265,8 @@ the permission when starting the child; a denied request uses null input. `Invoc
 The isolated test exception is owned by [testing.md](../standards/testing.md#tiers).
 
 The service interface stays inside `services/`; command files call domain entries rather than providers or their host.
+Provider and host test plans follow [testing.md](../standards/testing.md#tiers), including its
+[OS-host/program-port exception](../standards/testing.md#os-hostprogram-port-exception) for live-child checks.
 The crate root re-exports the interface by name for its callers and tests: `Declared` becomes `DeclaredService` and the
 provider's `Invocation` becomes `ProviderInvocation`. These re-exports remain when callers land. `LockGuard` is declared
 in `files.rs`, where its optional open file releases the lock on drop; an in-memory guard holds no file.
@@ -309,7 +318,8 @@ Caller unit tests inject `RecordingProvider` from `services/testing.rs`; backend
 `services/host.rs` and a test implementation of `RunPrograms`, driving the backend through `ServiceProvider`. Keep these
 fixtures pure under `services/`: runtime files, process observations, signals, HTTP replies, and time are scripted in
 memory, not obtained from the host. The injected seams let concurrent caller tests inspect recorded calls without
-starting a backend or touching the operating system.
+starting a backend or touching the operating system. Each status worker owns its own buffered `Diagnostics`; caller
+tests should exercise its replay rather than share one mutable diagnostics handle among workers.
 
 A provider lives in its own module under `services/` and is named nowhere outside it, except its named crate-root
 re-exports. It reads configuration through `ReadFiles`, starts backend programs through `RunPrograms`, and takes runtime
