@@ -129,7 +129,7 @@ mod tests {
     use crate::services::host::{MemoryHost, ProviderHost};
     use crate::services::provider::*;
     use crate::services::testing::{Scripted, ended, invoking};
-    use crate::services::testing::{Unread, assert_unbuilt, calling, calling_over};
+    use crate::services::testing::{calling, calling_over};
 
     #[test]
     fn backend_is_process_compose() {
@@ -627,20 +627,5 @@ mod tests {
             calls(&programs),
             [list_call(&socket), restart_call(&socket, "api")]
         );
-    }
-
-    #[test]
-    fn logs_with_follow_fails_naming_the_action() {
-        let options = LogOptions {
-            tail: Tail::All,
-            since: None,
-            until: None,
-            follow: true,
-            timestamps: false,
-        };
-        let answer = calling(&ProcessCompose, |provider, call| {
-            provider.logs(call, &["alpha/api".to_owned()], &options, &mut Unread)
-        });
-        assert_unbuilt(answer, "logs");
     }
 }

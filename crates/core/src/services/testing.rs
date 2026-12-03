@@ -409,15 +409,6 @@ pub(crate) fn ended(code: i32, stdout: &str, stderr: &str) -> io::Result<Finishe
     })
 }
 
-/// A log sink for a call that is to write no record.
-pub(crate) struct Unread;
-
-impl LogSink for Unread {
-    fn record(&mut self, record: LogRecord) -> Result<(), Closed> {
-        panic!("no record is expected: {record:?}")
-    }
-}
-
 /// Runs `act` with an invocation in `/ws` over `files`, `host`, `programs`, and a snapshot of `vars`; answers it
 /// and what it wrote on stderr.
 pub(crate) fn invoking<T>(

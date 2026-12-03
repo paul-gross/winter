@@ -11,7 +11,7 @@ use crate::services::host::{MemoryHost, ProviderHost};
 use crate::services::provider::{
     Closed, LogOptions, LogRecord, LogSink, ProviderFailure, ServiceProvider, Tail,
 };
-use crate::services::testing::{Lookup, invoking};
+use crate::services::testing::{Lookup, assert_unbuilt, invoking};
 
 const CONFIG: &str = "/ws/.winter/config/service-process-compose/config.toml";
 const ALPHA_LOGS: &str = "/ws/alpha/.winter/process-compose/logs";
@@ -345,9 +345,7 @@ fn follow_fails_naming_the_action_before_any_read() {
     };
     let mut sink = Kept::default();
     let (answer, written) = logs(&declaration(), &host, &["alpha"], &following, &mut sink);
-    let failure = answer.expect_err("unbuilt");
-    assert_eq!(failure.exit, 1);
-    assert!(failure.message.contains("`logs`"), "{}", failure.message);
+    assert_unbuilt(answer, "logs");
     assert_eq!(written, "");
 }
 
