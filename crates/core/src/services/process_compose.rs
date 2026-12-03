@@ -6,6 +6,8 @@ pub(crate) mod doctor;
 pub(crate) mod instance;
 pub(crate) mod lifecycle;
 pub(crate) mod logs;
+#[cfg(test)]
+mod logs_tests;
 pub(crate) mod status;
 #[cfg(test)]
 mod status_tests;
@@ -85,14 +87,18 @@ impl ServiceProvider for ProcessCompose {
         lifecycle::restart(call, patterns).map_err(ProviderFailure::from)
     }
 
+    /// Follow is not built yet, and fails naming the action before any file is read.
     fn logs(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &[String],
-        _: &LogOptions,
-        _: &mut dyn LogSink,
+        call: &mut Invocation<'_, '_>,
+        patterns: &[String],
+        options: &LogOptions,
+        sink: &mut dyn LogSink,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("logs")
+        if options.follow {
+            return unbuilt("logs");
+        }
+        logs::logs(call, patterns, options, sink).map_err(ProviderFailure::from)
     }
 
     fn doctor(&self, call: &mut Invocation<'_, '_>) -> Vec<DoctorCheck> {
@@ -624,12 +630,12 @@ mod tests {
     }
 
     #[test]
-    fn logs_fails_naming_the_action() {
+    fn logs_with_follow_fails_naming_the_action() {
         let options = LogOptions {
             tail: Tail::All,
             since: None,
             until: None,
-            follow: false,
+            follow: true,
             timestamps: false,
         };
         let answer = calling(&ProcessCompose, |provider, call| {

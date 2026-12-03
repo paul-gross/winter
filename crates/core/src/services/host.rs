@@ -176,6 +176,17 @@ impl MemoryHost {
 
 #[cfg(test)]
 impl MemoryHost {
+    /// Sets the bytes of an existing file in place, keeping its device and inode and updating its length, as a
+    /// truncation or an append does; recorded as no mutation, since it stands for a writer outside the call.
+    pub(crate) fn rewrite(&self, path: &Path, bytes: &[u8]) {
+        let mut state = self.state.lock().expect("host state");
+        let now = state.now;
+        let (held, id) = state.files.get_mut(path).expect("a file to rewrite");
+        *held = bytes.to_vec();
+        id.len = bytes.len() as u64;
+        id.modified = now;
+    }
+
     /// Runs `hook` after each `sleep` has advanced the clocks.
     pub(crate) fn set_on_sleep(&self, hook: impl Fn() + Send + Sync + 'static) {
         self.state.lock().expect("state").on_sleep = Some(std::sync::Arc::new(hook));

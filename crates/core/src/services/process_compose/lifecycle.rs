@@ -200,17 +200,27 @@ pub(crate) fn parse_pattern(
     Ok((scope, glob.to_owned()))
 }
 
-/// Restarts the declared services the patterns select, scope by scope, in the order the scopes were first
-/// given. Every operand is checked before any lock is taken or any process restarted.
-pub(crate) fn restart(call: &mut Invocation<'_, '_>, patterns: &[String]) -> Result<(), PcFailure> {
+/// Reads every operand with [`parse_pattern`] and groups the service globs by scope, the scopes in the order
+/// first given. The first operand refused is the failure.
+pub(crate) fn group_scopes(
+    patterns: &[String],
+    action: &'static str,
+) -> Result<Vec<(String, Vec<String>)>, PcFailure> {
     let mut scopes: Vec<(String, Vec<String>)> = Vec::new();
     for pattern in patterns {
-        let (scope, glob) = parse_pattern(pattern, "restart")?;
+        let (scope, glob) = parse_pattern(pattern, action)?;
         match scopes.iter_mut().find(|(held, _)| *held == scope) {
             Some((_, globs)) => globs.push(glob),
             None => scopes.push((scope, vec![glob])),
         }
     }
+    Ok(scopes)
+}
+
+/// Restarts the declared services the patterns select, scope by scope, in the order the scopes were first
+/// given. Every operand is checked before any lock is taken or any process restarted.
+pub(crate) fn restart(call: &mut Invocation<'_, '_>, patterns: &[String]) -> Result<(), PcFailure> {
+    let scopes = group_scopes(patterns, "restart")?;
     instance::presence(call.snapshot, call.root, call.host)?;
     let declarations =
         declarations::load(call.files, call.root, call.diagnostics).map_err(|error| {
