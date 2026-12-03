@@ -256,6 +256,154 @@ fn adoption_none_is_empty_and_marks_every_override_unmatched() {
 }
 
 #[test]
+fn local_tier_and_installed_effort_only_override_keep_distinct_provenance() {
+    let tree = TempTree::new().unwrap();
+    WorkspaceBuilder::new(&tree)
+        .config(
+            "adopt_extensions = \"all\"\n[[standalone_repository]]\nname = \"kit\"\n\
+             [agent_model_overrides]\nbeta = { codex = { effort = \"high\" } }\n",
+        )
+        .local_config("[model_tiers]\nopus = { codex = \"local-opus-codex\" }\n")
+        .file("kit/winter-ext.toml", b"prefix = \"fx\"\n")
+        .file(
+            "kit/agents/alpha.md",
+            b"---\nname: alpha\ndescription: alpha\nmodel: opus\n---\n",
+        )
+        .file(
+            "kit/agents/beta.md",
+            b"---\nname: beta\ndescription: beta\nmodel: sonnet\n---\n",
+        )
+        .build()
+        .unwrap();
+    let doc = inspect(&tree, &["agents", "--json"]).document("local tier and effort override");
+    let tier = doc["tiers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["label"] == "opus" && row["harness"] == "codex")
+        .unwrap();
+    assert_eq!(
+        tier,
+        &json!({
+            "label": "opus", "harness": "codex", "code_default": "gpt-6.1-sol",
+            "tier_override": {"value": "local-opus-codex", "source": "config.local.toml"},
+            "effective": "local-opus-codex", "effective_layer": "tier_override"
+        })
+    );
+    assert_eq!(
+        doc["agent_overrides"],
+        json!([{
+            "agent": "beta", "source": "config.toml", "matches_installed": true, "tier": null,
+            "harnesses": {"claude": null, "codex": {"model": null, "effort": "high", "error": null}, "opencode": null}
+        }])
+    );
+    let alpha = doc["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "alpha" && row["harness"] == "codex")
+        .unwrap();
+    assert_eq!(
+        alpha["model"],
+        json!({
+            "declared_tier": "opus", "code_default": "gpt-6.1-sol",
+            "tier_override": {"value": "local-opus-codex", "source": "config.local.toml"},
+            "harness_block": null, "agent_override": null,
+            "effective": "local-opus-codex", "effective_layer": "tier_override"
+        })
+    );
+    assert_eq!(alpha["error"], Value::Null);
+    let beta = doc["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent"] == "beta" && row["harness"] == "codex")
+        .unwrap();
+    assert_eq!(
+        beta,
+        &json!({
+            "agent": "beta", "harness": "codex", "extension": "kit", "installed_name": "fx-beta",
+            "model": {
+                "declared_tier": "sonnet", "code_default": "gpt-6.1-terra",
+                "tier_override": null, "harness_block": null, "agent_override": null,
+                "effective": "gpt-6.1-terra", "effective_layer": "code_default"
+            },
+            "effort": {
+                "harness_block": null,
+                "agent_override": {"value": "high", "source": "config.toml"},
+                "effective": "high", "effective_layer": "agent_override"
+            },
+            "error": null
+        })
+    );
+}
+
+#[test]
+fn invalid_utf8_warns_and_continues_while_nested_agents_are_excluded() {
+    let tree = TempTree::new().unwrap();
+    WorkspaceBuilder::new(&tree)
+        .config("adopt_extensions = \"all\"\n[[standalone_repository]]\nname = \"kit\"\n")
+        .file("kit/winter-ext.toml", b"prefix = \"fx\"\n")
+        .file("kit/agents/00-nonutf8.md", b"\xff\n")
+        .file(
+            "kit/agents/beta.md",
+            b"---\nname: beta\ndescription: beta\nmodel: sonnet\n---\n",
+        )
+        .file(
+            "kit/agents/sub/gamma.md",
+            b"---\nname: gamma\ndescription: nested agent\nmodel: sonnet\n---\n",
+        )
+        .build()
+        .unwrap();
+    let ended = inspect(&tree, &["agents", "--json"]);
+    ended.assert_succeeded("invalid UTF-8 leaves other agents available");
+    assert_eq!(
+        ended.stderr,
+        format!(
+            "extension kit: {}: the file is not UTF-8\n",
+            tree.root().join("ws/kit/agents/00-nonutf8.md").display()
+        )
+    );
+    let doc: Value = serde_json::from_str(&ended.stdout).unwrap();
+    let agents = doc["agents"].as_array().unwrap();
+    assert_eq!(
+        agents
+            .iter()
+            .map(|row| (
+                row["agent"].as_str().unwrap(),
+                row["harness"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("beta", "claude"), ("beta", "codex"), ("beta", "opencode")]
+    );
+    assert!(agents.iter().all(|row| row["error"] == Value::Null));
+}
+
+#[test]
+fn unknown_model_tier_vendor_is_a_config_error_without_writes() {
+    let tree = TempTree::new().unwrap();
+    WorkspaceBuilder::new(&tree)
+        .config("[model_tiers]\nopus = { unknown_vendor = \"model\" }\n")
+        .build()
+        .unwrap();
+    for args in [&["agents"][..], &["agents", "--json"][..]] {
+        let ended = inspect(&tree, args);
+        let winter_workspace_core::Termination::Config(error) =
+            ended.wrote_nothing(1, "unknown tier vendor")
+        else {
+            panic!("unknown vendor must be a ConfigError");
+        };
+        assert!(matches!(
+            error.as_ref(),
+            winter_workspace_core::ConfigError::ModelTier {
+                label,
+                fault: winter_workspace_core::ModelTierFault::UnknownVendor { vendor }
+            } if label == "opus" && vendor == "unknown_vendor"
+        ));
+    }
+}
+
+#[test]
 fn invalid_configuration_is_refused_without_a_document_or_any_write() {
     for config in [
         "[model_tiers]\nsonnet = 3\n",
