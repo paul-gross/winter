@@ -1702,6 +1702,20 @@ lines of extensions, the projection or retraction of extension skills, `AGENTS.w
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
 
+**Verification plan.** Include this manual method when planning workspace skill projection or interrupted-bootstrap
+recovery, alongside the applicable automated methods. Read-only work returns a plan for an authorized run, not a claim
+that runtime verification passed. The plan must identify:
+
+- The absolute path to the freshly built binary, resolved in the checkout before changing directory (the setup uses
+  `binary=$(realpath target/debug/winter-workspace)`). Invoke `"$binary"` from the isolated fixture workspace, never
+  the installed `winter` or a checkout-relative executable path after changing directory.
+- The setup's local bare remotes, scrubbed/pinned environment, checked scratch ancestry, and evidence directory outside
+  each fixture workspace.
+- The applicable cases below, including projection for a projection change and the readiness-qualified, reserved
+  process-group SIGINT and restart procedure for recovery. Automated component tests do not replace these CLI exercises.
+- The exits, both streams, state comparisons, and recovery evidence to retain, distinguishing planned checks from
+  observed results.
+
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run;
 the fixture helper gives each case its own such directory. After the repository bootstrap, run the following from
