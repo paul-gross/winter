@@ -53,7 +53,8 @@ pub(crate) fn owned(name: &str, prefix: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('-'))
 }
 
-pub(crate) enum PassOutcome {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassOutcome {
     Done,
     Failed,
     Abandoned,
