@@ -1693,8 +1693,8 @@ this exercise runs against the real workspace.
 
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
 environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
-bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, or its served
-guidance. This is a Linux/Bash exercise using `setsid`,
+bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, the exclude
+lines of extensions, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
@@ -1847,6 +1847,62 @@ For the finalization-failure case, use the explicit `tools` path from `fixture` 
 before running. Its command changes only the scratch root's exclude after the projects target finishes. Do not use
 permission-based faults that can silently succeed as root.
 
+**Extensions.** After **Setup**, in a fixture of its own. A local `kit` remote holds an extension whose manifest names
+its prefix and one `[excludes]` path, and an `index.md` entry point.
+
+```bash
+g init -b main "$tree/seed-kit"
+printf 'prefix = "kit"\n[excludes]\npaths = ["build"]\n' >"$tree/seed-kit/winter-ext.toml"
+printf '# kit\n' >"$tree/seed-kit/index.md"
+g -C "$tree/seed-kit" add .
+g -C "$tree/seed-kit" commit -m seed
+g clone --bare "$tree/seed-kit" "$tree/remotes/kit.git"
+g -C "$tree/remotes/kit.git" show-ref >"$evidence/remote-kit.before"
+fixture ext
+cat >>"$ws/.winter/config.toml" <<'TOML'
+[[standalone_repository]]
+name = "kit"
+url = "https://fixture.invalid/kit.git"
+path = "kit"
+TOML
+block() { sed -n "/^# >>> $1 (managed by winter)\$/,/^# <<< $1\$/p" "$ws/.git/info/exclude"; }
+run ext-first ws init --json
+block kit >"$evidence/ext-kit.first"
+cp "$ws/AGENTS.winter.md" "$evidence/ext-context.first"
+run ext-repeat ws init --json
+sed -i '/^path = "kit"$/a extension = false' "$ws/.winter/config.toml"
+run ext-optout ws init --json
+block kit >"$evidence/ext-kit.optout"
+cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
+sed -i '/^extension = false$/d' "$ws/.winter/config.toml"
+run ext-readopt ws init --json
+block kit | cmp - "$evidence/ext-kit.first"
+printf 'excludes = "x"\n' >"$ws/kit/winter-ext.toml"
+run ext-malformed ws init --json
+block kit >"$evidence/ext-kit.malformed"
+cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
+g -C "$ws/kit" checkout -- winter-ext.toml
+test ! -e "$ws/CLAUDE.winter.md"
+```
+
+Read each run's `winter-extensions` and `kit` events with
+`jq -c 'select(.repo == "winter-extensions" or .repo == "kit")'`.
+
+- `ext-first` exits 0 with `exclude_block_created` for `kit` and `tools` and `agents_winter_updated` with the detail
+  `kit`. `ext-kit.first` holds `/kit/`, the nine globs of the prefix, and `/build`, in that order. The globs are the
+  patterns `kit-*` and `kit` in the `skills` directory of `.claude`, then of `.codex`, and in the `skill` directory of
+  `.opencode`, then `kit-*` in the `agents` directory of `.claude` and of `.codex` and in the `agent` directory of
+  `.opencode`. `ext-context.first` is `# Path notation resolution`, a blank
+  line, and `- **kit**: @kit/index.md`.
+- `ext-repeat` exits 0 with no `exclude_block_*` and no `agents_winter_updated` event.
+- `ext-optout` exits 0 with `exclude_block_updated` for `kit` and no `agents_winter_updated`; `ext-kit.optout` holds
+  `/kit/` alone, and `AGENTS.winter.md`, whose last row is withdrawn, is still there and unchanged.
+- `ext-readopt` exits 0 with `exclude_block_updated` for `kit`, and the block is `ext-kit.first` again.
+- `ext-malformed` exits 1 with a `repo_error` of `kit` that starts `[excludes] is malformed`, `exclude_block_updated`
+  for `kit`, and the standalone target completed false; `ext-kit.malformed` holds `/kit/` alone, and
+  `AGENTS.winter.md` is unchanged.
+- No `CLAUDE.winter.md` is created, and `remote-kit.before` matches the remote afterwards.
+
 **Pinned state and concurrent runs.** Use a separate fresh `fixture concurrent`; add `ref = "v1"` inside the standalone
 block. Lock creation is an intentional tracked artifact, not part of the clean-root assertion above. Replace api's
 `cmd` with the following TOML line, a causal two-party barrier:
@@ -1982,7 +2038,8 @@ run context-init context ws/init
 
 Help and context exit 0; `all-refused`, a target given with `--all`, exits 1 with the refusal on stderr and no
 reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`, ordered
-repository steps, repeat commands, failure exits, refresh ownership, and the work reconciliation leaves out. It names no
+repository steps, repeat commands, failure exits, refresh ownership, the extension blocks and `AGENTS.winter.md`, and
+the work reconciliation leaves out. It names no
 unsupported command form as implemented. Run `workspace:manual-registration` separately in its own disposable scratch
 checkout; retain that method's evidence too. Broken-output termination and stopped admission/joining are checked by the
 executable and component methods, not by sending more signals here.
@@ -2429,8 +2486,9 @@ never signal another environment's processes. Archive evidence outside `$tree`, 
 
 ### `workspace:manual-ws-prune`
 
-Exercises `ws prune` through the built binary: its preview, prompt, removals, retentions, and JSON. Use it when changing
-the scan, the retention checks, the removal, the confirmation, or the command wiring. Component and executable tests
+Exercises `ws prune` through the built binary: its preview, prompt, removals, retentions, JSON, and the refresh of
+extension exclude blocks. Use it when changing the scan, the retention checks, the removal, the confirmation, the
+refresh, or the command wiring. Component and executable tests
 cover the same contract automatically; this exercise checks the built binary against disposable repositories. It needs
 `jq`.
 
@@ -2514,9 +2572,35 @@ snapshot >"$evidence/before"
    and the directory is still there. Then `run json-force ws prune --json --force </dev/null`. Expect exit 0, every line
    parsing with `jq -c .`, any `type` events before the last line, and that line's document giving `dry_run` false,
    `removed` for `projects/clean`, `skipped` for the retained, and `excludes_updated` true.
+6. **Extension lines.** Declare an extension and refresh its block twice, then once with a malformed `[excludes]`:
+
+   ```bash
+   g clone -q "$tree/remote.git" "$ws/kit"
+   printf 'prefix = "kit"\n[excludes]\npaths = ["build"]\n' >"$ws/kit/winter-ext.toml"
+   printf '[[standalone_repository]]\nname = "kit"\nurl = "%s"\npath = "kit"\n' "$tree/remote.git" \
+     >>"$ws/.winter/config.toml"
+   block() { sed -n "/^# >>> $1 (managed by winter)\$/,/^# <<< $1\$/p" "$ws/.git/info/exclude"; }
+   g clone -q "$tree/remote.git" "$ws/projects/clean"
+   run kit-first ws prune --json --force </dev/null
+   block kit >"$evidence/kit.first"
+   g clone -q "$tree/remote.git" "$ws/projects/clean"
+   run kit-kept ws prune --json --force </dev/null
+   block kit | cmp - "$evidence/kit.first"
+   printf 'excludes = "x"\n' >"$ws/kit/winter-ext.toml"
+   g clone -q "$tree/remote.git" "$ws/projects/clean"
+   run kit-malformed ws prune --json --force </dev/null
+   block kit >"$evidence/kit.malformed"
+   ```
+
+   Each run exits 0 and removes `projects/clean`; `kit` is never a candidate. `kit.first` holds `/kit/`, the nine skill
+   and agent globs of `kit` that `workspace:manual-ws-init` lists, and `/build`, and `kit-first` reports
+   `excludes_updated` true. `kit-kept` reports `excludes_updated` true and leaves the block byte for byte as it was. In
+   `kit-malformed`, a `repo_error` of `kit` starting `[excludes] is malformed` comes before the
+   `workspace_excludes_updated` event, the document reports `excludes_updated` false, and `kit.malformed` holds `/kit/`
+   alone.
 
 **Success.** Every step has the stated exit, streams, and state, and `git show-ref` of `$tree/remote.git` is the same
-after step 5 as after the setup. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
+after step 6 as after the setup. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
 ### `workspace:manual-ws-connect`
 
