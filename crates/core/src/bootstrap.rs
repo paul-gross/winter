@@ -12,7 +12,7 @@ use crate::git::GitFailure;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::process::ProcessEnv;
+use crate::process::{Homes, ProcessEnv};
 use crate::termination::{ConfigError, InternalError, Termination};
 use crate::workspace_exclude::{self, BlockChange, Eligible, Finalized};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
@@ -246,6 +246,7 @@ pub(crate) fn document(event: &InitEvent) -> serde_json::Value {
 pub fn reconcile(
     ports: &Ports<'_>,
     env: &ProcessEnv,
+    homes: &Homes,
     diagnostics: &mut Diagnostics<'_>,
     start: &Path,
     sink: &mut InitSink<'_>,
@@ -253,7 +254,7 @@ pub fn reconcile(
     let workspace = config_load::load(ports.files, start)
         .map_err(|error| InitError::Config(Box::new(error)))?;
     Ok(
-        match reconcile_loaded(ports, env, &workspace, diagnostics, sink) {
+        match reconcile_loaded(ports, env, homes, &workspace, diagnostics, sink) {
             Ok(success) => RunEnd::Completed { success },
             Err(ending) => RunEnd::Stopped(ending),
         },
@@ -320,6 +321,28 @@ pub(crate) fn block(
         }
     }
     Ok(true)
+}
+
+/// The extra exclude lines of the eligible repository `entry`, from its `Extension` in `set`, found by name across
+/// the three lists: an opted-out member answers no line. A name `set` does not hold answers no line either.
+pub(crate) fn exclude_lines(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    homes: &Homes,
+    set: &ExtensionSet,
+    entry: &Eligible,
+    emit: &mut Emit<'_>,
+) -> Result<(Vec<String>, bool), Termination> {
+    let member = set
+        .extensions
+        .iter()
+        .chain(&set.context_only)
+        .chain(&set.opted_out)
+        .find(|member| member.name == entry.name);
+    match member {
+        Some(member) => extensions::exclude_lines::extra(ports, workspace, homes, member, emit),
+        None => Ok((Vec::new(), true)),
+    }
 }
 
 /// The extensions that get an exclude block of their own: each declared standalone whose location exists,
@@ -418,6 +441,7 @@ pub(crate) fn finalized_event(finalized: Result<Finalized, GitFailure>) -> Optio
 fn reconcile_loaded(
     ports: &Ports<'_>,
     env: &ProcessEnv,
+    homes: &Homes,
     workspace: &Workspace,
     diagnostics: &mut Diagnostics<'_>,
     sink: &mut InitSink<'_>,
@@ -516,7 +540,7 @@ fn reconcile_loaded(
         root,
         config.adopt_extensions,
         &eligible,
-        &mut |_| Ok((Vec::new(), true)),
+        &mut |entry| exclude_lines(ports, workspace, homes, &second, entry, emit),
         &[],
     )? {
         Ok((finalized, complete)) => (Ok(finalized), complete),

@@ -118,7 +118,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         }
         Ok(())
     };
-    let pruned = match prune::prune(&ports, &mut diagnostics, &survey, &mut sink) {
+    let pruned = match prune::prune(&ports, cx.homes, &mut diagnostics, &survey, &mut sink) {
         PruneEnd::Completed(pruned) => pruned,
         PruneEnd::Stopped(ending) => return ending,
     };

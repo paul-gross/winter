@@ -18,7 +18,7 @@ use crate::logging::Level;
 use crate::nested::Nesting;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::process::ProcessEnv;
+use crate::process::{Homes, ProcessEnv};
 use crate::scope_env::WORKSPACE_SCOPE;
 use crate::state_registry;
 use crate::termination::{
@@ -109,6 +109,7 @@ pub(crate) fn init_env(
 pub(crate) fn init_all(
     ports: &Ports<'_>,
     env: &ProcessEnv,
+    homes: &Homes,
     diagnostics: &mut Diagnostics<'_>,
     start: &Path,
     sink: &mut InitSink<'_>,
@@ -116,7 +117,7 @@ pub(crate) fn init_all(
     let workspace = config_load::load(ports.files, start).map_err(config_error)?;
     let registry =
         state_registry::read_in_order(ports.files, &workspace.root).map_err(config_error)?;
-    let mut success = match bootstrap::reconcile(ports, env, diagnostics, start, sink)? {
+    let mut success = match bootstrap::reconcile(ports, env, homes, diagnostics, start, sink)? {
         RunEnd::Completed { success } => success,
         stopped @ RunEnd::Stopped(_) => return Ok(stopped),
     };

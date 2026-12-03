@@ -16,8 +16,10 @@ use crate::config_model::Workspace;
 use crate::diagnostics::{self, Diagnostics};
 use crate::extensions::{self, ExtensionKind, ExtensionSet};
 use crate::git::{self, GitFailure};
+use crate::init_events::Emit;
 use crate::managed_block::{Markers, Shape, blocks, shape};
 use crate::ports::Ports;
+use crate::process::Homes;
 use crate::termination::{ConfigError, Termination};
 use crate::workspace_exclude::{self, Finalized, Located};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
@@ -258,11 +260,12 @@ pub fn survey(
 /// removed and the exclude blocks were read, refreshes those blocks.
 pub fn prune(
     ports: &Ports<'_>,
+    homes: &Homes,
     diagnostics: &mut Diagnostics<'_>,
     survey: &Survey,
     sink: &mut PruneSink<'_>,
 ) -> PruneEnd {
-    match run(ports, diagnostics, survey, sink) {
+    match run(ports, homes, diagnostics, survey, sink) {
         Ok(pruned) => PruneEnd::Completed(pruned),
         Err(ending) => PruneEnd::Stopped(ending),
     }
@@ -270,6 +273,7 @@ pub fn prune(
 
 fn run(
     ports: &Ports<'_>,
+    homes: &Homes,
     diagnostics: &mut Diagnostics<'_>,
     survey: &Survey,
     sink: &mut PruneSink<'_>,
@@ -304,12 +308,19 @@ fn run(
         // A refresh would write into a malformed block, whose lines may be the user's.
         let refreshed = match holds_malformed_block(ports, &workspace.root) {
             Ok(true) => None,
-            Ok(false) => Some(reaggregate(
-                ports,
-                workspace,
-                &survey.extensions,
-                &retained_blocks,
-            )?),
+            Ok(false) => {
+                // What the lines of each block report reaches the sink before the refresh's own event.
+                let mut emit =
+                    |event: InitEvent| sink(&PruneEvent::Reaggregated(&event), diagnostics);
+                Some(reaggregate(
+                    ports,
+                    workspace,
+                    &survey.extensions,
+                    homes,
+                    &retained_blocks,
+                    &mut emit,
+                )?)
+            }
             Err(failure) => Some(Err(failure)),
         };
         let Some(finalized) = refreshed else {
@@ -792,12 +803,16 @@ fn unchanged(ports: &Ports<'_>, workspace: &Workspace, orphan: &Orphan) -> bool 
 
 /// Refreshes the exclude blocks of the extensions for the current configuration, keeping each block of
 /// `retained_blocks` and its lines as they are: a block stays with the material it names. It is not for a file
-/// that holds a malformed block, which a removal run leaves as it is.
+/// that holds a malformed block, which a removal run leaves as it is. Each block's lines are those of its member
+/// of `set`, the set the survey resolved; what they report goes to `emit`, and a declaration that did not hold
+/// makes the `bool` false.
 pub fn reaggregate(
     ports: &Ports<'_>,
     workspace: &Workspace,
     set: &ExtensionSet,
+    homes: &Homes,
     retained_blocks: &[String],
+    emit: &mut Emit<'_>,
 ) -> Result<Result<(Finalized, bool), GitFailure>, Termination> {
     ports.in_own_repository(|ports| {
         workspace_exclude::finalize(
@@ -805,7 +820,7 @@ pub fn reaggregate(
             &workspace.root,
             workspace.config.adopt_extensions,
             &bootstrap::eligible(ports, workspace, set),
-            &mut |_| Ok((Vec::new(), true)),
+            &mut |entry| bootstrap::exclude_lines(ports, workspace, homes, set, entry, emit),
             retained_blocks,
         )
     })

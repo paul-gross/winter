@@ -81,8 +81,10 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     let (env, start) = (cx.env, cx.cwd);
     let reconciled = match target {
         Some(name) => env_create::init_env(&ports, env, &mut diagnostics, start, name, &mut sink),
-        None if all => env_create::init_all(&ports, env, &mut diagnostics, start, &mut sink),
-        None => bootstrap::reconcile(&ports, env, &mut diagnostics, start, &mut sink)
+        None if all => {
+            env_create::init_all(&ports, env, cx.homes, &mut diagnostics, start, &mut sink)
+        }
+        None => bootstrap::reconcile(&ports, env, cx.homes, &mut diagnostics, start, &mut sink)
             .map_err(EnvInitError::from),
     };
     let ended = match reconciled {

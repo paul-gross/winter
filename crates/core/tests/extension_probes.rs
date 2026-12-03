@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use winter_workspace_core::{
-    Diagnostics, Log, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, PruneEnd, PruneRequest,
-    ReadFiles, collect, prune, reconcile, survey,
+    Diagnostics, Homes, Log, NoTrace, OsFiles, OsPrograms, PinPorts, ProcessEnv, PruneEnd,
+    PruneRequest, ReadFiles, collect, prune, reconcile, survey,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree, WorkspaceBuilder};
 
@@ -98,6 +98,10 @@ fn each_command_resolves_once_per_snapshot_and_init_twice() {
         programs: &programs,
         tracer: &NoTrace,
     };
+    let homes = Homes {
+        own: None,
+        user: |_| None,
+    };
     let mut err = Vec::new();
     let mut diagnostics = Diagnostics {
         err: &mut err,
@@ -113,11 +117,20 @@ fn each_command_resolves_once_per_snapshot_and_init_twice() {
         json: false,
     };
     let scanned = survey(&ports, &mut diagnostics, &root, request).expect("survey");
-    let end = prune(&ports, &mut diagnostics, &scanned, &mut |_, _| Ok(()));
+    let end = prune(&ports, &homes, &mut diagnostics, &scanned, &mut |_, _| {
+        Ok(())
+    });
     assert!(matches!(end, PruneEnd::Completed(_)));
     assert!(!root.join("projects/old").exists(), "a removal ran");
     assert_eq!(files.take(), 3, "prune survey and removal");
 
-    let _ = reconcile(&ports, &env, &mut diagnostics, &root, &mut |_, _| Ok(()));
+    let _ = reconcile(
+        &ports,
+        &env,
+        &homes,
+        &mut diagnostics,
+        &root,
+        &mut |_, _| Ok(()),
+    );
     assert_eq!(files.take(), 6, "init");
 }
