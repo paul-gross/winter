@@ -488,14 +488,6 @@ pub(crate) fn assert_unbuilt<T: std::fmt::Debug>(answer: Result<T, ProviderFailu
     );
 }
 
-/// The whole of scope `alpha`.
-pub(crate) fn target() -> Target {
-    Target {
-        scope: "alpha".to_owned(),
-        service: None,
-    }
-}
-
 /// A launch environment that changes nothing.
 pub(crate) fn environment() -> LaunchEnvironment {
     LaunchEnvironment {

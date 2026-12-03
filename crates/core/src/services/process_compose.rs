@@ -51,12 +51,15 @@ impl ServiceProvider for ProcessCompose {
 
     fn up(
         &self,
-        _: &mut Invocation<'_, '_>,
-        _: &Target,
-        _: &LaunchEnvironment,
-        _: Duration,
+        call: &mut Invocation<'_, '_>,
+        target: &Target,
+        env: &LaunchEnvironment,
+        budget: Duration,
     ) -> Result<(), ProviderFailure> {
-        unbuilt("up")
+        match lifecycle::up(call, target, env, budget)? {
+            lifecycle::Up::Started => Ok(()),
+            lifecycle::Up::Live => unbuilt("up"),
+        }
     }
 
     fn down(
@@ -116,7 +119,6 @@ fn unbuilt<T>(action: &str) -> Result<T, ProviderFailure> {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
     use super::{ProcessCompose, instance};
     use crate::files::MemoryFiles;
@@ -124,9 +126,7 @@ mod tests {
     use crate::services::host::{MemoryHost, ProviderHost};
     use crate::services::provider::*;
     use crate::services::testing::{Scripted, ended, invoking};
-    use crate::services::testing::{
-        Unread, assert_unbuilt, calling, calling_over, environment, target,
-    };
+    use crate::services::testing::{Unread, assert_unbuilt, calling, calling_over};
 
     #[test]
     fn backend_is_process_compose() {
@@ -193,14 +193,6 @@ mod tests {
         let failure = calling(&ProcessCompose, |provider, call| provider.declared(call))
             .expect_err("no file");
         assert_eq!(failure.exit, 1);
-    }
-
-    #[test]
-    fn up_fails_naming_the_action() {
-        let answer = calling(&ProcessCompose, |provider, call| {
-            provider.up(call, &target(), &environment(), Duration::from_secs(1))
-        });
-        assert_unbuilt(answer, "up");
     }
 
     const CONFIG: &str = "/ws/.winter/config/service-process-compose/config.toml";
