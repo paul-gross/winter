@@ -1,0 +1,114 @@
+repository
+    remotes/kit.git
+    kind: bare
+head
+    bea9b91a69d4f398ac01a087fc4d3d16ae440f85
+    refs/heads/main
+refs
+    refs/heads/main bea9b91a69d4f398ac01a087fc4d3d16ae440f85  
+worktrees
+    worktree <ROOT>/remotes/kit.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    bea9b91a69d4f398ac01a087fc4d3d16ae440f85  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    9f8615b9b62601eeb88a64cba79a5b717028b60c
+    refs/heads/main
+refs
+    refs/heads/main 9f8615b9b62601eeb88a64cba79a5b717028b60c  
+worktrees
+    worktree <ROOT>/ws
+    HEAD 9f8615b9b62601eeb88a64cba79a5b717028b60c
+    branch refs/heads/main
+    
+status
+    # branch.oid 9f8615b9b62601eeb88a64cba79a5b717028b60c
+    # branch.head main
+    1 .D N... 100644 100644 000000 ad1168a5de8337cd85e3ba68fe523a1fa6fd2d80 ad1168a5de8337cd85e3ba68fe523a1fa6fd2d80 AGENTS.winter.md
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+    # >>> winter-dir/projects (managed by winter)
+    /projects/
+    # <<< winter-dir/projects
+    
+    # >>> winter-workspace/artifacts (managed by winter)
+    /.winter/logs/
+    # <<< winter-workspace/artifacts
+    
+    # >>> winter-workspace/workspace-skills (managed by winter)
+    .claude/skills/ws-*
+    .claude/skills/ws
+    .codex/skills/ws-*
+    .codex/skills/ws
+    .opencode/skill/ws-*
+    .opencode/skill/ws
+    # <<< winter-workspace/workspace-skills
+    
+    # >>> winter-config (managed by winter)
+    .winter/config/**/*.local.*
+    # <<< winter-config
+    
+    # >>> kit (managed by winter)
+    /kit/
+    # <<< kit
+log
+    refs/heads/main
+    9f8615b9b62601eeb88a64cba79a5b717028b60c  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
+
+repository
+    ws/kit
+    kind: main
+dot-git
+    directory
+head
+    bea9b91a69d4f398ac01a087fc4d3d16ae440f85
+    refs/heads/main
+refs
+    refs/heads/main bea9b91a69d4f398ac01a087fc4d3d16ae440f85 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD bea9b91a69d4f398ac01a087fc4d3d16ae440f85  refs/remotes/origin/main
+    refs/remotes/origin/main bea9b91a69d4f398ac01a087fc4d3d16ae440f85  
+worktrees
+    worktree <ROOT>/ws/kit
+    HEAD bea9b91a69d4f398ac01a087fc4d3d16ae440f85
+    branch refs/heads/main
+    
+status
+    # branch.oid bea9b91a69d4f398ac01a087fc4d3d16ae440f85
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/kit.git
+in-progress
+exclude
+log
+    refs/heads/main
+    bea9b91a69d4f398ac01a087fc4d3d16ae440f85  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit

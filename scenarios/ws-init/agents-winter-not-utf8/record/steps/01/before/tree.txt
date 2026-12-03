@@ -1,0 +1,10 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/notes.git
+d ws
+d ws/.git
+d ws/.winter
+f - beea9dd5102ccaef54f465a5965d0a3ae2f8aae5 ws/.winter/config.toml
+f - 78e3c7b91724c3795abc34e9486a6894c5175b2a ws/AGENTS.winter.md

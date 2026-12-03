@@ -1,0 +1,13 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/plain.git
+d ws
+d ws/.git
+d ws/.winter
+f - 9a33cb40c88a9ae02da8d4419d5319f65d4d5205 ws/.winter/config.toml
+d ws/plain
+d ws/plain/.git
+f - be90fc99cd8cf2546c1e1a5d030b8bbf6eb2d2c1 ws/plain/index.md
+d ws/projects

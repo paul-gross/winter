@@ -1,0 +1,4 @@
+[[project_repository]]
+name = "pkg"
+url = "https://fixture.invalid/pkg.git"
+load = "eager"

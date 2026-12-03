@@ -1,0 +1,22 @@
+summary = "A project extension whose entry sets load = \"eager\" is reported as an error, still renders its project row, and the run exits 0."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "pkg"
+
+[[fixture.remote.commit]]
+message = "Initial pkg"
+files = { "winter-ext.toml" = "description = \"Pkg fixture extension\"\n\n[excludes]\npaths = [\"pkg-cache/\"]\n", "index.md" = "# Pkg\n" }
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

@@ -1,0 +1,114 @@
+repository
+    remotes/plain.git
+    kind: bare
+head
+    f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a
+    refs/heads/main
+refs
+    refs/heads/main f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a  
+worktrees
+    worktree <ROOT>/remotes/plain.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial plain
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    f6f384283ca72e1e3de8cada628ccaee8242aae3
+    refs/heads/main
+refs
+    refs/heads/main f6f384283ca72e1e3de8cada628ccaee8242aae3  
+worktrees
+    worktree <ROOT>/ws
+    HEAD f6f384283ca72e1e3de8cada628ccaee8242aae3
+    branch refs/heads/main
+    
+status
+    # branch.oid f6f384283ca72e1e3de8cada628ccaee8242aae3
+    # branch.head main
+    1 .D N... 100644 100644 000000 f7aaac08fbcdfe82ef69d039b2b5d6dba5af8328 f7aaac08fbcdfe82ef69d039b2b5d6dba5af8328 AGENTS.winter.md
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+    # >>> winter-dir/projects (managed by winter)
+    /projects/
+    # <<< winter-dir/projects
+    
+    # >>> winter-workspace/artifacts (managed by winter)
+    /.winter/logs/
+    # <<< winter-workspace/artifacts
+    
+    # >>> winter-workspace/workspace-skills (managed by winter)
+    .claude/skills/ws-*
+    .claude/skills/ws
+    .codex/skills/ws-*
+    .codex/skills/ws
+    .opencode/skill/ws-*
+    .opencode/skill/ws
+    # <<< winter-workspace/workspace-skills
+    
+    # >>> winter-config (managed by winter)
+    .winter/config/**/*.local.*
+    # <<< winter-config
+    
+    # >>> plain (managed by winter)
+    /plain/
+    # <<< plain
+log
+    refs/heads/main
+    f6f384283ca72e1e3de8cada628ccaee8242aae3  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
+
+repository
+    ws/plain
+    kind: main
+dot-git
+    directory
+head
+    f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a
+    refs/heads/main
+refs
+    refs/heads/main f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a refs/remotes/origin/main 
+    refs/remotes/origin/HEAD f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a  refs/remotes/origin/main
+    refs/remotes/origin/main f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a  
+worktrees
+    worktree <ROOT>/ws/plain
+    HEAD f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a
+    branch refs/heads/main
+    
+status
+    # branch.oid f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/plain.git
+in-progress
+exclude
+log
+    refs/heads/main
+    f32ae0ed5a74e01e0c2c2e9ac676fdd2fdf7c90a  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial plain

@@ -1,0 +1,19 @@
+summary = "A project without a manifest whose entry sets load = \"lazy\" and an entry renders a project row, since the row routes by its path under projects/."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "notes"
+
+[[fixture.remote.commit]]
+message = "Initial notes"
+files = { "index.md" = "# Notes\n" }
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"

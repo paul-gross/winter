@@ -1,0 +1,7 @@
+[[project_repository]]
+name = "notes"
+url = "https://fixture.invalid/notes.git"
+entry = ["index.md"]
+
+[[standalone_repository]]
+url = "https://fixture.invalid/kit.git"

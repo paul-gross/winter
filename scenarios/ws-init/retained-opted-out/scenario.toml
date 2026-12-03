@@ -1,0 +1,18 @@
+summary = "An AGENTS.winter.md that an extension = false standalone no longer renders a row into keeps its bytes."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\n\n[excludes]\npaths = [\"kit-cache/\"]\n", "index.md" = "# Kit\n" }
+
+[[step]]
+args = ["ws", "init"]
+stdout = "text"
+
+[deviation]
+decision = "decision:agent-ready-operation/extension-management/context-file-retention"
