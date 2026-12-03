@@ -1262,33 +1262,45 @@ fn a_streamed_program_that_does_not_exist_is_a_start_error_that_delivers_no_line
     assert_eq!(lines, 0);
 }
 
-fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+#[test]
+fn a_streamed_call_past_its_timeout_leaves_neither_the_shell_nor_its_child_alive() {
+    let tree = TempTree::new().expect("tree");
+    let mut invocation = tree.invocation(&std::env::current_exe().expect("test executable"));
+    invocation.args = ["--ignored", "--exact", "streaming_timeout_writers_fixture"]
+        .map(Into::into)
+        .to_vec();
+    invocation
+        .env
+        .set("WINTER_TEST_FIXTURE", "streaming_timeout_writers_fixture");
+    invocation.env.set(
+        "WINTER_TEST_TMPDIR",
+        tree.root().join("tmp").to_str().expect("tree path"),
+    );
+    let observed = winter_workspace_test_support::invoke(invocation).expect("fixture");
+    assert_eq!(
+        observed.exit,
+        winter_workspace_test_support::Exit::Code(0),
+        "{observed:?}"
+    );
 }
 
 #[test]
-fn a_streamed_call_past_its_timeout_leaves_neither_the_shell_nor_its_child_alive() {
+#[ignore]
+fn streaming_timeout_writers_fixture() {
+    if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok("streaming_timeout_writers_fixture") {
+        return;
+    }
     let (tree, programs) = pinned();
-    let args = [OsStr::new(
-        "sleep 300 & echo $! > child; echo $$ > shell; wait",
-    )];
-    let mut call = shell(&tree, &args);
-    call.timeout = Some(Duration::from_millis(500));
+    let (mut witness, _control) = lifetime(&tree, &programs);
+    // Both shells hold the witness until terminated. Keep the release channel
+    // held through the EOF assertion so natural fixture completion cannot pass.
+    // Inherit invoke's owned group so its bounded cleanup contains regressions.
+    let args = [OsStr::new(HELD_CHILD)];
+    let call = shell(&tree, &args);
 
     let exit = programs.stream(&call, &mut |_| {}).expect("stream");
 
     assert_eq!(exit, Exit::Signal(9));
-    for name in ["child", "shell"] {
-        let pid = std::fs::read_to_string(tree.root().join(name)).expect("a pid");
-        let pid = pid.trim();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while alive(pid) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!alive(pid), "{name} {pid} is still alive");
-    }
+    witness.ready();
+    witness.ended();
 }
