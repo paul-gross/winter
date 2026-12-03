@@ -544,9 +544,17 @@ fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
     ];
     let done = AtomicBool::new(false);
     let copy = skills(&ws).join("kit-a");
+    run(&ws, Some(&sources[0])).result.expect("baseline copy");
+    let observed = std::sync::Barrier::new(sources.len() + 1);
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
-            let mut seen = 0;
+            // Both writers finish their first attempt before this read and wait for the
+            // observation before continuing, so the positive count is not just a baseline read.
+            observed.wait();
+            let (skill, asset) = read_whole(&copy).expect("concurrent writers leave a whole copy");
+            assert!(skill.contains(&asset), "mixed tree: {skill:?} {asset:?}");
+            let mut seen = 1;
+            observed.wait();
             while !done.load(Ordering::Acquire) {
                 let Some((skill, asset)) = read_whole(&copy) else {
                     continue;
@@ -560,11 +568,16 @@ fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
             .iter()
             .map(|src| {
                 let ws = &ws;
+                let observed = &observed;
                 scope.spawn(move || {
-                    for _ in 0..40 {
+                    for round in 0..40 {
                         match run(ws, Some(src)).result {
                             Ok(()) | Err(InstallError::Io(_)) => {}
                             Err(other) => panic!("not a write failure: {other}"),
+                        }
+                        if round == 0 {
+                            observed.wait();
+                            observed.wait();
                         }
                     }
                 })
@@ -574,7 +587,10 @@ fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
             writer.join().unwrap();
         }
         done.store(true, Ordering::Release);
-        reader.join().unwrap();
+        assert!(
+            reader.join().unwrap() > 0,
+            "reader must observe a whole copy"
+        );
     });
     let finished = ReadFiles::read(&OsFiles, &copy.join("x.txt"))
         .unwrap()
