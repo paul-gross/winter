@@ -310,6 +310,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-gates",
             "workspace:manual-init",
             "workspace:manual-env",
+            "workspace:manual-agents",
             "workspace:manual-registration",
             "workspace:manual-service-status",
             "workspace:manual-service-restart",
@@ -351,6 +352,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
                     "verify that no ancestor holds `.winter/config.toml`",
                 ]
             } else if id == "workspace:manual-env"
+                || id == "workspace:manual-agents"
                 || id == "workspace:manual-service-status"
                 || id == "workspace:manual-service-restart"
                 || id == "workspace:manual-service-logs"

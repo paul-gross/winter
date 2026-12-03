@@ -119,6 +119,8 @@ A command that takes no sink, and whose text result has rows that belong on stde
 once the result is written, so that the command file still writes none: `ws connect` and `ws disconnect` call
 `tracking::report_stop`, which writes the failed and not attempted rows of a stopped text run, writes nothing under
 `--json`, and answers whether the run stopped.
+`agents` calls the crate-private `agent_models::matrix::report_unmatched` only after a successful human stdout
+write; the helper writes the unmatched-override notice through `diagnostics::notice`. JSON never calls it.
 
 A command that asks before it changes something calls `confirm::confirm` with `cx.out`, `cx.stdin`, and the question,
 before any mutation, returns its `Err` as the ending, and writes the prompt nowhere else. It takes one of two shapes,

@@ -503,6 +503,361 @@ destination, then remove only the exact fresh directory:
 `case "$tree" in "$base"/manual-env.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 On failure retain the tree and report the failed observation; never remove files beneath a still-running process.
 
+### `workspace:manual-agents`
+
+Exercises agent model and effort inspection through the built binary. Use when changing `agents`, its resolution,
+rendering, extension discovery, configuration, or served guidance. No network, service, or real extensions are needed.
+Complete the feature environment's provision step before building. This Linux/Bash procedure requires GNU coreutils
+and Python 3, including its PTY support.
+
+**Read-only planning.** If execution is not authorized, propose the fixture, invocations, expected results and evidence
+below without building, creating files or running the binary. State that runtime verification is not performed, and
+provide an actionable plan rather than merely naming this method. Reading the procedure is not runtime success.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds `.winter/config.toml`.
+Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run.
+After bootstrap, build with `cargo build --workspace --locked` in the provisioned checkout and
+resolve `target/debug/winter-workspace` to an absolute path. Export `BLIZZARD_TMPDIR` as an existing lease scratch
+directory. Save the following block as `manual-agents.sh` in scratch and run
+`bash "$BLIZZARD_TMPDIR/manual-agents.sh" "$(realpath target/debug/winter-workspace)"` from the checkout.
+The script checks the canonical scratch base and every ancestor through `/` for git file/directory, dangling git or
+config symlinks, bare-repository markers, and workspace configuration before creating a fresh tree. It constructs fresh
+shared and local config and extension files, uses `env -i`, bounds each product invocation, and executes only from the
+nested fixture. `workspace/` and `evidence/` are siblings; input copies, arguments, cwd, statuses, separate streams and
+before/after workspace snapshots of names, links, file bytes and metadata go under `evidence/`, never in the workspace.
+Intentional fixture edits happen between snapshots, never during an invocation. No invocation may mutate its input,
+including failures and help/topic runs: no generated files, state, lock, logs or rewrites. Never use a real workspace.
+Timeouts are failures, not expected refusals.
+
+```bash
+#!/usr/bin/env bash
+# Prepared fixture, not a build. Usage: bash manual-agents.sh /absolute/path/to/winter-workspace
+# Use only a binary built in a provisioned feature environment. Retains the entire tree.
+set -u
+if [ "$#" -ne 1 ] || [[ $1 != /* ]] || [ ! -x "$1" ]; then
+  echo "Supply the absolute path of the built winter-workspace executable" >&2; exit 2
+fi
+binary=$(realpath "$1") || exit 2
+base=$(realpath "${BLIZZARD_TMPDIR:?export the lease scratch directory}") || exit 2
+p=$base
+while :; do
+  if [ -e "$p/.git" ] || [ -L "$p/.git" ] || [ -e "$p/.winter/config.toml" ] || [ -L "$p/.winter/config.toml" ] ||
+    { [ -f "$p/HEAD" ] && [ -d "$p/objects" ] && [ -d "$p/refs" ]; }; then
+    printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; exit 2
+  fi
+  [ "$p" = / ] && break
+  p=$(dirname "$p")
+done
+tree=$(mktemp -d "$base/manual-agents.XXXXXX") || exit 2
+ws=$tree/workspace
+evidence=$tree/evidence
+mkdir -p "$ws/.winter" "$ws/nested" "$ws/sample/agents/sub" "$evidence" \
+  "$tree/home/.config" "$tree/cache" "$tree/tmp" "$tree/bin" "$tree/git-template" || exit 2
+pin=(env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home"
+  "XDG_CONFIG_HOME=$tree/home/.config" "XDG_CACHE_HOME=$tree/cache" "TMPDIR=$tree/tmp"
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "GIT_TEMPLATE_DIR=$tree/git-template"
+  "GIT_CEILING_DIRECTORIES=$base" GIT_TERMINAL_PROMPT=0 TZ=UTC LC_ALL=C.UTF-8 LANG=C.UTF-8
+  NO_COLOR=1 TERM=dumb COLUMNS=80 LINES=24 OTEL_SDK_DISABLED=true)
+cat >"$ws/.winter/config.toml" <<'EOF'
+adopt_extensions = "winter"
+[[standalone_repository]]
+name = "sample"
+path = "sample"
+[model_tiers.custom]
+claude = "custom-claude"
+[agent_model_overrides]
+missing = "sonnet"
+[agent_model_overrides.beta.codex]
+effort = "high"
+EOF
+cat >"$ws/.winter/config.local.toml" <<'EOF'
+[model_tiers.opus]
+codex = "local-opus-codex"
+EOF
+cat >"$ws/sample/winter-ext.toml" <<'EOF'
+prefix = "fx"
+agents_dir = "agents"
+EOF
+cat >"$ws/sample/agents/alpha.md" <<'EOF'
+---
+name: alpha
+description: Alpha fixture
+model: opus
+claude:
+  model: alpha-claude
+---
+Alpha body.
+EOF
+cat >"$ws/sample/agents/beta.md" <<'EOF'
+---
+name: beta
+description: Beta fixture
+model: sonnet
+---
+Beta body.
+EOF
+cp "$ws/.winter/config.toml" "$evidence/config.good"
+cp "$ws/.winter/config.local.toml" "$evidence/local.good"
+snapshot() {
+  (cd "$ws" && find . -printf '%y %p %l\n' | LC_ALL=C sort
+   cd "$ws" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+   cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | LC_ALL=C sort)
+}
+failed=0
+run() {
+  local label=$1 status; shift
+  printf '%s\n' "$*" >"$evidence/$label.argv"
+  printf '%s\n' "$ws/nested" >"$evidence/$label.cwd"
+  mkdir "$evidence/$label.input" || exit 2
+  cp -a "$ws/." "$evidence/$label.input/" || exit 2
+  snapshot >"$evidence/$label.before" || exit 2
+  (cd "$ws/nested" && "${pin[@]}" timeout -k 2s 15s "$binary" "$@") \
+    >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  status=$?
+  printf '%s\n' "$status" >"$evidence/$label.exit"
+  snapshot >"$evidence/$label.after" || exit 2
+  if ! cmp "$evidence/$label.before" "$evidence/$label.after" >"$evidence/$label.snapshot-diff"; then
+    echo "FAIL $label: workspace changed" >&2; failed=1
+  fi
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "FAIL $label: timeout or forced kill ($status)" >&2; failed=1
+  fi
+}
+run baseline agents --json
+run human agents
+cat >"$ws/sample/agents/duplicate.md" <<'EOF'
+---
+name: alpha
+description: Duplicate alpha
+model: sonnet
+---
+EOF
+run duplicate-json agents --json
+run duplicate-human agents
+rm "$ws/sample/agents/duplicate.md"
+cat >"$ws/.winter/config.local.toml" <<'EOF'
+[model_tiers.opus]
+codex = "edited-opus-codex"
+EOF
+run edited agents --json
+cp "$evidence/local.good" "$ws/.winter/config.local.toml"
+run recovered agents --json
+cat >"$ws/sample/agents/bad-tier.md" <<'EOF'
+---
+name: bad-tier
+description: Unknown tier
+model: unknown-fixture-tier
+---
+EOF
+run bad-tier agents --json
+rm "$ws/sample/agents/bad-tier.md"
+cat >"$ws/sample/agents/bad-native.md" <<'EOF'
+---
+name: bad-native
+description: Invalid codex native field
+model: sonnet
+codex:
+  extra: null
+---
+EOF
+run bad-native agents --json
+rm "$ws/sample/agents/bad-native.md"
+printf 'not frontmatter\n' >"$ws/sample/agents/broken.md"
+run broken agents --json
+rm "$ws/sample/agents/broken.md"
+printf '\377\n' >"$ws/sample/agents/nonutf8.md"
+run nonutf8 agents --json
+rm "$ws/sample/agents/nonutf8.md"
+printf 'ignored\n' >"$ws/sample/agents/README.md"
+cp "$ws/sample/agents/alpha.md" "$ws/sample/agents/sub/gamma.md"
+run ignored agents --json
+rm "$ws/sample/agents/README.md" "$ws/sample/agents/sub/gamma.md"
+# A tier-form override without a mapping is a per-harness failure, not a config failure.
+cat >>"$ws/.winter/config.local.toml" <<'EOF'
+[agent_model_overrides]
+unmapped = "custom"
+EOF
+run unmapped agents --json
+cp "$evidence/local.good" "$ws/.winter/config.local.toml"
+printf 'adopt_extensions = "none"\n' >"$evidence/none-line"
+{ cat "$evidence/none-line"; tail -n +2 "$evidence/config.good"; } >"$ws/.winter/config.toml"
+run none-json agents --json
+run none-human agents
+cp "$evidence/config.good" "$ws/.winter/config.toml"
+cat >>"$ws/.winter/config.toml" <<'EOF'
+[model_tiers.invalid]
+unknown_vendor = "bad"
+EOF
+run invalid-config agents --json
+cp "$evidence/config.good" "$ws/.winter/config.toml"
+run root-help --help
+run agents-help agents --help
+run root-topic context
+run agents-topic context agents
+# A PTY on stdout checks terminal styling while stderr remains separately captured.
+printf -v terminal_command '%q agents' "$binary"
+snapshot >"$evidence/terminal.before"
+printf '%s\n' "$ws/nested" >"$evidence/terminal.cwd"
+printf '%s\n' "$terminal_command" >"$evidence/terminal.argv"
+mkdir "$evidence/terminal.input"
+cp -a "$ws/." "$evidence/terminal.input/"
+(cd "$ws/nested" && "${pin[@]}" timeout -k 2s 15s python3 -c '
+import errno, os, pty, subprocess, sys
+master, slave = pty.openpty()
+child = subprocess.Popen([sys.argv[1], "agents"], stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE)
+os.close(slave)
+while True:
+    try:
+        data = os.read(master, 65536)
+    except OSError as e:
+        if e.errno == errno.EIO: break
+        raise
+    if not data: break
+    sys.stdout.buffer.write(data)
+os.close(master)
+sys.stderr.buffer.write(child.stderr.read())
+sys.exit(child.wait())
+' "$binary") \
+  >"$evidence/terminal.stdout" 2>"$evidence/terminal.stderr"
+status=$?
+printf '%s\n' "$status" >"$evidence/terminal.exit"
+snapshot >"$evidence/terminal.after"
+cmp "$evidence/terminal.before" "$evidence/terminal.after" >"$evidence/terminal.snapshot-diff" || failed=1
+if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then failed=1; fi
+# Assertions save both machine results and actionable diagnostics, independent of human layout.
+python3 - "$evidence" >"$evidence/checks.txt" 2>&1 <<'PY'
+import json, pathlib, sys
+e = pathlib.Path(sys.argv[1])
+failures = []
+def check(ok, text):
+    print(("PASS " if ok else "FAIL ") + text)
+    if not ok: failures.append(text)
+def out(n, ext): return (e / (n + "." + ext)).read_text(errors="replace")
+def doc(n):
+    raw = out(n, "stdout")
+    try:
+        value = json.loads(raw)
+        check(raw.endswith("\n") and raw.count("\n") == 1 and isinstance(value, dict), n + " single JSON line")
+        return value
+    except Exception as exc:
+        check(False, n + " JSON: " + str(exc)); return {}
+for name, expected in [("baseline",0),("human",0),("duplicate-json",0),("duplicate-human",0),
+                       ("edited",0),("recovered",0),("bad-tier",0),("bad-native",0),
+                       ("broken",0),("nonutf8",0),("ignored",0),("unmapped",0),("terminal",0),("none-json",0),
+                       ("none-human",0),("invalid-config",1),("root-help",0),
+                       ("agents-help",0),("root-topic",0),("agents-topic",0)]:
+    check(out(name,"exit").strip() == str(expected), name + " exit " + str(expected))
+check(not out("invalid-config","stdout"), "invalid config has empty stdout")
+check(bool(out("invalid-config","stderr").strip()), "invalid config diagnostic")
+d = doc("baseline")
+try:
+    tiers, overrides, agents = d["tiers"], d["agent_overrides"], d["agents"]
+    labels = sorted(set(x["label"] for x in tiers))
+    check([(x["label"],x["harness"]) for x in tiers] ==
+          [(l,h) for l in labels for h in ("claude","codex","opencode")], "tier sorting and harness order")
+    c = next(x for x in tiers if x["label"] == "custom" and x["harness"] == "codex")
+    check(all(c[k] is None for k in ("code_default","tier_override","effective","effective_layer")), "unmapped tier cell")
+    c = next(x for x in tiers if x["label"] == "opus" and x["harness"] == "codex")
+    check(c["tier_override"] == {"value":"local-opus-codex","source":"config.local.toml"}, "local tier provenance")
+    check([(x["harness"],x["agent"]) for x in agents] ==
+          [(h,a) for h in ("claude","codex","opencode") for a in ("alpha","beta")], "agent walk and harness order")
+    a = next(x for x in agents if x["agent"] == "alpha" and x["harness"] == "claude")
+    check(a["installed_name"] == "fx-alpha" and a["model"]["effective"] == "alpha-claude"
+          and a["model"]["effective_layer"] == "harness_block" and a["model"]["code_default"] is not None,
+          "alpha harness block and lower layer")
+    b = next(x for x in agents if x["agent"] == "beta" and x["harness"] == "codex")
+    check(b["effort"]["effective"] == "high" and b["effort"]["effective_layer"] == "agent_override"
+          and b["effort"]["agent_override"]["source"] == "config.toml"
+          and b["model"]["effective_layer"] == "code_default", "beta effort-only override")
+    check(a["effort"]["effective"] is None and a["effort"]["effective_layer"] == "inherited", "inherited effort")
+    check([x["agent"] for x in overrides] == sorted(x["agent"] for x in overrides), "override sorting")
+    check(not next(x for x in overrides if x["agent"] == "missing")["matches_installed"], "unmatched override")
+except (KeyError, StopIteration, TypeError) as exc: check(False, "baseline fields: " + repr(exc))
+check("missing" in out("human","stderr") and "unmatched" in out("human","stderr").lower()
+      or "missing" in out("human","stderr") and "matching no installed agent" in out("human","stderr").lower(),
+      "human unmatched warning")
+check("matching no installed agent" not in out("baseline","stderr").lower(), "JSON omits human unmatched warning")
+try:
+    f = doc("bad-tier")
+    bad = [x for x in f["agents"] if x["agent"] == "bad-tier"]
+    check(len(bad) == 3 and all(x["model"] is None and x["effort"] is None and
+          "unknown-fixture-tier" in x["error"] for x in bad), "unknown tier isolated to three cells")
+    n = [x for x in doc("bad-native")["agents"] if x["agent"] == "bad-native"]
+    check(len(n) == 3 and next(x for x in n if x["harness"] == "codex")["error"] is not None
+          and all(x["error"] is None for x in n if x["harness"] != "codex"), "native codex failure isolated")
+    u = next(x for x in doc("unmapped")["agent_overrides"] if x["agent"] == "unmapped")
+    check(u["harnesses"]["codex"]["error"] is not None, "unmapped override error")
+    check("unmapped" in out("unmapped","stderr"), "unmapped override emits warning")
+    check(all(x["agent"] not in ("gamma","README") for x in doc("ignored")["agents"]), "ignored files skipped")
+    for case, filename in (("broken","broken.md"),("nonutf8","nonutf8.md")):
+        check(all(x["agent"] != case for x in doc(case)["agents"]), case + " file skipped")
+        err = out(case,"stderr")
+        check(filename in err and "sample" in err, case + " warning names file and extension")
+    dup = doc("duplicate-json")["agents"]
+    check(all(sum(x["agent"] == "alpha" and x["harness"] == h for x in dup) == 2
+              for h in ("claude","codex","opencode")), "duplicate JSON entries retained")
+    human = out("duplicate-human","stdout")
+    check(sum("alpha" in line and "sample" in line for line in human.splitlines()) == 1, "duplicate human row collapsed")
+    def opus(n):
+        return next(x for x in doc(n)["tiers"] if x["label"] == "opus" and x["harness"] == "codex")["effective"]
+    check(opus("edited") == "edited-opus-codex" and opus("recovered") == "local-opus-codex",
+          "local edit visible and recovery")
+    check("alpha" in out("terminal","stdout") and "beta" in out("terminal","stdout"), "terminal transcript contains agents")
+except (KeyError, StopIteration, TypeError) as exc: check(False, "fault fields: " + repr(exc))
+n = doc("none-json")
+try:
+    check(n["agents"] == [] and all(not x["matches_installed"] for x in n["agent_overrides"]), "none adoption")
+except (KeyError, TypeError) as exc: check(False, "none fields: " + repr(exc))
+check("(no installed agents)" in out("none-human","stdout"), "none human layout")
+check("agents" in out("root-help","stdout"), "root help exposes agents")
+check("--json" in out("agents-help","stdout"), "agents help exposes JSON")
+check("agents" in out("root-topic","stdout"), "root topic links agents")
+topic = out("agents-topic","stdout").lower()
+for word in ("model", "effort", "override", "agent"):
+    check(word in topic, "topic mentions " + word)
+print("MANUAL: inspect human tables, warning causes, topic layers/precedence, inherited effort, fields, failed cells and unmatched overrides.")
+sys.exit(bool(failures))
+PY
+checks=$?
+cat "$evidence/checks.txt"
+printf 'Fixture and evidence retained: %s\n' "$tree"
+if [ "$failed" -ne 0 ] || [ "$checks" -ne 0 ]; then exit 1; fi
+echo "Automated checks passed; manual guidance and human-layout inspection still required."
+```
+
+**Expected results and manual observations.** Review `checks.txt`, all exits and streams, and every snapshot diff.
+All invocations exit 0 except `invalid-config`, which exits 1 with empty stdout and a configuration diagnostic.
+Per-agent and per-harness failures retain successful inspection results rather than failing the command. JSON is one
+line with ordered tiers, harnesses, per-agent entries, override provenance, null inherited cells, and isolated errors.
+Unknown tiers fail three agent cells; the invalid native field fails only Codex. Malformed frontmatter and invalid UTF-8
+are skipped with warnings naming the file and extension. README and nested files are ignored. Duplicate JSON entries
+remain, while the human row collapses. Local edits are visible immediately and restoring them restores the baseline.
+Disabled adoption gives no installed agents; invalid configuration is a command failure. Check these against the
+script's assertions, including the unmapped tier override and unmatched override.
+
+Inspect human tables for legible columns, effective model and effort values, warning causes, unmatched overrides and
+the collapsed duplicate row. Inspect help and both context topics for discoverability, precedence, layers, inherited
+effort, JSON fields and failure guidance; keyword assertions alone do not prove that guidance correct. The ordinary
+redirected runs and the Python PTY run both retain `NO_COLOR=1` and `TERM=dumb`. Inspect redirected JSON/human output
+for no terminal escape sequences. The PTY attaches only product stdout to a terminal; product stderr is separately
+piped and retained in `terminal.stderr`, not merged into `terminal.stdout`. Inspect terminal output for readable
+tables and terminal styling, allowing PTY newline translation. Styling depends on the output stream being a terminal;
+`NO_COLOR` and `TERM` do not disable it. This exercises terminal stdout, not an interactive controlling-terminal
+session. Record these observations separately from the
+script's automatic verdict.
+
+Run `workspace:manual-registration` separately in its own disposable scratch checkout, retaining separate
+discovery/build evidence; help checks here do not prove registration behavior. The evaluator runs and scores the
+separate read-only cold probes using [cold-evaluation.md](./cold-evaluation.md#agent-inspection), with its file-access
+restriction for sampled agents. Cold routing/behavior evidence is not runtime verification.
+
+**Success.** All checks, manual observations, exits and unchanged per-invocation snapshots must agree.
+Retain fixture inputs, command/cwd, streams, statuses, snapshots, terminal observations, registration evidence, and
+cold-probe reached/behaved verdicts separately. The script retains the entire fresh tree; retain it on failure and
+report the mismatch. Archive evidence outside the tree before any authorized cleanup, record that destination, and
+remove only the exact fresh directory after confirming no process remains. Never remove a live workspace or files
+beneath a running process. Distinguish proposed, blocked and actually observed results.
+
 ### `workspace:manual-registration`
 
 Exercises command discovery: that the build picks up a new command file, and that the build script itself stops the
