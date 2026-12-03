@@ -16,6 +16,8 @@ Without a target, the command loads the workspace configuration before changing 
 1. **Projects:** create `projects/`, maintain workspace exclude blocks, and reconcile each declared project there.
 2. **Standalones:** reconcile declared standalones at their configured locations, then finalize workspace exclude
    ownership. This target is skipped when there are no standalones or qualifying projects; finalization still runs.
+   When the target runs, after finalization, the entries of `[agent_model_overrides]` naming no installed agent are
+   warned of on stdout; the warning does not change the target's success.
 3. **Safety rules:** refresh an existing managed safety block in `AGENTS.md`. An unowned file is not adopted or
    replaced; a conflicting block is reported without replacement.
 

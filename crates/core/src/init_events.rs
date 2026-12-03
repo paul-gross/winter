@@ -136,6 +136,9 @@ pub enum Action {
     AgentRemoved,
     AgentParseWarning,
     AgentRenderWarning,
+    /// `detail`: the override agents no installed agent is named, each quoted, with the advice to fix or remove
+    /// them. The repo is `agent_model_overrides` and the location empty.
+    AgentOverrideWarning,
     /// `detail`: the workspace prefix and skill count.
     WorkspaceSkillsInstalled,
 }
@@ -193,6 +196,7 @@ impl Action {
             Self::AgentRemoved => "agent_removed",
             Self::AgentParseWarning => "agent_parse_warning",
             Self::AgentRenderWarning => "agent_render_warning",
+            Self::AgentOverrideWarning => "agent_override_warning",
             Self::WorkspaceSkillsInstalled => "workspace_skills_installed",
         }
     }

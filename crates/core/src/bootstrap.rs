@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
+use crate::agent_models;
 use crate::agents_md::{self, Placement};
 use crate::config_load;
 use crate::config_model::Workspace;
@@ -179,6 +180,7 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
                 Action::AgentRemoved => (Stdout, format!("agent removed: {location}")),
                 Action::AgentParseWarning
                 | Action::AgentRenderWarning
+                | Action::AgentOverrideWarning
                 | Action::WorkspaceSkillsInstalled => {
                     (Stdout, format!("{} {detail}", action.wire_name()))
                 }
@@ -554,6 +556,11 @@ fn reconcile_loaded(
     for event in blocks {
         emit(event)?;
     }
+    if active {
+        agent_models::overrides::check_overrides(ports, workspace, &second, diagnostics, sink)?;
+    }
+    let mut emit = |event: InitEvent| sink(&event, diagnostics);
+    let emit: &mut Emit<'_> = &mut emit;
     standalone_ok &= extensions::context_file::render(ports, workspace, &second, emit)?;
     if active {
         emit(InitEvent::TargetCompleted {
@@ -755,6 +762,7 @@ mod tests {
                 "provision_teardown_finished",
             ),
             (Action::ExtensionWarning, "extension_warning"),
+            (Action::AgentOverrideWarning, "agent_override_warning"),
         ] {
             assert_eq!(action.wire_name(), name);
         }
@@ -804,6 +812,7 @@ mod tests {
             Action::WouldProvisionTeardown,
             Action::ProvisionTeardownFinished,
             Action::ExtensionWarning,
+            Action::AgentOverrideWarning,
         ] {
             assert_eq!(
                 document(&InitEvent::RepoAction {
@@ -878,6 +887,13 @@ mod tests {
                 "agent_render_warning",
                 "detail",
                 "agent_render_warning detail",
+            ),
+            (
+                "agent_model_overrides",
+                Action::AgentOverrideWarning,
+                "agent_override_warning",
+                "detail",
+                "agent_override_warning detail",
             ),
             (
                 "workspace",
