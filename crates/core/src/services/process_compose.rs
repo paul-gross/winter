@@ -56,10 +56,7 @@ impl ServiceProvider for ProcessCompose {
         env: &LaunchEnvironment,
         budget: Duration,
     ) -> Result<(), ProviderFailure> {
-        match lifecycle::up(call, target, env, budget)? {
-            lifecycle::Up::Started => Ok(()),
-            lifecycle::Up::Live => unbuilt("up"),
-        }
+        lifecycle::up(call, target, env, budget).map_err(ProviderFailure::from)
     }
 
     fn down(
