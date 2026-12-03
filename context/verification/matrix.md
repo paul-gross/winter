@@ -2039,10 +2039,10 @@ run context-init context ws/init
 Help and context exit 0; `all-refused`, a target given with `--all`, exits 1 with the refusal on stderr and no
 reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`, ordered
 repository steps, repeat commands, failure exits, refresh ownership, the extension blocks and `AGENTS.winter.md`, and
-the work reconciliation leaves out. It names no
-unsupported command form as implemented. Run `workspace:manual-registration` separately in its own disposable scratch
-checkout; retain that method's evidence too. Broken-output termination and stopped admission/joining are checked by the
-executable and component methods, not by sending more signals here.
+the work reconciliation leaves out. It names no unsupported command form as implemented. Run
+`workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's evidence too.
+Broken-output termination and stopped admission/joining are checked by the executable and component methods, not by
+sending more signals here.
 
 **Feature environment.** After **Setup**, in a fixture of its own:
 
@@ -2488,9 +2488,8 @@ never signal another environment's processes. Archive evidence outside `$tree`, 
 
 Exercises `ws prune` through the built binary: its preview, prompt, removals, retentions, JSON, and the refresh of
 extension exclude blocks. Use it when changing the scan, the retention checks, the removal, the confirmation, the
-refresh, or the command wiring. Component and executable tests
-cover the same contract automatically; this exercise checks the built binary against disposable repositories. It needs
-`jq`.
+refresh, or the command wiring. Component and executable tests cover the same contract automatically; this exercise
+checks the built binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. The
