@@ -992,3 +992,290 @@ fn space_kinds_under_a_leading_tilde_resolve_through_the_invocations_homes() {
     );
     assert!(!home.exists());
 }
+
+const AGENT: &[u8] = b"---\ndescription: d\n---\nbody\n";
+const OVERRIDE_TIERS: &str = "[model_tiers.deep]\nclaude = 'opus'\n[agent_model_overrides]\n";
+
+/// A workspace whose standalones each hold the agent files given for them, under `adopt` and with the
+/// overrides `overrides`, each set to the tier `deep`; no overrides means no `[agent_model_overrides]`.
+fn agents_fixture(adopt: &str, standalones: &[Standalone<'_>], overrides: &[&str]) -> TempTree {
+    let tree = TempTree::new().expect("isolated tree");
+    let mut config = format!("adopt_extensions = '{adopt}'\n");
+    for (name, _) in standalones {
+        config.push_str(&format!(
+            "[[standalone_repository]]\nname = '{name}'\nurl = 'https://fixture.invalid/{name}.git'\n"
+        ));
+    }
+    if !overrides.is_empty() {
+        config.push_str(OVERRIDE_TIERS);
+        for agent in overrides {
+            config.push_str(&format!("{agent} = 'deep'\n"));
+        }
+    }
+    let mut builder = WorkspaceBuilder::new(&tree).config(&config);
+    for (name, files) in standalones {
+        let mut files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec()))
+            .collect();
+        files.push(("README".into(), b"fixture\n".to_vec()));
+        builder = builder.remote(
+            name,
+            vec![CommitSpec {
+                message: "seed".into(),
+                files,
+                ..CommitSpec::default()
+            }],
+        );
+    }
+    builder.root_repository("").build().expect("workspace");
+    tree
+}
+
+/// A standalone's name and the agent files it holds, each a path and its bytes.
+type Standalone<'a> = (&'a str, Vec<(&'a str, &'a [u8])>);
+
+const WARNING: &str = "agent_override_warning";
+
+fn override_warnings(rows: &[Value]) -> Vec<&Value> {
+    rows.iter()
+        .filter(|e| e["type"] == "repo_action" && e["action"] == WARNING)
+        .collect()
+}
+
+fn detail(names: &str) -> String {
+    format!(
+        "unknown agent name(s) in [agent_model_overrides]: {names} (no matching installed agent — check for a \
+         typo or remove the entry)"
+    )
+}
+
+fn json_rows(ended: &Ended) -> Vec<Value> {
+    in_process::parsed(&ended.stdout)
+}
+
+#[test]
+fn overrides_naming_no_agent_are_warned_of_once_after_finalization_and_the_target_succeeds() {
+    let tree = agents_fixture(
+        "all",
+        &[(
+            "tools",
+            vec![("agents/alpha.md", AGENT), ("index.md", b"context\n")],
+        )],
+        &["alpha", "ghost", "Zed"],
+    );
+    let rows = run(&tree, true).events(0, "json");
+    assert_eq!(
+        override_warnings(&rows),
+        [&json!({
+            "type": "repo_action", "repo": "agent_model_overrides", "location": "",
+            "action": WARNING, "detail": detail("'Zed', 'ghost'"),
+        })]
+    );
+    let position =
+        |found: &dyn Fn(&Value) -> bool| rows.iter().position(found).expect("the event is present");
+    let warning = position(&|e| e["action"] == WARNING);
+    let finalized = rows
+        .iter()
+        .rposition(|e| {
+            e["action"] == "workspace_excludes_updated" || e["action"] == "exclude_block_created"
+        })
+        .expect("finalization events");
+    let completed = position(&|e| e["type"] == "target_completed" && e["target"] == "standalone/");
+    assert!(finalized < warning && warning < completed, "{rows:?}");
+    assert_eq!(rows[completed]["success"], true);
+    assert!(
+        rows[warning..completed]
+            .iter()
+            .any(|e| e["action"] == "agents_winter_updated"),
+        "the context file renders after the check: {rows:?}"
+    );
+
+    let text = run(&tree, false);
+    text.assert_success("text");
+    assert!(
+        text.stdout.lines().any(|line| line
+            == format!(
+                "[agent_model_overrides] {WARNING} {}",
+                detail("'Zed', 'ghost'")
+            )),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("✓ standalone/ done"),
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn without_overrides_nothing_is_read_or_reported() {
+    let tree = agents_fixture(
+        "all",
+        &[(
+            "tools",
+            vec![("agents/alpha.md", AGENT), ("agents/bad.md", b"\xff")],
+        )],
+        &[],
+    );
+    let rows = run(&tree, true).events(0, "no overrides");
+    assert!(override_warnings(&rows).is_empty(), "{rows:?}");
+}
+
+#[test]
+fn every_adoption_mode_reads_the_agents_and_none_reads_them_as_all() {
+    for adopt in ["none", "all"] {
+        let tree = agents_fixture(
+            "winter",
+            &[("tools", vec![("agents/alpha.md", AGENT)])],
+            &["alpha"],
+        );
+        write(
+            &tree,
+            CONFIG,
+            &read(&tree, CONFIG).replace("'winter'", &format!("'{adopt}'")),
+        );
+        let rows = run(&tree, true).events(0, adopt);
+        assert!(override_warnings(&rows).is_empty(), "{adopt}: {rows:?}");
+    }
+    let tree = agents_fixture(
+        "winter",
+        &[("tools", vec![("agents/alpha.md", AGENT)])],
+        &["alpha"],
+    );
+    let rows = run(&tree, true).events(0, "winter without a manifest");
+    assert_eq!(override_warnings(&rows)[0]["detail"], detail("'alpha'"));
+}
+
+#[test]
+fn an_extension_whose_source_is_missing_contributes_no_name() {
+    let tree = agents_fixture(
+        "all",
+        &[("tools", vec![("agents/alpha.md", AGENT)])],
+        &["alpha", "beta"],
+    );
+    write(
+        &tree,
+        CONFIG,
+        &read(&tree, CONFIG).replace(
+            "[model_tiers.deep]",
+            "[[standalone_repository]]\nname = 'gone'\n[model_tiers.deep]",
+        ),
+    );
+    let ended = run(&tree, true);
+    ended.assert_reported("the missing source fails its checkout");
+    let rows = json_rows(&ended);
+    assert!(
+        rows.iter()
+            .any(|e| e["type"] == "repo_error" && e["repo"] == "gone"),
+        "{rows:?}"
+    );
+    assert_eq!(override_warnings(&rows)[0]["detail"], detail("'beta'"));
+}
+
+#[test]
+fn an_agent_file_that_does_not_parse_is_skipped_silently_and_its_override_warned_of() {
+    let tree = agents_fixture(
+        "all",
+        &[(
+            "tools",
+            vec![
+                ("agents/alpha.md", AGENT),
+                ("agents/broken.md", b"no frontmatter\n"),
+            ],
+        )],
+        &["alpha", "broken"],
+    );
+    let rows = run(&tree, true).events(0, "unparsable");
+    assert_eq!(override_warnings(&rows)[0]["detail"], detail("'broken'"));
+}
+
+#[test]
+fn a_non_utf8_agent_file_is_one_warning_record_naming_it() {
+    let tree = agents_fixture(
+        "all",
+        &[(
+            "tools",
+            vec![("agents/alpha.md", AGENT), ("agents/bad.md", b"\xff")],
+        )],
+        &["alpha", "bad"],
+    );
+    let ended = run(&tree, true);
+    ended.assert_succeeded("not UTF-8");
+    let path = tree.workspace_dir().join("tools/agents/bad.md");
+    assert_eq!(
+        ended.stderr,
+        format!("{}: the file is not UTF-8\n", path.display())
+    );
+    assert_eq!(
+        override_warnings(&json_rows(&ended))[0]["detail"],
+        detail("'bad'")
+    );
+}
+
+#[test]
+fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension() {
+    let tree = agents_fixture(
+        "all",
+        &[
+            (
+                "tools",
+                vec![
+                    ("agents/alpha.md", AGENT),
+                    ("winter-ext.toml", b"hooks = 1\n"),
+                ],
+            ),
+            ("kit", vec![("agents/beta.md", AGENT)]),
+        ],
+        &["alpha", "beta"],
+    );
+    let ended = run(&tree, false);
+    ended.assert_succeeded("hooks not a table");
+    assert_eq!(
+        ended
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("tools: "))
+            .collect::<Vec<_>>(),
+        ["tools: the manifest's `hooks` is not a table"],
+        "{}",
+        ended.stderr
+    );
+    assert!(
+        ended.stdout.contains(&detail("'alpha'")),
+        "{}",
+        ended.stdout
+    );
+}
+
+#[test]
+fn a_name_declared_twice_satisfies_its_override_without_a_message() {
+    let named = b"---\nname: alpha\ndescription: d\n---\nbody\n" as &[u8];
+    for standalones in [
+        vec![(
+            "tools",
+            vec![("agents/alpha.md", AGENT), ("agents/other.md", named)],
+        )],
+        vec![
+            ("tools", vec![("agents/alpha.md", AGENT)]),
+            ("kit", vec![("agents/other.md", named)]),
+        ],
+    ] {
+        let tree = agents_fixture("all", &standalones, &["alpha"]);
+        let rows = run(&tree, true).events(0, "a repeated name");
+        assert!(override_warnings(&rows).is_empty(), "{rows:?}");
+    }
+}
+
+#[test]
+fn a_skipped_standalone_target_checks_no_override() {
+    let tree = agents_fixture("all", &[], &["ghost"]);
+    let rows = run(&tree, true).events(0, "skipped target");
+    assert!(
+        !rows
+            .iter()
+            .any(|e| e["type"] == "target_started" && e["target"] == "standalone/")
+    );
+    assert!(override_warnings(&rows).is_empty(), "{rows:?}");
+}
