@@ -1,7 +1,9 @@
-//! The results of a doctor probe, and the parser that reads one probe's output into them.
+//! The results of a doctor probe and the findings of a lint check, and the parsers that read one script's output into
+//! them.
 //!
-//! The parser is pure: it takes the text a probe wrote and the way it exited, and starts nothing.
+//! The parsers are pure: each takes the text a script wrote and the way it exited, and starts nothing.
 
+mod digits;
 mod json;
 
 use json::Value;
@@ -25,8 +27,24 @@ pub struct ProbeResult {
     pub remediation: Option<String>,
 }
 
+/// One finding protocol record, or one the binary composes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintFinding {
+    /// As a [`ProbeResult`]'s source.
+    pub source: String,
+    pub check: String,
+    pub status: CheckStatus,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<i64>,
+    pub remediation: Option<String>,
+}
+
 /// The name a result carries when the probe's output, not a probe record, is what it reports.
 const PROTOCOL_NAME: &str = "doctor";
+
+/// The check a finding carries when the lint check's output, not a finding record, is what it reports.
+const LINT_CHECK: &str = "lint";
 
 /// How many characters of an unreadable line its message quotes.
 const QUOTED_LINE: usize = 80;
@@ -34,19 +52,10 @@ const QUOTED_LINE: usize = 80;
 /// The results of one probe: one per non-blank stdout line in order, then a `fail` when `exit` is not zero.
 /// `exit` is the exit code, or minus the signal number when the probe was killed.
 pub fn parse_probe_output(source: &str, stdout: &str, stderr: &str, exit: i32) -> Vec<ProbeResult> {
-    let mut results: Vec<ProbeResult> = lines(stdout)
-        .into_iter()
-        .map(strip)
-        .filter(|line| !line.is_empty())
-        .map(|line| read_line(source, line))
+    let mut results: Vec<ProbeResult> = records(stdout)
+        .map(|line| read_probe_line(source, line))
         .collect();
-    if exit != 0 {
-        let stderr = strip(stderr);
-        let message = if stderr.is_empty() {
-            format!("probe exited with code {exit}")
-        } else {
-            stderr.to_owned()
-        };
+    if let Some(message) = exit_message(stderr, exit, "probe") {
         results.push(result(
             source,
             PROTOCOL_NAME,
@@ -56,6 +65,39 @@ pub fn parse_probe_output(source: &str, stdout: &str, stderr: &str, exit: i32) -
         ));
     }
     results
+}
+
+/// The findings of one lint check: one per non-blank stdout line in order, then a `fail` when `exit` is not zero.
+/// `exit` is the exit code, or minus the signal number when the check was killed.
+pub fn parse_lint_output(source: &str, stdout: &str, stderr: &str, exit: i32) -> Vec<LintFinding> {
+    let mut findings: Vec<LintFinding> = records(stdout)
+        .map(|line| read_lint_line(source, line))
+        .collect();
+    if let Some(message) = exit_message(stderr, exit, "lint check") {
+        findings.push(lint_violation(source, CheckStatus::Fail, message));
+    }
+    findings
+}
+
+/// The non-blank lines of `stdout`, each stripped.
+fn records(stdout: &str) -> impl Iterator<Item = &str> {
+    lines(stdout)
+        .into_iter()
+        .map(strip)
+        .filter(|line| !line.is_empty())
+}
+
+/// The message of the `fail` a non-zero `exit` appends: the stripped stderr, or one naming the exit code.
+fn exit_message(stderr: &str, exit: i32, what: &str) -> Option<String> {
+    if exit == 0 {
+        return None;
+    }
+    let stderr = strip(stderr);
+    Some(if stderr.is_empty() {
+        format!("{what} exited with code {exit}")
+    } else {
+        stderr.to_owned()
+    })
 }
 
 fn result(
@@ -78,45 +120,147 @@ fn violation(source: &str, message: String) -> ProbeResult {
     result(source, PROTOCOL_NAME, CheckStatus::Warn, message, None)
 }
 
-fn read_line(source: &str, line: &str) -> ProbeResult {
+fn lint_violation(source: &str, status: CheckStatus, message: String) -> LintFinding {
+    LintFinding {
+        source: source.to_owned(),
+        check: LINT_CHECK.to_owned(),
+        status,
+        message,
+        file: None,
+        line: None,
+        remediation: None,
+    }
+}
+
+/// The pairs of the one object `line` holds, or the message of the violation it is instead.
+fn read_object(line: &str) -> Result<Vec<(String, Value)>, String> {
     let Some(value) = json::parse(line) else {
         let start: String = line.chars().take(QUOTED_LINE).collect();
-        return violation(source, format!("unparseable line: {start}"));
+        return Err(format!("unparseable line: {start}"));
     };
-    let Value::Dict(pairs) = value else {
-        return violation(
-            source,
-            format!("expected JSON object, got {}", value.type_name()),
-        );
+    match value {
+        Value::Dict(pairs) => Ok(pairs),
+        other => Err(format!("expected JSON object, got {}", other.type_name())),
+    }
+}
+
+/// The value of `key` in `pairs`.
+fn field<'a>(pairs: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    pairs.iter().find(|(name, _)| name == key).map(|(_, v)| v)
+}
+
+/// The status `pairs` give, or the message naming the unknown status given instead.
+fn read_status(pairs: &[(String, Value)]) -> Result<CheckStatus, String> {
+    match field(pairs, "status") {
+        Some(Value::Str(text)) if text == "pass" => Ok(CheckStatus::Pass),
+        Some(Value::Str(text)) if text == "warn" => Ok(CheckStatus::Warn),
+        Some(Value::Str(text)) if text == "fail" => Ok(CheckStatus::Fail),
+        other => {
+            let given = other.map_or_else(|| "None".to_owned(), Value::to_text);
+            Err(format!(
+                "unknown status `{given}` (expected pass/warn/fail)"
+            ))
+        }
+    }
+}
+
+/// The message `pairs` give: absent or null is empty, and any other value is its text.
+fn read_message(pairs: &[(String, Value)]) -> String {
+    match field(pairs, "message") {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => value.to_text(),
+    }
+}
+
+/// The remediation `pairs` give: a falsy value is none, and any other is its text.
+fn read_remediation(pairs: &[(String, Value)]) -> Option<String> {
+    field(pairs, "remediation")
+        .filter(|value| value.is_truthy())
+        .map(Value::to_text)
+}
+
+fn read_probe_line(source: &str, line: &str) -> ProbeResult {
+    let pairs = match read_object(line) {
+        Ok(pairs) => pairs,
+        Err(message) => return violation(source, message),
     };
-    let field = |key: &str| pairs.iter().find(|(name, _)| name == key).map(|(_, v)| v);
-    let name = match field("name") {
+    let name = match field(&pairs, "name") {
         Some(Value::Str(name)) if !name.is_empty() => name.as_str(),
         _ => return violation(source, "probe missing `name`".to_owned()),
     };
-    let status = match field("status") {
-        Some(Value::Str(text)) if text == "pass" => CheckStatus::Pass,
-        Some(Value::Str(text)) if text == "warn" => CheckStatus::Warn,
-        Some(Value::Str(text)) if text == "fail" => CheckStatus::Fail,
-        other => {
-            let given = other.map_or_else(|| "None".to_owned(), Value::to_text);
-            return result(
+    let status = match read_status(&pairs) {
+        Ok(status) => status,
+        Err(message) => return result(source, name, CheckStatus::Warn, message, None),
+    };
+    result(
+        source,
+        name,
+        status,
+        read_message(&pairs),
+        read_remediation(&pairs),
+    )
+}
+
+fn read_lint_line(source: &str, line: &str) -> LintFinding {
+    let pairs = match read_object(line) {
+        Ok(pairs) => pairs,
+        Err(message) => return lint_violation(source, CheckStatus::Warn, message),
+    };
+    let check = match field(&pairs, "check").filter(|value| value.is_truthy()) {
+        Some(value) => Some(value),
+        None => field(&pairs, "name"),
+    };
+    let check = match check {
+        Some(Value::Str(check)) if !check.is_empty() => check.clone(),
+        _ => {
+            return lint_violation(
                 source,
-                name,
                 CheckStatus::Warn,
-                format!("unknown status `{given}` (expected pass/warn/fail)"),
-                None,
+                "finding missing `check`".to_owned(),
             );
         }
     };
-    let message = match field("message") {
-        None | Some(Value::Null) => String::new(),
-        Some(value) => value.to_text(),
+    let status = match read_status(&pairs) {
+        Ok(status) => status,
+        Err(message) => {
+            return LintFinding {
+                source: source.to_owned(),
+                check,
+                status: CheckStatus::Warn,
+                message,
+                file: None,
+                line: None,
+                remediation: None,
+            };
+        }
     };
-    let remediation = field("remediation")
-        .filter(|value| value.is_truthy())
-        .map(Value::to_text);
-    result(source, name, status, message, remediation)
+    LintFinding {
+        source: source.to_owned(),
+        check,
+        status,
+        message: read_message(&pairs),
+        file: read_file(&pairs),
+        line: read_line_number(&pairs),
+        remediation: read_remediation(&pairs),
+    }
+}
+
+/// The file `pairs` give: a non-empty string, else none.
+fn read_file(pairs: &[(String, Value)]) -> Option<String> {
+    match field(pairs, "file") {
+        Some(Value::Str(file)) if !file.is_empty() => Some(file.clone()),
+        _ => None,
+    }
+}
+
+/// The line `pairs` give: an integer, or a string whose stripped form is all decimal digits, that fits an `i64`;
+/// else none. A boolean is not an integer here.
+fn read_line_number(pairs: &[(String, Value)]) -> Option<i64> {
+    match field(pairs, "line") {
+        Some(Value::Int(digits)) => digits.parse().ok(),
+        Some(Value::Str(text)) => digits::read(strip(text)),
+        _ => None,
+    }
 }
 
 /// `text` split into lines at the boundaries the reference tool's `splitlines` uses; no line keeps its ending.
@@ -377,5 +521,144 @@ mod tests {
     #[test]
     fn a_clean_exit_with_no_output_gives_nothing() {
         assert!(parse_probe_output("ext", "", "ignored", 0).is_empty());
+    }
+
+    fn lint(stdout: &str) -> LintFinding {
+        let mut findings = parse_lint_output("ext", stdout, "", 0);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        findings.remove(0)
+    }
+
+    fn line_of(value: &str) -> Option<i64> {
+        lint(&format!(
+            r#"{{"check":"c","status":"pass","line":{value}}}"#
+        ))
+        .line
+    }
+
+    fn file_of(value: &str) -> Option<String> {
+        lint(&format!(
+            r#"{{"check":"c","status":"pass","file":{value}}}"#
+        ))
+        .file
+    }
+
+    #[test]
+    fn the_check_is_a_truthy_check_else_the_name() {
+        for (line, expected) in [
+            (r#"{"check":"a","status":"pass"}"#, "a"),
+            (r#"{"name":"b","status":"pass"}"#, "b"),
+            (r#"{"check":"","name":"b","status":"pass"}"#, "b"),
+            (r#"{"check":0,"name":"b","status":"pass"}"#, "b"),
+        ] {
+            let found = lint(line);
+            assert_eq!(found.check, expected, "{line}");
+            assert_eq!(found.status, CheckStatus::Pass, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_finding_without_a_usable_check_warns_under_lint() {
+        for line in [
+            r#"{"check":5,"status":"pass"}"#,
+            r#"{"status":"pass"}"#,
+            r#"{"check":"","name":"","status":"pass"}"#,
+            r#"{"check":false,"name":7,"status":"pass"}"#,
+        ] {
+            let found = lint(line);
+            assert_eq!(found.check, "lint", "{line}");
+            assert_eq!(found.status, CheckStatus::Warn, "{line}");
+            assert_eq!(found.message, "finding missing `check`", "{line}");
+            assert_eq!(found.source, "ext");
+        }
+    }
+
+    #[test]
+    fn the_line_is_an_integer_or_a_decimal_digit_string() {
+        assert_eq!(line_of("7"), Some(7));
+        assert_eq!(line_of(r#"" 12 ""#), Some(12));
+        assert_eq!(line_of(r#""٣""#), Some(3));
+        assert_eq!(line_of("-3"), Some(-3));
+        assert_eq!(line_of("-0"), Some(0));
+        assert_eq!(line_of(r#""　\u001f42\n""#), Some(42));
+        for value in [
+            "true",
+            "false",
+            "1.5",
+            r#""1a""#,
+            r#""²""#,
+            r#""""#,
+            r#""  ""#,
+            r#""-3""#,
+            "9223372036854775808",
+            "-9223372036854775809",
+            r#""9223372036854775808""#,
+            "null",
+            "[7]",
+        ] {
+            assert_eq!(line_of(value), None, "{value}");
+        }
+        assert_eq!(line_of("9223372036854775807"), Some(i64::MAX));
+        assert_eq!(line_of("-9223372036854775808"), Some(i64::MIN));
+        assert_eq!(lint(r#"{"check":"c","status":"pass"}"#).line, None);
+    }
+
+    #[test]
+    fn the_file_is_a_non_empty_string() {
+        assert_eq!(file_of(r#""src/a.rs""#).as_deref(), Some("src/a.rs"));
+        for value in [r#""""#, "3", "null"] {
+            assert_eq!(file_of(value), None, "{value}");
+        }
+        assert_eq!(lint(r#"{"check":"c","status":"pass"}"#).file, None);
+    }
+
+    #[test]
+    fn violations_warn_in_order_then_a_non_zero_exit_fails() {
+        let stdout = "not json\n[1]\n{\"check\":\"x\",\"status\":\"meh\"}\n";
+        let findings = parse_lint_output("ext", stdout, "oops\n", 1);
+        let shape: Vec<_> = findings
+            .iter()
+            .map(|f| (f.check.as_str(), f.status))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("lint", CheckStatus::Warn),
+                ("lint", CheckStatus::Warn),
+                ("x", CheckStatus::Warn),
+                ("lint", CheckStatus::Fail),
+            ]
+        );
+        assert_eq!(findings[0].message, "unparseable line: not json");
+        assert_eq!(findings[1].message, "expected JSON object, got list");
+        assert_eq!(
+            findings[2].message,
+            "unknown status `meh` (expected pass/warn/fail)"
+        );
+        assert_eq!(findings[3].message, "oops");
+        assert!(findings.iter().all(|f| f.source == "ext"
+            && f.file.is_none()
+            && f.line.is_none()
+            && f.remediation.is_none()));
+        let empty = parse_lint_output("ext", "", " \n", 3);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].message, "lint check exited with code 3");
+        assert!(parse_lint_output("ext", "", "ignored", 0).is_empty());
+    }
+
+    #[test]
+    fn a_finding_reads_message_and_remediation_as_a_probe_does() {
+        let found = lint(
+            r#"{"check":"c","status":"fail","message":[1, "a"],"remediation":0,"file":"f","line":"2"}"#,
+        );
+        assert_eq!(found.status, CheckStatus::Fail);
+        assert_eq!(found.message, "[1, 'a']");
+        assert_eq!(found.remediation, None);
+        assert_eq!(found.file.as_deref(), Some("f"));
+        assert_eq!(found.line, Some(2));
+        let found = lint(r#"{"check":"c","status":"warn","message":null,"remediation":2}"#);
+        assert_eq!(found.status, CheckStatus::Warn);
+        assert_eq!(found.message, "");
+        assert_eq!(found.remediation.as_deref(), Some("2"));
     }
 }
