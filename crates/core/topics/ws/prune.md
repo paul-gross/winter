@@ -56,7 +56,8 @@ is retained it removes nothing, does not ask, and exits 0.
 
 After a removal the exclude blocks of extensions are refreshed; the block of anything retained is kept as it is. A
 refreshed block keeps the skill and agent globs and the declared `[excludes]` lines that `ws init` writes for it. A
-manifest failure is reported before the refresh's own line; when a declaration fails, as a malformed `[excludes]`
-does, `excludes_updated` is false. The exit code is 0 once the removals ran, whatever each reported: read the `remove`, `skip`, and `error` lines.
+manifest failure is reported before the refresh's own line; when a declaration fails, as a malformed `[excludes]` does,
+`excludes_updated` is false. The exit code is 0 once the removals ran, whatever each reported: read the `remove`,
+`skip`, and `error` lines.
 
 Read `winter-workspace context ws/init` to restore a declared checkout that is missing.
