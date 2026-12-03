@@ -30,6 +30,8 @@ pub(crate) struct PcDeclarations {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PcService {
     pub name: String,
+    /// The command line, as declared; never blank.
+    pub cmd: String,
     /// With one leading `./` removed, and not otherwise normalized.
     pub cwd: Option<String>,
     /// `[service.env]`, in declaration order.
@@ -46,8 +48,28 @@ pub(crate) struct PcService {
 /// `[service.restart]`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Restart {
+    pub policy: RestartPolicy,
     pub backoff_seconds: Option<f64>,
     pub max_restarts: Option<i64>,
+}
+
+/// `restart.policy`: when the supervisor starts a process again after it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartPolicy {
+    No,
+    OnFailure,
+    Always,
+}
+
+impl RestartPolicy {
+    /// The value as declared, which is also the supervisor's spelling.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::OnFailure => "on_failure",
+            Self::Always => "always",
+        }
+    }
 }
 
 /// Why the declarations could not be loaded.
@@ -375,7 +397,7 @@ fn service(index: usize, table: &Table) -> Result<(PcService, DeclScope), PcFaul
     let entry = Entry { name, table };
 
     let scope = entry.scope()?;
-    entry.cmd()?;
+    let cmd = entry.cmd()?;
     let cwd = entry
         .string("cwd", PcField::Cwd)?
         .map(|cwd| match cwd.strip_prefix("./") {
@@ -391,6 +413,7 @@ fn service(index: usize, table: &Table) -> Result<(PcService, DeclScope), PcFaul
 
     let service = PcService {
         name: name.to_owned(),
+        cmd,
         cwd,
         env,
         port,
@@ -472,10 +495,10 @@ impl Entry<'_> {
         }
     }
 
-    /// Checks the `cmd`, which is required and holds more than white space.
-    fn cmd(&self) -> Result<(), PcFault> {
+    /// The `cmd`, which is required and holds more than white space.
+    fn cmd(&self) -> Result<String, PcFault> {
         match self.string("cmd", PcField::Cmd)? {
-            Some(cmd) if !cmd.trim().is_empty() => Ok(()),
+            Some(cmd) if !cmd.trim().is_empty() => Ok(cmd),
             _ => Err(PcFault::InteractiveRefused {
                 name: self.name.to_owned(),
             }),
@@ -593,16 +616,24 @@ impl Entry<'_> {
         let Some(table) = self.table_of("restart", PcField::Restart)? else {
             return Ok(None);
         };
-        let policy = self.required(table, "policy", PcField::RestartPolicy)?;
-        if !matches!(policy.as_str(), "no" | "on_failure" | "always") {
-            return Err(PcFault::RestartPolicyValue {
-                name: self.name.to_owned(),
-                value: policy,
-            });
-        }
+        let policy = match self
+            .required(table, "policy", PcField::RestartPolicy)?
+            .as_str()
+        {
+            "no" => RestartPolicy::No,
+            "on_failure" => RestartPolicy::OnFailure,
+            "always" => RestartPolicy::Always,
+            value => {
+                return Err(PcFault::RestartPolicyValue {
+                    name: self.name.to_owned(),
+                    value: value.to_owned(),
+                });
+            }
+        };
         let backoff_seconds = self.seconds(table, "backoff_seconds", PcField::RestartBackoff)?;
         let max_restarts = self.integer(table, "max_restarts", PcField::RestartMax)?;
         Ok(Some(Restart {
+            policy,
             backoff_seconds,
             max_restarts,
         }))
@@ -880,6 +911,7 @@ mod tests {
         );
         let expected = PcService {
             name: "api".to_owned(),
+            cmd: "run".to_owned(),
             cwd: Some("api".to_owned()),
             env: vec![
                 ("A".to_owned(), "1".to_owned()),
@@ -897,12 +929,14 @@ mod tests {
                 retry_delay: 2.0,
             }),
             restart: Some(Restart {
+                policy: RestartPolicy::Always,
                 backoff_seconds: Some(1.5),
                 max_restarts: Some(3),
             }),
         };
         assert_eq!(names(&loaded.services), ["api", "cache"]);
         assert_eq!(loaded.services[0].name, expected.name);
+        assert_eq!(loaded.services[0].cmd, expected.cmd);
         assert_eq!(loaded.services[0].cwd, expected.cwd);
         assert_eq!(loaded.services[0].port, expected.port);
         assert_eq!(loaded.services[0].health, expected.health);
@@ -910,6 +944,26 @@ mod tests {
         assert_eq!(loaded.services[0].restart, expected.restart);
         assert_eq!(loaded.services[0].depends_on, expected.depends_on);
         assert_eq!(names(&loaded.workspace_services), ["db"]);
+    }
+
+    #[test]
+    fn each_restart_policy_is_stored_as_declared() {
+        for (value, policy) in [
+            ("no", RestartPolicy::No),
+            ("on_failure", RestartPolicy::OnFailure),
+            ("always", RestartPolicy::Always),
+        ] {
+            let loaded = declarations(&api(&format!("restart = {{ policy = \"{value}\" }}")));
+            let restart = loaded.services[0].restart.as_ref().expect("restart");
+            assert_eq!(restart.policy, policy);
+            assert_eq!(policy.as_str(), value);
+        }
+    }
+
+    #[test]
+    fn the_cmd_of_a_command_alias_is_stored() {
+        let loaded = declarations("[[service]]\nname = \"api\"\ncommand = \"serve --port 1\"\n");
+        assert_eq!(loaded.services[0].cmd, "serve --port 1");
     }
 
     #[test]
