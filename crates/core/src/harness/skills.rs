@@ -466,7 +466,7 @@ fn prune_copies(
 /// `mode` `winter`, before any harness directory is touched, and warned of under `all`. A failure is one
 /// `RepoError` of `e`: `Abandoned` for a `skills_dir` that is not a string or a `SKILL.md` that is not UTF-8,
 /// `Failed` otherwise, the later harnesses not visited.
-pub(crate) fn project_skills(
+pub fn project_skills(
     files: &dyn ReadFiles,
     writer: &dyn WriteFiles,
     root: &Path,
@@ -509,7 +509,7 @@ pub(crate) fn project_skills(
                     })?;
                 }
                 Err(GuardError::Io(cause)) => {
-                    return error(emit, cause.to_string(), PassOutcome::Failed);
+                    return error(emit, at_path(source, &cause), PassOutcome::Failed);
                 }
                 Err(GuardError::NotUtf8 { path }) => {
                     return error(
@@ -521,7 +521,7 @@ pub(crate) fn project_skills(
             }
             match source_skills(files, source, &m.prefix) {
                 Ok(skills) => Some(skills),
-                Err(cause) => return error(emit, cause.to_string(), PassOutcome::Failed),
+                Err(cause) => return error(emit, at_path(source, &cause), PassOutcome::Failed),
             }
         }
         None => None,
@@ -540,10 +540,19 @@ pub(crate) fn project_skills(
             &at,
             Some(&mut *emit),
         )? {
-            return error(emit, cause.to_string(), PassOutcome::Failed);
+            let text = match &cause {
+                InstallError::Io(io) => at_path(&root.join(harness::skills_dir(vendor)), io),
+                refused => refused.to_string(),
+            };
+            return error(emit, text, PassOutcome::Failed);
         }
     }
     Ok(PassOutcome::Done)
+}
+
+/// The text of an I/O failure at `path`.
+fn at_path(path: &Path, cause: &io::Error) -> String {
+    format!("{} — {cause}", path.display())
 }
 
 /// The refusal, or the warning, of skills whose frontmatter sets `name`.
@@ -858,314 +867,5 @@ mod tests {
         assert!(names.iter().all(|n| n.contains("/kit-.winter-staging-")));
         assert_ne!(names[0], names[1]);
         assert!(calls.last().unwrap().starts_with("rename "));
-    }
-}
-
-#[cfg(test)]
-mod pass_tests {
-    use winter_workspace_test_support::TempTree;
-
-    use super::*;
-    use crate::extensions::{ExtensionKind, Membership};
-    use crate::files::OsFiles;
-
-    fn mkdir(path: &Path) {
-        OsFiles.create_dir_all(path).unwrap();
-    }
-
-    fn put(path: &Path, bytes: &[u8]) {
-        mkdir(path.parent().unwrap());
-        OsFiles.update(path, &mut |_| Some(bytes.to_vec())).unwrap();
-    }
-
-    fn link(at: &Path) {
-        OsFiles.symlink(Path::new("nowhere"), at).unwrap();
-    }
-
-    const DIRS: [&str; 3] = [".claude/skills", ".codex/skills", ".opencode/skill"];
-
-    struct Pass {
-        _tree: TempTree,
-        ws: PathBuf,
-        source: PathBuf,
-    }
-
-    impl Pass {
-        fn new() -> Self {
-            let tree = TempTree::new().unwrap();
-            let ws = tree.workspace_dir();
-            let source = ws.join("standalone/ext");
-            mkdir(&source);
-            Pass {
-                _tree: tree,
-                ws,
-                source,
-            }
-        }
-
-        fn skill(&self, relative: &str, text: &[u8]) -> &Self {
-            put(&self.source.join(relative).join("SKILL.md"), text);
-            self
-        }
-
-        fn run(
-            &self,
-            mode: AdoptExtensions,
-            skills_dir: Option<Result<String, ConfigValue>>,
-        ) -> (PassOutcome, Vec<InitEvent>) {
-            let e = Extension {
-                name: "ext".to_owned(),
-                kind: ExtensionKind::Standalone,
-                membership: Membership::Adopted,
-                manifest: true,
-                source: self.source.clone(),
-                prefix: None,
-                load: None,
-                entry: None,
-                config_dir: self.ws.join(".winter/config/ext"),
-            };
-            let m = ExtensionManifest {
-                prefix: "kit".to_owned(),
-                skills_dir,
-                agents_dir: None,
-                hooks: Vec::new(),
-                doctor: None,
-                lint: Vec::new(),
-                requires: Vec::new(),
-                description: None,
-                load: None,
-                exclude_paths: Vec::new(),
-                exclude_space_kinds: Vec::new(),
-            };
-            let mut events = Vec::new();
-            let outcome =
-                project_skills(&OsFiles, &OsFiles, &self.ws, mode, &e, &m, &mut |event| {
-                    events.push(event);
-                    Ok(())
-                })
-                .unwrap_or_else(|_| panic!("the sink refused"));
-            (outcome, events)
-        }
-
-        fn listed(&self, dir: &str) -> Vec<String> {
-            let Ok(entries) = OsFiles.entries(&self.ws.join(dir)) else {
-                return Vec::new();
-            };
-            let mut names: Vec<String> = entries
-                .into_iter()
-                .map(|name| name.to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        }
-
-        /// Asserts that each harness's skill directory holds `names` alone.
-        fn holds(&self, names: &[&str]) {
-            for dir in DIRS {
-                assert_eq!(self.listed(dir), names, "{dir}");
-            }
-        }
-
-        fn holding_owned(&self, name: &str) {
-            for dir in &DIRS[..2] {
-                mkdir(&self.ws.join(dir));
-                link(&self.ws.join(dir).join(name));
-            }
-            put(&self.ws.join(DIRS[2]).join(name).join("SKILL.md"), b"");
-        }
-    }
-
-    fn errors(events: &[InitEvent]) -> Vec<&str> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                InitEvent::RepoError { repo, error } => {
-                    assert_eq!(repo, "ext");
-                    Some(error.as_str())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn actions(events: &[InitEvent]) -> Vec<(Action, String)> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                InitEvent::RepoAction {
-                    repo,
-                    location,
-                    action,
-                    ..
-                } => {
-                    assert_eq!(repo, "ext");
-                    Some((*action, location.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn own(dir: &str) -> Option<Result<String, ConfigValue>> {
-        Some(Ok(dir.to_owned()))
-    }
-
-    #[test]
-    fn the_skills_directory_wins_over_the_claude_one() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"").skill(".claude/skills/b", b"");
-        let (outcome, _) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Done));
-        pass.holds(&["kit-a"]);
-    }
-
-    #[test]
-    fn the_claude_skills_directory_is_the_fallback() {
-        let pass = Pass::new();
-        pass.skill(".claude/skills/b", b"");
-        let (outcome, _) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Done));
-        pass.holds(&["kit-b"]);
-    }
-
-    #[test]
-    fn an_absent_declared_directory_projects_nothing_and_prunes_every_owned_entry() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"");
-        pass.holding_owned("kit-old");
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, own("own"));
-        assert!(matches!(outcome, PassOutcome::Done));
-        pass.holds(&[]);
-        assert_eq!(
-            actions(&events),
-            DIRS.map(|dir| {
-                let path = pass.ws.join(dir).join("kit-old");
-                (Action::SkillRemoved, path.display().to_string())
-            })
-        );
-    }
-
-    #[test]
-    fn a_skills_dir_that_is_not_a_string_abandons_before_any_harness_directory() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"");
-        let three = Err(ConfigValue {
-            text: "3".to_owned(),
-            found: ValueType::Integer,
-        });
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, Some(three));
-        assert!(matches!(outcome, PassOutcome::Abandoned));
-        assert_eq!(
-            errors(&events),
-            ["skills_dir must be a string, found integer"]
-        );
-        assert_eq!(events.len(), 1);
-        for dir in DIRS {
-            assert!(!pass.ws.join(dir).exists(), "{dir}");
-        }
-    }
-
-    #[test]
-    fn a_name_set_under_winter_fails_with_nothing_projected_or_pruned() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"---\nname: other\n---\n");
-        mkdir(&pass.ws.join(".claude/skills"));
-        link(&pass.ws.join(".claude/skills/kit-old"));
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Failed));
-        assert_eq!(events.len(), 1);
-        let [error] = errors(&events)[..] else {
-            panic!("not one error");
-        };
-        let offender = pass.source.join("skills/a/SKILL.md");
-        assert!(
-            error.contains(&format!("{} sets `name: other`", offender.display())),
-            "{error}"
-        );
-        assert_eq!(pass.listed(".claude/skills"), ["kit-old"]);
-        assert!(!pass.ws.join(".codex/skills").exists());
-        assert!(!pass.ws.join(".opencode/skill").exists());
-    }
-
-    #[test]
-    fn a_name_set_under_all_warns_and_projects_every_skill() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"---\nname: other\n---\n")
-            .skill("skills/b", b"");
-        let (outcome, events) = pass.run(AdoptExtensions::All, None);
-        assert!(matches!(outcome, PassOutcome::Done));
-        assert_eq!(errors(&events), Vec::<&str>::new());
-        let warnings: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                InitEvent::RepoAction {
-                    action: Action::ExtensionWarning,
-                    location,
-                    detail,
-                    ..
-                } => Some((location.clone(), detail.clone())),
-                _ => None,
-            })
-            .collect();
-        let [(location, detail)] = &warnings[..] else {
-            panic!("not one warning: {warnings:?}");
-        };
-        assert_eq!(location, &pass.source.display().to_string());
-        assert!(
-            detail.contains("skills/a/SKILL.md sets `name: other`"),
-            "{detail}"
-        );
-        pass.holds(&["kit-a", "kit-b"]);
-    }
-
-    #[test]
-    fn a_skill_file_that_is_not_utf8_abandons() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"---\nname: \xff\n---\n");
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Abandoned));
-        assert_eq!(errors(&events).len(), 1);
-        assert_eq!(events.len(), 1);
-        for dir in DIRS {
-            assert!(!pass.ws.join(dir).exists(), "{dir}");
-        }
-    }
-
-    #[test]
-    fn a_refused_destination_fails_and_leaves_the_later_harnesses_unvisited() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"");
-        mkdir(&pass.ws.join(".codex/skills/kit-a"));
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Failed));
-        assert_eq!(
-            errors(&events),
-            ["cannot create skill symlink kit-a: path exists and is not a symlink"]
-        );
-        let link = pass.ws.join(".claude/skills/kit-a");
-        assert_eq!(
-            OsFiles.read_link(&link).unwrap().unwrap(),
-            Path::new("../../standalone/ext/skills/a")
-        );
-        assert_eq!(
-            actions(&events),
-            [(Action::SkillCreated, link.display().to_string())]
-        );
-        assert!(!pass.ws.join(".opencode/skill").exists());
-    }
-
-    #[test]
-    fn a_clean_run_creates_each_skill_on_each_harness_in_order() {
-        let pass = Pass::new();
-        pass.skill("skills/a", b"").skill("skills/b", b"");
-        let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
-        assert!(matches!(outcome, PassOutcome::Done));
-        let wanted: Vec<_> = DIRS
-            .iter()
-            .flat_map(|dir| ["kit-a", "kit-b"].map(|name| pass.ws.join(dir).join(name)))
-            .map(|path| (Action::SkillCreated, path.display().to_string()))
-            .collect();
-        assert_eq!(actions(&events), wanted);
-        assert_eq!(events.len(), 6);
     }
 }

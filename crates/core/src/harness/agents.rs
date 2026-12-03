@@ -5,8 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{HARNESSES, RetractOutcome, agents_dir};
-use crate::bootstrap::{Action, Emit, InitEvent};
 use crate::files::{ReadFiles, WriteFiles};
+use crate::init_events::{Action, Emit, InitEvent};
 use crate::termination::Termination;
 
 /// What a write did to a copy, `None` when it left the file as it was.
