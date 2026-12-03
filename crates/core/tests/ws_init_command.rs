@@ -799,3 +799,162 @@ fn a_manifest_that_does_not_load_is_reported_and_its_row_renders_by_kind_default
         "# Path notation resolution\n\n- **tools**: @tools/index.md\n"
     );
 }
+
+const KIT_MANIFEST: &str = "prefix = \"kit\"\n[excludes]\npaths = [\"/cache/\"]\n";
+
+/// The configuration of the standalones `kit`, whose entry also holds `entry`, and `aux`, under the top-level
+/// keys and tables of `head`.
+fn kit_config(head: &str, entry: &str) -> String {
+    format!(
+        "{head}[[standalone_repository]]\nname = 'kit'\nurl = 'https://fixture.invalid/kit.git'\n{entry}\
+         [[standalone_repository]]\nname = 'aux'\nurl = 'https://fixture.invalid/aux.git'\n"
+    )
+}
+
+/// A git root that declares the standalones `kit`, whose manifest is `manifest`, and `aux`, of the prefix `aux`.
+fn kit_fixture(config: &str, manifest: &str) -> TempTree {
+    let tree = TempTree::new().expect("isolated tree");
+    let mut builder = WorkspaceBuilder::new(&tree).config(config);
+    for (name, manifest) in [("kit", manifest), ("aux", "prefix = \"aux\"\n")] {
+        builder = builder.remote(
+            name,
+            vec![CommitSpec {
+                message: "seed".into(),
+                files: vec![("winter-ext.toml".into(), manifest.as_bytes().to_vec())],
+                ..CommitSpec::default()
+            }],
+        );
+    }
+    builder.root_repository("").build().expect("workspace");
+    tree
+}
+
+/// The exclude block of the standalone `name`: its path line, the nine globs of `prefix` when it has one, and
+/// its `declared` lines.
+fn block(name: &str, prefix: Option<&str>, declared: &[&str]) -> String {
+    let mut text = format!("# >>> {name} (managed by winter)\n/{name}/\n");
+    if let Some(p) = prefix {
+        text.push_str(&format!(
+            ".claude/skills/{p}-*\n.claude/skills/{p}\n.codex/skills/{p}-*\n.codex/skills/{p}\n\
+             .opencode/skill/{p}-*\n.opencode/skill/{p}\n.claude/agents/{p}-*\n.codex/agents/{p}-*\n\
+             .opencode/agent/{p}-*\n"
+        ));
+    }
+    for line in declared {
+        text.push_str(&format!("{line}\n"));
+    }
+    text.push_str(&format!("# <<< {name}\n"));
+    text
+}
+
+#[track_caller]
+fn assert_block(tree: &TempTree, expected: &str) {
+    let content = read(tree, EXCLUDE);
+    assert!(content.contains(expected), "{expected}: {content}");
+}
+
+fn repo_error(rows: &[Value], repo: &str) -> bool {
+    rows.iter()
+        .any(|e| e["type"] == "repo_error" && e["repo"] == repo)
+}
+
+#[test]
+fn a_declared_exclude_path_follows_the_globs_and_dropping_it_removes_that_line_alone() {
+    let tree = kit_fixture(&kit_config("", ""), KIT_MANIFEST);
+    run(&tree, true).events(0, "ws init");
+    assert_block(&tree, &block("kit", Some("kit"), &["/cache/"]));
+    assert_block(&tree, &block("aux", Some("aux"), &[]));
+
+    let before = format!("{}user-line\n", read(&tree, EXCLUDE));
+    write(&tree, EXCLUDE, &before);
+    write(&tree, "kit/winter-ext.toml", "prefix = \"kit\"\n");
+    run(&tree, true).events(0, "ws init");
+
+    assert_eq!(read(&tree, EXCLUDE), before.replace("/cache/\n", ""));
+}
+
+#[test]
+fn load_none_keeps_the_globs_and_declared_lines_and_extension_false_leaves_the_path_line_alone() {
+    let tree = kit_fixture(&kit_config("", "load = 'none'\n"), KIT_MANIFEST);
+    run(&tree, true).events(0, "ws init");
+    assert_block(&tree, &block("kit", Some("kit"), &["/cache/"]));
+
+    write(&tree, CONFIG, &kit_config("", "extension = false\n"));
+    run(&tree, true).events(0, "ws init");
+
+    assert_block(&tree, &block("kit", None, &[]));
+    assert_block(&tree, &block("aux", Some("aux"), &[]));
+    assert_eq!(read(&tree, "kit/winter-ext.toml"), KIT_MANIFEST);
+    assert!(!git(&tree, "kit", &["rev-parse", "HEAD"]).is_empty());
+}
+
+#[test]
+fn a_malformed_excludes_table_fails_the_run_names_its_repository_and_leaves_its_path_line_alone() {
+    let tree = kit_fixture(
+        &kit_config("", ""),
+        "prefix = \"kit\"\n[excludes]\npaths = \"x\"\n",
+    );
+
+    let ended = run(&tree, true);
+
+    ended.assert_reported("a malformed [excludes]");
+    let rows = ended.events(1, "ws init");
+    assert!(repo_error(&rows, "kit"), "{}", ended.stdout);
+    assert!(!repo_error(&rows, "aux"), "{}", ended.stdout);
+    assert!(
+        rows.iter().any(|e| e["type"] == "target_completed"
+            && e["target"] == "standalone/"
+            && e["success"] == false),
+        "{}",
+        ended.stdout
+    );
+    assert_block(&tree, &block("kit", None, &[]));
+    assert_block(&tree, &block("aux", Some("aux"), &[]));
+    assert!(read(&tree, EXCLUDE).contains("# >>> winter-config "));
+}
+
+#[test]
+fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alone() {
+    let tree = kit_fixture(&kit_config("", ""), "invalid [");
+
+    let ended = run(&tree, true);
+
+    assert!(
+        repo_error(&in_process::parsed(&ended.stdout), "kit"),
+        "{}",
+        ended.stdout
+    );
+    assert_block(&tree, &block("kit", None, &[]));
+    assert_block(&tree, &block("aux", Some("aux"), &[]));
+}
+
+#[test]
+fn adoption_disabled_after_an_adopting_run_keeps_every_block_as_it_was() {
+    let tree = kit_fixture(&kit_config("", ""), KIT_MANIFEST);
+    run(&tree, true).events(0, "ws init");
+    let before = read(&tree, EXCLUDE);
+    assert!(before.contains(&block("kit", Some("kit"), &["/cache/"])));
+
+    write(
+        &tree,
+        CONFIG,
+        &kit_config("adopt_extensions = 'none'\n", ""),
+    );
+    run(&tree, true).events(0, "ws init");
+
+    assert_eq!(read(&tree, EXCLUDE), before);
+}
+
+#[test]
+fn a_declared_space_kind_gives_the_rule_of_its_directory_and_creates_none() {
+    let tree = kit_fixture(
+        &kit_config("[space.kinds]\nnotes = 'notes'\n", ""),
+        "prefix = \"kit\"\n[excludes]\nspace_kinds = [\"notes\"]\n",
+    );
+
+    run(&tree, true).events(0, "ws init");
+
+    assert_block(&tree, &block("kit", Some("kit"), &["/.winter/notes/"]));
+    assert!(!tree.workspace_dir().join(".winter/notes").exists());
+    assert!(!tree.workspace_dir().join("notes").exists());
+}

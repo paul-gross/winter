@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::symlink;
 
 use winter_workspace_core::{
-    Action, Diagnostics, InitError, InitEvent, Log, NoTrace, OsFiles, OsPrograms, PinPorts,
+    Action, Diagnostics, Homes, InitError, InitEvent, Log, NoTrace, OsFiles, OsPrograms, PinPorts,
     ProcessEnv, RunEnd, reconcile,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
@@ -33,9 +33,14 @@ fn run(tree: &TempTree) -> (Result<RunEnd, InitError>, Vec<InitEvent>) {
         log: Log::DEFAULT,
     };
     let mut events = Vec::new();
+    let homes = Homes {
+        own: None,
+        user: |_| None,
+    };
     let result = reconcile(
         &ports,
         &env,
+        &homes,
         &mut diagnostics,
         &tree.workspace_dir(),
         &mut |event, _| {

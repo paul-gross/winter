@@ -278,3 +278,42 @@ url = "https://fixture.invalid/api.git"
         assert!(tree.workspace_dir().join(name).join("api/README").is_file());
     }
 }
+
+#[test]
+fn a_space_kind_under_the_home_directory_of_the_process_gives_the_rule_of_that_directory() {
+    let tree = TempTree::new().expect("isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config(
+            "[space.kinds]\nart = '~/art'\n\
+             [[standalone_repository]]\nname = 'kit'\nurl = 'https://fixture.invalid/kit.git'\n",
+        )
+        .remote(
+            "kit",
+            vec![CommitSpec {
+                message: "seed".into(),
+                files: vec![(
+                    "winter-ext.toml".into(),
+                    b"prefix = \"kit\"\n[excludes]\nspace_kinds = [\"art\"]\n".to_vec(),
+                )],
+                ..CommitSpec::default()
+            }],
+        )
+        .root_repository("")
+        .build()
+        .expect("workspace and seeded remote");
+    let home = tree.workspace_dir().join("home");
+    let mut invocation = invocation(&tree, "home");
+    invocation
+        .env
+        .set("HOME", home.to_str().expect("a UTF-8 path"));
+
+    success(&invoke(invocation).expect("invocation"));
+
+    let exclude = fs::read_to_string(tree.workspace_dir().join(".git/info/exclude"))
+        .expect("workspace exclude");
+    assert!(
+        exclude.contains(".opencode/agent/kit-*\n/home/art/\n# <<< kit\n"),
+        "{exclude}"
+    );
+    assert!(!home.exists());
+}

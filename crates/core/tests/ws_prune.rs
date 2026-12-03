@@ -1172,3 +1172,88 @@ fn blocks_of_declared_standalones_are_no_candidates_and_a_manifest_less_project_
     assert!(!ended.stdout.contains("block off"), "{}", ended.stdout);
     assert!(!ended.stdout.contains("block absent"), "{}", ended.stdout);
 }
+
+/// A git root with the orphan `projects/old` and a declared standalone `kit`, checked out with `manifest`.
+fn kit_fixture(manifest: &str) -> TempTree {
+    let tree = fixture(&["old"], true);
+    fs::write(
+        root(&tree).join(".winter/config.toml"),
+        format!(
+            "{CONFIG}[[standalone_repository]]\nname = 'kit'\nurl = 'https://fixture.invalid/kit.git'\n"
+        ),
+    )
+    .expect("the configuration");
+    let kit = clone_at(&tree, "kit", "kit");
+    fs::write(kit.join("winter-ext.toml"), manifest).expect("a manifest");
+    tree
+}
+
+#[test]
+fn a_refresh_after_a_removal_keeps_a_declared_extensions_globs_and_declared_lines() {
+    let tree = kit_fixture("prefix = \"kit\"\n[excludes]\npaths = [\"/cache/\"]\n");
+
+    // The first run writes the block; the second, after another orphan, finds it and keeps it.
+    for orphan in ["old", "older"] {
+        if orphan == "older" {
+            clone_at(&tree, orphan, "projects/older");
+        }
+        prune(&tree, &["--force"], "").assert_success("a forced run");
+
+        assert!(!root(&tree).join("projects").join(orphan).exists());
+        let exclude = exclude(&tree);
+        assert!(
+            exclude.contains(
+                "# >>> kit (managed by winter)\n/kit/\n.claude/skills/kit-*\n.claude/skills/kit\n\
+                 .codex/skills/kit-*\n.codex/skills/kit\n.opencode/skill/kit-*\n.opencode/skill/kit\n\
+                 .claude/agents/kit-*\n.codex/agents/kit-*\n.opencode/agent/kit-*\n/cache/\n# <<< kit\n"
+            ),
+            "{exclude}"
+        );
+    }
+}
+
+/// The two streams of a text run are separate, so the order of the error and the refresh's own line is
+/// asserted on the event lines of `--json`, which share one.
+#[test]
+fn a_malformed_excludes_table_is_reported_before_the_refresh_and_leaves_the_excludes_not_updated() {
+    let manifest = "prefix = \"kit\"\n[excludes]\npaths = \"x\"\n";
+    let message = "[excludes] is malformed: paths must be an array of strings, found string";
+    let tree = kit_fixture(manifest);
+
+    let ended = prune(&tree, &["--force"], "");
+
+    ended.assert_succeeded("a forced run");
+    assert_eq!(ended.termination.exit_code(), 0);
+    assert_eq!(ended.stderr, format!("[kit] ERROR: {message}\n"));
+    assert!(
+        ended.stdout.ends_with(
+            "  remove projects/old\n[winter-extensions] workspace excludes updated: kit\n"
+        ),
+        "{}",
+        ended.stdout
+    );
+    assert!(!root(&tree).join("projects/old").exists());
+    assert!(
+        exclude(&tree).contains("# >>> kit (managed by winter)\n/kit/\n# <<< kit\n"),
+        "{}",
+        exclude(&tree)
+    );
+
+    let tree = kit_fixture(manifest);
+    let lines = json_lines(&prune(&tree, &["--json", "--force"], ""));
+    assert_eq!(
+        lines,
+        [
+            json!({"type": "repo_error", "repo": "kit", "error": message}),
+            json!({
+                "type": "repo_action", "repo": "winter-extensions",
+                "location": root(&tree).join(".git/info/exclude"),
+                "action": "workspace_excludes_updated", "detail": "kit",
+            }),
+            json!({"dry_run": false, "excludes_updated": false, "orphans": [{
+                "kind": "project_clone", "path": root(&tree).join("projects/old"),
+                "safe_to_remove": true, "notes": "", "action": "removed",
+            }]}),
+        ]
+    );
+}
