@@ -172,6 +172,25 @@ pub fn build(
     })
 }
 
+/// Human-result notice, called only after stdout was successfully written.
+pub(crate) fn report_unmatched(matrix: &Matrix, diagnostics: &mut Diagnostics<'_>) {
+    let names: Vec<_> = matrix
+        .agent_overrides
+        .iter()
+        .filter(|entry| !entry.matches_installed)
+        .map(|entry| entry.agent.as_str())
+        .collect();
+    if !names.is_empty() {
+        diagnostics::notice(
+            diagnostics.err,
+            &format!(
+                "warning: overrides matching no installed agent: {}",
+                names.join(", ")
+            ),
+        );
+    }
+}
+
 fn warn(diagnostics: &mut Diagnostics<'_>, message: &str) {
     diagnostics::record(
         diagnostics.err,
@@ -371,5 +390,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn unmatched_notice_lists_only_unmatched_names_in_matrix_order() {
+        let (matrix, _) = inspect(&fixture(
+            "[agent_model_overrides]\nzulu = 'sonnet'\nalpha = 'sonnet'\nbeta = 'sonnet'",
+        ));
+        let mut err = Vec::new();
+        report_unmatched(
+            &matrix,
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+        );
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "warning: overrides matching no installed agent: beta, zulu\n"
+        );
+        let (matrix, _) = inspect(&fixture(""));
+        let mut err = Vec::new();
+        report_unmatched(
+            &matrix,
+            &mut Diagnostics {
+                err: &mut err,
+                log: Log::DEFAULT,
+            },
+        );
+        assert!(err.is_empty());
     }
 }

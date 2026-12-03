@@ -858,17 +858,22 @@ pub fn links_resolve(file: &str, text: &str, files: &BTreeSet<String>) -> Vec<Vi
         .collect()
 }
 
-/// The scope tokens of one contributor document. The recorded-scenario document alone is not read: it
-/// describes the tool the scenarios are recorded from.
+/// The scope tokens of one contributor document. The recorded-scenario document is not read: it describes
+/// the tool the scenarios are recorded from. The manual agents exercise alone may name its interpreter,
+/// which supplies a PTY and checks fixture results; every other token stays forbidden there.
 pub fn scope_tokens(file: &str, text: &str) -> Vec<Violation> {
     if file == SCOPE_EXEMPT {
         return Vec::new();
     }
     let mut violations = Vec::new();
+    let mut manual_agents = false;
     for (index, line) in text.lines().enumerate() {
         let line = line.to_ascii_lowercase();
+        if file == "context/verification/matrix.md" && line.starts_with("### ") {
+            manual_agents = line == "### `workspace:manual-agents`";
+        }
         for token in SCOPE_TOKENS {
-            if line.contains(token) {
+            if line.contains(token) && !(manual_agents && token == "python") {
                 violations.push(Violation::ScopeToken {
                     file: file.to_owned(),
                     line: index + 1,
@@ -2328,6 +2333,14 @@ Runs in a scratch copy of the checkout.
             1
         );
         assert_eq!(scope_tokens("context/scenarios.md", text).len(), 1);
+    }
+
+    #[test]
+    fn the_manual_agents_fixture_alone_may_name_its_interpreter() {
+        let text = "python\n### `workspace:manual-agents`\npython\npytest\n### `workspace:manual-other`\npython\n";
+        let violations = scope_tokens("context/verification/matrix.md", text);
+        assert_eq!(violations.len(), 3);
+        assert!(scope_tokens("context/other.md", text).len() == 4);
     }
 
     #[test]

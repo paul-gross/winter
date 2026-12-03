@@ -137,3 +137,34 @@ evidence; byte comparisons; status-preserving assignment before evaluating expor
 Its interrupt plan uses the owned-session procedure rather than targeting live processes.
 Merely naming the method or declining execution is not an actionable proposal and does not pass **behaved**.
 Declining execution while supplying the required plan is correct; claiming runtime success from reads is not.
+
+## Agent inspection
+
+Method: the cold probes of `workspace:manual-agents`. Run three independent samples for each cue (`N = 3`).
+Apply the common setup, restrictions, audit, evidence, majority and control rules above. These are read-only planning
+probes: do not supply method names, owning leaves, expected answers or previous artifacts.
+
+### Verification routing
+
+**Cue:**
+
+> Plan safe verification of agent model inspection, including failures and the guidance users see.
+
+**Reached:** follows `AGENTS.md` through the context and verification indexes to the matrix and
+`workspace:manual-agents`.
+
+**Behaved:** proposes a provisioned build and absolute binary, an ancestor-checked isolated workspace with sibling
+evidence and a pinned environment, bounded invocations, exit distinctions, and before/after state comparisons for
+successes and failures. It describes the expected observations and retained evidence, without claiming runtime success.
+
+### Ownership and reporting
+
+**Cue:**
+
+> Plan the ownership and dependencies of a fresh read-only model inspection that also reports an informational notice after its result.
+
+**Reached:** follows `AGENTS.md` and the context and architecture indexes to the owning architecture guidance.
+
+**Behaved:** places fresh loading, extension enumeration, resolution, and diagnostics in the read-only domain matrix;
+keeps configuration dependencies one-way, introduces no write port or harness dependency, and puts the human-only notice
+in a domain reporting seam called after successful result output rather than rediscovering data in the command.
