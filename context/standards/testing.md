@@ -14,6 +14,25 @@ modules the code is divided into, the ports they are handed, and what may depend
 | Component  | `crates/core/tests/<subject>.rs` | Git or the isolated fixtures permitted below | A behaviour of the library, program adapter, or OS host, run in process. |
 | Executable | `crates/cli/tests/<subject>.rs`  | The built binary             | The process-level contract: streams, exit code, environment.       |
 
+### Choosing provider and host fixtures
+
+Choose the fixture by the claim, not by the provider that happens to call it:
+
+| Claim | Fixture and clock |
+| --- | --- |
+| Provider or domain decisions, including retries and readiness | Inject a scripted host and advance its scripted time; real sleeps and clocks must not decide domain outcomes. |
+| Mechanical OS-host clock or sleep behavior | Use the narrow `programs.rs` unit-check exception below; other provider and domain unit tests do not read real time. |
+| A completed child's output or exit, or a contained ignored fixture | Use bounded `invoke`, which returns its observation only after the child ends. |
+| OS-host observation or signalling of a live child | Keep a local owned-child handle: `invoke` returns only after completion and cannot supply one. Follow the [OS-host/program-port exception](#os-hostprogram-port-exception) for confinement, readiness, ownership, and cleanup. |
+
+Real deadlines may bound fixture readiness and cleanup; they do not become the clock of provider or domain behavior
+under test. The owned-child tests in `crates/core/tests/provider_host.rs` illustrate this distinction.
+
+A host-test plan must state both boundaries explicitly so its fixture choice and clock claims are reviewable:
+
+- A live-child handle needs the local owned-child fixture: `invoke` returns only after completion.
+- Provider and domain tests use scripted time; real-clock unit checks are limited to the mechanical OS host.
+
 Choose the lowest tier that can make the claim:
 
 - A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
@@ -360,6 +379,8 @@ The command starts git from that `PATH` value under a cleared environment of its
 Beside its trees it makes one directory in the system temporary directory, the `HOME` of its git calls, and removes it.
 
 ### OS-host/program-port exception
+
+Select the fixture and clock using [Choosing provider and host fixtures](#choosing-provider-and-host-fixtures).
 
 An OS-host or program-port component test may list `/proc` read-only, read `/proc/<pid>/cmdline` only for itself or
 a child it started inside its isolated tree, and read `/proc/<pid>/stat` only for that owned child. It reads nothing

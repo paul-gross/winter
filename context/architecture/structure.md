@@ -265,7 +265,7 @@ the permission when starting the child; a denied request uses null input. `Invoc
 The isolated test exception is owned by [testing.md](../standards/testing.md#tiers).
 
 The service interface stays inside `services/`; command files call domain entries rather than providers or their host.
-Provider and host test plans follow [testing.md](../standards/testing.md#tiers), including its
+Provider and host test plans start with [fixture and clock selection](../standards/testing.md#choosing-provider-and-host-fixtures), including its
 [OS-host/program-port exception](../standards/testing.md#os-hostprogram-port-exception) for live-child checks.
 The crate root re-exports the interface by name for its callers and tests: `Declared` becomes `DeclaredService` and the
 provider's `Invocation` becomes `ProviderInvocation`. These re-exports remain when callers land. `LockGuard` is declared
