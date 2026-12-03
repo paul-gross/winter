@@ -425,6 +425,10 @@ extension from nothing else: not from `RepositoryCommon::extension`, not from th
 itself, and not from whether `winter-ext.toml` is present, which `Extension::manifest` already holds and `adopts`
 already weighs. A new contribution kind is a [shared edit](#what-stays-a-shared-edit), not a test in the step.
 
+One step departs from this as its specification gives: `agent_models::overrides::check_overrides` asks `adopts` under
+the `all` mode when the workspace's mode is `none`, because it reads agents under `none` as the reference does, though
+nothing is projected there.
+
 `winter-ext.toml` is read only through `extensions::manifest::load`, which other modules call as
 `extensions::load_manifest`, with the member's `manifest` flag as `present`. No other code opens or parses the file.
 The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that

@@ -1124,32 +1124,28 @@ fn without_overrides_nothing_is_read_or_reported() {
 }
 
 #[test]
-fn every_adoption_mode_reads_the_agents_and_none_reads_them_as_all() {
-    for adopt in ["none", "all"] {
+fn none_and_all_read_every_extension_s_agents_and_winter_only_a_manifest_s() {
+    for (adopt, warned) in [("none", None), ("all", None), ("winter", Some("'alpha'"))] {
         let tree = agents_fixture(
-            "winter",
+            adopt,
             &[("tools", vec![("agents/alpha.md", AGENT)])],
             &["alpha"],
         );
-        write(
-            &tree,
-            CONFIG,
-            &read(&tree, CONFIG).replace("'winter'", &format!("'{adopt}'")),
-        );
         let rows = run(&tree, true).events(0, adopt);
-        assert!(override_warnings(&rows).is_empty(), "{adopt}: {rows:?}");
+        let details: Vec<String> = override_warnings(&rows)
+            .iter()
+            .map(|e| e["detail"].as_str().expect("detail").to_owned())
+            .collect();
+        assert_eq!(
+            details,
+            warned.map(detail).into_iter().collect::<Vec<_>>(),
+            "{adopt}"
+        );
     }
-    let tree = agents_fixture(
-        "winter",
-        &[("tools", vec![("agents/alpha.md", AGENT)])],
-        &["alpha"],
-    );
-    let rows = run(&tree, true).events(0, "winter without a manifest");
-    assert_eq!(override_warnings(&rows)[0]["detail"], detail("'alpha'"));
 }
 
 #[test]
-fn an_extension_whose_source_is_missing_contributes_no_name() {
+fn a_failed_standalone_checkout_leaves_the_check_running_and_warning() {
     let tree = agents_fixture(
         "all",
         &[("tools", vec![("agents/alpha.md", AGENT)])],
@@ -1232,15 +1228,11 @@ fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension
     );
     let ended = run(&tree, false);
     ended.assert_succeeded("hooks not a table");
+    // The exclude step reports the manifest first; the check adds its one record.
     assert_eq!(
-        ended
-            .stderr
-            .lines()
-            .filter(|line| line.starts_with("tools: "))
-            .collect::<Vec<_>>(),
-        ["tools: the manifest's `hooks` is not a table"],
-        "{}",
-        ended.stderr
+        ended.stderr,
+        "[tools] ERROR: hooks must be a table, found integer\n\
+         tools: the manifest's `hooks` is not a table\n"
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),
@@ -1278,4 +1270,33 @@ fn a_skipped_standalone_target_checks_no_override() {
             .any(|e| e["type"] == "target_started" && e["target"] == "standalone/")
     );
     assert!(override_warnings(&rows).is_empty(), "{rows:?}");
+}
+
+#[test]
+fn an_agents_dir_that_is_no_string_is_one_warning_record_naming_the_extension() {
+    let tree = agents_fixture(
+        "all",
+        &[
+            (
+                "tools",
+                vec![
+                    ("agents/alpha.md", AGENT),
+                    ("winter-ext.toml", b"agents_dir = 1\n"),
+                ],
+            ),
+            ("kit", vec![("agents/beta.md", AGENT)]),
+        ],
+        &["alpha", "beta"],
+    );
+    let ended = run(&tree, false);
+    ended.assert_succeeded("agents_dir not a string");
+    assert_eq!(
+        ended.stderr,
+        "agents_dir of tools must be a string, found integer\n"
+    );
+    assert!(
+        ended.stdout.contains(&detail("'alpha'")),
+        "{}",
+        ended.stdout
+    );
 }
