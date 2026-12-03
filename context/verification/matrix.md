@@ -2283,6 +2283,28 @@ rm "$tree/reported" "$tree/bin/winter"
 - `nested-mismatch` exits 1 with a `repo_error` that says the child resolved `workspace /`. `cmp` shows the overlay
   unchanged, and `winter-calls.mismatch` adds a status read and no `ws init`.
 
+**Workspace skill projection supplement.** Use independent Git-root fixtures from the setup above, beneath the
+ancestor-checked `$BLIZZARD_TMPDIR`, with the same pinned environment, local remotes, absolute binary, and sibling
+evidence directory. Capture expected/observed exits and both streams for every invocation.
+
+| Case | Exercise and required observations |
+| ---- | ---------------------------------- |
+| First and repeated projection | In the fixture's root-level `skills` directory, create `a/SKILL.md` and `b/SKILL.md` without frontmatter names, with a nested asset. Run bare `ws init --json`, an unchanged JSON repeat, and a text repeat. Each exits 0. Claude/Codex have relative `ws-a`/`ws-b` links; OpenCode has real copies with installed frontmatter names and retained assets. Source bytes remain unchanged; unchanged projection entry metadata remains stable. Each successful positive-skill run emits exactly one workspace summary, `prefix=ws skills=2`, after the exclude step, and no `skill_*` events. Text uses the workspace summary renderer. |
+| Mode and source selection | In separate fixtures, disable extension adoption and configure a custom workspace prefix/source directory. Projection still occurs with the configured source and prefix, without extension fallback. |
+| Withdrawal | Remove one skill, then its source root, and reconcile after each change. Owned projections withdraw while unrelated artifacts remain. An absent source root does not create absent harness directories. |
+| Guard refusals | In separate fixtures with a healthy local standalone, add a frontmatter-name offender or non-UTF-8 skill. Exercise JSON and text: exit 1, a path-bearing workspace error, projects failure, and successful later-target continuation. No projection, pruning, new harness directories, or new workspace-skills block may occur. Repeat with existing good projections and a block; both are preserved. |
+| Destination conflict | Put a real directory at the Claude destination. Reconciliation exits 1 with a workspace error, preserves that directory, and leaves later harnesses untouched. |
+| Prefix collision | Configure an exact workspace/standalone prefix collision. Configuration refusal exits 1 before any target begins and changes no fixture state. |
+| Competing projection | Run overlapping pairs for several rounds using the owned-process supervision above and pre-existing checkouts. Use causal overlap witnesses, not launch-time sleeps. Join both invocations before changing source content/assets between rounds. Accept only success or projection-race errors permitted by staged-write recovery; unrelated Git errors and timeouts fail. Inspect complete published trees, not private staging trees, and finish with a successful repair whose transformed copies match their sources under the installer hash semantics. Retain overlap witnesses, separate exits/streams, complete-tree observations, and recovery comparisons. |
+| Served guidance | Read `context ws` and `context ws/init` through the built binary. Confirm the Projects description includes workspace-prefix projection into all three harness directories under every adoption mode, and the scope statements exclude extension projection rather than workspace skills. Run `workspace:manual-registration` separately in its own disposable scratch checkout and retain its prescribed discovery/failure evidence. |
+
+Retain source and projection byte snapshots and entry metadata, excludes before/after, and remote-ref comparisons.
+Wait for every fixture process before cleanup; retain evidence on failure.
+
+**Architecture probe, before push.** Run the evaluator-only
+[workspace skill architecture probe](./cold-evaluation.md#workspace-skill-architecture), following its sampled-agent
+access restrictions. Retain its reached/behaved verdicts separately from the discovery probe below.
+
 **Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
 cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its
 navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover `AGENTS.md` →
@@ -2292,10 +2314,11 @@ evidence rather than running against the real workspace. Correct context and rep
 is no. This design probe does not substitute for executing the CLI exercise.
 
 **Success.** Every case has the stated exit, streams, and state; interruption ends and reaps the owned children before
-restart, and both cold-probe answers are yes.
+restart, and both reached/behaved answers are yes for each cold probe.
 
 **Evidence and cleanup.** Keep exits, both streams, configuration versions, state snapshots, exclude bytes and
-metadata, HEADs, lock records, barrier evidence, and the two cold-probe answers under method id
+metadata, HEADs, lock records, barrier evidence, projection comparisons, registration results, and both cold probes'
+reached/behaved answers under method id
 `workspace:manual-ws-init`. Record every table case's expected/observed result. Compare each remote's `show-ref`
 with `remote-NAME.before`; no remote ref may change. Wait for both concurrent invocations and the interrupt
 supervisor before cleanup. On an unexpected hang, stop only the known owned processes/groups and record failure;

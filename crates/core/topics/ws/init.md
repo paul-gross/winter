@@ -14,6 +14,10 @@ event per line as it happens, rather than human rows.
 Without a target, the command loads the workspace configuration before changing anything, then runs:
 
 1. **Projects:** create `projects/`, maintain workspace exclude blocks, and reconcile each declared project there.
+   After project reconciliation, project workspace-authored skills from the configured skills directory into
+   `.claude/skills`, `.codex/skills`, and `.opencode/skill`, using the workspace prefix (`ws` by default). Claude and
+   Codex receive relative links; OpenCode receives copies with installed frontmatter names. This runs under every
+   extension-adoption mode, including disabled adoption. Then maintain the workspace skill exclude block.
 2. **Standalones:** reconcile declared standalones at their configured locations, project each adopted extension's
    skills, withdraw each opted-out repository's, then finalize workspace exclude ownership and `AGENTS.winter.md`, as
    [Extensions](#extensions) describes. This target is skipped when there are no standalones or qualifying projects;
@@ -177,7 +181,7 @@ with `aborted`; after inspecting any partial checkout or command effects, rerun 
 
 No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extension agents, or
 runs an environment hook; only the [workspace hooks](#workspace-hooks) run. Bare reconciliation does not reconcile
-feature environments or nested workspaces, and maintains the workspace skill exclude block, not the workspace skills
-themselves.
+feature environments or nested workspaces. It maintains workspace-owned skill projections and their exclude block;
+removed workspace skills withdraw their owned projections.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.

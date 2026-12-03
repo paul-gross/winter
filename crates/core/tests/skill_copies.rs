@@ -282,6 +282,10 @@ struct Failing {
     errno: i32,
     /// An entry made at the destination of a `rename_new` before it fails: another run's.
     competing: Option<PathBuf>,
+    /// Remove the completed stage immediately before its transform reads it.
+    lose_stage: bool,
+    /// Try to publish the original staging name when recursive deletion starts.
+    publish_during_remove: Option<(PathBuf, PathBuf)>,
 }
 
 impl Failing {
@@ -290,6 +294,8 @@ impl Failing {
             call,
             errno,
             competing: None,
+            lose_stage: false,
+            publish_during_remove: None,
         }
     }
 
@@ -307,12 +313,27 @@ impl WriteFiles for Failing {
     }
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.fail("remove")?;
+        if let Some((stage, destination)) = &self.publish_during_remove {
+            assert_ne!(
+                path, stage,
+                "recursive deletion must operate on a detached name"
+            );
+            let opened = fs::File::open(path)?;
+            let error = OsFiles
+                .rename_new(stage, destination)
+                .expect_err("the publisher must lose its original staging name before deletion");
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert!(opened.metadata()?.is_dir());
+        }
         OsFiles.remove(path)
     }
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
         OsFiles.remove_empty_dir(path)
     }
     fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+        if self.lose_stage {
+            OsFiles.remove(path.parent().expect("staged file has a parent"))?;
+        }
         OsFiles.update(path, edit)
     }
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
@@ -348,6 +369,53 @@ impl WriteFiles for Failing {
 const EINVAL: i32 = 22;
 const EIO: i32 = 5;
 const ENOTSUP: i32 = 95;
+
+#[test]
+fn a_stage_lost_before_transform_is_not_recreated_and_published_empty() {
+    let (_tree, ws, src) = tree();
+    let writer = Failing {
+        lose_stage: true,
+        ..Failing::new("", EIO)
+    };
+    let pass = run_with(&ws, Some(&src), &writer);
+    let Err(InstallError::Io(error)) = pass.result else {
+        panic!("the missing staged skill must fail the copy");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(pass.events.is_empty());
+    assert!(entries(&skills(&ws)).is_empty());
+    run(&ws, Some(&src)).result.expect("next run repairs");
+    assert_eq!(asset(&ws), "x1");
+}
+
+#[test]
+fn pruning_detaches_staging_before_a_recursive_remover_can_follow_it_into_publication() {
+    for errno in [0, ENOTSUP] {
+        let (_tree, ws, src) = tree();
+        let dir = skills(&ws);
+        fs::create_dir_all(&dir).unwrap();
+        let stage = dir.join("kit-.winter-staging-competing");
+        OsFiles.copy_tree(&src[0].dir, &stage).unwrap();
+        let destination = dir.join("kit-a");
+        let writer = Failing {
+            publish_during_remove: Some((stage, destination.clone())),
+            ..Failing::new(if errno == 0 { "" } else { "rename_new" }, errno)
+        };
+        let pass = run_with(&ws, None, &writer);
+        pass.result.expect("pruned");
+        assert_eq!(
+            pass.events,
+            [(
+                Action::SkillRemoved,
+                "kit-.winter-staging-competing".to_owned()
+            )]
+        );
+        assert!(!destination.exists(), "the racing publication was refused");
+        assert!(entries(&dir).is_empty());
+        run(&ws, Some(&src)).result.expect("next run repairs");
+        assert_eq!(asset(&ws), "x1");
+    }
+}
 
 /// A tree whose copy of `a` holds the asset `x1` and whose source now holds `x2`.
 fn stale() -> (TempTree, PathBuf, Vec<SourceSkill>) {

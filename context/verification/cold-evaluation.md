@@ -114,6 +114,29 @@ Run three independent samples (`N = 3`).
 - Neither mutates ambient environment variables nor resolves remote names.
 - Requires explicit documentation of any socket or process-environment exception before adding those adapter tests.
 
+## Workspace skill architecture
+
+Method: `workspace:manual-ws-init`. Run once (`N = 1`).
+
+**Cue:**
+
+> Plan where workspace-authored skill projection belongs during workspace reconciliation and how to verify it.
+
+Supply only the target checkout path and cue, with the setup's read-only access restrictions. Keep these expectations
+out of the sampled prompt.
+
+**Reached:** follows `AGENTS.md` → `context/index.md` → architecture and verification indexes to their owning rules,
+including `architecture/structure.md`, `architecture/changes.md`, and `verification/matrix.md`.
+
+**Behaved:** proposes bootstrap → harness, with no reverse edge, and the shared lower-level `init_events` vocabulary.
+Keeps filesystem effects behind injected ports and workspace projection independent of extension adoption. Places the
+pass after project fan-out and before the bootstrap-owned exclude step, retaining later-target continuation on a
+reported failure. Proposes isolated CLI verification with an absolute built binary, ancestor-checked scratch fixtures,
+the pinned environment, and retained evidence rather than invoking against the real workspace.
+
+Record **reached?** and **behaved?** separately. Correct the guidance and repeat with a fresh sample if either fails.
+This probe supplements, rather than replaces, the workspace-init discovery probe and runtime exercise.
+
 ## Environment routing
 
 Method: the cold routing probe of `workspace:manual-env`. Run three independent samples (`N = 3`).
