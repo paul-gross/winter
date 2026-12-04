@@ -11,9 +11,10 @@ use crate::bootstrap::{
 use crate::config_load;
 use crate::config_model::{Workspace, WorkspaceConfig};
 use crate::diagnostics::{self, Diagnostics, Record};
-use crate::env_index;
+use crate::env_index::{self, Allocation};
 use crate::env_name::{self, Reserved};
 use crate::git::{self, GitFailure};
+use crate::hooks::{self, Phase, Scope};
 use crate::logging::Level;
 use crate::nested::Nesting;
 use crate::pins::repin::RunEnd;
@@ -260,7 +261,8 @@ fn target(
 }
 
 /// The steps of the target, in order, and whether all of them succeeded. A failed allocation or directory
-/// leaves nothing for a later step to work in.
+/// leaves nothing for a later step to work in; any later failure leaves the steps after it, the environment's
+/// hook last among them, to run.
 fn steps(
     ports: &Ports<'_>,
     env: &ProcessEnv,
@@ -269,9 +271,9 @@ fn steps(
     emit: &mut Emit<'_>,
 ) -> Result<bool, Termination> {
     let root = &workspace.root;
-    if !allocate(ports, workspace, name, emit)? {
+    let Some(index) = allocate(ports, workspace, name, emit)? else {
         return Ok(false);
-    }
+    };
     if let Err(cause) = ports.writer.create_dir_all(&root.join(name)) {
         bootstrap::error(emit, name, cause.to_string())?;
         return Ok(false);
@@ -335,6 +337,14 @@ fn steps(
             let _ = send.send(Message::Event(event));
         })
     })?;
+    success &= hooks::dispatch(
+        ports,
+        env,
+        workspace,
+        Phase::OnEnvInit,
+        Scope::Env { name, index },
+        emit,
+    )?;
     Ok(success)
 }
 
@@ -351,14 +361,14 @@ fn upstream(
     worktree::tracking(ports.programs, ports.tracer, repo, &w.location)
 }
 
-/// Records the environment's index, reporting an alias that moves before the state file changes, and whether an
-/// index is recorded.
+/// Records the environment's index, reporting an alias that moves before the state file changes, and answers the
+/// index recorded, or `None` when none is.
 fn allocate(
     ports: &Ports<'_>,
     workspace: &Workspace,
     name: &str,
     emit: &mut Emit<'_>,
-) -> Result<bool, Termination> {
+) -> Result<Option<i64>, Termination> {
     let root = &workspace.root;
     let allocation = &workspace.config.ports;
     // The callback cannot fail: a refusal of the sink is kept until the allocation returns.
@@ -383,10 +393,14 @@ fn allocate(
         return Err(ending);
     }
     match allocated {
-        Ok(_) => Ok(true),
+        Ok(
+            Allocation::Recorded { index }
+            | Allocation::New { index }
+            | Allocation::Moved { to: index, .. },
+        ) => Ok(Some(index)),
         Err(cause) => {
             bootstrap::error(emit, name, cause.to_string())?;
-            Ok(false)
+            Ok(None)
         }
     }
 }
