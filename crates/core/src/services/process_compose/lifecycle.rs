@@ -373,7 +373,7 @@ pub(crate) fn up(
     };
     let running: BTreeSet<String> = processes
         .iter()
-        .filter(|process| !stopped(&process.status))
+        .filter(|process| !process.is_stopped())
         .map(|process| process.name.clone())
         .collect();
     let to_enable: BTreeSet<String> = selected.difference(&running).cloned().collect();
@@ -386,18 +386,13 @@ pub(crate) fn up(
         for name in &wave {
             if processes
                 .iter()
-                .any(|process| process.name == *name && stopped(&process.status))
+                .any(|process| process.name == *name && process.is_stopped())
             {
                 supervisor.start(&socket, name)?;
             }
         }
     }
     Ok(())
-}
-
-/// Whether a supervisor status names a process that is not running and will not run unless started.
-fn stopped(status: &str) -> bool {
-    matches!(status, "Completed" | "Error" | "Skipped" | "Disabled")
 }
 
 /// The declared services of `scope`, in declaration order: the workspace's for the workspace scope, else a
@@ -1779,7 +1774,8 @@ mod tests {
         }
 
         #[test]
-        fn a_live_update_with_nothing_new_to_enable_applies_the_file_once() {
+        fn a_listed_status_other_than_the_stopped_four_counts_as_running_and_is_neither_reenabled_nor_started()
+         {
             let host = live_host();
             let processes = listed(&[("api", "Running"), ("db", "Running"), ("web", "Pending")]);
             let programs = Watching::new(
