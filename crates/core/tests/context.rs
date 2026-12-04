@@ -219,11 +219,11 @@ fn service_orchestration_describes_the_docker_provider() {
 }
 
 #[test]
-fn service_orchestration_says_process_compose_is_not_yet_held() {
+fn service_orchestration_says_process_compose_is_held() {
     assert_eq!(
         backend_lines("process-compose"),
         [
-            "- `process-compose`: this build does not yet hold this backend, so its configuration activates nothing."
+            "- `process-compose`: this build holds this backend; `.winter/config/service-process-compose/config.toml` activates it."
         ]
     );
 }

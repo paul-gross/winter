@@ -23,7 +23,7 @@ is moved to the new name. Show the user both paths and move it.
 ## Backends
 
 - `docker`: this build holds this backend; see Docker, below.
-- `process-compose`: this build does not yet hold this backend, so its configuration activates nothing.
+- `process-compose`: this build holds this backend; `.winter/config/service-process-compose/config.toml` activates it.
 - `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it; see tmux, below.
 
 ## Docker
