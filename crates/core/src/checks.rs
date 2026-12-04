@@ -1,12 +1,16 @@
 //! The results of a doctor probe and the findings of a lint check, and the parsers that read one script's output into
 //! them.
 //!
-//! The parsers are pure: each takes the text a script wrote and the way it exited, and starts nothing.
+//! The parsers are pure: each takes the text a script wrote and the way it exited, and starts nothing. The probe
+//! runners of `probes` start the scripts and hand what they wrote to the parser.
 
 mod digits;
 mod json;
+mod probes;
 
 use json::Value;
+
+pub use probes::{run_extension_probes, run_workspace_probe};
 
 /// How one check came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

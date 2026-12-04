@@ -36,7 +36,8 @@ A host-test plan must state both boundaries explicitly so its fixture choice and
 Choose the lowest tier that can make the claim:
 
 - A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
-  wiring a command to it. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
+  wiring a command to it, and one of the doctor probe runners calls `run_workspace_probe` and `run_extension_probes`
+  the same way. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
   through `OsPrograms` with a snapshot of `PinnedEnv::variables` and test stdin closed (`OsPrograms::new` with
   `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
   `/bin/sh` and base utilities on the pinned `PATH`.
@@ -45,7 +46,7 @@ Choose the lowest tier that can make the claim:
   [Tests that must fail](#tests-that-must-fail). The child uses the tree's pinned snapshot; the runner kills its owned
   process group and reaps its child on failure as on success. Keep script descendants in that owned group.
   This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
-  harness, not hook dispatch: product hooks have no deadline.
+  harness, not hook dispatch or the probe runners: product hooks and probes have no deadline.
   A component test of a command that dispatches hooks may write hook scripts the same way, inside its own tree, and
   run them through that command; a script that ends on its own needs no contained fixture.
 - A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.

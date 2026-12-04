@@ -8,7 +8,7 @@ mod agent_models;
 mod agents_md;
 mod arguments;
 mod bootstrap;
-#[allow(dead_code, reason = "the probe and lint runners consume this seam")]
+#[allow(dead_code, reason = "the lint runners consume this seam")]
 mod checks;
 mod config_edit;
 mod config_file;
@@ -105,6 +105,7 @@ pub use bootstrap::checkout::{
 pub use bootstrap::{
     Action, BootstrapError, InitError, InitEvent, InitSink, TextStream, reconcile, text,
 };
+pub use checks::{CheckStatus, ProbeResult, run_extension_probes, run_workspace_probe};
 pub use config_edit::{
     CatalogError, RepositoryKind, StandaloneOption, sets_local_keys, upsert_local_keys,
 };
@@ -265,9 +266,9 @@ pub use services::process_compose::instance::{
 };
 pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{
-    Backend, CheckStatus, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck,
-    EnvStatus, Health, Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink,
-    ProviderFailure, ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
+    Backend, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck, EnvStatus, Health,
+    Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink, ProviderFailure,
+    ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};
