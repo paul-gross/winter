@@ -542,60 +542,118 @@ fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
         marked(&tree.root().join("one"), "one"),
         marked(&tree.root().join("two"), "two"),
     ];
-    let done = AtomicBool::new(false);
     let copy = skills(&ws).join("kit-a");
     run(&ws, Some(&sources[0])).result.expect("baseline copy");
-    let observed = std::sync::Barrier::new(sources.len() + 1);
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
-            // Both writers finish their first attempt before this read and wait for the
-            // observation before continuing, so the positive count is not just a baseline read.
-            observed.wait();
-            let (skill, asset) = read_whole(&copy).expect("concurrent writers leave a whole copy");
-            assert!(skill.contains(&asset), "mixed tree: {skill:?} {asset:?}");
-            let mut seen = 1;
-            observed.wait();
-            while !done.load(Ordering::Acquire) {
-                let Some((skill, asset)) = read_whole(&copy) else {
-                    continue;
-                };
-                seen += 1;
-                assert!(skill.contains(&asset), "mixed tree: {skill:?} {asset:?}");
+    let seen = concurrent_copies(
+        sources.len(),
+        |index, _round| match run(&ws, Some(&sources[index])).result {
+            Ok(()) | Err(InstallError::Io(_)) => {}
+            Err(other) => panic!("not a write failure: {other}"),
+        },
+        |required| {
+            let whole = read_whole(&copy);
+            if required {
+                assert!(whole.is_some(), "concurrent writers leave a whole copy");
             }
-            seen
-        });
-        let writers: Vec<_> = sources
-            .iter()
-            .map(|src| {
-                let ws = &ws;
-                let observed = &observed;
-                scope.spawn(move || {
-                    for round in 0..40 {
-                        match run(ws, Some(src)).result {
-                            Ok(()) | Err(InstallError::Io(_)) => {}
-                            Err(other) => panic!("not a write failure: {other}"),
-                        }
-                        if round == 0 {
-                            observed.wait();
-                            observed.wait();
-                        }
-                    }
-                })
-            })
-            .collect();
-        for writer in writers {
-            writer.join().unwrap();
-        }
-        done.store(true, Ordering::Release);
-        assert!(
-            reader.join().unwrap() > 0,
-            "reader must observe a whole copy"
-        );
-    });
+            if let Some((skill, asset)) = &whole {
+                assert!(skill.contains(asset), "mixed tree: {skill:?} {asset:?}");
+            }
+            whole.is_some()
+        },
+    )
+    .expect("concurrent copy workers finish");
+    assert!(seen > 0, "reader must observe a whole copy");
     let finished = ReadFiles::read(&OsFiles, &copy.join("x.txt"))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap());
     let skill = fs::read_to_string(copy.join("SKILL.md")).unwrap();
     assert!(matches!(finished.as_deref(), Some("one" | "two")));
     assert!(skill.contains(finished.as_deref().unwrap()), "{skill:?}");
+}
+
+/// Each handshake endpoint has exactly one owner. An exiting worker drops its endpoint,
+/// releasing its peer even on panic; all joins are collected before reporting a failure.
+fn concurrent_copies(
+    count: usize,
+    write: impl Fn(usize, usize) + Sync,
+    read: impl Fn(bool) -> bool + Sync,
+) -> Result<usize, &'static str> {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut ready = Vec::new();
+        let mut release = Vec::new();
+        let mut writers = Vec::new();
+        for index in 0..count {
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            ready.push(ready_rx);
+            release.push(release_tx);
+            let write = &write;
+            writers.push(scope.spawn(move || -> Result<(), &'static str> {
+                for round in 0..40 {
+                    write(index, round);
+                    if round == 0 {
+                        ready_tx.send(()).map_err(|_| "reader stopped")?;
+                        release_rx.recv().map_err(|_| "reader stopped")?;
+                    }
+                }
+                Ok(())
+            }));
+        }
+        let done = &done;
+        let read = &read;
+        let reader = scope.spawn(move || {
+            for signal in ready {
+                signal.recv().map_err(|_| "writer stopped")?;
+            }
+            // Writers have attempted a copy and cannot finish until this whole-copy
+            // observation succeeds, so this is not merely a baseline or post-join read.
+            assert!(read(true), "reader must observe a whole copy");
+            let mut seen = 1;
+            for signal in release {
+                signal.send(()).map_err(|_| "writer stopped")?;
+            }
+            while !done.load(Ordering::Acquire) {
+                seen += usize::from(read(false));
+            }
+            Ok(seen)
+        });
+        let results: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
+        done.store(true, Ordering::Release);
+        let observation = reader.join();
+        // Prefer the original panic to the peer's consequent disconnection.
+        if results.iter().any(Result::is_err) {
+            return Err("writer panicked");
+        }
+        let observation = observation.map_err(|_| "reader panicked")?;
+        for result in results {
+            result.map_err(|_| "writer panicked")??;
+        }
+        observation
+    })
+}
+
+#[test]
+fn concurrent_copy_reader_failure_releases_waiting_writers() {
+    let result = concurrent_copies(
+        2,
+        |_, _| {},
+        |required| {
+            assert!(!required, "injected whole-copy observation failure");
+            true
+        },
+    );
+    assert_eq!(result, Err("reader panicked"));
+}
+
+#[test]
+fn concurrent_copy_writer_failure_releases_reader_and_other_writer() {
+    let result = concurrent_copies(
+        2,
+        |index, round| {
+            assert!(index != 1 || round != 0, "injected first-write failure");
+        },
+        |_| panic!("reader must not observe before both writers report ready"),
+    );
+    assert_eq!(result, Err("writer panicked"));
 }
