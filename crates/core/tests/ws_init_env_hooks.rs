@@ -176,7 +176,7 @@ fn the_hook_runs_in_the_environment_with_its_index_and_every_worktree() {
         &tree,
         "a",
         "printf '%s|%s|%s|%s\\n' \"$PWD\" \"$WINTER_ENV\" \"$WINTER_ENV_INDEX\" \"$WINTER_PORT_BASE\"\n\
-         for repo in api web; do git -C \"$repo\" rev-parse --show-toplevel; done",
+         for repo in api web; do test -e \"$repo/.git\" && echo \"$PWD/$repo\"; done",
     );
 
     let rows = init(&tree, "feat").events(0, "ws init <env>");
