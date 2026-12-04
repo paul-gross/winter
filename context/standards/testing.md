@@ -46,9 +46,13 @@ Choose the lowest tier that can make the claim:
   [Tests that must fail](#tests-that-must-fail). The child uses the tree's pinned snapshot; the runner kills its owned
   process group and reaps its child on failure as on success. Keep script descendants in that owned group.
   This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
-  harness, not hook dispatch or the probe runners: product hooks and probes have no deadline.
+  harness, not hook dispatch, the probe runners, or the lint runners: product hooks, probes, and lint scripts have no
+  deadline.
   A component test of a command that dispatches hooks, such as `ws destroy <env>`, may write hook scripts the same way,
   inside its own tree, and run them through that command; a script that ends on its own needs no contained fixture.
+- A direct component test of the lint runners calls `run_workspace_lint` and `run_extension_lint` through the facade,
+  without wiring a command to them, under the real-script rules of hook dispatch above, contained fixture included. A
+  fake `RunPrograms` whose `run` fails stands in for a script that cannot be started.
 - A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.
   The unit tests of the file port, `crates/core/src/files.rs`, touch the file system, and only inside a `TempTree` of
   their own. In the binary package, a unit test whose subject ends its own process or changes its own environment starts

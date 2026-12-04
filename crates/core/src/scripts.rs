@@ -61,13 +61,11 @@ pub(crate) enum Row<'a> {
     /// The `doctor` probe of the workspace.
     WorkspaceProbe,
     /// The `lint` check of a manifest.
-    #[allow(dead_code, reason = "the check runners consume this shared seam")]
     ExtensionLint {
         extension: Extension<'a>,
         lint: Lint<'a>,
     },
     /// The `lint` check of the workspace.
-    #[allow(dead_code, reason = "the check runners consume this shared seam")]
     WorkspaceLint { lint: Lint<'a> },
 }
 
