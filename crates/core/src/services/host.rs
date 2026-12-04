@@ -222,6 +222,8 @@ pub(crate) struct MemoryState {
     pub(crate) os: &'static str,
     /// Run by each `sleep`, after the clocks have advanced and with the state unlocked.
     pub(crate) on_sleep: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Each `read_from` that reached a file: its path, offset, and the most it asked for.
+    pub(crate) reads: Vec<(std::path::PathBuf, u64, usize)>,
     now: OffsetDateTime,
     monotonic: Duration,
     next_inode: u64,
@@ -247,6 +249,7 @@ impl Default for MemoryState {
             uid: 1000,
             os: "linux",
             on_sleep: None,
+            reads: Vec::new(),
             now: OffsetDateTime::UNIX_EPOCH,
             monotonic: Duration::ZERO,
             next_inode: 1,
@@ -455,13 +458,15 @@ impl ProviderHost for MemoryHost {
     }
 
     fn read_from(&self, path: &Path, offset: u64, max: usize) -> io::Result<Vec<u8>> {
-        let state = self.state.lock().expect("host state");
+        let mut state = self.state.lock().expect("host state");
         state.check("read_from", path)?;
         let bytes = state.read(path)?;
         let start = usize::try_from(offset)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
-        Ok(bytes[start..start.saturating_add(max).min(bytes.len())].to_vec())
+        let read = bytes[start..start.saturating_add(max).min(bytes.len())].to_vec();
+        state.reads.push((path.to_path_buf(), offset, max));
+        Ok(read)
     }
 
     fn lock(&self, path: &Path) -> io::Result<LockGuard> {
