@@ -2162,6 +2162,81 @@ mod tests {
         }
 
         #[test]
+        fn a_live_update_awaits_a_started_probed_service_and_fails_when_it_ends_before_ready() {
+            let host = live_host();
+            let processes = listed(&[("api", "Running"), ("db", "Error")]);
+            let programs = Watching::new(
+                &host,
+                vec![
+                    ended(0, VERSION, ""),
+                    ended(0, &processes, ""),
+                    ended(0, "", ""),
+                    ended(0, &processes, ""),
+                    ended(0, "", ""),
+                    listing(&[("api", "Running", "-"), ("db", "Running", "Not Ready")]),
+                    listing(&[("api", "Running", "-"), ("db", "Error", "-")]),
+                ],
+            );
+            let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert_eq!(
+                answer.expect_err("ended").message,
+                PcFailure::FailedBeforeReady {
+                    scope: "alpha".to_owned(),
+                    services: vec!["db".to_owned()],
+                    logs: "/ws/alpha/.winter/process-compose/logs".into(),
+                }
+                .to_string()
+            );
+            assert_eq!(
+                programs.words(),
+                [
+                    "version",
+                    LIST,
+                    UPDATE,
+                    LIST,
+                    "process start db",
+                    LIST,
+                    LIST
+                ]
+            );
+            assert_eq!(host.monotonic(), Duration::from_millis(500));
+        }
+
+        #[test]
+        fn a_live_update_whose_probed_service_never_becomes_ready_is_not_ready_at_the_budget() {
+            let host = live_host();
+            let processes = listed(&[("api", "Running"), ("db", "Running")]);
+            let mut answers = vec![
+                ended(0, VERSION, ""),
+                ended(0, &processes, ""),
+                ended(0, "", ""),
+                ended(0, &processes, ""),
+            ];
+            answers.extend((0..3).map(|_| listing(&[("db", "Running", "Not Ready")])));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up_within(
+                &host,
+                &declared(API_ON_DB),
+                &programs,
+                None,
+                Duration::from_secs(1),
+            );
+            assert_eq!(
+                answer.expect_err("not ready").message,
+                PcFailure::NotReady {
+                    scope: "alpha".to_owned(),
+                    budget: Duration::from_secs(1),
+                    waiting: vec!["db".to_owned()],
+                    logs: "/ws/alpha/.winter/process-compose/logs".into(),
+                    daemon_log: "/ws/alpha/.winter/process-compose/daemon.log".into(),
+                }
+                .to_string()
+            );
+            assert_eq!(programs.words()[4..], [LIST; 3]);
+            assert_eq!(host.monotonic(), Duration::from_secs(1));
+        }
+
+        #[test]
         fn a_second_up_takes_the_lock_again_finds_the_first_instance_live_and_launches_nothing() {
             let host = host();
             let mut answers = started_answers(2);
