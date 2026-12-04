@@ -481,7 +481,7 @@ fn a_live_manifest_whose_hooks_is_no_table_shields_nothing_from_retraction() {
 }
 
 #[test]
-fn an_unlistable_skill_directory_fails_the_retraction_without_a_repo_error() {
+fn an_unlistable_skill_directory_fails_workspace_projection_and_retraction() {
     let (tree, standalones) = projected(Vec::new());
     reconfigure(&tree, "", &opted_out(standalones), &[]);
     let skills = path(&tree, ".claude/skills");
@@ -492,6 +492,7 @@ fn an_unlistable_skill_directory_fails_the_retraction_without_a_repo_error() {
     ended.assert_reported("an unlistable skill directory");
     let rows = rows(&ended);
     assert_eq!(standalone_success(&rows), Some(false));
-    assert!(rows.iter().all(|e| e["type"] != "repo_error"), "{rows:?}");
+    assert_eq!(repo_errors(&rows, "workspace"), 1, "{rows:?}");
+    assert_eq!(repo_errors(&rows, "kit"), 0, "{rows:?}");
     assert_present(&tree, &skill_entries(&["kit-a", "kit-b"]), true);
 }
