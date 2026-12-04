@@ -1919,9 +1919,9 @@ Read each run's `winter-extensions` and `kit` events with
   `AGENTS.winter.md`, whose last row is withdrawn, is still there and unchanged.
 - `ext-readopt` exits 0 with `exclude_block_updated` for `kit` and one `skill_created` for each of the six entries
   again, and the block is `ext-kit.first` again.
-- `ext-malformed` exits 1 with two `repo_error`s of `kit` that start `[excludes] is malformed`, the first from the
-  projection, before any `winter-extensions` event, then `exclude_block_updated` for `kit`, and the standalone target
-  completed false; the six `kit-` entries stay, `ext-kit.malformed` holds `/kit/` alone, and `AGENTS.winter.md` is
+- `ext-malformed` exits 1 with three `repo_error`s of `kit` that start `[excludes] is malformed`: the projection's and
+  the exclude step's before any `winter-extensions` event, then `exclude_block_updated` for `kit`, then the context
+  file's; the standalone target completed false; the six `kit-` entries stay, `ext-kit.malformed` holds `/kit/` alone, and `AGENTS.winter.md` is
   unchanged.
 - `ext-none`, with `adopt_extensions = "none"` and `kit` opted out, exits 0 with no `skill_*` or `agent_*` event, and
   the six `kit-` entries stay.
