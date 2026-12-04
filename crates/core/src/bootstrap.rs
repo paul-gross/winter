@@ -453,7 +453,7 @@ fn reconcile_loaded(
 ) -> Result<bool, Termination> {
     let root = &workspace.root;
     let config = &workspace.config;
-    let mut emit = |event: InitEvent| sink(&event, diagnostics);
+    let mut emit = |event: InitEvent| init_steps::deliver(&event, diagnostics, sink);
     let emit: &mut Emit<'_> = &mut emit;
     emit(InitEvent::TargetStarted {
         target: "projects/".to_owned(),

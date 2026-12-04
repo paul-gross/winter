@@ -363,3 +363,115 @@ fn the_workspace_hook_reads_the_binary_stdin_and_sees_no_git_prompt_the_invocati
         "answer|unset\n"
     );
 }
+
+/// The three copies of the agent `rev` of `kit` whose body is `line` 2048 times, by their paths in the workspace.
+fn rev_copies(line: &str) -> [(&'static str, String); 3] {
+    let body = line.repeat(2048);
+    [
+        (
+            ".claude/agents/kit-rev.md",
+            format!("---\nname: rev\ndescription: rev\nmodel: sonnet\n---\n\n{body}"),
+        ),
+        (
+            ".codex/agents/kit-rev.toml",
+            format!(
+                "name = \"rev\"\ndescription = \"rev\"\nmodel = \"gpt-6.1-terra\"\ndeveloper_instructions = \"\"\"\n{body}\"\"\"\n"
+            ),
+        ),
+        (
+            ".opencode/agent/kit-rev.md",
+            format!(
+                "---\ndescription: rev\nmodel: anthropic/claude-sonnet-5-5\nmode: subagent\n---\n\n{body}"
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn overlapping_initializations_never_show_a_reader_part_of_an_agent_copy() {
+    let tree = TempTree::new().expect("isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config("[[standalone_repository]]\nname = 'kit'\n")
+        .root_repository("")
+        .build()
+        .expect("workspace");
+    let root = tree.workspace_dir();
+    let source = root.join("kit");
+    let git = Git::new(&tree).expect("git");
+    git.init(&source, "main").expect("extension repository");
+    git.commit(
+        &source,
+        &CommitSpec {
+            message: "seed".into(),
+            files: vec![("winter-ext.toml".into(), b"prefix = \"kit\"\n".to_vec())],
+            ..CommitSpec::default()
+        },
+    )
+    .expect("manifest");
+    fs::create_dir(source.join("agents")).expect("agent directory");
+
+    let lines = ["the first body\n", "the second body\n"];
+    let mut earlier: Option<[(&str, String); 3]> = None;
+    let mut reads = 0_usize;
+    for round in 0..6 {
+        let line = lines[round % 2];
+        fs::write(
+            source.join("agents/rev.md"),
+            format!("---\ndescription: rev\n---\n{}", line.repeat(2048)),
+        )
+        .expect("canonical agent");
+        let current = rev_copies(line);
+
+        let (first, second) = thread::scope(|scope| {
+            let first = scope.spawn(|| invoke(invocation(&tree, "first")));
+            let second = scope.spawn(|| invoke(invocation(&tree, "second")));
+            let mut done = false;
+            // One more pass after both have ended reads what they left.
+            while !done {
+                done = first.is_finished() && second.is_finished();
+                for (index, (copy, expected)) in current.iter().enumerate() {
+                    match fs::read(root.join(copy)) {
+                        Ok(found) => {
+                            let whole = found == expected.as_bytes()
+                                || earlier
+                                    .as_ref()
+                                    .is_some_and(|earlier| found == earlier[index].1.as_bytes());
+                            assert!(
+                                whole,
+                                "round {round}: {copy} holds {} bytes that are neither copy",
+                                found.len()
+                            );
+                        }
+                        Err(error) => assert!(
+                            earlier.is_none() && error.kind() == std::io::ErrorKind::NotFound,
+                            "round {round}: {copy}: {error}"
+                        ),
+                    }
+                    reads += 1;
+                }
+            }
+            (first.join(), second.join())
+        });
+        success(
+            &first
+                .expect("first worker")
+                .expect("first bounded invocation"),
+        );
+        success(
+            &second
+                .expect("second worker")
+                .expect("second bounded invocation"),
+        );
+        earlier = Some(current);
+    }
+    assert!(reads > 6 * 3, "{reads} reads");
+
+    success(&invoke(invocation(&tree, "rerun")).expect("bounded third invocation"));
+    for (copy, expected) in rev_copies("the second body\n") {
+        assert_eq!(
+            fs::read_to_string(root.join(copy)).expect("a copy"),
+            expected,
+            "{copy}"
+        );
+    }
+}

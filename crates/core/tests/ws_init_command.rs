@@ -919,8 +919,8 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
 
     let ended = run(&tree, true);
 
-    // The projection's error and the exclude step's precede the refresh of the extension blocks; the workspace hook
-    // step reports the manifest again, after the standalone target.
+    // The skill pass's error, the agent pass's, and the exclude step's precede the refresh of the extension blocks;
+    // the workspace hook step reports the manifest again, after the standalone target.
     ended.assert_reported("a manifest that is not TOML");
     let rows = in_process::parsed(&ended.stdout);
     let refreshed = rows
@@ -934,9 +934,9 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
     let errors: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
         .collect();
-    assert_eq!(errors.len(), 3, "{}", ended.stdout);
-    assert!(errors[1] < refreshed, "{}", ended.stdout);
-    assert!(completed < errors[2], "{}", ended.stdout);
+    assert_eq!(errors.len(), 4, "{}", ended.stdout);
+    assert!(errors[2] < refreshed, "{}", ended.stdout);
+    assert!(completed < errors[3], "{}", ended.stdout);
     assert_eq!(rows[completed]["success"], false, "{}", ended.stdout);
     assert_block(&tree, &block("kit", None, &[]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
@@ -1062,6 +1062,70 @@ fn json_rows(ended: &Ended) -> Vec<Value> {
     in_process::parsed(&ended.stdout)
 }
 
+/// The detail of the agent pass's warning of the agent `agent` when it is overridden to `deep`, a tier that maps
+/// no Codex model, so that no harness gets a copy of it.
+fn unmapped(agent: &str) -> String {
+    format!("agent {agent}: override tier \"deep\" has no mapping for Codex")
+}
+
+/// The source file `file` of the standalone `repo`, as an event's location names it.
+fn source(tree: &TempTree, repo: &str, file: &str) -> String {
+    tree.workspace_dir()
+        .join(repo)
+        .join(file)
+        .display()
+        .to_string()
+}
+
+/// The warning record on stderr of the agent `agent` in `file` of `repo`, overridden to `deep`.
+fn unmapped_record(tree: &TempTree, repo: &str, file: &str, agent: &str) -> String {
+    format!(
+        "{repo}: {}: {}\n",
+        source(tree, repo, file),
+        unmapped(agent)
+    )
+}
+
+/// The action, repo, and location of each event of the agent pass, in order.
+fn agent_pass_events(rows: &[Value]) -> Vec<(String, String, String)> {
+    rows.iter()
+        .filter(|e| {
+            e["type"] == "repo_action"
+                && e["action"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("agent_") && a != WARNING)
+        })
+        .map(|e| {
+            let text = |key: &str| e[key].as_str().unwrap_or_default().to_owned();
+            (text("action"), text("repo"), text("location"))
+        })
+        .collect()
+}
+
+/// The render warning event of the agent in `file` of `repo`, overridden to `deep`.
+fn unmapped_event(tree: &TempTree, repo: &str, file: &str) -> (String, String, String) {
+    (
+        "agent_render_warning".to_owned(),
+        repo.to_owned(),
+        source(tree, repo, file),
+    )
+}
+
+/// The lines of `text`, sorted: the standalones are projected at once, so what two of them report comes in either
+/// order.
+fn sorted_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    lines
+}
+
+/// Whether any harness holds an agent copy.
+fn agent_copies(tree: &TempTree) -> bool {
+    [".claude/agents", ".codex/agents", ".opencode/agent"]
+        .iter()
+        .any(|dir| !snapshot(&tree.workspace_dir().join(dir)).is_empty())
+}
+
 #[test]
 fn overrides_naming_no_agent_are_warned_of_once_after_finalization_and_the_target_succeeds() {
     let tree = agents_fixture(
@@ -1072,7 +1136,18 @@ fn overrides_naming_no_agent_are_warned_of_once_after_finalization_and_the_targe
         )],
         &["alpha", "ghost", "Zed"],
     );
-    let rows = run(&tree, true).events(0, "json");
+    // The agent pass renders alpha under its override, whose tier maps no Codex model: one warning record and
+    // its event, and no copy on any harness.
+    let alpha = unmapped_record(&tree, "tools", "agents/alpha.md", "alpha");
+    let ended = run(&tree, true);
+    ended.assert_succeeded("json");
+    assert_eq!(ended.stderr, alpha);
+    let rows = json_rows(&ended);
+    assert_eq!(
+        agent_pass_events(&rows),
+        [unmapped_event(&tree, "tools", "agents/alpha.md")]
+    );
+    assert!(!agent_copies(&tree));
     assert_eq!(
         override_warnings(&rows),
         [&json!({
@@ -1100,7 +1175,15 @@ fn overrides_naming_no_agent_are_warned_of_once_after_finalization_and_the_targe
     );
 
     let text = run(&tree, false);
-    text.assert_success("text");
+    text.assert_succeeded("text");
+    assert_eq!(text.stderr, alpha);
+    assert!(
+        text.stdout
+            .lines()
+            .any(|line| line == format!("[tools] agent_render_warning {}", unmapped("alpha"))),
+        "{}",
+        text.stdout
+    );
     assert!(
         text.stdout.lines().any(|line| line
             == format!(
@@ -1119,16 +1202,27 @@ fn overrides_naming_no_agent_are_warned_of_once_after_finalization_and_the_targe
 
 #[test]
 fn without_overrides_nothing_is_read_or_reported() {
-    let tree = agents_fixture(
-        "all",
-        &[(
-            "tools",
-            vec![("agents/alpha.md", AGENT), ("agents/bad.md", b"\xff")],
-        )],
-        &[],
-    );
+    // Under `none` no projection step reads an agent, and the check reads those of every extension, so a record
+    // of the file that is not UTF-8 can only be the check's.
+    let standalones = [(
+        "tools",
+        vec![("agents/alpha.md", AGENT), ("agents/bad.md", &b"\xff"[..])],
+    )];
+    let tree = agents_fixture("none", &standalones, &[]);
     let rows = run(&tree, true).events(0, "no overrides");
     assert!(override_warnings(&rows).is_empty(), "{rows:?}");
+    assert_eq!(agent_pass_events(&rows), []);
+
+    let tree = agents_fixture("none", &standalones, &["alpha"]);
+    let ended = run(&tree, true);
+    ended.assert_succeeded("an override");
+    assert_eq!(
+        ended.stderr,
+        format!(
+            "{}: the file is not UTF-8\n",
+            source(&tree, "tools", "agents/bad.md")
+        )
+    );
 }
 
 #[test]
@@ -1139,7 +1233,24 @@ fn none_and_all_read_every_extension_s_agents_and_winter_only_a_manifest_s() {
             &[("tools", vec![("agents/alpha.md", AGENT)])],
             &["alpha"],
         );
-        let rows = run(&tree, true).events(0, adopt);
+        // Only `all` projects a standalone that has no manifest, and its agent pass cannot render the override.
+        let ended = run(&tree, true);
+        ended.assert_succeeded(adopt);
+        let rows = json_rows(&ended);
+        if adopt == "all" {
+            assert_eq!(
+                ended.stderr,
+                unmapped_record(&tree, "tools", "agents/alpha.md", "alpha")
+            );
+            assert_eq!(
+                agent_pass_events(&rows),
+                [unmapped_event(&tree, "tools", "agents/alpha.md")]
+            );
+        } else {
+            assert_eq!(ended.stderr, "", "{adopt}");
+            assert_eq!(agent_pass_events(&rows), [], "{adopt}");
+        }
+        assert!(!agent_copies(&tree), "{adopt}");
         let details: Vec<String> = override_warnings(&rows)
             .iter()
             .map(|e| e["detail"].as_str().expect("detail").to_owned())
@@ -1191,7 +1302,26 @@ fn an_agent_file_that_does_not_parse_is_skipped_silently_and_its_override_warned
         )],
         &["alpha", "broken"],
     );
-    let rows = run(&tree, true).events(0, "unparsable");
+    // The check says nothing of the file; the agent pass warns of it, after the override it cannot render.
+    let ended = run(&tree, true);
+    ended.assert_succeeded("unparsable");
+    let broken = source(&tree, "tools", "agents/broken.md");
+    assert_eq!(
+        ended.stderr,
+        format!(
+            "{}tools: {broken}: the file does not start with `---`\n",
+            unmapped_record(&tree, "tools", "agents/alpha.md", "alpha")
+        )
+    );
+    let rows = json_rows(&ended);
+    assert_eq!(
+        agent_pass_events(&rows),
+        [
+            unmapped_event(&tree, "tools", "agents/alpha.md"),
+            ("agent_parse_warning".to_owned(), "tools".to_owned(), broken)
+        ]
+    );
+    assert_eq!(override_warnings(&rows).len(), 1, "{rows:?}");
     assert_eq!(override_warnings(&rows)[0]["detail"], detail("'broken'"));
 }
 
@@ -1206,16 +1336,37 @@ fn a_non_utf8_agent_file_is_one_warning_record_naming_it() {
         &["alpha", "bad"],
     );
     let ended = run(&tree, true);
-    ended.assert_succeeded("not UTF-8");
+    // The agent pass fails the run on the file it cannot read as text, after the override it cannot render.
+    ended.assert_reported("not UTF-8");
     let path = tree.workspace_dir().join("tools/agents/bad.md");
     assert_eq!(
         ended.stderr,
-        format!("{}: the file is not UTF-8\n", path.display())
+        format!(
+            "{}{}: the file is not UTF-8\n",
+            unmapped_record(&tree, "tools", "agents/alpha.md", "alpha"),
+            path.display()
+        )
+    );
+    let rows = json_rows(&ended);
+    let errors: Vec<&Value> = rows.iter().filter(|e| e["type"] == "repo_error").collect();
+    assert_eq!(
+        errors,
+        [&json!({
+            "type": "repo_error", "repo": "tools",
+            "error": format!("{} — the file is not UTF-8", path.display()),
+        })]
     );
     assert_eq!(
-        override_warnings(&json_rows(&ended))[0]["detail"],
-        detail("'bad'")
+        agent_pass_events(&rows),
+        [unmapped_event(&tree, "tools", "agents/alpha.md")]
     );
+    assert!(
+        rows.iter().any(|e| e["type"] == "target_completed"
+            && e["target"] == "standalone/"
+            && e["success"] == false),
+        "{rows:?}"
+    );
+    assert_eq!(override_warnings(&rows)[0]["detail"], detail("'bad'"));
 }
 
 #[test]
@@ -1237,15 +1388,34 @@ fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension
     let ended = run(&tree, false);
     // The projection fails the run on the manifest it cannot load.
     ended.assert_reported("hooks not a table");
-    // The projection and the exclude step report the manifest first; the check adds its one record; the workspace
-    // hook step reports the manifest again after the standalone target.
-    assert_eq!(
-        ended.stderr,
+    // The skill pass and the agent pass report the manifest first; the agent pass of kit warns of the override it
+    // cannot render; the exclude step reports the manifest; the check adds its one record; the workspace hook step
+    // reports the manifest again after the standalone target.
+    let projected = format!(
         "[tools] ERROR: hooks must be a table, found integer\n\
          [tools] ERROR: hooks must be a table, found integer\n\
+         {}",
+        unmapped_record(&tree, "kit", "agents/beta.md", "beta")
+    );
+    let (first, rest) = ended
+        .stderr
+        .split_at_checked(projected.len())
+        .unwrap_or_else(|| panic!("{}", ended.stderr));
+    assert_eq!(sorted_lines(first), sorted_lines(&projected));
+    assert_eq!(
+        rest,
+        "[tools] ERROR: hooks must be a table, found integer\n\
          tools: the manifest's `hooks` is not a table\n\
          ✗ standalone/ failed\n\
          [tools] ERROR: hooks must be a table, found integer\n"
+    );
+    assert!(
+        ended
+            .stdout
+            .lines()
+            .any(|line| line == format!("[kit] agent_render_warning {}", unmapped("beta"))),
+        "{}",
+        ended.stdout
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),
@@ -1268,7 +1438,30 @@ fn a_name_declared_twice_satisfies_its_override_without_a_message() {
         ],
     ] {
         let tree = agents_fixture("all", &standalones, &["alpha"]);
-        let rows = run(&tree, true).events(0, "a repeated name");
+        // The agent pass cannot render the override for either file that declares the name.
+        let other = standalones.last().expect("a standalone").0;
+        let ended = run(&tree, true);
+        ended.assert_succeeded("a repeated name");
+        let records = format!(
+            "{}{}",
+            unmapped_record(&tree, "tools", "agents/alpha.md", "alpha"),
+            unmapped_record(&tree, other, "agents/other.md", "alpha")
+        );
+        let rows = json_rows(&ended);
+        let mut events = agent_pass_events(&rows);
+        let mut expected = [
+            unmapped_event(&tree, "tools", "agents/alpha.md"),
+            unmapped_event(&tree, other, "agents/other.md"),
+        ];
+        if other == "tools" {
+            // One standalone reports its files in the order of their names.
+            assert_eq!(ended.stderr, records);
+        } else {
+            assert_eq!(sorted_lines(&ended.stderr), sorted_lines(&records));
+            events.sort();
+            expected.sort();
+        }
+        assert_eq!(events, expected);
         assert!(override_warnings(&rows).is_empty(), "{rows:?}");
     }
 }
@@ -1302,10 +1495,30 @@ fn an_agents_dir_that_is_no_string_is_one_warning_record_naming_the_extension() 
         &["alpha", "beta"],
     );
     let ended = run(&tree, false);
-    ended.assert_succeeded("agents_dir not a string");
+    // The agent pass of tools fails the run on it; that of kit warns of the override it cannot render; the check
+    // adds its one record.
+    ended.assert_reported("agents_dir not a string");
+    let projected = format!(
+        "[tools] ERROR: agents_dir of tools must be a string, found integer\n{}",
+        unmapped_record(&tree, "kit", "agents/beta.md", "beta")
+    );
+    let (first, rest) = ended
+        .stderr
+        .split_at_checked(projected.len())
+        .unwrap_or_else(|| panic!("{}", ended.stderr));
+    assert_eq!(sorted_lines(first), sorted_lines(&projected));
     assert_eq!(
-        ended.stderr,
-        "agents_dir of tools must be a string, found integer\n"
+        rest,
+        "agents_dir of tools must be a string, found integer\n\
+         ✗ standalone/ failed\n"
+    );
+    assert!(
+        ended
+            .stdout
+            .lines()
+            .any(|line| line == format!("[kit] agent_render_warning {}", unmapped("beta"))),
+        "{}",
+        ended.stdout
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),

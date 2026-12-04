@@ -1,11 +1,11 @@
-//! Projection of extension skills and retraction of opted-out ones by bare `ws init`, through its public command,
-//! over fixture remotes.
+//! Projection of extension skills and agents and retraction of opted-out ones by bare `ws init`, through its public
+//! command, over fixture remotes.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use winter_workspace_test_support::{CommitSpec, TempTree, WorkspaceBuilder};
+use winter_workspace_test_support::{CommitSpec, Found, TempTree, WorkspaceBuilder, snapshot};
 
 #[path = "support/in_process.rs"]
 mod in_process;
@@ -312,7 +312,20 @@ fn an_opt_out_overlapping_a_live_prefix_removes_nothing() {
             "{prefix}: {rows:?}"
         );
         assert_present(&tree, &skill_entries(&["kit-a", "kit-b"]), true);
-        assert_present(&tree, &agents, true);
+        if prefix == "kit" {
+            // aux projects under kit and has no agents, so its own agent pass prunes every kit- copy.
+            let removed: Vec<_> = harness_events(&rows)
+                .into_iter()
+                .filter(|(action, _, _)| action == "agent_removed")
+                .collect();
+            assert_eq!(
+                sorted(removed),
+                sorted(events_at(&tree, "agent_removed", "aux", &agents))
+            );
+            assert_present(&tree, &agents, false);
+        } else {
+            assert_present(&tree, &agents, true);
+        }
     }
 }
 
@@ -364,22 +377,22 @@ fn a_manifest_that_fails_to_load_is_one_projection_error_and_keeps_the_artifacts
     let ended = run(&tree);
     ended.assert_reported("a manifest that does not load");
     let rows = rows(&ended);
-    // The projection reports it while the standalones fan out; the exclude step reports it again after, and the
-    // workspace hook step once more after the standalone target.
+    // The skill pass and then the agent pass report it while the standalones fan out; the exclude step reports it
+    // again after, and the workspace hook step once more after the standalone target.
     let errors: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
         .collect();
-    assert_eq!(errors.len(), 3, "{rows:?}");
+    assert_eq!(errors.len(), 4, "{rows:?}");
     let fanned_out = rows
         .iter()
         .position(|e| e["repo"] == "winter-extensions")
         .expect("the refresh of the extension blocks");
-    assert!(errors[1] < fanned_out, "{rows:?}");
+    assert!(errors[2] < fanned_out, "{rows:?}");
     let completed = rows
         .iter()
         .position(|e| e["type"] == "target_completed" && e["target"] == "standalone/")
         .expect("the standalone target");
-    assert!(completed < errors[2], "{rows:?}");
+    assert!(completed < errors[3], "{rows:?}");
     assert_eq!(harness_events(&rows), []);
     assert_present(&tree, &skill_entries(&["kit-a", "kit-b"]), true);
 }
@@ -470,8 +483,8 @@ fn a_live_manifest_whose_hooks_is_no_table_shields_nothing_from_retraction() {
     ended.assert_reported("a live manifest that does not load");
     assert_eq!(ended.stderr, "aux: hooks must be a table, found integer\n");
     let rows = rows(&ended);
-    // Its projection reports it, and so do the exclude step and the workspace hook step.
-    assert_eq!(repo_errors(&rows, "aux"), 3, "{rows:?}");
+    // Its skill pass and its agent pass report it, and so do the exclude step and the workspace hook step.
+    assert_eq!(repo_errors(&rows, "aux"), 4, "{rows:?}");
     let skills = skill_entries(&["kit-a", "kit-b"]);
     assert_eq!(
         sorted(harness_events(&rows)),
@@ -495,4 +508,447 @@ fn an_unlistable_skill_directory_fails_workspace_projection_and_retraction() {
     assert_eq!(repo_errors(&rows, "workspace"), 1, "{rows:?}");
     assert_eq!(repo_errors(&rows, "kit"), 0, "{rows:?}");
     assert_present(&tree, &skill_entries(&["kit-a", "kit-b"]), true);
+}
+
+/// The canonical agent `rev` of `kit`, at `REV_SOURCE` in the workspace.
+const REV: &[u8] = b"---\ndescription: rev\n---\nbody\n";
+const REV_SOURCE: &str = "kit/agents/rev.md";
+/// The copy of `rev` on each harness, in the order of `AGENT_DIRS`, and its bytes under the built-in tiers.
+const REV_COPIES: [&str; 3] = [
+    ".claude/agents/kit-rev.md",
+    ".codex/agents/kit-rev.toml",
+    ".opencode/agent/kit-rev.md",
+];
+const REV_BYTES: [&str; 3] = [
+    "---\nname: rev\ndescription: rev\nmodel: sonnet\n---\n\nbody\n",
+    "name = \"rev\"\ndescription = \"rev\"\nmodel = \"gpt-6.1-terra\"\ndeveloper_instructions = \"\"\"\nbody\n\"\"\"\n",
+    "---\ndescription: rev\nmodel: anthropic/claude-sonnet-5-5\nmode: subagent\n---\n\nbody\n",
+];
+/// A tier that names a model for Claude alone.
+const DEEP: &str = "[model_tiers.deep]\nclaude = 'opus'\n";
+
+/// The copies of the agent `name` of `kit`, in the order of `AGENT_DIRS`.
+fn copies_of(name: &str) -> Vec<String> {
+    vec![
+        format!(".claude/agents/kit-{name}.md"),
+        format!(".codex/agents/kit-{name}.toml"),
+        format!(".opencode/agent/kit-{name}.md"),
+    ]
+}
+
+fn rev_copies() -> Vec<String> {
+    copies_of("rev")
+}
+
+/// `kit` holding one skill and a canonical agent file at each path of `agents`.
+fn agent_kit(agents: &[(&'static str, &'static [u8])]) -> Repo<'static> {
+    let mut kit = kit("kit", KIT, &["skills/a/SKILL.md"]);
+    kit.files.extend(agents.iter().copied());
+    kit
+}
+
+fn agent_events(rows: &[Value]) -> Vec<(String, String, String)> {
+    harness_events(rows)
+        .into_iter()
+        .filter(|(action, _, _)| action.starts_with("agent_"))
+        .collect()
+}
+
+/// A workspace of `kit` with `agents`, run once; the events of that run.
+fn agents_projected(agents: &[(&'static str, &'static [u8])]) -> (TempTree, Vec<Value>) {
+    let tree = fixture("", &[agent_kit(agents)], &[]);
+    let rows = run(&tree).events(0, "the projecting run");
+    (tree, rows)
+}
+
+/// A workspace of `kit` whose agent `rev` is projected on every harness.
+fn rev_projected() -> TempTree {
+    let (tree, rows) = agents_projected(&[("agents/rev.md", REV)]);
+    assert_eq!(
+        sorted(agent_events(&rows)),
+        sorted(events_at(&tree, "agent_created", "kit", &rev_copies()))
+    );
+    assert_copies(&tree, &REV_COPIES, &REV_BYTES);
+    tree
+}
+
+fn read(tree: &TempTree, relative: &str) -> Vec<u8> {
+    fs::read(path(tree, relative)).unwrap_or_else(|e| panic!("{relative}: {e}"))
+}
+
+/// Each of `entries` is a regular file holding the text beside it in `expected`.
+#[track_caller]
+fn assert_copies(tree: &TempTree, entries: &[&str], expected: &[&str]) {
+    for (entry, expected) in entries.iter().zip(expected) {
+        let kind = fs::symlink_metadata(path(tree, entry))
+            .unwrap_or_else(|e| panic!("{entry}: {e}"))
+            .file_type();
+        assert!(kind.is_file(), "{entry}");
+        assert_eq!(
+            String::from_utf8_lossy(&read(tree, entry)),
+            *expected,
+            "{entry}"
+        );
+    }
+}
+
+/// What the three harness agent directories hold.
+fn agent_dirs(tree: &TempTree) -> Vec<std::collections::BTreeMap<PathBuf, Found>> {
+    AGENT_DIRS
+        .iter()
+        .map(|dir| snapshot(&path(tree, dir)))
+        .collect()
+}
+
+/// The one event of `action` among `rows`, as its location and detail.
+#[track_caller]
+fn one_warning(rows: &[Value], action: &str) -> (String, String) {
+    let found: Vec<&Value> = rows
+        .iter()
+        .filter(|e| {
+            e["action"]
+                .as_str()
+                .is_some_and(|a| a.ends_with("_warning"))
+        })
+        .collect();
+    let [event] = found[..] else {
+        panic!("not one warning: {rows:?}");
+    };
+    assert_eq!(event["action"], action, "{event}");
+    assert_eq!(event["repo"], "kit", "{event}");
+    (
+        event["location"].as_str().unwrap_or_default().to_owned(),
+        event["detail"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// The stale copies `kit-old` placed on every harness, which a prune of `kit` removes.
+fn stale_copies(tree: &TempTree) -> Vec<String> {
+    let entries = copies_of("old");
+    for entry in &entries {
+        write(tree, entry, b"stale\n");
+    }
+    entries
+}
+
+#[test]
+fn an_agent_is_created_as_three_copies_and_a_repeat_emits_no_agent_event() {
+    let tree = rev_projected();
+
+    let rows = run(&tree).events(0, "the repeat");
+    assert_eq!(agent_events(&rows), []);
+    assert_copies(&tree, &REV_COPIES, &REV_BYTES);
+}
+
+#[test]
+fn a_tier_remapped_on_every_harness_rewrites_the_three_copies() {
+    let tree = rev_projected();
+    reconfigure(
+        &tree,
+        "[model_tiers]\nsonnet = { claude = 'c-m', codex = 'x-m', opencode = 'o-m' }\n",
+        &[agent_kit(&[])],
+        &[],
+    );
+
+    let rows = run(&tree).events(0, "a remapped tier");
+    assert_eq!(
+        sorted(agent_events(&rows)),
+        sorted(events_at(&tree, "agent_updated", "kit", &rev_copies()))
+    );
+    assert_copies(
+        &tree,
+        &REV_COPIES,
+        &[
+            "---\nname: rev\ndescription: rev\nmodel: c-m\n---\n\nbody\n",
+            "name = \"rev\"\ndescription = \"rev\"\nmodel = \"x-m\"\ndeveloper_instructions = \"\"\"\nbody\n\"\"\"\n",
+            "---\ndescription: rev\nmodel: o-m\nmode: subagent\n---\n\nbody\n",
+        ],
+    );
+}
+
+#[test]
+fn a_removed_agent_file_removes_its_three_copies() {
+    let tree = rev_projected();
+    fs::remove_file(path(&tree, REV_SOURCE)).expect("the canonical agent");
+
+    let rows = run(&tree).events(0, "a removed agent");
+    assert_eq!(
+        sorted(agent_events(&rows)),
+        sorted(events_at(&tree, "agent_removed", "kit", &rev_copies()))
+    );
+    assert_present(&tree, &rev_copies(), false);
+}
+
+#[test]
+fn frontmatter_that_stops_parsing_is_one_warning_and_removes_the_earlier_copies() {
+    let tree = rev_projected();
+    write(&tree, REV_SOURCE, b"---\ndescription: [\n---\nbody\n");
+
+    let ended = run(&tree);
+    ended.assert_succeeded("frontmatter that does not parse");
+    let rows = rows(&ended);
+    let (location, detail) = one_warning(&rows, "agent_parse_warning");
+    assert_eq!(location, path(&tree, REV_SOURCE).display().to_string());
+    assert!(!detail.is_empty());
+    assert_eq!(ended.stderr, format!("kit: {location}: {detail}\n"));
+    assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
+    let mut expected = vec![("agent_parse_warning".to_owned(), "kit".to_owned(), location)];
+    expected.extend(events_at(&tree, "agent_removed", "kit", &rev_copies()));
+    assert_eq!(sorted(agent_events(&rows)), sorted(expected));
+    assert_present(&tree, &rev_copies(), false);
+}
+
+#[test]
+fn a_tier_with_no_codex_model_is_one_warning_and_leaves_no_copy_of_the_agent() {
+    let tree = rev_projected();
+    write(
+        &tree,
+        REV_SOURCE,
+        b"---\ndescription: rev\nmodel: deep\n---\nbody\n",
+    );
+    reconfigure(&tree, DEEP, &[agent_kit(&[])], &[]);
+
+    let ended = run(&tree);
+    ended.assert_succeeded("a tier with no Codex model");
+    let rows = rows(&ended);
+    let (location, detail) = one_warning(&rows, "agent_render_warning");
+    assert_eq!(location, path(&tree, REV_SOURCE).display().to_string());
+    assert!(
+        detail.contains("rev") && detail.contains("Codex"),
+        "{detail}"
+    );
+    assert_eq!(ended.stderr, format!("kit: {location}: {detail}\n"));
+    assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
+    let mut expected = vec![(
+        "agent_render_warning".to_owned(),
+        "kit".to_owned(),
+        location,
+    )];
+    expected.extend(events_at(&tree, "agent_removed", "kit", &rev_copies()));
+    assert_eq!(sorted(agent_events(&rows)), sorted(expected));
+    assert_present(&tree, &rev_copies(), false);
+}
+
+#[test]
+fn a_tier_with_no_codex_model_writes_no_copy_on_a_first_run() {
+    let tree = fixture(
+        DEEP,
+        &[agent_kit(&[(
+            "agents/rev.md",
+            b"---\ndescription: rev\nmodel: deep\n---\nbody\n",
+        )])],
+        &[],
+    );
+
+    let ended = run(&tree);
+    ended.assert_succeeded("a tier with no Codex model");
+    let rows = rows(&ended);
+    let (location, _) = one_warning(&rows, "agent_render_warning");
+    assert_eq!(
+        agent_events(&rows),
+        [(
+            "agent_render_warning".to_owned(),
+            "kit".to_owned(),
+            location
+        )]
+    );
+    assert_present(&tree, &rev_copies(), false);
+}
+
+#[test]
+fn tools_without_a_codex_sandbox_mode_is_one_warning_and_the_agent_is_still_projected() {
+    let (tree, _) = agents_projected(&[]);
+    write(
+        &tree,
+        REV_SOURCE,
+        b"---\ndescription: rev\ntools: [Read]\nopencode:\n  permission:\n    edit: deny\n---\nbody\n",
+    );
+
+    let ended = run(&tree);
+    ended.assert_succeeded("tools and no sandbox_mode");
+    let rows = rows(&ended);
+    let (location, detail) = one_warning(&rows, "agent_render_warning");
+    assert_eq!(location, "");
+    assert!(
+        detail.contains("rev") && detail.contains("tools") && detail.contains("codex"),
+        "{detail}"
+    );
+    assert_eq!(ended.stderr, format!("kit: {detail}\n"));
+    assert_eq!(ended.stderr.lines().count(), 1, "{}", ended.stderr);
+    let mut expected = vec![(
+        "agent_render_warning".to_owned(),
+        "kit".to_owned(),
+        location,
+    )];
+    expected.extend(events_at(&tree, "agent_created", "kit", &rev_copies()));
+    assert_eq!(sorted(agent_events(&rows)), sorted(expected));
+    assert_copies(
+        &tree,
+        &REV_COPIES,
+        &[
+            "---\nname: rev\ndescription: rev\nmodel: sonnet\ntools:\n  - Read\n---\n\nbody\n",
+            "name = \"rev\"\ndescription = \"rev\"\nmodel = \"gpt-6.1-terra\"\ndeveloper_instructions = \"\"\"\nbody\n\"\"\"\n",
+            "---\ndescription: rev\nmodel: anthropic/claude-sonnet-5-5\nmode: subagent\npermission:\n  edit: deny\n---\n\nbody\n",
+        ],
+    );
+}
+
+#[test]
+fn an_agent_named_with_a_separator_is_one_warning_and_writes_nothing_anywhere() {
+    let tree = rev_projected();
+    write(
+        &tree,
+        REV_SOURCE,
+        b"---\nname: a/b\ndescription: rev\n---\nbody\n",
+    );
+
+    let ended = run(&tree);
+    ended.assert_succeeded("an agent named a/b");
+    let rows = rows(&ended);
+    let (location, detail) = one_warning(&rows, "agent_parse_warning");
+    assert_eq!(location, path(&tree, REV_SOURCE).display().to_string());
+    assert!(detail.contains("a/b"), "{detail}");
+    let mut expected = vec![("agent_parse_warning".to_owned(), "kit".to_owned(), location)];
+    expected.extend(events_at(&tree, "agent_removed", "kit", &rev_copies()));
+    assert_eq!(sorted(agent_events(&rows)), sorted(expected));
+    // Nothing of the name is anywhere in the workspace, inside the agent directories or beside them, and the
+    // agent directories hold nothing at all.
+    let named: Vec<PathBuf> = snapshot(&tree.workspace_dir())
+        .into_keys()
+        .filter(|entry| entry.to_string_lossy().contains("kit-a/") || entry.ends_with("kit-a"))
+        .filter(|entry| !entry.starts_with(".claude/skills"))
+        .filter(|entry| !entry.starts_with(".codex/skills"))
+        .filter(|entry| !entry.starts_with(".opencode/skill"))
+        .collect();
+    assert_eq!(named, Vec::<PathBuf>::new());
+    for held in agent_dirs(&tree) {
+        assert!(held.is_empty(), "{held:?}");
+    }
+}
+
+/// With the agents `a` and `rev` projected and stale copies placed, `break_rev` makes `rev.md` a source the
+/// pass fails on, or answers false when it cannot on this host. The run reports one error naming the file,
+/// writes the copies of `a`, which sorts before it, and prunes nothing.
+fn a_failing_source_keeps_every_copy(subject: &str, break_rev: impl Fn(&TempTree) -> bool) {
+    let (tree, _) = agents_projected(&[
+        ("agents/a.md", b"---\ndescription: a\n---\nfirst\n"),
+        ("agents/rev.md", REV),
+    ]);
+    let stale = stale_copies(&tree);
+    write(
+        &tree,
+        "kit/agents/a.md",
+        b"---\ndescription: a\n---\nsecond\n",
+    );
+    if !break_rev(&tree) {
+        return;
+    }
+
+    let ended = run(&tree);
+    fs::set_permissions(path(&tree, REV_SOURCE), fs::Permissions::from_mode(0o644)).expect("chmod");
+    ended.assert_reported(subject);
+    let rows = rows(&ended);
+    let errors: Vec<&str> = rows
+        .iter()
+        .filter(|e| e["type"] == "repo_error" && e["repo"] == "kit")
+        .filter_map(|e| e["error"].as_str())
+        .collect();
+    let [error] = errors[..] else {
+        panic!("{subject}: not one error: {rows:?}");
+    };
+    let source = path(&tree, REV_SOURCE).display().to_string();
+    assert!(
+        error.starts_with(&format!("{source} — ")),
+        "{subject}: {error}"
+    );
+    assert_eq!(standalone_success(&rows), Some(false), "{subject}");
+    assert_eq!(
+        sorted(agent_events(&rows)),
+        sorted(events_at(&tree, "agent_updated", "kit", &copies_of("a"))),
+        "{subject}"
+    );
+    assert_copies(
+        &tree,
+        &[".claude/agents/kit-a.md"],
+        &["---\nname: a\ndescription: a\nmodel: sonnet\n---\n\nsecond\n"],
+    );
+    assert_copies(&tree, &REV_COPIES, &REV_BYTES);
+    for entry in &stale {
+        assert_eq!(read(&tree, entry), b"stale\n", "{subject}: {entry}");
+    }
+}
+
+#[test]
+fn an_unreadable_agent_file_is_one_error_and_no_copy_is_pruned() {
+    a_failing_source_keeps_every_copy("an agent file of mode 0000", |tree| {
+        let source = path(tree, REV_SOURCE);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Root reads a file of any mode, so the case is not asked of it.
+        fs::read(&source).is_err()
+    });
+}
+
+#[test]
+fn a_date_that_cannot_be_built_is_one_error_and_no_copy_is_pruned() {
+    a_failing_source_keeps_every_copy("a date out of range", |tree| {
+        write(
+            tree,
+            REV_SOURCE,
+            b"---\ndescription: rev\ncreated: 2024-02-30\n---\nbody\n",
+        );
+        true
+    });
+}
+
+#[test]
+fn an_abandoned_skill_pass_leaves_the_agent_directories_as_they_were() {
+    for (cause, file, content, error) in [
+        (
+            "skills_dir",
+            "kit/winter-ext.toml",
+            &b"prefix = \"kit\"\nskills_dir = 1\n"[..],
+            "skills_dir must be a string",
+        ),
+        (
+            "not UTF-8",
+            "kit/skills/a/SKILL.md",
+            &b"\xff\n"[..],
+            "is not UTF-8",
+        ),
+    ] {
+        let tree = rev_projected();
+        // Each of these an agent pass would act on: a changed agent, and copies no agent stands behind.
+        write(&tree, REV_SOURCE, b"---\ndescription: rev\n---\nchanged\n");
+        stale_copies(&tree);
+        write(&tree, file, content);
+        let before = agent_dirs(&tree);
+
+        let ended = run(&tree);
+        ended.assert_reported(cause);
+        let rows = rows(&ended);
+        assert!(
+            rows.iter().any(|e| e["type"] == "repo_error"
+                && e["repo"] == "kit"
+                && e["error"].as_str().is_some_and(|e| e.contains(error))),
+            "{cause}: {rows:?}"
+        );
+        assert_eq!(agent_events(&rows), [], "{cause}");
+        assert_eq!(agent_dirs(&tree), before, "{cause}");
+    }
+}
+
+#[test]
+fn a_copy_that_links_to_the_canonical_source_becomes_a_file_and_the_source_is_unchanged() {
+    let tree = rev_projected();
+    let copy = path(&tree, REV_COPIES[0]);
+    fs::remove_file(&copy).expect("the copy");
+    std::os::unix::fs::symlink(path(&tree, REV_SOURCE), &copy).expect("a link");
+
+    let rows = run(&tree).events(0, "a linked copy");
+    assert_eq!(
+        agent_events(&rows),
+        events_at(&tree, "agent_updated", "kit", &[REV_COPIES[0].to_owned()])
+    );
+    assert_copies(&tree, &REV_COPIES, &REV_BYTES);
+    assert_eq!(read(&tree, REV_SOURCE), REV);
 }

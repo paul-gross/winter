@@ -19,7 +19,7 @@ Without a target, the command loads the workspace configuration before changing 
    Codex receive relative links; OpenCode receives copies with installed frontmatter names. This runs under every
    extension-adoption mode, including disabled adoption. Then maintain the workspace skill exclude block.
 2. **Standalones:** reconcile declared standalones at their configured locations, project each adopted extension's
-   skills, withdraw each opted-out repository's, then finalize workspace exclude ownership and `AGENTS.winter.md`, as
+   skills and agents, withdraw each opted-out repository's, then finalize workspace exclude ownership and `AGENTS.winter.md`, as
    [Extensions](#extensions) describes. This target is skipped when there are no standalones or qualifying projects;
    finalization still runs. When the target runs, after finalization, the entries
    of `[agent_model_overrides]` naming no installed agent are warned of on stdout; the warning does not change the
@@ -44,23 +44,35 @@ ordered. A failed step prevents that repository's later steps, not other reposit
 
 ## Extensions
 
-Each standalone adopted as an extension has its skills projected once its checkout succeeds, and each project
-adopted as an extension once every standalone has finished:
+Each standalone adopted as an extension has its skills and then its agents projected once its checkout succeeds, and
+each project adopted as an extension once every standalone has finished:
 
 - Each skill directory of the extension is linked under `.claude/skills` and `.codex/skills`, and copied under
   `.opencode/skill`, named `<prefix>-<skill>`. An entry the prefix owns that no skill names any more is removed. A
   standalone whose checkout failed is not projected.
+- Each agent of the extension, a `.md` file of its agents directory, is installed as `<prefix>-<name>` into
+  `.claude/agents`, `.codex/agents` (as `.toml`), and `.opencode/agent`, a file rendered for that harness from its
+  model tier. A copy the prefix owns that no agent names any more is removed, and so is a link left at a copy's path.
+  An agent that fails to parse or render is skipped with a warning, and its earlier copies are removed. A `tools`
+  restriction a harness cannot express without its own `sandbox_mode` or `permission` is warned of, and the agent is
+  installed. An agent file that cannot be read, is not UTF-8, or holds a value that cannot be built, and a copy that
+  cannot be written, fail the extension's projection and the target, and remove no copy. The skill pass is skipped
+  only by a refusal that abandons it, which also skips the agents.
 - Each repository opted out with `extension = false` then has every skill and agent copy its prefix owns removed from
   the three harnesses, unless that prefix equals, or extends after a hyphen, the prefix of an extension still adopted.
   A skill that cannot be removed, or a harness directory that cannot be read, fails the target without a message; an
   agent copy that cannot be removed stops the removal of agent copies and leaves the target's success as it was.
 - Removing an extension's entry, or changing its prefix, withdraws nothing: the old artifacts stay until removed by
   hand.
-- A manifest that does not load fails its extension's projection and the target; the skills already projected stay.
+- A manifest that does not load fails its extension's projection and the target, once for its skills and
+  once for its agents; the skills and agent copies already projected stay.
   The manifest of an opted-out repository, or of an adopted one consulted for its prefix, whose `hooks` is no table is
   warned of on stderr, and that repository's prefix withdraws or shields nothing.
 - The run reports each skill it creates, updates, or removes (`skill_created`, `skill_updated`, `skill_removed`) and
-  each agent copy it removes (`agent_removed`). An artifact left as it is has no event.
+  each agent copy it creates, updates, or removes (`agent_created`, `agent_updated`, `agent_removed`). An artifact
+  left as it is has no event. A skipped agent is reported as `agent_parse_warning` or `agent_render_warning` naming
+  its file, a dropped `tools` restriction as `agent_render_warning` naming the agent and the harness; each warning is
+  also one warning-level log record on stderr, written just before its event, and changes no success.
 - With `adopt_extensions = "none"`, nothing is projected or withdrawn: every projected skill and agent copy stays as it
   is.
 
@@ -179,7 +191,7 @@ Exit code 0 means reconciliation succeeded. A refused name and configuration, al
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extension agents, or
+No form creates a workspace, prunes checkouts, provisions resources, starts services, or
 runs an environment hook; only the [workspace hooks](#workspace-hooks) run. Bare reconciliation does not reconcile
 feature environments or nested workspaces. It maintains workspace-owned skill projections and their exclude block;
 removed workspace skills withdraw their owned projections.

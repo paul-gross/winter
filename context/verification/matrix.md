@@ -1697,7 +1697,7 @@ this exercise runs against the real workspace.
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
 environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
 bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, the exclude
-lines of extensions, the projection or retraction of extension skills, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
+lines of extensions, the projection or retraction of extension skills or agents, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
@@ -1858,14 +1858,14 @@ failures without `--json` to check stderr routing. Save changed files before and
 | Non-Git root: use `fixture nongit nongit`. | Both HEADs exist after exit 0; no `.git`, exclude file, or workspace-exclude action is created at the root. |
 | Initial configuration failure: replace config with `prefix = [`; separately run from an empty directory below `$tree` with no workspace ancestor. | Exit 1 before any target event or writes; compare snapshots. |
 | Finalization failure alone: add `cmd = ["mv ../.git/info/exclude ../.git/info/exclude.saved; mkdir ../.git/info/exclude"]` to tools' block. | Projects completes successfully; finalization fails with `winter-extensions`, exit 1, yet the outdated owned safety block from the first case is refreshed. Remove the fault command and restore exclude by removing the empty directory and moving the saved file back before rerunning. |
-| Overrides naming no agent: use `fixture overrides`; insert `adopt_extensions = "all"` before the first table header; append `[model_tiers.deep]` with `claude = "opus"`, and `[agent_model_overrides]` with `alpha = "deep"` and `ghost = "deep"`. Run `run base ws init --json` to clone `tools`, then write `$ws/tools/agents/alpha.md` holding `---`, `description: probe`, `---`, and `body`, each on its own line. Run `run overrides-json ws init --json` and `run overrides-text ws init`. Then overwrite `alpha.md` with `printf '\377'` and run both again. | Every run exits 0. In the base run, the warning names `'alpha', 'ghost'` and comes after the `winter-extensions` exclude events and before `target_completed` `standalone/`. The JSON of `overrides-json` holds exactly one `repo_action` with `action` `agent_override_warning`, `repo` `agent_model_overrides`, `location` `""`, and a detail naming `'ghost'` alone, before `target_completed` `standalone/` with `success` true. The text run prints `[agent_model_overrides] agent_override_warning …` on stdout and nothing on stderr. With the non-UTF-8 `alpha.md`, one stderr line names the file, and the warning names `'alpha', 'ghost'`. |
+| Overrides naming no agent: use `fixture overrides`; insert `adopt_extensions = "all"` before the first table header; append `[model_tiers.deep]` with `claude = "opus"`, and `[agent_model_overrides]` with `alpha = "deep"` and `ghost = "deep"`. Run `run base ws init --json` to clone `tools`, then write `$ws/tools/agents/alpha.md` holding `---`, `description: probe`, `---`, and `body`, each on its own line. Run `run overrides-json ws init --json` and `run overrides-text ws init`. Then overwrite `alpha.md` with `printf '\377'` and run both again. | The base run and the two `overrides-*` runs over the readable `alpha.md` exit 0. `deep` names only `claude`, so `alpha` has no Codex model: each of those two runs also has one `agent_render_warning` of `tools` naming `alpha`, before the override warning, writes no `tools-alpha` copy, and prints one warning-level log record on stderr naming `alpha`. In the base run, the warning names `'alpha', 'ghost'` and comes after the `winter-extensions` exclude events and before `target_completed` `standalone/`. The JSON of `overrides-json` holds exactly one `repo_action` with `action` `agent_override_warning`, `repo` `agent_model_overrides`, `location` `""`, and a detail naming `'ghost'` alone, before `target_completed` `standalone/` with `success` true. The text run prints `[agent_model_overrides] agent_override_warning …` on stdout and only that warning record on stderr. With the non-UTF-8 `alpha.md`, each run exits 1 with one `repo_error` of `tools` naming the file, and the warning names `'alpha', 'ghost'`. The JSON run's stderr is one line, the overrides check's record naming the file; the text run's stderr is the `[tools] ERROR: …` row of that `repo_error`, then that record, then `✗ standalone/ failed`. |
 
 For the finalization-failure case, use the explicit `tools` path from `fixture` and add the outdated safety block
 before running. Its command changes only the scratch root's exclude after the projects target finishes. Do not use
 permission-based faults that can silently succeed as root.
 
 **Extensions.** After **Setup**, in a fixture of its own. A local `kit` remote holds an extension whose manifest names
-its prefix and one `[excludes]` path, an `index.md` entry point, and the skills `a` and `b`.
+its prefix and one `[excludes]` path, an `index.md` entry point, the skills `a` and `b`, and the agent `rev`.
 
 ```bash
 g init -b main "$tree/seed-kit"
@@ -1876,6 +1876,8 @@ for skill in a b; do
   mkdir -p "$kit_src/$skill"
   printf -- '---\ndescription: %s\n---\nbody\n' "$skill" >"$kit_src/$skill/SKILL.md"
 done
+mkdir -p "$tree/seed-kit/agents"
+printf -- '---\ndescription: rev\n---\nReview the change.\n' >"$tree/seed-kit/agents/rev.md"
 g -C "$tree/seed-kit" add .
 g -C "$tree/seed-kit" commit -m seed
 g clone --bare "$tree/seed-kit" "$tree/remotes/kit.git"
@@ -1899,12 +1901,20 @@ cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
 sed -i '/^extension = false$/d' "$ws/.winter/config.toml"
 run ext-readopt ws init --json
 block kit | cmp - "$evidence/ext-kit.first"
+printf -- '---\ndescription: [\n---\nbody\n' >"$ws/kit/agents/rev.md"
+run ext-agent-warning ws init
+g -C "$ws/kit" checkout -- agents/rev.md
+run ext-agent-restored ws init --json
 printf 'excludes = "x"\n' >"$ws/kit/winter-ext.toml"
 run ext-malformed ws init --json
 block kit >"$evidence/ext-kit.malformed"
 cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
 g -C "$ws/kit" checkout -- winter-ext.toml
-skills() { for d in .claude/skills .codex/skills .opencode/skill; do ls -d "$ws/$d"/kit-* 2>/dev/null; done; }
+skills() {
+  for d in .claude/skills .codex/skills .opencode/skill .claude/agents .codex/agents .opencode/agent; do
+    ls -d "$ws/$d"/kit-* 2>/dev/null
+  done
+}
 skills >"$evidence/ext-skills.before-none"
 sed -i '1i adopt_extensions = "none"' "$ws/.winter/config.toml"
 sed -i '/^path = "kit"$/a extension = false' "$ws/.winter/config.toml"
@@ -1929,20 +1939,29 @@ Read each run's `winter-extensions` and `kit` events with
   patterns `kit-*` and `kit` in the `skills` directory of `.claude`, then of `.codex`, and in the `skill` directory of
   `.opencode`, then `kit-*` in the `agents` directory of `.claude` and of `.codex` and in the `agent` directory of
   `.opencode`. `ext-context.first` is `# Path notation resolution`, a blank
-  line, and `- **kit**: @kit/index.md`.
-- `ext-repeat` exits 0 with no `exclude_block_*`, no `skill_*`, and no `agents_winter_updated` event.
+  line, and `- **kit**: @kit/index.md`. It also has one `agent_created` of `kit` for each of
+  `.claude/agents/kit-rev.md`, `.codex/agents/kit-rev.toml`, and `.opencode/agent/kit-rev.md`, three regular files.
+- `ext-repeat` exits 0 with no `exclude_block_*`, no `skill_*`, no `agent_*`, and no `agents_winter_updated` event.
 - `ext-optout` exits 0 with `exclude_block_updated` for `kit`, one `skill_removed` of `kit` for each of the six
-  entries, none of which remains, and no `agents_winter_updated`; `ext-kit.optout` holds `/kit/` alone, and
+  entries and one `agent_removed` for each of the three agent copies, none of which remains, and no
+  `agents_winter_updated`; `ext-kit.optout` holds `/kit/` alone, and
   `AGENTS.winter.md`, whose last row is withdrawn, is still there and unchanged.
-- `ext-readopt` exits 0 with `exclude_block_updated` for `kit` and one `skill_created` for each of the six entries
-  again, and the block is `ext-kit.first` again.
-- `ext-malformed` exits 1 with three `repo_error`s of `kit` that start `[excludes] is malformed`: the projection's and
-  the exclude step's before any `winter-extensions` event, then `exclude_block_updated` for `kit`, then the context
-  file's; the standalone target completed false; the six `kit-` entries stay, `ext-kit.malformed` holds `/kit/` alone, and `AGENTS.winter.md` is
+- `ext-readopt` exits 0 with `exclude_block_updated` for `kit`, one `skill_created` for each of the six entries and
+  three `agent_created` again, and the block is `ext-kit.first` again.
+- `ext-agent-warning`, run in text mode over a `rev.md` whose frontmatter does not parse, exits 0. Its stdout has one
+  `[kit] agent_parse_warning …` line and an `agent removed` line for each of the three
+  copies, none of which remains; its stderr is exactly one line, the warning-level log record, which names `kit/agents/rev.md`.
+  `ext-agent-restored` exits 0 with three `agent_created` of `kit`.
+- `ext-malformed` exits 1 with five `repo_error`s of `kit` that start `[excludes] is malformed`: the skill pass's, the
+  agent pass's, and the exclude step's before any `winter-extensions` event, then `exclude_block_updated` for `kit`,
+  then the context file's, then, after `target_completed` `standalone/` with `success` false, the workspace hook
+  step's; the six `kit-` entries and the three agent copies
+  stay, `ext-kit.malformed` holds `/kit/` alone, and `AGENTS.winter.md` is
   unchanged.
 - `ext-none`, with `adopt_extensions = "none"` and `kit` opted out, exits 0 with no `skill_*` or `agent_*` event, and
-  the six `kit-` entries stay.
-- `ext-removed`, with `kit`'s entry removed, exits 0 with no `skill_removed`, and the six `kit-` entries stay.
+  the six `kit-` entries and the three agent copies stay.
+- `ext-removed`, with `kit`'s entry removed, exits 0 with no `skill_removed` or `agent_removed`, and the six `kit-`
+  entries and the three agent copies stay.
   `ext-restored`, with the configuration restored, exits 0.
 - No `CLAUDE.winter.md` is created, and `remote-kit.before` matches the remote afterwards.
 
