@@ -36,8 +36,8 @@ A host-test plan must state both boundaries explicitly so its fixture choice and
 Choose the lowest tier that can make the claim:
 
 - A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
-  wiring a command to it, and one of the doctor probe runners calls `run_workspace_probe` and `run_extension_probes`
-  the same way. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
+  wiring a command to it, and a direct component test of the doctor probe runners calls `run_workspace_probe` and
+  `run_extension_probes` the same way. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
   through `OsPrograms` with a snapshot of `PinnedEnv::variables` and test stdin closed (`OsPrograms::new` with
   `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
   `/bin/sh` and base utilities on the pinned `PATH`.
