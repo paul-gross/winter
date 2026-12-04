@@ -146,7 +146,10 @@ pub use git::{
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
 pub use harness::copies::{CopyStatus, OnDisk};
-pub use harness::drift::{DriftError, SkillDrift, SkillIssue, SkillScope, skill_drift};
+pub use harness::drift::{
+    AgentDrift, AgentIssue, DriftError, SkillDrift, SkillIssue, SkillScope, agent_drift,
+    skill_drift,
+};
 pub use harness::skills::{
     InstallError, SkillTarget, SourceSkill, install as install_skills, project_skills,
     retract_skills,
