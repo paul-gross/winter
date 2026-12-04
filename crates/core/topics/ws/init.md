@@ -46,7 +46,8 @@ adopted as an extension once every standalone has finished:
   standalone whose checkout failed is not projected.
 - Each repository opted out with `extension = false` then has every skill and agent copy its prefix owns removed from
   the three harnesses, unless that prefix equals, or extends after a hyphen, the prefix of an extension still adopted.
-  A failure of that removal fails the target without a message.
+  A skill that cannot be removed, or a harness directory that cannot be read, fails the target without a message; an
+  agent copy that cannot be removed stops the removal of agent copies and leaves the target's success as it was.
 - Removing an extension's entry, or changing its prefix, withdraws nothing: the old artifacts stay until removed by
   hand.
 - A manifest that does not load fails its extension's projection and the target; the skills already projected stay.
