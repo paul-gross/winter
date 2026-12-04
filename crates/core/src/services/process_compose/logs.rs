@@ -1,9 +1,10 @@
-//! The process-compose provider's `logs` without follow: the services a pattern selects, the read of a log
-//! line, the cursor that reads a file's complete lines, and the backlog written to the sink.
+//! The process-compose provider's `logs`: the services a pattern selects, the read of a log line, the cursor
+//! that reads a file's complete lines, the backlog written to the sink, and the fair rounds of follow.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use time::OffsetDateTime;
 
@@ -154,8 +155,48 @@ pub(crate) fn read_line(line: &str) -> Option<(Option<OffsetDateTime>, String)> 
     (!line.trim().is_empty()).then(|| (None, line.to_owned()))
 }
 
-/// Writes the backlog of the services the patterns select, scope by scope in the order first given. Reads only:
-/// it calls no supervisor, takes no lock, and writes nothing but warnings.
+/// How long a follow round that wrote no line waits before the next.
+const IDLE: Duration = Duration::from_millis(250);
+
+/// The longest one sleep of an idle wait, so that an interrupt is seen within it.
+const IDLE_SLICE: Duration = Duration::from_millis(100);
+
+/// One selected scope: the globs that select its services, and a cursor per selected service, sorted by service.
+struct Selected {
+    scope: PcScope,
+    declared: Vec<String>,
+    globs: Vec<String>,
+    cursors: BTreeMap<String, Cursor>,
+}
+
+impl Selected {
+    /// Adds a cursor at offset 0 for each service the globs select that has none yet: a declared service, or the
+    /// stem of a log file the directory holds now.
+    fn relist(&mut self, call: &mut Invocation<'_, '_>, warned: &mut BTreeSet<PathBuf>) {
+        let mut services: BTreeSet<String> = self.declared.iter().cloned().collect();
+        services.extend(log_stems(call, &self.scope, warned));
+        for service in services {
+            if self.cursors.contains_key(&service)
+                || !self.globs.iter().any(|glob| fnmatchcase(&service, glob))
+            {
+                continue;
+            }
+            let cursor = Cursor {
+                scope: self.scope.name.clone(),
+                path: self.scope.log_path(&service),
+                service: service.clone(),
+                offset: 0,
+                identity: None,
+            };
+            self.cursors.insert(service, cursor);
+        }
+    }
+}
+
+/// Writes the backlog of the services the patterns select, scope by scope in the order first given; with
+/// `options.follow`, then follows every selected service of every selected scope until an interrupt or a closed
+/// sink. Reads only: it calls no supervisor, takes no lock, starts no process, and writes nothing but warnings,
+/// one per unreadable path.
 pub(crate) fn logs(
     call: &mut Invocation<'_, '_>,
     patterns: &[String],
@@ -171,22 +212,27 @@ pub(crate) fn logs(
                 error,
             }
         })?;
-    for (name, globs) in &scopes {
+    let mut warned = BTreeSet::new();
+    let mut selected = Vec::new();
+    for (name, globs) in scopes {
         let declared = if name == WORKSPACE_SCOPE {
             &declarations.workspace_services
         } else {
             &declarations.services
         };
-        let scope = PcScope::of(call.root, name);
-        let mut services: BTreeSet<String> = declared
-            .iter()
-            .map(|service| service.name.clone())
-            .collect();
-        services.extend(log_stems(call, &scope));
-        services.retain(|service| globs.iter().any(|glob| fnmatchcase(service, glob)));
+        let mut scope = Selected {
+            scope: PcScope::of(call.root, &name),
+            declared: declared
+                .iter()
+                .map(|service| service.name.clone())
+                .collect(),
+            globs,
+            cursors: BTreeMap::new(),
+        };
+        scope.relist(call, &mut warned);
         let mut records = Vec::new();
-        for service in services {
-            records.extend(backlog(call, &scope, service, options));
+        for cursor in scope.cursors.values_mut() {
+            records.extend(backlog(call, cursor, options, &mut warned));
         }
         records.sort_by_key(|record| record.ts);
         for record in records {
@@ -194,19 +240,85 @@ pub(crate) fn logs(
                 return Ok(());
             }
         }
+        selected.push(scope);
+    }
+    if options.follow {
+        follow(call, &mut selected, options, sink, &mut warned);
     }
     Ok(())
 }
 
+/// Runs rounds until an interrupt or a closed sink. Each round re-lists every scope's log directory, then polls
+/// every cursor once, in (scope first-seen, service sorted) order, at most [`READ_BYTES`] beyond one longer
+/// line, and writes each line within the bounds at once; the tail is not applied. A round that wrote no line
+/// waits [`IDLE`].
+fn follow(
+    call: &mut Invocation<'_, '_>,
+    selected: &mut [Selected],
+    options: &LogOptions,
+    sink: &mut dyn LogSink,
+    warned: &mut BTreeSet<PathBuf>,
+) {
+    loop {
+        let mut wrote = false;
+        for scope in selected.iter_mut() {
+            if call.interrupts.pending() {
+                return;
+            }
+            scope.relist(call, warned);
+            for cursor in scope.cursors.values_mut() {
+                if call.interrupts.pending() {
+                    return;
+                }
+                let lines = match poll(call.host, cursor, READ_BYTES) {
+                    Ok(lines) => lines,
+                    Err(error) => {
+                        warn_unreadable(call, warned, &cursor.path, &error);
+                        continue;
+                    }
+                };
+                for record in records_of(cursor, &lines, options) {
+                    if sink.record(record).is_err() {
+                        return;
+                    }
+                    wrote = true;
+                }
+            }
+        }
+        if !wrote && idle(call) {
+            return;
+        }
+    }
+}
+
+/// Sleeps [`IDLE`] in slices of at most [`IDLE_SLICE`]; answers whether an interrupt was noted, which ends the
+/// wait at the next slice.
+fn idle(call: &Invocation<'_, '_>) -> bool {
+    let mut left = IDLE;
+    while !left.is_zero() {
+        if call.interrupts.pending() {
+            return true;
+        }
+        let slice = left.min(IDLE_SLICE);
+        call.host.sleep(slice);
+        left -= slice;
+    }
+    call.interrupts.pending()
+}
+
 /// The stems of the regular `*.log` files in the scope's log directory; an unreadable directory is warned and
 /// yields none.
-fn log_stems(call: &mut Invocation<'_, '_>, scope: &PcScope) -> Vec<String> {
+fn log_stems(
+    call: &mut Invocation<'_, '_>,
+    scope: &PcScope,
+    warned: &mut BTreeSet<PathBuf>,
+) -> Vec<String> {
     let directory = scope.log_dir();
     let entries = match call.host.list_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
-            warn_unreadable(call, &directory, &error);
+            warn_unreadable(call, warned, &directory, &error);
             Vec::new()
         }
     };
@@ -219,51 +331,51 @@ fn log_stems(call: &mut Invocation<'_, '_>, scope: &PcScope) -> Vec<String> {
         .collect()
 }
 
-/// Every complete line of the service's file within the bounds, then its tail; an unreadable file is warned and
-/// yields none.
+/// Every complete line of the cursor's file within the bounds, then its tail, leaving the cursor where the
+/// backlog ended; an unreadable file is warned and yields none.
 fn backlog(
     call: &mut Invocation<'_, '_>,
-    scope: &PcScope,
-    service: String,
+    cursor: &mut Cursor,
     options: &LogOptions,
+    warned: &mut BTreeSet<PathBuf>,
 ) -> Vec<LogRecord> {
-    let mut cursor = Cursor {
-        scope: scope.name.clone(),
-        path: scope.log_path(&service),
-        service,
-        offset: 0,
-        identity: None,
-    };
     let mut records = Vec::new();
     loop {
-        let lines = match poll(call.host, &mut cursor, READ_BYTES) {
+        let lines = match poll(call.host, cursor, READ_BYTES) {
             Ok(lines) => lines,
             Err(error) => {
-                warn_unreadable(call, &cursor.path, &error);
+                warn_unreadable(call, warned, &cursor.path, &error);
                 return Vec::new();
             }
         };
         if lines.is_empty() {
             break;
         }
-        records.extend(
-            lines
-                .iter()
-                .filter_map(|line| read_line(line))
-                .filter(|(ts, _)| within(*ts, options))
-                .map(|(ts, msg)| LogRecord {
-                    ts,
-                    env: cursor.scope.clone(),
-                    svc: cursor.service.clone(),
-                    msg,
-                }),
-        );
+        records.extend(records_of(cursor, &lines, options));
     }
     if let Tail::Last(count) = options.tail {
         let count = usize::try_from(count).unwrap_or(usize::MAX);
         records.drain(..records.len().saturating_sub(count));
     }
     records
+}
+
+/// The records of `lines` read from the cursor's file, those within the bounds.
+fn records_of<'l>(
+    cursor: &'l Cursor,
+    lines: &'l [String],
+    options: &'l LogOptions,
+) -> impl Iterator<Item = LogRecord> + 'l {
+    lines
+        .iter()
+        .filter_map(|line| read_line(line))
+        .filter(|(ts, _)| within(*ts, options))
+        .map(|(ts, msg)| LogRecord {
+            ts,
+            env: cursor.scope.clone(),
+            svc: cursor.service.clone(),
+            msg,
+        })
 }
 
 /// Whether an untimed record, or a timed one inside both inclusive bounds.
@@ -274,7 +386,16 @@ fn within(ts: Option<OffsetDateTime>, options: &LogOptions) -> bool {
     })
 }
 
-fn warn_unreadable(call: &mut Invocation<'_, '_>, path: &Path, error: &io::Error) {
+/// Warns that `path` cannot be read, once per path for the whole action.
+fn warn_unreadable(
+    call: &mut Invocation<'_, '_>,
+    warned: &mut BTreeSet<PathBuf>,
+    path: &Path,
+    error: &io::Error,
+) {
+    if !warned.insert(path.to_path_buf()) {
+        return;
+    }
     diagnostics::notice(
         call.diagnostics.err,
         &format!("warning: cannot read {}: {error}", path.display()),

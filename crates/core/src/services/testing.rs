@@ -468,17 +468,6 @@ pub(crate) fn calling_over<T>(
     answer
 }
 
-/// Checks that `answer` is the failure of an action not built: exit 1 and a message naming `action`.
-pub(crate) fn assert_unbuilt<T: std::fmt::Debug>(answer: Result<T, ProviderFailure>, action: &str) {
-    let failure = answer.expect_err(action);
-    assert_eq!(failure.exit, 1, "{action}");
-    assert!(
-        failure.message.contains(&format!("`{action}`")),
-        "{}",
-        failure.message
-    );
-}
-
 /// A launch environment that changes nothing.
 pub(crate) fn environment() -> LaunchEnvironment {
     LaunchEnvironment {

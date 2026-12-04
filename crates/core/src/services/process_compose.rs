@@ -87,7 +87,6 @@ impl ServiceProvider for ProcessCompose {
         lifecycle::restart(call, patterns).map_err(ProviderFailure::from)
     }
 
-    /// Follow is not built yet, and fails naming the action before any file is read.
     fn logs(
         &self,
         call: &mut Invocation<'_, '_>,
@@ -95,9 +94,6 @@ impl ServiceProvider for ProcessCompose {
         options: &LogOptions,
         sink: &mut dyn LogSink,
     ) -> Result<(), ProviderFailure> {
-        if options.follow {
-            return unbuilt("logs");
-        }
         logs::logs(call, patterns, options, sink).map_err(ProviderFailure::from)
     }
 
@@ -109,14 +105,6 @@ impl ServiceProvider for ProcessCompose {
     fn env_state(&self, root: &Path, env: &str) -> Vec<PathBuf> {
         vec![root.join(env).join(instance::STATE_DIR)]
     }
-}
-
-/// The failure of an action the provider does not perform yet.
-fn unbuilt<T>(action: &str) -> Result<T, ProviderFailure> {
-    Err(ProviderFailure {
-        exit: 1,
-        message: format!("the process-compose provider does not support `{action}` yet"),
-    })
 }
 
 #[cfg(test)]
