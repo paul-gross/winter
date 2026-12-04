@@ -132,6 +132,13 @@ Choose the lowest tier that can make the claim:
   from its tree's `PinnedEnv::variables`, with `PATH` set to the tree's `bin/` alone, so no `process-compose` of the
   host is found. The `process-compose` it starts is a `/bin/sh` stand-in the file's fixture writes to `bin/` of the
   tree. The stand-in uses shell builtins only and records each call under `calls/`.
+- A component test of the built-in process-compose provider, in `crates/core/tests/service_process_compose.rs`, runs
+  the `service` commands under `InProcess::pinned`, with `PATH` set to the tree's `bin/` alone and `XDG_RUNTIME_DIR` to
+  a directory of the tree, and the library starts `process-compose` through its program port. That `process-compose` is
+  a `/bin/sh` stand-in of shell builtins the file's one fixture constructor writes to `bin/` of the tree before any run.
+  It records each call under `calls/` and answers `process list` from a file the test writes in its tree. The library's
+  scan for the daemon's session after a launch reads `/proc` under the
+  [OS-host/program-port exception](#os-hostprogram-port-exception).
 - An executable test starts the binary Cargo built, at `env!("CARGO_BIN_EXE_winter-workspace")`, through `invoke`. It is
   for a claim about the process and not about the library. `invoke_with_stdout` starts it with a stdout that cannot be
   written, one of the three faults of `StdoutFault`: `ClosedPipe`, a pipe whose reader is gone; `Full`, a device with no
@@ -389,6 +396,12 @@ Select the fixture and clock using [Choosing provider and host fixtures](#choosi
 An OS-host or program-port component test may list `/proc` read-only, read `/proc/<pid>/cmdline` only for itself or
 a child it started inside its isolated tree, and read `/proc/<pid>/stat` only for that owned child. It reads nothing
 else under `/proc` and writes nothing there. Listing numeric PIDs does not authorize inspecting those processes.
+
+One narrower exception: a component test of the built-in process-compose provider over `OsProviderHost` may let the
+library's scan for the daemon's session after a launch list `/proc` and read `/proc/<pid>/cmdline` and
+`/proc/<pid>/stat` of any process, read-only. The test sends no signal and probes no process: no state file it leaves
+names a session. No assertion depends on what the scan finds; the identity record is unit-tested over the in-memory
+host.
 
 Such a test may signal only its owned child, including the host's `Term` and `Probe` operations. It keeps ownership
 through cleanup, kills and reaps the child on every way out, including unwind, and does not signal a reused PID.

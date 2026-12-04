@@ -22,6 +22,7 @@ use crate::diagnostics::{self, Diagnostics};
 use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
 use docker::Docker;
+use process_compose::ProcessCompose;
 use provider::{Backend, CheckStatus, Declared, DoctorCheck, ProviderFailure, ServiceProvider};
 use tmux::Tmux;
 
@@ -74,9 +75,13 @@ pub enum ReadDeclared {
     WhenSeveral,
 }
 
-/// The providers built into this binary, a fresh list on each call: docker, then tmux.
+/// The providers built into this binary, a fresh list on each call: docker, process-compose, then tmux.
 pub(crate) fn builtin() -> Vec<Box<dyn ServiceProvider>> {
-    vec![Box::new(Docker::default()), Box::new(Tmux)]
+    vec![
+        Box::new(Docker::default()),
+        Box::new(ProcessCompose),
+        Box::new(Tmux),
+    ]
 }
 
 /// What the configuration files of one backend say.
@@ -430,18 +435,21 @@ mod tests {
     }
 
     #[test]
-    fn builtin_answers_docker_and_then_tmux_on_each_call() {
+    fn builtin_answers_docker_process_compose_and_then_tmux_on_each_call() {
         for _ in 0..2 {
             let backends: Vec<_> = builtin()
                 .iter()
                 .map(|provider| provider.backend())
                 .collect();
-            assert_eq!(backends, [Backend::Docker, Backend::Tmux]);
+            assert_eq!(
+                backends,
+                [Backend::Docker, Backend::ProcessCompose, Backend::Tmux]
+            );
         }
     }
 
     #[test]
-    fn builtin_tmux_is_active_where_its_configuration_is_and_not_otherwise() {
+    fn builtin_providers_are_active_where_their_configuration_is_and_not_otherwise() {
         let activation = |configured: &[&str]| {
             let mut fixture = Fixture::new(configured, vec![]);
             fixture.providers = builtin();
@@ -449,7 +457,12 @@ mod tests {
         };
 
         assert_active(activation(&[TMUX]), &[Tmux]);
+        assert_active(activation(&[PROCESS_COMPOSE]), &[ProcessCompose]);
         assert_active(activation(&[DOCKER, TMUX]), &[Docker, Tmux]);
+        assert_active(
+            activation(&[TMUX, PROCESS_COMPOSE, DOCKER]),
+            &[Docker, ProcessCompose, Tmux],
+        );
         assert_active(activation(&[DOCKER]), &[Docker]);
         assert_active(activation(&[]), &[]);
     }
