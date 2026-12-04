@@ -129,8 +129,16 @@ impl Fixture {
         let calls = self.calls();
         let launch = calls.iter().find(|call| call[0] == "up").expect("a launch");
         let at = launch.iter().position(|word| word == "-u").expect("-u");
+        assert_no_session_recorded(&self.root);
         PathBuf::from(&launch[at + 1])
     }
+}
+
+/// The scan after a launch recorded no session: with no `state.json`, no later `down` probes or signals a process.
+#[track_caller]
+fn assert_no_session_recorded(root: &Path) {
+    let state = state_dir(root).join("state.json");
+    assert!(!state.exists(), "{}", state.display());
 }
 
 /// The supervisor subcommand of a call: its words after the `-U -u <socket>` of a call to a daemon.
@@ -174,6 +182,7 @@ fn up_of_an_environment_service_writes_the_project_file_and_launches_and_updates
     let ended = fixture.run(&["service", "up", "alpha/api"]);
 
     assert_exit(&ended, 0);
+    assert_no_session_recorded(&fixture.root);
     let calls = fixture.calls();
     assert_eq!(
         keys(&calls),

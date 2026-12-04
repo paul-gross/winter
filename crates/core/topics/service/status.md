@@ -24,6 +24,6 @@ An interrupt while the status calls run ends it with exit 130 and prints no resu
 once with exit 1. With no active provider it exits 1 and names the configuration files that would activate one. A
 configuration under the old `winter-service-<backend>/` directory alone also exits 1, naming where to move it.
 
-Docker and tmux are the providers built in: `.winter/config/service-docker/config.toml` or
-`.winter/config/service-tmux/config.toml` under the workspace root activates one, and a process-compose configuration
-still activates nothing.
+Docker, process-compose, and tmux are the providers built in: `.winter/config/service-docker/config.toml`,
+`.winter/config/service-process-compose/config.toml`, or `.winter/config/service-tmux/config.toml` under the workspace
+root activates one.
