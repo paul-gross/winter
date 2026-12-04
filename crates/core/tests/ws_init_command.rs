@@ -919,7 +919,7 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
 
     let ended = run(&tree, true);
 
-    // The exclude step's error alone precedes the refresh of the extension blocks.
+    // The projection's error and the exclude step's alone precede the refresh of the extension blocks.
     let rows = in_process::parsed(&ended.stdout);
     let refreshed = rows
         .iter()
@@ -928,8 +928,8 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
     let errors: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
         .collect();
-    assert_eq!(errors.len(), 1, "{}", ended.stdout);
-    assert!(errors[0] < refreshed, "{}", ended.stdout);
+    assert_eq!(errors.len(), 2, "{}", ended.stdout);
+    assert!(errors[1] < refreshed, "{}", ended.stdout);
     assert_block(&tree, &block("kit", None, &[]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
 }
@@ -1227,12 +1227,15 @@ fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension
         &["alpha", "beta"],
     );
     let ended = run(&tree, false);
-    ended.assert_succeeded("hooks not a table");
-    // The exclude step reports the manifest first; the check adds its one record.
+    // The projection fails the run on the manifest it cannot load.
+    ended.assert_reported("hooks not a table");
+    // The projection and the exclude step report the manifest first; the check adds its one record.
     assert_eq!(
         ended.stderr,
         "[tools] ERROR: hooks must be a table, found integer\n\
-         tools: the manifest's `hooks` is not a table\n"
+         [tools] ERROR: hooks must be a table, found integer\n\
+         tools: the manifest's `hooks` is not a table\n\
+         ✗ standalone/ failed\n"
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),

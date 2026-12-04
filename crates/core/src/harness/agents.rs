@@ -66,10 +66,13 @@ pub(crate) struct Pruned {
 
 /// Removes from `dir` each file or symbolic link named `<prefix>-…` that is not in `live`, in the order of
 /// their names. A directory is never removed, and no directory is nothing to prune.
-pub(crate) fn prune<F>(files: &F, dir: &Path, prefix: &str, live: &HashSet<String>) -> Pruned
-where
-    F: ReadFiles + WriteFiles,
-{
+pub(crate) fn prune(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    prefix: &str,
+    live: &HashSet<String>,
+) -> Pruned {
     let mut pruned = Pruned {
         removed: Vec::new(),
         stopped: None,
@@ -97,7 +100,7 @@ where
         if !link && !files.is_file(&path) {
             continue;
         }
-        if let Err(error) = files.remove(&path) {
+        if let Err(error) = writer.remove(&path) {
             pruned.stopped = Some(PruneError::Remove(error));
             return pruned;
         }
@@ -108,19 +111,17 @@ where
 
 /// Removes every copy `prefix` owns from each harness's agent directory under `root`, each removal an
 /// `AgentRemoved` of `owner`.
-pub(crate) fn retract_agents<F>(
-    files: &F,
+pub(crate) fn retract_agents(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
     root: &Path,
     owner: &str,
     prefix: &str,
     emit: &mut Emit<'_>,
-) -> Result<RetractOutcome, Termination>
-where
-    F: ReadFiles + WriteFiles,
-{
+) -> Result<RetractOutcome, Termination> {
     for vendor in HARNESSES {
         let dir = root.join(agents_dir(vendor));
-        let pruned = prune(files, &dir, prefix, &HashSet::new());
+        let pruned = prune(files, writer, &dir, prefix, &HashSet::new());
         for path in &pruned.removed {
             emit(InitEvent::RepoAction {
                 repo: owner.to_owned(),
@@ -333,7 +334,7 @@ mod tests {
         link(&outside, &dir.join("kit-d.md"));
         mkdir(&dir.join("kit-e"));
 
-        let pruned = prune(&OsFiles, &dir, "kit", &live(&["kit-a.md"]));
+        let pruned = prune(&OsFiles, &OsFiles, &dir, "kit", &live(&["kit-a.md"]));
 
         assert!(pruned.stopped.is_none());
         assert_eq!(
@@ -347,7 +348,13 @@ mod tests {
     #[test]
     fn prune_of_an_absent_directory_is_no_error() {
         let tree = tree();
-        let pruned = prune(&OsFiles, &tree.root().join("none"), "kit", &live(&[]));
+        let pruned = prune(
+            &OsFiles,
+            &OsFiles,
+            &tree.root().join("none"),
+            "kit",
+            &live(&[]),
+        );
         assert!(pruned.removed.is_empty() && pruned.stopped.is_none());
     }
 
@@ -360,7 +367,7 @@ mod tests {
         let dir = tree.root().join("agents");
         link(&real, &dir);
 
-        let pruned = prune(&OsFiles, &dir, "kit", &live(&[]));
+        let pruned = prune(&OsFiles, &OsFiles, &dir, "kit", &live(&[]));
 
         assert_eq!(pruned.removed, [dir.join("kit-a.md")]);
         assert!(listed(&real).is_empty());
@@ -450,7 +457,7 @@ mod tests {
         root: &Path,
     ) -> (RetractOutcome, Vec<(String, String, Action)>) {
         let mut events = Vec::new();
-        let outcome = retract_agents(files, root, "kit", "kit", &mut |event| {
+        let outcome = retract_agents(files, files, root, "kit", "kit", &mut |event| {
             if let InitEvent::RepoAction {
                 repo,
                 location,

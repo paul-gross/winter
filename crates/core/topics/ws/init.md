@@ -14,9 +14,10 @@ event per line as it happens, rather than human rows.
 Without a target, the command loads the workspace configuration before changing anything, then runs:
 
 1. **Projects:** create `projects/`, maintain workspace exclude blocks, and reconcile each declared project there.
-2. **Standalones:** reconcile declared standalones at their configured locations, then finalize workspace exclude
-   ownership and `AGENTS.winter.md`, as [Extensions](#extensions) describes. This target is skipped when there are no
-   standalones or qualifying projects; finalization still runs. When the target runs, after finalization, the entries
+2. **Standalones:** reconcile declared standalones at their configured locations, project each adopted extension's
+   skills, withdraw each opted-out repository's, then finalize workspace exclude ownership and `AGENTS.winter.md`, as
+   [Extensions](#extensions) describes. This target is skipped when there are no standalones or qualifying projects;
+   finalization still runs. When the target runs, after finalization, the entries
    of `[agent_model_overrides]` naming no installed agent are warned of on stdout; the warning does not change the
    target's success.
 3. **Safety rules:** refresh an existing managed safety block in `AGENTS.md`. An unowned file is not adopted or
@@ -37,6 +38,25 @@ ordered. A failed step prevents that repository's later steps, not other reposit
 
 ## Extensions
 
+Each standalone adopted as an extension has its skills projected once its checkout succeeds, and each project
+adopted as an extension once every standalone has finished:
+
+- Each skill directory of the extension is linked under `.claude/skills` and `.codex/skills`, and copied under
+  `.opencode/skill`, named `<prefix>-<skill>`. An entry the prefix owns that no skill names any more is removed. A
+  standalone whose checkout failed is not projected.
+- Each repository opted out with `extension = false` then has every skill and agent copy its prefix owns removed from
+  the three harnesses, unless that prefix equals, or extends after a hyphen, the prefix of an extension still adopted.
+  A failure of that removal fails the target without a message.
+- Removing an extension's entry, or changing its prefix, withdraws nothing: the old artifacts stay until removed by
+  hand.
+- A manifest that does not load fails its extension's projection and the target; the skills already projected stay.
+  The manifest of an opted-out repository, or of an adopted one consulted for its prefix, whose `hooks` is no table is
+  warned of on stderr, and that repository's prefix withdraws or shields nothing.
+- The run reports each skill it creates, updates, or removes (`skill_created`, `skill_updated`, `skill_removed`) and
+  each agent copy it removes (`agent_removed`). An artifact left as it is has no event.
+- With `adopt_extensions = "none"`, nothing is projected or withdrawn: every projected skill and agent copy stays as it
+  is.
+
 Finalization gives each declared standalone whose checkout exists, and each project adopted as an extension, a block of
 its own in the workspace exclude file, named for the repository, and writes `AGENTS.winter.md` at the workspace root:
 
@@ -45,8 +65,9 @@ its own in the workspace exclude file, named for the repository, and writes `AGE
   each path, and a rule for each space kind whose directory lies inside the workspace. A repository opted out with
   `extension = false` keeps its path line alone.
 - A malformed `[excludes]` table, or a space kind whose directory is the workspace root, fails the run. Any other
-  manifest failure is reported and does not: the block keeps its path line alone, and `AGENTS.winter.md` keeps the
-  repository's row at the defaults of its kind.
+  manifest failure is reported here without failing the run, though the projection of an extension adopted for skills
+  has already failed it: the block keeps its path line alone, and `AGENTS.winter.md` keeps the repository's row at the
+  defaults of its kind.
 - `AGENTS.winter.md` holds one row per repository that delivers context: an `@` import for an eager standalone, a link
   for a lazy one, and a `<env>/<name>/` path for a project. A harness reads it only where the authored `AGENTS.md`
   imports it, as `@AGENTS.winter.md`; winter never adds that import.
@@ -139,8 +160,8 @@ Exit code 0 means reconciliation succeeded. A refused name and configuration, al
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extensions or skills,
-or runs extension hooks. Bare reconciliation does not reconcile feature environments or nested workspaces, and
-maintains the workspace skill exclude block, not the projected skills themselves.
+No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extension agents, or
+runs extension hooks. Bare reconciliation does not reconcile feature environments or nested workspaces, and maintains
+the workspace skill exclude block, not the workspace skills themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.

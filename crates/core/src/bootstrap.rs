@@ -8,8 +8,9 @@ use crate::agents_md::{self, Placement};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::diagnostics::Diagnostics;
-use crate::extensions::{self, ExtensionKind, ExtensionSet};
+use crate::extensions::{self, Extension, ExtensionKind, ExtensionSet};
 use crate::git::GitFailure;
+use crate::harness::init_steps;
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
@@ -487,7 +488,7 @@ fn reconcile_loaded(
             standalone: None,
         })
         .collect();
-    projects_ok &= fan_out(ports, env, &declared, &projects, emit)?;
+    projects_ok &= fan_out(ports, env, &declared, &projects, &|_, _| true, emit)?;
     let lines = [".claude/skills", ".codex/skills", ".opencode/skill"]
         .into_iter()
         .flat_map(|directory| {
@@ -533,9 +534,44 @@ fn reconcile_loaded(
                 standalone: Some(repo),
             })
             .collect();
-        standalone_ok &= fan_out(ports, env, &declared, &standalones, emit)?;
+        standalone_ok &= fan_out(
+            ports,
+            env,
+            &declared,
+            &standalones,
+            &|checkout, emit| project_checkout(ports, workspace, &first.extensions, checkout, emit),
+            emit,
+        )?;
+        let projected: Vec<_> = first
+            .extensions
+            .iter()
+            .filter(|member| {
+                member.kind == ExtensionKind::Project && ports.files.exists(&member.source)
+            })
+            .collect();
+        standalone_ok &= schedule(projected.len(), emit, &|index, send| {
+            init_steps::project(ports, workspace, projected[index], &mut |event| {
+                let _ = send.send(Message::Event(event));
+                Ok(())
+            })
+            .unwrap_or(false)
+        })?;
     }
     let second = extensions::resolve(ports.files, workspace);
+    let retracted: Vec<_> = second
+        .opted_out
+        .iter()
+        .filter(|member| ports.files.exists(&member.source))
+        .collect();
+    if !retracted.is_empty() {
+        let live = init_steps::live_prefixes(ports, workspace, &second, diagnostics);
+        for member in retracted {
+            standalone_ok &=
+                init_steps::retract(ports, workspace, member, &live, diagnostics, sink)?;
+        }
+    }
+    let mut emit = |event: InitEvent| sink(&event, diagnostics);
+    let emit: &mut Emit<'_> = &mut emit;
     let eligible = eligible(ports, workspace, &second);
     let (finalized, complete) = match workspace_exclude::finalize(
         ports,
@@ -602,26 +638,56 @@ fn reconcile_loaded(
 }
 
 /// Admission belongs to the receiver, so a refused event cannot start another repository.
+///
+/// A checkout that succeeded is then handed to `then` on its worker, with an emit that forwards to the receiver;
+/// its answer is the task's.
 fn fan_out(
     ports: &Ports<'_>,
     env: &ProcessEnv,
     declared: &checkout::Declared<'_>,
     checkouts: &[checkout::Checkout<'_>],
+    then: &(dyn Fn(&checkout::Checkout<'_>, &mut Emit<'_>) -> bool + Sync),
     emit: &mut Emit<'_>,
 ) -> Result<bool, Termination> {
     schedule(checkouts.len(), emit, &|index, send| {
         let checkout = &checkouts[index];
-        let result = checkout::run(ports, env, declared, checkout, &mut |event| {
+        let mut forward = |event: InitEvent| {
             let _ = send.send(Message::Event(event));
+            Ok(())
+        };
+        let result = checkout::run(ports, env, declared, checkout, &mut |event| {
+            let _ = forward(event);
         });
         if let Err(cause) = &result {
-            let _ = send.send(Message::Event(InitEvent::RepoError {
+            let _ = forward(InitEvent::RepoError {
                 repo: checkout.name.to_owned(),
                 error: cause.to_string(),
-            }));
+            });
+            return false;
         }
-        result.is_ok()
+        then(checkout, &mut forward)
     })
+}
+
+/// Projects the member of `extensions` whose standalone `checkout` is, over a manifest flag refreshed after the
+/// checkout; any other checkout is left as it is.
+fn project_checkout(
+    ports: &Ports<'_>,
+    workspace: &Workspace,
+    extensions: &[Extension],
+    checkout: &checkout::Checkout<'_>,
+    emit: &mut Emit<'_>,
+) -> bool {
+    let member = extensions
+        .iter()
+        .find(|member| member.kind == ExtensionKind::Standalone && member.name == checkout.name);
+    let Some(member) = member else {
+        return true;
+    };
+    let mut member = member.clone();
+    extensions::refresh_manifest(ports.files, &mut member);
+    // A worker's emit never refuses: admission is the receiver's.
+    init_steps::project(ports, workspace, &member, emit).unwrap_or(false)
 }
 
 // Bound queued events independently of checkout count and command output volume.
@@ -1294,6 +1360,7 @@ mod tests {
             &ProcessEnv::from_vars([]),
             &declared,
             &checkouts,
+            &|_, _| true,
             &mut |event| {
                 assert_eq!(std::thread::current().id(), caller);
                 let ready = matches!(event, InitEvent::CmdOutputLine { .. });
