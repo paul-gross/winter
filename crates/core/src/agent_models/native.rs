@@ -174,13 +174,7 @@ fn toml_value(value: &YamlValue) -> bool {
         | YamlValue::String(_)
         | YamlValue::Date(_)
         | YamlValue::Timestamp(_) => true,
-        YamlValue::Int(int) => match int.limbs() {
-            [] | [_] => true,
-            [low, high] => {
-                *high < 0x8000_0000 || (int.is_negative() && *high == 0x8000_0000 && *low == 0)
-            }
-            _ => false,
-        },
+        YamlValue::Int(int) => int.to_i64().is_some(),
         YamlValue::Sequence(items) => items.iter().all(toml_value),
         YamlValue::Mapping(mapping) => mapping
             .iter()
