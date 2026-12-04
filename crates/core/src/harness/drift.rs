@@ -6,12 +6,40 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::agent_models::canonical::KnownAgent;
+use crate::agent_models::native::{AgentError, native};
+use crate::agent_models::resolve::resolve;
+use crate::agent_models::tiers::TierTable;
 use crate::config_model::{AdoptExtensions, Vendor, Workspace};
 use crate::extensions::{Contribution, ExtensionSet, adopts, load_manifest};
 use crate::files::ReadFiles;
+use crate::harness::agents::{file_name, suffix};
+use crate::harness::copies::{CopyStatus, OnDisk};
 use crate::harness::skill_copy::{TreeHashError, hash};
 use crate::harness::skills::{SourceSkill, skill_entries, skills_root, source_skills};
-use crate::harness::{HARNESSES, Install, install, owned, skills_dir};
+use crate::harness::{HARNESSES, Install, agents_dir, install, owned, skills_dir};
+
+/// The projected agent copies of one harness and any failures to render them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDrift {
+    pub vendor: Vendor,
+    pub expected: usize,
+    pub issues: Vec<AgentIssue>,
+    pub failures: Vec<(String, AgentError)>,
+}
+
+/// One installed agent copy that differs from its canonical source.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AgentIssue {
+    #[error("orphaned copy: {0} (no live canonical source)")]
+    Orphaned(String),
+    #[error("missing copy: {0} (read error)")]
+    Unreadable(String),
+    #[error("stale copy: {0} (transform mismatch)")]
+    Stale(String),
+    #[error("missing copy: {0} (canonical source exists, copy absent)")]
+    Missing(String),
+}
 
 /// Whose skills a [`SkillDrift`] covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +89,91 @@ pub enum DriftError {
     /// A file or directory of either tree could not be listed or read.
     #[error("cannot read {}", path.display())]
     SkillUnreadable { path: PathBuf },
+    /// A candidate canonical agent source is not UTF-8.
+    #[error("extension {extension}: {} is not UTF-8", path.display())]
+    AgentNotUtf8 { extension: String, path: PathBuf },
+}
+
+/// Compare known canonical agents with each harness's installed copies without writing anything.
+pub fn agent_drift(
+    files: &dyn ReadFiles,
+    workspace: &Workspace,
+    set: &ExtensionSet,
+    known: &[KnownAgent],
+) -> Vec<AgentDrift> {
+    let config = &workspace.config;
+    if config.adopt_extensions == AdoptExtensions::None {
+        return Vec::new();
+    }
+    let prefixes: Vec<_> = set
+        .extensions
+        .iter()
+        .filter(|extension| adopts(config.adopt_extensions, extension, Contribution::Agents))
+        .filter_map(|extension| load_manifest(files, extension, extension.manifest).ok())
+        .map(|manifest| format!("{}-", manifest.prefix))
+        .collect();
+    let tiers = TierTable::build(&config.model_tiers);
+    let disk = OnDisk {
+        files,
+        root: workspace.root.clone(),
+    };
+    HARNESSES
+        .iter()
+        .map(|&vendor| {
+            let mut expected = BTreeMap::new();
+            let mut failures = Vec::new();
+            for k in known {
+                let name = format!("{}-{}{}", k.prefix, k.agent.name, suffix(vendor));
+                let result = resolve(&k.agent, vendor, &tiers, &config.agent_model_overrides)
+                    .map_err(AgentError::from)
+                    .and_then(|resolution| native(&k.agent, vendor, &resolution).1);
+                match result {
+                    Ok(native) => {
+                        expected.insert(
+                            file_name(&k.prefix, &native),
+                            disk.status(&k.prefix, &native),
+                        );
+                    }
+                    Err(error) => failures.push((name, error)),
+                }
+            }
+            failures.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.to_string().cmp(&b.1.to_string()))
+            });
+            let failed: BTreeSet<_> = failures.iter().map(|(name, _)| name.as_str()).collect();
+            let dir = workspace.root.join(agents_dir(vendor));
+            let actual: BTreeSet<String> = files
+                .entries(&dir)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|entry| entry.into_string().ok())
+                .filter(|name| prefixes.iter().any(|prefix| name.starts_with(prefix)))
+                .filter(|name| files.is_file(&dir.join(name)))
+                .collect();
+            let mut issues = Vec::new();
+            for name in &actual {
+                if failed.contains(name.as_str()) {
+                    continue;
+                }
+                match expected.get(name) {
+                    None => issues.push(AgentIssue::Orphaned(name.clone())),
+                    Some(CopyStatus::Missing) => issues.push(AgentIssue::Unreadable(name.clone())),
+                    Some(CopyStatus::Stale) => issues.push(AgentIssue::Stale(name.clone())),
+                    Some(CopyStatus::InSync) => {}
+                }
+            }
+            for name in expected.keys().filter(|name| !actual.contains(*name)) {
+                issues.push(AgentIssue::Missing(name.clone()));
+            }
+            AgentDrift {
+                vendor,
+                expected: expected.len(),
+                issues,
+                failures,
+            }
+        })
+        .collect()
 }
 
 /// The drift of the skills of the workspace and, unless `adopt_extensions` is `none`, of its extensions, on each
