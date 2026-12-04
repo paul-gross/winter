@@ -101,6 +101,11 @@ impl PinnedEnv {
         self.variables.insert(key.into(), pinned);
     }
 
+    /// Removes the variable `key`, so that a child sees it unset.
+    pub fn remove(&mut self, key: &str) {
+        self.variables.remove(OsStr::new(key));
+    }
+
     /// The SHA-1, in lowercase hexadecimal, of the sorted `NAME=VALUE` lines followed by the text of the tree's
     /// global git configuration, with the root of the tree and the directory of git left as placeholders: equal
     /// for the same variables in any tree on any host.

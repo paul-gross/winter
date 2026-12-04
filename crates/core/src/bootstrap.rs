@@ -11,6 +11,7 @@ use crate::diagnostics::Diagnostics;
 use crate::extensions::{self, Extension, ExtensionKind, ExtensionSet};
 use crate::git::GitFailure;
 use crate::harness::init_steps;
+use crate::hooks::{self, Phase, Scope};
 use crate::pins::outcome::rendered;
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
@@ -604,6 +605,14 @@ fn reconcile_loaded(
             success: standalone_ok,
         })?;
     }
+    let hooks_ok = hooks::dispatch(
+        ports,
+        env,
+        workspace,
+        Phase::OnWorkspaceReconcile,
+        Scope::Workspace,
+        emit,
+    )?;
     let mut safety_ok = true;
     match agents_md::refresh(ports.writer, root) {
         Ok(Placement::Updated) => action(
@@ -634,7 +643,7 @@ fn reconcile_loaded(
             safety_ok = false;
         }
     }
-    Ok(projects_ok && standalone_ok && safety_ok)
+    Ok(projects_ok && standalone_ok && hooks_ok && safety_ok)
 }
 
 /// Admission belongs to the receiver, so a refused event cannot start another repository.

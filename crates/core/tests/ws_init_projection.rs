@@ -364,16 +364,22 @@ fn a_manifest_that_fails_to_load_is_one_projection_error_and_keeps_the_artifacts
     let ended = run(&tree);
     ended.assert_reported("a manifest that does not load");
     let rows = rows(&ended);
-    // The projection reports it while the standalones fan out; the exclude step reports it again after.
+    // The projection reports it while the standalones fan out; the exclude step reports it again after, and the
+    // workspace hook step once more after the standalone target.
     let errors: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
         .collect();
-    assert_eq!(errors.len(), 2, "{rows:?}");
+    assert_eq!(errors.len(), 3, "{rows:?}");
     let fanned_out = rows
         .iter()
         .position(|e| e["repo"] == "winter-extensions")
         .expect("the refresh of the extension blocks");
     assert!(errors[1] < fanned_out, "{rows:?}");
+    let completed = rows
+        .iter()
+        .position(|e| e["type"] == "target_completed" && e["target"] == "standalone/")
+        .expect("the standalone target");
+    assert!(completed < errors[2], "{rows:?}");
     assert_eq!(harness_events(&rows), []);
     assert_present(&tree, &skill_entries(&["kit-a", "kit-b"]), true);
 }
@@ -464,8 +470,8 @@ fn a_live_manifest_whose_hooks_is_no_table_shields_nothing_from_retraction() {
     ended.assert_reported("a live manifest that does not load");
     assert_eq!(ended.stderr, "aux: hooks must be a table, found integer\n");
     let rows = rows(&ended);
-    // Its projection reports it, and so does the exclude step.
-    assert_eq!(repo_errors(&rows, "aux"), 2, "{rows:?}");
+    // Its projection reports it, and so do the exclude step and the workspace hook step.
+    assert_eq!(repo_errors(&rows, "aux"), 3, "{rows:?}");
     let skills = skill_entries(&["kit-a", "kit-b"]);
     assert_eq!(
         sorted(harness_events(&rows)),

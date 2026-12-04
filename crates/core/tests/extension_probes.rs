@@ -63,7 +63,7 @@ const CONFIG: &str = "[[project_repository]]\nname = 'api'\n\
     [[standalone_repository]]\nname = 'lib'\n";
 
 #[test]
-fn each_command_resolves_once_per_snapshot_and_init_twice() {
+fn each_command_resolves_once_per_snapshot_and_init_twice_and_once_more_to_dispatch_hooks() {
     let tree = TempTree::new().expect("tree");
     let git = Git::new(&tree).expect("git");
     let root = WorkspaceBuilder::new(&tree)
@@ -132,5 +132,5 @@ fn each_command_resolves_once_per_snapshot_and_init_twice() {
         &root,
         &mut |_, _| Ok(()),
     );
-    assert_eq!(files.take(), 6, "init");
+    assert_eq!(files.take(), 9, "init");
 }

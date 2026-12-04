@@ -20,7 +20,9 @@ Without a target, the command loads the workspace configuration before changing 
    finalization still runs. When the target runs, after finalization, the entries
    of `[agent_model_overrides]` naming no installed agent are warned of on stdout; the warning does not change the
    target's success.
-3. **Safety rules:** refresh an existing managed safety block in `AGENTS.md`. An unowned file is not adopted or
+3. **Workspace hooks:** run each adopted extension's `on_workspace_reconcile` once, in extension order, with the
+   workspace root as working directory, as [Workspace hooks](#workspace-hooks) describes.
+4. **Safety rules:** refresh an existing managed safety block in `AGENTS.md`. An unowned file is not adopted or
    replaced; a conflicting block is reported without replacement.
 
 For each repository, in order:
@@ -66,9 +68,10 @@ its own in the workspace exclude file, named for the repository, and writes `AGE
   each path, and a rule for each space kind whose directory lies inside the workspace. A repository opted out with
   `extension = false` keeps its path line alone.
 - A malformed `[excludes]` table, or a space kind whose directory is the workspace root, fails the run. Any other
-  manifest failure is reported here without failing the run, though the projection of an extension adopted for skills
-  has already failed it: the block keeps its path line alone, and `AGENTS.winter.md` keeps the repository's row at the
-  defaults of its kind.
+  manifest failure is reported here without failing finalization, though the projection of an extension adopted for
+  skills has already failed the run: the block keeps its path line alone, and `AGENTS.winter.md` keeps the repository's
+  row at the defaults of its kind. The workspace hook step then reports the manifest again for an adopted extension,
+  and that report fails the run.
 - `AGENTS.winter.md` holds one row per repository that delivers context: an `@` import for an eager standalone, a link
   for a lazy one, and a `<env>/<name>/` path for a project. A harness reads it only where the authored `AGENTS.md`
   imports it, as `@AGENTS.winter.md`; winter never adds that import.
@@ -78,6 +81,17 @@ its own in the workspace exclude file, named for the repository, and writes `AGE
 - With `adopt_extensions = "none"`, every extension's block and `AGENTS.winter.md` stay as they are.
 - Withdrawing the last row leaves `AGENTS.winter.md` in place with its last rows, and `CLAUDE.winter.md` is never read,
   written, or removed: delete either by hand once it is no longer wanted.
+
+## Workspace hooks
+
+After the standalone repositories and finalization, each adopted extension that declares `on_workspace_reconcile` in
+its `winter-ext.toml` runs that script once, from the workspace root, with stdin and the process group of the command.
+The script gets `WINTER_WORKSPACE_DIR`, `WINTER_WORKSPACE_PORT_BASE`, `WINTER_EXT_DIR`, `WINTER_EXT_PREFIX`,
+`WINTER_EXT_CONFIG_DIR`, and `WINTER_SERVICE_PREFIX` over the command's own environment, which it otherwise sees
+unchanged: an ambient `WINTER_ENV`, `WINTER_ENV_INDEX`, or `WINTER_PORT_BASE` reaches it as it is. Its output streams
+under the extension's name, and a success is reported as `hook_ran`. A hook that cannot start or exits non-zero is
+reported as an error of its extension and fails the run without stopping the other hooks or the safety refresh. With
+`adopt_extensions = "none"`, no hook runs. Bare `ws init` and `ws init --all` run the hooks; `ws init <env>` does not.
 
 ## One feature environment
 
@@ -157,12 +171,14 @@ authors must make their effects repeatable. Repository excludes are append-only;
 does not remove an old appended line. Finalization can retract obsolete managed workspace blocks, but does not delete
 checkouts.
 
-Exit code 0 means reconciliation succeeded. A refused name and configuration, allocation, checkout, command,
+Exit code 0 means reconciliation succeeded. A refused name and configuration, allocation, checkout, command, hook,
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extension agents, or
-runs extension hooks. Bare reconciliation does not reconcile feature environments or nested workspaces, and maintains
-the workspace skill exclude block, not the workspace skills themselves.
+No form creates a workspace, prunes checkouts, provisions resources, starts services, or projects extension agents.
+Bare `ws init` and `--all` run each adopted extension's `on_workspace_reconcile` once, after the standalone
+repositories, with the workspace root as working directory; no form runs an environment hook. Bare reconciliation does
+not reconcile feature environments or nested workspaces, and maintains the workspace skill exclude block, not the
+workspace skills themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.
