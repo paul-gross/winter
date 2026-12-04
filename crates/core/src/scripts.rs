@@ -57,10 +57,8 @@ pub(crate) enum Row<'a> {
         ports: &'a Ports,
     },
     /// The `doctor` probe of a manifest.
-    #[allow(dead_code, reason = "the check runners consume this shared seam")]
     ExtensionProbe { extension: Extension<'a> },
     /// The `doctor` probe of the workspace.
-    #[allow(dead_code, reason = "the check runners consume this shared seam")]
     WorkspaceProbe,
     /// The `lint` check of a manifest.
     #[allow(dead_code, reason = "the check runners consume this shared seam")]

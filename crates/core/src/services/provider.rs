@@ -143,12 +143,8 @@ pub struct DoctorCheck {
     pub remediation: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckStatus {
-    Pass,
-    Warn,
-    Fail,
-}
+/// How a provider's check came out: the one status every doctor check shares.
+pub use crate::checks::CheckStatus;
 
 /// A provider exit code (1–255) and its diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
