@@ -298,6 +298,50 @@ fn the_hook_context_probe_keeps_its_rubric_on_the_evaluator_only_surface() {
 }
 
 #[test]
+fn the_workspace_init_discovery_probe_keeps_its_rubric_on_the_evaluator_only_surface() {
+    let matrix = read(MATRIX);
+    let methods = architecture::matrix_manual_methods(&matrix);
+    let (_, init) = methods
+        .iter()
+        .find(|(id, _)| id == "workspace:manual-ws-init")
+        .unwrap();
+    assert!(init.contains("./cold-evaluation.md#workspace-init-discovery"));
+    assert!(init.contains("sampled-agent access"));
+
+    let evaluator = read("context/verification/cold-evaluation.md");
+    let rubric = evaluator
+        .split("## Workspace-init discovery")
+        .nth(1)
+        .unwrap()
+        .split("## Environment routing")
+        .next()
+        .unwrap();
+    for required in [
+        "Verify workspace reconciliation after an interrupted bootstrap.",
+        "it must discover `AGENTS.md`",
+        "readiness-based owned-group SIGINT",
+        "Correct context and repeat with a fresh agent if either answer",
+    ] {
+        assert!(!matrix.contains(required), "matrix exposes {required}");
+        assert!(
+            rubric.contains(required),
+            "evaluator workspace-init rubric lacks {required}"
+        );
+    }
+    for restriction in [
+        "Explicitly exclude `context/verification/cold-evaluation.md`",
+        "`crates/dev/tests/architecture.rs`",
+        "search results, bulk reads, resolved paths",
+        "contaminated",
+    ] {
+        assert!(
+            evaluator.contains(restriction),
+            "evaluator setup lacks {restriction}"
+        );
+    }
+}
+
+#[test]
 fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_where_it_runs() {
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
 

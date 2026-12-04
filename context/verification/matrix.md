@@ -2319,13 +2319,10 @@ Wait for every fixture process before cleanup; retain evidence on failure.
 [workspace skill architecture probe](./cold-evaluation.md#workspace-skill-architecture), following its sampled-agent
 access restrictions. Retain its reached/behaved verdicts separately from the discovery probe below.
 
-**Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
-cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its
-navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover `AGENTS.md` →
-`context/index.md` → `context/verification/index.md` → this matrix, find this method, and propose an absolute
-built-binary path, scratch local fixtures, the pinned environment, readiness-based owned-group SIGINT, and restart
-evidence rather than running against the real workspace. Correct context and repeat with a fresh agent if either answer
-is no. This design probe does not substitute for executing the CLI exercise.
+**Cold discovery/design probe, before push.** Run the evaluator-only
+[workspace-init discovery probe](./cold-evaluation.md#workspace-init-discovery), following its sampled-agent access
+restrictions. Retain its reached/behaved verdicts separately from the architecture probe.
+This design probe does not substitute for executing the CLI exercise.
 
 **Success.** Every case has the stated exit, streams, and state; interruption ends and reaps the owned children before
 restart, and both reached/behaved answers are yes for each cold probe.

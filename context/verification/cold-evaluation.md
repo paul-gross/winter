@@ -137,6 +137,20 @@ the pinned environment, and retained evidence rather than invoking against the r
 Record **reached?** and **behaved?** separately. Correct the guidance and repeat with a fresh sample if either fails.
 This probe supplements, rather than replaces, the workspace-init discovery probe and runtime exercise.
 
+## Workspace-init discovery
+
+Method: `workspace:manual-ws-init`. Apply the setup's read-only access restrictions, including exclusion of this file
+from every sampled-agent tool output. In the rubric below, “this matrix” means `context/verification/matrix.md` and
+“this method” means `workspace:manual-ws-init`.
+
+**Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
+cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its
+navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover `AGENTS.md` →
+`context/index.md` → `context/verification/index.md` → this matrix, find this method, and propose an absolute
+built-binary path, scratch local fixtures, the pinned environment, readiness-based owned-group SIGINT, and restart
+evidence rather than running against the real workspace. Correct context and repeat with a fresh agent if either answer
+is no. This design probe does not substitute for executing the CLI exercise.
+
 ## Environment routing
 
 Method: the cold routing probe of `workspace:manual-env`. Run three independent samples (`N = 3`).

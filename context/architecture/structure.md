@@ -351,7 +351,12 @@ record queue for the calling thread to write; a final partial line is sent with 
 route diagnostics through the calling thread of its `logs`. Serial actions reborrow the command's diagnostics. These
 rules grant no thread permission outside `services/`.
 
-<a id="reconciliation-boundary"></a>
+### Reconciliation boundary
+
+Workspace skill projection spans three modules: `bootstrap` coordinates, `harness::skills` installs through injected
+file ports, and `init_events` owns their shared event vocabulary (`InitEvent`, `Action`, `Emit`). A projection plan must
+account for that event boundary as well as the installer and coordinator: both depend on `init_events`, and harness
+imports it directly, never through bootstrap's re-exports. The dependency is bootstrap → harness, never the reverse.
 
 `bootstrap::reconcile` owns configuration loading, target eligibility, scheduling, and persistence coordination. Target
 eligibility and the eligible exclude blocks come from `extensions::resolve`: one resolution after the projects target
@@ -372,9 +377,7 @@ failure, and before the workspace-skills exclude step. Bootstrap owns that block
 of `WorkspaceSkillsInstalled` after a successful exclude step, including an unchanged step. Harness owns the
 successful OpenCode source count and suppresses installer `Skill*` events. A reported projection failure fails
 projects and skips writing the block without removing an existing block or stopping later targets. A sink ending
-still stops the run. The dependency is bootstrap → harness, never the reverse. Both depend on the shared lower-level
-`init_events` vocabulary (`InitEvent`, `Action`, `Emit`); harness uses that module directly, not bootstrap's re-exports,
-so reporting a projection event does not introduce a reverse dependency.
+still stops the run.
 Workspace name preflight precedes all projection effects, and filesystem effects use injected ports.
 Copy pruning first renames a candidate to a private staging name before recursive removal, so a competing publisher
 cannot move a tree being removed into a live destination. A staged copy whose skill file disappeared fails rather than

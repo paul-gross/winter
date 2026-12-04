@@ -1,8 +1,14 @@
 # Contributor context
 
-What a contributor reads before changing this repository. The tree has four areas, each with an index that routes to its
-documents. Start by reading [AGENTS.md](../AGENTS.md), including when entering here directly to plan verification;
-it owns the standing safety rules and repository navigation.
+What a contributor reads before changing this repository.
+
+## Read the repository entrypoint first
+
+If you entered here without opening [AGENTS.md](../AGENTS.md) from this checkout, read it now before following any
+route below, including for verification planning. It owns the standing safety rules; this index does not replace it.
+Return here after that read.
+
+## Choose an area
 
 | Area                                    | Read when                                                                   |
 | --------------------------------------- | --------------------------------------------------------------------------- |

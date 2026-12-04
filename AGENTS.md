@@ -3,6 +3,10 @@
 This repository is the Rust source of the `winter-workspace` binary, the command-line tool that manages a Winter
 workspace.
 
+Before reading other repository files, open and read this repository's `AGENTS.md` from disk, even when its text is
+already supplied by the harness. This establishes the checkout's current safety rules before planning or running work.
+Then follow [context/index.md](./context/index.md).
+
 ## Standing rules
 
 - Run `cargo dev gate slice` before handing a change over; run `cargo dev gate full` before a merge.
