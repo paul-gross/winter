@@ -1694,7 +1694,7 @@ this exercise runs against the real workspace.
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
 environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
 bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, the exclude
-lines of extensions, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
+lines of extensions, the projection or retraction of extension skills, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
@@ -1848,12 +1848,17 @@ before running. Its command changes only the scratch root's exclude after the pr
 permission-based faults that can silently succeed as root.
 
 **Extensions.** After **Setup**, in a fixture of its own. A local `kit` remote holds an extension whose manifest names
-its prefix and one `[excludes]` path, and an `index.md` entry point.
+its prefix and one `[excludes]` path, an `index.md` entry point, and the skills `a` and `b`.
 
 ```bash
 g init -b main "$tree/seed-kit"
 printf 'prefix = "kit"\n[excludes]\npaths = ["build"]\n' >"$tree/seed-kit/winter-ext.toml"
 printf '# kit\n' >"$tree/seed-kit/index.md"
+kit_src=$tree/seed-kit/skills
+for skill in a b; do
+  mkdir -p "$kit_src/$skill"
+  printf -- '---\ndescription: %s\n---\nbody\n' "$skill" >"$kit_src/$skill/SKILL.md"
+done
 g -C "$tree/seed-kit" add .
 g -C "$tree/seed-kit" commit -m seed
 g clone --bare "$tree/seed-kit" "$tree/remotes/kit.git"
@@ -1882,6 +1887,19 @@ run ext-malformed ws init --json
 block kit >"$evidence/ext-kit.malformed"
 cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
 g -C "$ws/kit" checkout -- winter-ext.toml
+skills() { for d in .claude/skills .codex/skills .opencode/skill; do ls -d "$ws/$d"/kit-* 2>/dev/null; done; }
+skills >"$evidence/ext-skills.before-none"
+sed -i '1i adopt_extensions = "none"' "$ws/.winter/config.toml"
+sed -i '/^path = "kit"$/a extension = false' "$ws/.winter/config.toml"
+run ext-none ws init --json
+skills | cmp - "$evidence/ext-skills.before-none"
+sed -i '/^adopt_extensions = "none"$/d; /^extension = false$/d' "$ws/.winter/config.toml"
+cp "$ws/.winter/config.toml" "$evidence/ext-config.before-removed"
+sed -i '/^\[\[standalone_repository\]\]$/{N;/name = "kit"/{N;N;d}}' "$ws/.winter/config.toml"
+run ext-removed ws init --json
+skills | cmp - "$evidence/ext-skills.before-none"
+cp "$evidence/ext-config.before-removed" "$ws/.winter/config.toml"
+run ext-restored ws init --json
 test ! -e "$ws/CLAUDE.winter.md"
 ```
 
@@ -1889,18 +1907,26 @@ Read each run's `winter-extensions` and `kit` events with
 `jq -c 'select(.repo == "winter-extensions" or .repo == "kit")'`.
 
 - `ext-first` exits 0 with `exclude_block_created` for `kit` and `tools` and `agents_winter_updated` with the detail
-  `kit`. `ext-kit.first` holds `/kit/`, the nine globs of the prefix, and `/build`, in that order. The globs are the
+  `kit`, and one `skill_created` of `kit` for each of `kit-a` and `kit-b` under `.claude/skills`, `.codex/skills`, and
+  `.opencode/skill`, where the six entries now are. `ext-kit.first` holds `/kit/`, the nine globs of the prefix, and `/build`, in that order. The globs are the
   patterns `kit-*` and `kit` in the `skills` directory of `.claude`, then of `.codex`, and in the `skill` directory of
   `.opencode`, then `kit-*` in the `agents` directory of `.claude` and of `.codex` and in the `agent` directory of
   `.opencode`. `ext-context.first` is `# Path notation resolution`, a blank
   line, and `- **kit**: @kit/index.md`.
-- `ext-repeat` exits 0 with no `exclude_block_*` and no `agents_winter_updated` event.
-- `ext-optout` exits 0 with `exclude_block_updated` for `kit` and no `agents_winter_updated`; `ext-kit.optout` holds
-  `/kit/` alone, and `AGENTS.winter.md`, whose last row is withdrawn, is still there and unchanged.
-- `ext-readopt` exits 0 with `exclude_block_updated` for `kit`, and the block is `ext-kit.first` again.
-- `ext-malformed` exits 1 with a `repo_error` of `kit` that starts `[excludes] is malformed`, `exclude_block_updated`
-  for `kit`, and the standalone target completed false; `ext-kit.malformed` holds `/kit/` alone, and
-  `AGENTS.winter.md` is unchanged.
+- `ext-repeat` exits 0 with no `exclude_block_*`, no `skill_*`, and no `agents_winter_updated` event.
+- `ext-optout` exits 0 with `exclude_block_updated` for `kit`, one `skill_removed` of `kit` for each of the six
+  entries, none of which remains, and no `agents_winter_updated`; `ext-kit.optout` holds `/kit/` alone, and
+  `AGENTS.winter.md`, whose last row is withdrawn, is still there and unchanged.
+- `ext-readopt` exits 0 with `exclude_block_updated` for `kit` and one `skill_created` for each of the six entries
+  again, and the block is `ext-kit.first` again.
+- `ext-malformed` exits 1 with two `repo_error`s of `kit` that start `[excludes] is malformed`, the first from the
+  projection, before any `winter-extensions` event, then `exclude_block_updated` for `kit`, and the standalone target
+  completed false; the six `kit-` entries stay, `ext-kit.malformed` holds `/kit/` alone, and `AGENTS.winter.md` is
+  unchanged.
+- `ext-none`, with `adopt_extensions = "none"` and `kit` opted out, exits 0 with no `skill_*` or `agent_*` event, and
+  the six `kit-` entries stay.
+- `ext-removed`, with `kit`'s entry removed, exits 0 with no `skill_removed`, and the six `kit-` entries stay.
+  `ext-restored`, with the configuration restored, exits 0.
 - No `CLAUDE.winter.md` is created, and `remote-kit.before` matches the remote afterwards.
 
 **Pinned state and concurrent runs.** Use a separate fresh `fixture concurrent`; add `ref = "v1"` inside the standalone
