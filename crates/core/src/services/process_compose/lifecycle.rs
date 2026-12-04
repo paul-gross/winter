@@ -134,6 +134,32 @@ pub enum PcFailure {
     /// No service of the scope matches the restart patterns, or none of the matches is running.
     #[error("scope {scope}: no service to restart matches {}", globs.join(", "))]
     RestartNoMatch { scope: String, globs: Vec<String> },
+    /// An awaited service ended before it was ready; `services` are sorted.
+    #[error(
+        "scope {scope}: {} ended before ready; see {}",
+        services.join(", "),
+        logs.display()
+    )]
+    FailedBeforeReady {
+        scope: String,
+        services: Vec<String>,
+        logs: PathBuf,
+    },
+    /// The budget ended with awaited services not ready; `waiting` are sorted.
+    #[error(
+        "scope {scope}: not ready after {}s: {}; see {} and {}",
+        budget.as_secs_f64(),
+        waiting.join(", "),
+        logs.display(),
+        daemon_log.display()
+    )]
+    NotReady {
+        scope: String,
+        budget: Duration,
+        waiting: Vec<String>,
+        logs: PathBuf,
+        daemon_log: PathBuf,
+    },
     #[error("process-compose could not be started: {cause}")]
     Start { cause: String },
     #[error("{}: {cause}", path.display())]
@@ -374,35 +400,106 @@ pub(crate) fn up(
         budget,
         host,
     };
-    let Some(processes) = live else {
+    if let Some(processes) = live {
+        let running: BTreeSet<String> = processes
+            .iter()
+            .filter(|process| !process.is_stopped())
+            .map(|process| process.name.clone())
+            .collect();
+        let to_enable: BTreeSet<String> = selected.difference(&running).cloned().collect();
+        project.enable(&mut supervisor, &socket, running, &to_enable)?;
+        let processes = match inspect(&socket, &mut supervisor, host)? {
+            Instance::Live { processes, .. } => processes,
+            Instance::Absent { .. } | Instance::Stale { .. } | Instance::Malformed { .. } => {
+                Vec::new()
+            }
+        };
+        for wave in waves(&services, &selected) {
+            for name in &wave {
+                if processes
+                    .iter()
+                    .any(|process| process.name == *name && process.is_stopped())
+                {
+                    supervisor.start(&socket, name)?;
+                }
+            }
+        }
+    } else {
         project.write(&BTreeSet::new())?;
         remove_state(&scope, host)?;
         launch(&scope, &socket, &mut supervisor, host)?;
         record_identity(&scope, &socket, host, supervisor.diagnostics)?;
-        return project.enable(&mut supervisor, &socket, BTreeSet::new(), &selected);
-    };
-    let running: BTreeSet<String> = processes
-        .iter()
-        .filter(|process| !process.is_stopped())
-        .map(|process| process.name.clone())
-        .collect();
-    let to_enable: BTreeSet<String> = selected.difference(&running).cloned().collect();
-    project.enable(&mut supervisor, &socket, running, &to_enable)?;
-    let processes = match inspect(&socket, &mut supervisor, host)? {
-        Instance::Live { processes, .. } => processes,
-        Instance::Absent { .. } | Instance::Stale { .. } | Instance::Malformed { .. } => Vec::new(),
-    };
-    for wave in waves(&services, &selected) {
-        for name in &wave {
-            if processes
-                .iter()
-                .any(|process| process.name == *name && process.is_stopped())
-            {
-                supervisor.start(&socket, name)?;
-            }
-        }
+        project.enable(&mut supervisor, &socket, BTreeSet::new(), &selected)?;
     }
+    let awaited: BTreeSet<&str> = services
+        .iter()
+        .filter(|service| service.health.is_some() && selected.contains(&service.name))
+        .map(|service| service.name.as_str())
+        .collect();
+    await_ready(&scope, &socket, &awaited, budget, &mut supervisor, host)?;
     Ok(())
+}
+
+/// How often the startup wait lists the instance.
+const READY_POLL: Duration = Duration::from_millis(500);
+
+/// Polls the instance at `socket` until every `awaited` process is ready, one has ended before it was, or
+/// `budget` has passed. A failed or malformed list counts as no process seen; none awaited is `Ok` at once.
+fn await_ready(
+    scope: &PcScope,
+    socket: &Path,
+    awaited: &BTreeSet<&str>,
+    budget: Duration,
+    supervisor: &mut Supervisor<'_, '_>,
+    host: &dyn ProviderHost,
+) -> Result<(), PcFailure> {
+    if awaited.is_empty() {
+        return Ok(());
+    }
+    let deadline = host.monotonic() + budget;
+    loop {
+        let processes = match inspect(socket, supervisor, host) {
+            Ok(Instance::Live { processes, .. }) => processes,
+            _ => Vec::new(),
+        };
+        let awaited_processes = || {
+            processes
+                .iter()
+                .filter(|process| awaited.contains(process.name.as_str()))
+        };
+        let ended: BTreeSet<String> = awaited_processes()
+            .filter(|process| matches!(process.status.as_str(), "Completed" | "Error" | "Skipped"))
+            .map(|process| process.name.clone())
+            .collect();
+        if !ended.is_empty() {
+            return Err(PcFailure::FailedBeforeReady {
+                scope: scope.name.clone(),
+                services: ended.into_iter().collect(),
+                logs: scope.log_dir(),
+            });
+        }
+        let ready: BTreeSet<&str> = awaited_processes()
+            .filter(|process| process.is_ready == "Ready")
+            .map(|process| process.name.as_str())
+            .collect();
+        if awaited.iter().all(|name| ready.contains(name)) {
+            return Ok(());
+        }
+        if host.monotonic() >= deadline {
+            return Err(PcFailure::NotReady {
+                scope: scope.name.clone(),
+                budget,
+                waiting: awaited
+                    .iter()
+                    .filter(|name| !ready.contains(*name))
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+                logs: scope.log_dir(),
+                daemon_log: scope.daemon_log(),
+            });
+        }
+        host.sleep(READY_POLL);
+    }
 }
 
 /// The declared services of `scope`, in declaration order: the workspace's for the workspace scope, else a
@@ -1409,6 +1506,16 @@ mod tests {
             programs: &Watching<'_>,
             service: Option<&str>,
         ) -> (Result<(), ProviderFailure>, String) {
+            up_within(host, files, programs, service, Duration::from_secs(30))
+        }
+
+        fn up_within(
+            host: &MemoryHost,
+            files: &MemoryFiles,
+            programs: &Watching<'_>,
+            service: Option<&str>,
+            budget: Duration,
+        ) -> (Result<(), ProviderFailure>, String) {
             let target = Target {
                 scope: "alpha".to_owned(),
                 service: service.map(str::to_owned),
@@ -1419,7 +1526,7 @@ mod tests {
                 host,
                 programs,
                 &[("PATH", "/bin"), ("PORT", "1"), ("WINTER_ENV", "old")],
-                |call| ProcessCompose.up(call, &target, &environment, Duration::from_secs(30)),
+                |call| ProcessCompose.up(call, &target, &environment, budget),
             )
         }
 
@@ -1429,18 +1536,37 @@ mod tests {
             answers
         }
 
-        const FRESH: [&str; 5] = [
+        /// A process list of `(name, status, is_ready)`.
+        fn listing(processes: &[(&str, &str, &str)]) -> io::Result<Finished> {
+            let processes: Vec<Value> = processes
+                .iter()
+                .map(|(name, status, ready)| json!({"name": name, "status": status, "is_ready": ready}))
+                .collect();
+            ended(0, &Value::Array(processes).to_string(), "")
+        }
+
+        /// The answers of a fresh start with `updates` waves whose first startup poll finds `db` ready.
+        fn started_answers(updates: usize) -> Vec<io::Result<Finished>> {
+            let mut answers = fresh_answers(updates);
+            answers.push(listing(&[("db", "Running", "Ready")]));
+            answers
+        }
+
+        const LIST: &str = "process list -o json";
+
+        const FRESH: [&str; 6] = [
             "version",
             "up -D -t=false -f /ws/alpha/.winter/process-compose/config.json -L /ws/alpha/.winter/process-compose/daemon.log",
-            "process list -o json",
+            LIST,
             "project update -f /ws/alpha/.winter/process-compose/config.json",
             "project update -f /ws/alpha/.winter/process-compose/config.json",
+            LIST,
         ];
 
         #[test]
         fn an_absent_instance_launches_disabled_then_enables_one_dependency_level_per_update() {
             let host = host();
-            let programs = Watching::new(&host, fresh_answers(2));
+            let programs = Watching::new(&host, started_answers(2));
             let (answer, _) = up(&host, &declared(API_ON_DB), &programs, Some("api"));
             assert_eq!(answer, Ok(()));
             assert_eq!(programs.words(), FRESH);
@@ -1463,13 +1589,120 @@ mod tests {
                 "{API_ON_DB}[[service]]\nname = \"web\"\ncmd = \"web\"\ndepends_on = [\"api\"]\n\
                  [[service]]\nname = \"other\"\ncmd = \"other\"\n"
             );
-            let programs = Watching::new(&host, fresh_answers(3));
+            let programs = Watching::new(&host, started_answers(3));
             let (answer, _) = up(&host, &declared(&text), &programs, Some("web"));
             assert_eq!(answer, Ok(()));
             assert_eq!(
                 programs.updates(),
                 [vec!["db"], vec!["api", "db"], vec!["api", "db", "web"]]
             );
+        }
+
+        #[test]
+        fn the_startup_wait_polls_every_half_second_until_every_awaited_process_is_ready() {
+            let host = host();
+            let mut answers = fresh_answers(2);
+            answers.push(listing(&[("db", "Pending", "-")]));
+            answers.push(listing(&[("db", "Running", "Not Ready")]));
+            answers.push(listing(&[("db", "Running", "Ready")]));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert_eq!(answer, Ok(()));
+            assert_eq!(programs.words()[5..], [LIST; 3]);
+            assert_eq!(host.monotonic(), Duration::from_secs(1));
+        }
+
+        #[test]
+        fn an_awaited_process_that_ended_fails_before_ready_even_beside_a_ready_one() {
+            let host = host();
+            let text = "[[service]]\nname = \"db\"\ncmd = \"db\"\nhealth = { type = \"cmd\", target = \"d\" }\n\
+                 [[service]]\nname = \"zeta\"\ncmd = \"z\"\nhealth = { type = \"cmd\", target = \"z\" }\n\
+                 [[service]]\nname = \"cache\"\ncmd = \"c\"\nhealth = { type = \"cmd\", target = \"c\" }\n";
+            let mut answers = fresh_answers(1);
+            answers.push(listing(&[
+                ("zeta", "Error", "-"),
+                ("db", "Running", "Ready"),
+                ("cache", "Completed", "Ready"),
+            ]));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up(&host, &declared(text), &programs, None);
+            assert_eq!(
+                answer.expect_err("failed").message,
+                PcFailure::FailedBeforeReady {
+                    scope: "alpha".to_owned(),
+                    services: vec!["cache".to_owned(), "zeta".to_owned()],
+                    logs: "/ws/alpha/.winter/process-compose/logs".into(),
+                }
+                .to_string()
+            );
+            assert_eq!(host.monotonic(), Duration::ZERO);
+        }
+
+        #[test]
+        fn without_readiness_the_budget_ends_in_not_ready_after_the_poll_at_or_past_it() {
+            let host = host();
+            let mut answers = fresh_answers(2);
+            answers.extend((0..5).map(|_| listing(&[("db", "Running", "Not Ready")])));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up_within(
+                &host,
+                &declared(API_ON_DB),
+                &programs,
+                None,
+                Duration::from_secs(2),
+            );
+            let message = answer.expect_err("not ready").message;
+            assert_eq!(
+                message,
+                PcFailure::NotReady {
+                    scope: "alpha".to_owned(),
+                    budget: Duration::from_secs(2),
+                    waiting: vec!["db".to_owned()],
+                    logs: "/ws/alpha/.winter/process-compose/logs".into(),
+                    daemon_log: "/ws/alpha/.winter/process-compose/daemon.log".into(),
+                }
+                .to_string()
+            );
+            for part in [
+                "2s",
+                "db",
+                "/ws/alpha/.winter/process-compose/logs",
+                "/ws/alpha/.winter/process-compose/daemon.log",
+            ] {
+                assert!(message.contains(part), "{message}");
+            }
+            assert_eq!(programs.words()[5..], [LIST; 5]);
+            assert_eq!(host.monotonic(), Duration::from_secs(2));
+        }
+
+        #[test]
+        fn an_unprobed_selected_service_is_not_awaited() {
+            let probed = host();
+            let programs = Watching::new(&probed, started_answers(2));
+            let (answer, _) = up(&probed, &declared(API_ON_DB), &programs, Some("api"));
+            assert_eq!(answer, Ok(()), "api is not listed and not awaited");
+
+            let unprobed = host();
+            let text = "[[service]]\nname = \"tool\"\ncmd = \"t\"\n";
+            let programs = Watching::new(&unprobed, fresh_answers(1));
+            let (answer, _) = up(&unprobed, &declared(text), &programs, None);
+            assert_eq!(answer, Ok(()));
+            assert_eq!(programs.words(), FRESH[..4]);
+            assert_eq!(unprobed.monotonic(), Duration::ZERO);
+        }
+
+        #[test]
+        fn a_failed_or_malformed_startup_list_counts_as_no_process_and_polling_goes_on() {
+            let host = host();
+            let mut answers = fresh_answers(2);
+            answers.push(ended(1, "", "refused"));
+            answers.push(ended(0, "{\"no\": 1}", ""));
+            answers.push(listing(&[("db", "Running", "Ready")]));
+            let programs = Watching::new(&host, answers);
+            let (answer, _) = up(&host, &declared(API_ON_DB), &programs, None);
+            assert_eq!(answer, Ok(()));
+            assert_eq!(programs.words()[5..], [LIST; 3]);
+            assert_eq!(host.monotonic(), Duration::from_secs(1));
         }
 
         #[test]
@@ -1516,7 +1749,7 @@ mod tests {
         fn declaration_order_does_not_change_the_waves() {
             for text in [API_ON_DB, DB_THEN_API] {
                 let host = host();
-                let programs = Watching::new(&host, fresh_answers(2));
+                let programs = Watching::new(&host, started_answers(2));
                 let (answer, _) = up(&host, &declared(text), &programs, None);
                 assert_eq!(answer, Ok(()));
                 assert_eq!(programs.updates(), [vec!["db"], vec!["api", "db"]]);
@@ -1526,7 +1759,7 @@ mod tests {
         #[test]
         fn every_call_but_version_carries_the_launch_environment_and_probes_read_it() {
             let host = host();
-            let programs = Watching::new(&host, fresh_answers(2));
+            let programs = Watching::new(&host, started_answers(2));
             let (answer, _) = up(&host, &declared(API_ON_DB), &programs, Some("api"));
             assert_eq!(answer, Ok(()));
             let made = programs.programs.made();
@@ -1553,7 +1786,7 @@ mod tests {
         fn an_unselected_service_stays_defined_and_disabled() {
             let host = host();
             let text = format!("{API_ON_DB}[[service]]\nname = \"web\"\ncmd = \"web\"\n");
-            let programs = Watching::new(&host, fresh_answers(1));
+            let programs = Watching::new(&host, started_answers(1));
             let (answer, _) = up(&host, &declared(&text), &programs, Some("db"));
             assert_eq!(answer, Ok(()));
             assert_eq!(programs.updates(), [vec!["db"]]);
@@ -1683,7 +1916,7 @@ mod tests {
                 );
             }
             let mut answers = vec![ended(0, VERSION, ""), ended(1, "", "refused")];
-            answers.extend(fresh_answers(2).into_iter().skip(1));
+            answers.extend(started_answers(2).into_iter().skip(1));
             let programs = Watching::new(&host, answers);
             let (answer, warned) = up(&host, &declared(API_ON_DB), &programs, None);
             assert_eq!(answer, Ok(()));
@@ -1751,7 +1984,6 @@ mod tests {
         }
 
         const UPDATE: &str = "project update -f /ws/alpha/.winter/process-compose/config.json";
-        const LIST: &str = "process list -o json";
 
         /// Declares `db`, `api` on `db`, and `web`.
         fn three() -> String {
@@ -1770,11 +2002,12 @@ mod tests {
                     ended(0, &processes, ""),
                     ended(0, "", ""),
                     ended(0, &processes, ""),
+                    listing(&[("db", "Running", "Ready")]),
                 ],
             );
             let (answer, _) = up(&host, &declared(&three()), &programs, Some("db"));
             assert_eq!(answer, Ok(()));
-            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST, LIST]);
             assert_eq!(programs.updates(), [vec!["api", "db"]]);
             let config: Value =
                 serde_json::from_slice(&host.read(Path::new(CONFIG)).expect("config"))
@@ -1795,11 +2028,12 @@ mod tests {
                     ended(0, &processes, ""),
                     ended(0, "", ""),
                     ended(0, &processes, ""),
+                    listing(&[("db", "Running", "Ready")]),
                 ],
             );
             let (answer, _) = up(&host, &declared(&three()), &programs, None);
             assert_eq!(answer, Ok(()));
-            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+            assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST, LIST]);
             assert_eq!(programs.updates(), [vec!["api", "db", "web"]]);
         }
 
@@ -1820,13 +2054,22 @@ mod tests {
                         "",
                     ),
                     ended(0, "", ""),
+                    listing(&[("db", "Running", "Ready")]),
                 ],
             );
             let (answer, _) = up(&host, &declared(&three()), &programs, Some("api"));
             assert_eq!(answer, Ok(()));
             assert_eq!(
                 programs.words(),
-                ["version", LIST, UPDATE, UPDATE, LIST, "process start api"]
+                [
+                    "version",
+                    LIST,
+                    UPDATE,
+                    UPDATE,
+                    LIST,
+                    "process start api",
+                    LIST
+                ]
             );
             assert_eq!(
                 programs.updates(),
@@ -1855,6 +2098,7 @@ mod tests {
                 ended(0, &processes, ""),
             ];
             answers.extend((0..3).map(|_| ended(0, "", "")));
+            answers.push(listing(&[("db", "Running", "Ready")]));
             let programs = Watching::new(&host, answers);
             let (answer, _) = up(&host, &declared(&text), &programs, Some("[aw]*"));
             assert_eq!(answer, Ok(()));
@@ -1863,7 +2107,8 @@ mod tests {
                 [
                     "process start db",
                     "process start api",
-                    "process start worker"
+                    "process start worker",
+                    LIST
                 ]
             );
             assert_eq!(
@@ -1883,11 +2128,12 @@ mod tests {
                         ended(0, &listed(&[("api", "Completed"), ("db", "Running")]), ""),
                         ended(0, "", ""),
                         second,
+                        listing(&[("db", "Running", "Ready")]),
                     ],
                 );
                 let (answer, _) = up(&host, &declared(API_ON_DB), &programs, Some("api"));
                 assert_eq!(answer, Ok(()));
-                assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST]);
+                assert_eq!(programs.words(), ["version", LIST, UPDATE, LIST, LIST]);
             }
         }
 
@@ -1918,12 +2164,13 @@ mod tests {
         #[test]
         fn a_second_up_takes_the_lock_again_finds_the_first_instance_live_and_launches_nothing() {
             let host = host();
-            let mut answers = fresh_answers(2);
+            let mut answers = started_answers(2);
             answers.extend([
                 ended(0, VERSION, ""),
                 ended(0, &listed(&[("api", "Running"), ("db", "Running")]), ""),
                 ended(0, "", ""),
                 ended(0, &listed(&[("api", "Running"), ("db", "Running")]), ""),
+                listing(&[("db", "Running", "Ready")]),
             ]);
             let programs = Watching::new(&host, answers);
             let lock = Path::new("/ws/alpha/.winter/process-compose/lock");
@@ -1945,7 +2192,7 @@ mod tests {
             assert_eq!(locks(), 2);
             assert_eq!(
                 programs.words()[FRESH.len()..],
-                ["version", LIST, UPDATE, LIST]
+                ["version", LIST, UPDATE, LIST, LIST]
             );
             assert_eq!(
                 programs
