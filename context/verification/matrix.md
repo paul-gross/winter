@@ -2788,8 +2788,9 @@ outside `$tree` is touched.
 ### `workspace:manual-ws-destroy`
 
 Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
-nested audit, nested preview, nested retirement, provision teardown, and service stop. Use it when changing the
-selection, the confirmation, the teardown, its provision teardown, its service stop, or the command wiring. Component tests cover the same contract automatically; this
+nested audit, nested preview, nested retirement, provision teardown, service stop, and environment hooks. Use it when
+changing the selection, the confirmation, the teardown, its provision teardown, its service stop, its hooks, or the
+command wiring. Component tests cover the same contract automatically; this
 exercise checks the built binary against disposable repositories. It needs `jq`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -3110,6 +3111,37 @@ rewrite them.
       teardown failed and --strict was set`; `prov-strict.log` gains `resource xi`; `prov-strict.kept` holds `worktree`,
       `block`, and `index`.
     - `prov-both`: exit 0, `provision.log` unchanged since `prov-strict.log`, `xi/` gone.
+
+14. **Environment hooks.** Create two environments, then declare a standalone extension whose `on_env_destroy` hook
+    reports where it runs and fails for `pi`:
+
+    ```bash
+    for env in omicron pi; do run "init-$env" ws init "$env" </dev/null; done
+    grep -E '^(omicron|pi) = ' "$ws/.winter/state.toml" >"$evidence/hook.indexes"
+    mkdir -p "$ws/hooker"
+    printf '[hooks]\non_env_destroy = "hook"\n' >"$ws/hooker/winter-ext.toml"
+    cat >"$ws/hooker/hook" <<'EOF'
+    #!/bin/sh
+    echo "$PWD|$WINTER_ENV|$WINTER_ENV_INDEX"
+    test -e api/.git && echo api-present
+    test "$WINTER_ENV" != pi
+    EOF
+    chmod +x "$ws/hooker/hook"
+    printf '[[standalone_repository]]\nname = "hooker"\n' >>"$ws/.winter/config.toml"
+    run hook-dry ws destroy omicron --dry-run --no-provision-teardown --json </dev/null
+    run hook ws destroy omicron --no-provision-teardown --json </dev/null
+    run hook-fail ws destroy pi --no-provision-teardown </dev/null
+    kept hook-fail pi
+    ```
+
+    Expect both `init-*` to exit 0, and:
+
+    - `hook-dry`: exit 0, no event of `hooker`, and `omicron/` kept.
+    - `hook`: exit 0; the events of `hooker` are `cmd_started` for `hook on_env_destroy`, the output lines
+      `$ws/omicron|omicron|<index>`, with the index `hook.indexes` records for `omicron`, and `api-present`, then
+      `cmd_completed` 0 and `hook_ran` at `$ws/omicron`, all before the first `worktree_removed`; `omicron/` is gone.
+    - `hook-fail`: exit 1; stdout shows the hook's line for `pi` with its recorded index and `api-present`; stderr
+      holds `[hooker] ERROR: hook on_env_destroy exited with code 1`; `pi/` is gone and `hook-fail.kept` is empty.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
 environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp -

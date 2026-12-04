@@ -246,6 +246,7 @@ impl Fixture {
                 &mut diagnostics,
                 &workspace,
                 "alpha",
+                1,
                 Options {
                     force: true,
                     dry_run,
