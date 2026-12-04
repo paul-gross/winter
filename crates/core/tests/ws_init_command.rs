@@ -1239,21 +1239,13 @@ fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension
     ended.assert_reported("hooks not a table");
     // The projection and the exclude step report the manifest first; the check adds its one record; the workspace
     // hook step reports the manifest again after the standalone target.
-    assert!(
-        ended.stderr.starts_with(
-            "[tools] ERROR: hooks must be a table, found integer\n\
-             [tools] ERROR: hooks must be a table, found integer\n\
-             tools: the manifest's `hooks` is not a table\n\
-             ✗ standalone/ failed\n[tools] ERROR: "
-        ),
-        "{}",
-        ended.stderr
-    );
     assert_eq!(
-        ended.stderr.matches("not a table").count(),
-        1,
-        "{}",
-        ended.stderr
+        ended.stderr,
+        "[tools] ERROR: hooks must be a table, found integer\n\
+         [tools] ERROR: hooks must be a table, found integer\n\
+         tools: the manifest's `hooks` is not a table\n\
+         ✗ standalone/ failed\n\
+         [tools] ERROR: hooks must be a table, found integer\n"
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),

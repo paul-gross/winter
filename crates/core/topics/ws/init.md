@@ -175,10 +175,9 @@ Exit code 0 means reconciliation succeeded. A refused name and configuration, al
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-No form creates a workspace, prunes checkouts, provisions resources, starts services, or projects extension agents.
-Bare `ws init` and `--all` run each adopted extension's `on_workspace_reconcile` once, after the standalone
-repositories, with the workspace root as working directory; no form runs an environment hook. Bare reconciliation does
-not reconcile feature environments or nested workspaces, and maintains the workspace skill exclude block, not the
-workspace skills themselves.
+No form creates a workspace, prunes checkouts, provisions resources, starts services, projects extension agents, or
+runs an environment hook; only the [workspace hooks](#workspace-hooks) run. Bare reconciliation does not reconcile
+feature environments or nested workspaces, and maintains the workspace skill exclude block, not the workspace skills
+themselves.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.
