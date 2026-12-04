@@ -208,8 +208,8 @@ nothing. `crates/test-support/src/env.rs` holds the whole table. What it pins:
 - Colour is off and the terminal is `dumb`, 80 columns by 24 lines.
 
 A test that needs another variable adds it with `PinnedEnv::set`; one that needs a pinned variable unset removes it
-with `PinnedEnv::remove`. Nothing else of the developer's environment reaches a
-child, because the child's environment is cleared first.
+with `PinnedEnv::remove`. Nothing else of the developer's environment reaches a child, because the child's environment
+is cleared first.
 
 ## The process runner
 

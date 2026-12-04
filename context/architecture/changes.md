@@ -410,9 +410,10 @@ Membership comes from the `ExtensionSet` that `extensions::resolve` answers for 
 once and hands that one set to every step that needs it, so that all of its steps act on one snapshot of the
 configuration. Two flows resolve more than once:
 
-- `ws init` resolves twice in `bootstrap::reconcile`, where [structure.md](./structure.md#modules) places the two
-  resolutions. `reconcile` keeps the second set bound, and every later extension step of `ws init` other than hook
-  dispatch takes that set and resolves nothing itself. Its dispatch of `on_workspace_reconcile` resolves a third time.
+- `ws init` resolves twice for its own steps in `bootstrap::reconcile`, where [structure.md](./structure.md#modules)
+  places the two resolutions, and once more to dispatch `on_workspace_reconcile`. `reconcile` keeps the second set
+  bound, and every later extension step of `ws init` other than hook dispatch takes that set and resolves nothing
+  itself.
 - Hook dispatch resolves at each dispatch, so a command that dispatches for several targets resolves once per dispatch.
 
 A step never builds the membership itself from the repository entries of the configuration. After a checkout a step

@@ -1929,6 +1929,52 @@ Read each run's `winter-extensions` and `kit` events with
   `ext-restored`, with the configuration restored, exits 0.
 - No `CLAUDE.winter.md` is created, and `remote-kit.before` matches the remote afterwards.
 
+**Workspace hooks.** After **Setup**, in a fixture of its own. Two local standalones without a URL, `hk` and `bad`,
+are extensions whose manifests declare `on_workspace_reconcile`. `hk`'s hook reads one stdin line and logs it with its
+working directory, the git prompt variable, and the ambient `WINTER_ENV`; `hpin` is `pin` without
+`GIT_TERMINAL_PROMPT`.
+
+```bash
+fixture hooks
+printf '[[standalone_repository]]\nname = "hk"\n[[standalone_repository]]\nname = "bad"\n' >>"$ws/.winter/config.toml"
+for e in hk bad; do
+  g init -b main "$ws/$e"
+  printf '[hooks]\non_workspace_reconcile = "hook"\n' >"$ws/$e/winter-ext.toml"
+  g -C "$ws/$e" add . && g -C "$ws/$e" commit -m seed
+done
+printf '#!/bin/sh\nread line\nprintf "%%s|%%s|%%s|%%s\\n" "$line" "$PWD" "${GIT_TERMINAL_PROMPT-unset}" "$WINTER_ENV" >>"%s"\necho hk-says-hi\n' \
+  "$tree/hook.log" >"$ws/hk/hook"
+printf '#!/bin/sh\nexit 0\n' >"$ws/bad/hook"
+chmod +x "$ws/hk/hook" "$ws/bad/hook"
+hpin=(); for a in "${pin[@]}"; do test "$a" = GIT_TERMINAL_PROMPT=0 || hpin+=("$a"); done
+hrun() {
+  local label=$1 input=$2; shift 2
+  (cd "$ws" && printf '%s\n' "$input" | "${hpin[@]}" WINTER_ENV=ambient "$binary" "$@") \
+    >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+hrun hook-text answer ws init
+hrun hook-json second ws init --json
+printf '#!/bin/sh\necho broken; exit 3\n' >"$ws/bad/hook"
+hrun hook-fail third ws init
+printf '#!/bin/sh\nexit 0\n' >"$ws/bad/hook"
+cp "$tree/hook.log" "$evidence/hook.log.before-env"
+hrun hook-env x ws init feat
+hrun hook-all fourth ws init --all --json
+```
+
+- `hook-text` exits 0. After `✓ standalone/ done`, and before any `AGENTS.md` safety row, it prints, for `hk` then
+  `bad`, `[<name>] $ hook on_workspace_reconcile`, then `hk`'s `[hk] hk-says-hi`, then `[<name>] on_workspace_reconcile
+  ran`.
+- `hook-json` exits 0 with, per extension in that order, `cmd_started` with the command `hook on_workspace_reconcile`,
+  `cmd_completed` with return code 0, and `repo_action` `hook_ran` whose location is `$ws` and whose detail is
+  `on_workspace_reconcile`, all after `target_completed` `standalone/`. No target is opened for the hooks.
+- `hook-fail` exits 1; `hk` still runs, `[bad] broken` is printed, and stderr holds
+  `[bad] ERROR: hook on_workspace_reconcile exited with code 3`.
+- `hook-env` exits 0 with no hook row, and `hook.log` matches `hook.log.before-env`.
+- `hook-all` exits 0, runs each hook once, and its last `hook_ran` precedes `target_started` `feat`.
+- `hook.log` holds one line per bare or `--all` run, in order: the piped line, `$ws`, `unset`, and `ambient`.
+
 **Pinned state and concurrent runs.** Use a separate fresh `fixture concurrent`; add `ref = "v1"` inside the standalone
 block. Lock creation is an intentional tracked artifact, not part of the clean-root assertion above. Replace api's
 `cmd` with the following TOML line, a causal two-party barrier:
