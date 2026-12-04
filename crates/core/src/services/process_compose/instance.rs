@@ -77,6 +77,11 @@ impl PcScope {
         self.state_dir().join("config.json")
     }
 
+    /// The log the daemon itself writes.
+    pub fn daemon_log(&self) -> PathBuf {
+        self.state_dir().join("daemon.log")
+    }
+
     /// The directory the supervisor writes each process's log in.
     pub fn log_dir(&self) -> PathBuf {
         self.state_dir().join("logs")
@@ -514,8 +519,7 @@ pub fn launch(
         host.create_dir_all(directory, 0o700)
             .map_err(|error| io_failure(directory, &error))?;
     }
-    let state = scope.state_dir();
-    let daemon_log = state.join("daemon.log");
+    let daemon_log = scope.daemon_log();
     let failed = |headline: &str| PcFailure::Launch {
         headline: headline.to_owned(),
         daemon_log_tail: log_tail(host, &daemon_log),
