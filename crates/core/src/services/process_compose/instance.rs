@@ -256,6 +256,15 @@ pub struct ProcessInfo {
 }
 
 impl ProcessInfo {
+    /// Whether the supervisor reports the process as not running, and not to run unless started: status
+    /// `Completed`, `Error`, `Skipped`, or `Disabled`.
+    pub fn is_stopped(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "Completed" | "Error" | "Skipped" | "Disabled"
+        )
+    }
+
     /// Reads one element of the list; `None` unless it is an object with a string `name`. Any other field
     /// that is absent, `null`, or of another type reads as its default.
     fn read(value: &Json) -> Option<Self> {

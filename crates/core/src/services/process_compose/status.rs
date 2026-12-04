@@ -113,10 +113,10 @@ fn service_status(
     process: Option<&ProcessInfo>,
     base: Option<i64>,
 ) -> ServiceStatus {
-    let state = match process.map(|process| process.status.as_str()) {
-        Some("Running") => State::Running,
-        None | Some("Completed" | "Error" | "Skipped" | "Disabled") => State::Stopped,
-        Some(_) => State::Unknown,
+    let state = match process {
+        Some(process) if process.status == "Running" => State::Running,
+        Some(process) if !process.is_stopped() => State::Unknown,
+        _ => State::Stopped,
     };
     let health = match process {
         Some(process) if process.has_ready_probe && state == State::Stopped => Health::Unhealthy,
