@@ -4,13 +4,159 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{HARNESSES, RetractOutcome, agents_dir};
-use crate::agent_models::native::NativeAgent;
+use super::{HARNESSES, PassOutcome, RetractOutcome, agents_dir};
+use crate::agent_models::canonical::{
+    ParseError, SourceError, agents_root, candidate_files, read_agent,
+};
+use crate::agent_models::native::{NativeAgent, PermissionLoss, project};
+use crate::agent_models::tiers::TierTable;
 use crate::agent_models::yaml::{YamlDate, YamlTimestamp, YamlValue, plain_is_string};
-use crate::config_model::Vendor;
+use crate::config_model::{Vendor, Workspace};
+use crate::extensions::{Extension, ExtensionManifest};
 use crate::files::{ReadFiles, WriteFiles};
 use crate::init_events::{Action, Emit, InitEvent};
 use crate::termination::Termination;
+
+/// Projects every agent of the extension `e` onto the three harnesses under the workspace root, then prunes
+/// the copies of `m.prefix` this pass did not write, each event with `e` as its repo.
+///
+/// An agent that fails to parse or render is a warning event and gets no copy, so the prune removes its
+/// earlier ones; a tool restriction a harness cannot hold is a warning event and the agent is still projected.
+/// No agent root prunes every owned copy. A file that cannot be read, is not UTF-8, or holds a value that
+/// cannot be built, and a write that fails, end the pass `Failed` with a `RepoError` and no prune; so does an
+/// `agents_dir` that is not a string. A prune that fails is `Failed`, and the later harnesses are not pruned.
+/// Only a refusal of `emit` ends it otherwise.
+pub(crate) fn project_agents(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    workspace: &Workspace,
+    e: &Extension,
+    m: &ExtensionManifest,
+    emit: &mut Emit<'_>,
+) -> Result<PassOutcome, Termination> {
+    let failed = |emit: &mut Emit<'_>, error: String| {
+        emit(InitEvent::RepoError {
+            repo: e.name.clone(),
+            error,
+        })?;
+        Ok(PassOutcome::Failed)
+    };
+    let warning = |emit: &mut Emit<'_>, action: Action, location: String, detail: String| {
+        emit(InitEvent::RepoAction {
+            repo: e.name.clone(),
+            location,
+            action,
+            detail,
+        })
+    };
+    let root = match agents_root(files, e, m) {
+        Ok(root) => root,
+        Err(error) => return failed(emit, error.to_string()),
+    };
+    let mut live: [HashSet<String>; 3] = Default::default();
+    if let Some(root) = root {
+        let tiers = TierTable::build(&workspace.config.model_tiers);
+        let overrides = &workspace.config.agent_model_overrides;
+        for source in candidate_files(files, &root) {
+            let agent = match read_agent(files, &source) {
+                Ok(agent) => agent,
+                Err(
+                    error @ (SourceError::Read(_)
+                    | SourceError::NotUtf8
+                    | SourceError::Parse(ParseError::Unbuildable { .. })),
+                ) => return failed(emit, at_path(&source, &error)),
+                Err(SourceError::Parse(error)) => {
+                    warning(
+                        emit,
+                        Action::AgentParseWarning,
+                        source.display().to_string(),
+                        error.to_string(),
+                    )?;
+                    continue;
+                }
+            };
+            let mut losses = Vec::new();
+            let rendered = project(&agent, &tiers, overrides, &mut |loss| losses.push(loss));
+            for loss in &losses {
+                warning(emit, Action::AgentRenderWarning, String::new(), lost(loss))?;
+            }
+            let natives = match rendered {
+                Ok(natives) => natives,
+                Err(error) => {
+                    warning(
+                        emit,
+                        Action::AgentRenderWarning,
+                        source.display().to_string(),
+                        error.to_string(),
+                    )?;
+                    continue;
+                }
+            };
+            for native in &natives {
+                let dir = workspace.root.join(agents_dir(native.vendor));
+                if let Err(error) = writer.create_dir_all(&dir) {
+                    return failed(emit, at_path(&dir, &error));
+                }
+                let name = file_name(&m.prefix, native);
+                let path = dir.join(&name);
+                match write(files, writer, &path, &serialize(native)) {
+                    Ok(Some(action)) => {
+                        warning(emit, action, path.display().to_string(), String::new())?
+                    }
+                    Ok(None) => {}
+                    Err(error) => return failed(emit, at_path(&path, &error)),
+                }
+                live[harness_index(native.vendor)].insert(name);
+            }
+        }
+    }
+    for vendor in HARNESSES {
+        let dir = workspace.root.join(agents_dir(vendor));
+        let pruned = prune(files, writer, &dir, &m.prefix, &live[harness_index(vendor)]);
+        for path in &pruned.removed {
+            warning(
+                emit,
+                Action::AgentRemoved,
+                path.display().to_string(),
+                String::new(),
+            )?;
+        }
+        match pruned.stopped {
+            Some(PruneError::List(error) | PruneError::Remove(error)) => {
+                return failed(emit, at_path(&dir, &error));
+            }
+            None => {}
+        }
+    }
+    Ok(PassOutcome::Done)
+}
+
+/// The position of `vendor` in [`HARNESSES`].
+fn harness_index(vendor: Vendor) -> usize {
+    match vendor {
+        Vendor::Claude => 0,
+        Vendor::Codex => 1,
+        Vendor::Opencode => 2,
+    }
+}
+
+/// The detail of a tool restriction a harness cannot hold.
+fn lost(loss: &PermissionLoss) -> String {
+    let (harness, key) = match loss.vendor {
+        Vendor::Claude => ("claude", "tools"),
+        Vendor::Codex => ("codex", "sandbox_mode"),
+        Vendor::Opencode => ("opencode", "permission"),
+    };
+    format!(
+        "agent {}: `tools` has no {harness} equivalent and is dropped; set `{harness}.{key}` to restrict it",
+        loss.agent
+    )
+}
+
+/// A failure at `path`, in the form `<path> — <cause>`.
+fn at_path(path: &Path, cause: &dyn std::fmt::Display) -> String {
+    format!("{} — {cause}", path.display())
+}
 
 /// What a write did to a copy, `None` when it left the file as it was.
 pub(crate) type Written = Option<Action>;
@@ -19,12 +165,14 @@ pub(crate) type Written = Option<Action>;
 ///
 /// A symbolic link, dangling included, is replaced by the file and never followed. A file with equal bytes is
 /// left alone. A file that cannot be read but can be opened for writing is replaced and keeps its mode.
-pub(crate) fn write<F>(files: &F, path: &Path, bytes: &[u8]) -> io::Result<Written>
-where
-    F: ReadFiles + WriteFiles,
-{
+pub(crate) fn write(
+    files: &dyn ReadFiles,
+    writer: &dyn WriteFiles,
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<Written> {
     if files.read_link(path)?.is_some() {
-        files.replace(path, None, bytes)?;
+        writer.replace(path, None, bytes)?;
         return Ok(Some(Action::AgentUpdated));
     }
     if files.is_dir(path) {
@@ -36,16 +184,16 @@ where
     match files.read(path) {
         Ok(Some(current)) if current == bytes => Ok(None),
         Ok(Some(_)) => {
-            files.update(path, &mut |_| Some(bytes.to_vec()))?;
+            writer.update(path, &mut |_| Some(bytes.to_vec()))?;
             Ok(Some(Action::AgentUpdated))
         }
         Ok(None) => {
-            files.update(path, &mut |_| Some(bytes.to_vec()))?;
+            writer.update(path, &mut |_| Some(bytes.to_vec()))?;
             Ok(Some(Action::AgentCreated))
         }
         Err(_) => {
-            let mode = files.writable_mode(path)?;
-            files.replace(path, Some(mode), bytes)?;
+            let mode = writer.writable_mode(path)?;
+            writer.replace(path, Some(mode), bytes)?;
             Ok(Some(Action::AgentUpdated))
         }
     }
@@ -533,7 +681,7 @@ mod tests {
         let copy = dir.join("kit-a.md");
         link(&canonical, &copy);
 
-        let written = write(&OsFiles, &copy, b"new").unwrap();
+        let written = write(&OsFiles, &OsFiles, &copy, b"new").unwrap();
 
         assert_eq!(written, Some(Action::AgentUpdated));
         assert!(!copy.is_symlink());
@@ -549,7 +697,7 @@ mod tests {
         link(&tree.root().join("gone"), &copy);
 
         assert_eq!(
-            write(&OsFiles, &copy, b"new").unwrap(),
+            write(&OsFiles, &OsFiles, &copy, b"new").unwrap(),
             Some(Action::AgentUpdated)
         );
         assert_eq!(read(&copy), b"new");
@@ -564,7 +712,7 @@ mod tests {
         set_modified_to(&copy, 1_000_000);
         let before = modified_of(&copy);
 
-        assert_eq!(write(&OsFiles, &copy, b"same").unwrap(), None);
+        assert_eq!(write(&OsFiles, &OsFiles, &copy, b"same").unwrap(), None);
         assert_eq!(modified_of(&copy), before);
     }
 
@@ -576,7 +724,7 @@ mod tests {
         set_mode(&copy, 0o640);
 
         assert_eq!(
-            write(&OsFiles, &copy, b"new").unwrap(),
+            write(&OsFiles, &OsFiles, &copy, b"new").unwrap(),
             Some(Action::AgentUpdated)
         );
         assert_eq!(read(&copy), b"new");
@@ -595,7 +743,7 @@ mod tests {
         }
 
         assert_eq!(
-            write(&OsFiles, &copy, b"new").unwrap(),
+            write(&OsFiles, &OsFiles, &copy, b"new").unwrap(),
             Some(Action::AgentUpdated)
         );
         assert_eq!(mode_of(&copy), 0o200);
@@ -609,7 +757,7 @@ mod tests {
         let copy = tree.root().join("agents").join("kit-a.md");
 
         assert_eq!(
-            write(&OsFiles, &copy, b"new").unwrap(),
+            write(&OsFiles, &OsFiles, &copy, b"new").unwrap(),
             Some(Action::AgentCreated)
         );
         assert_eq!(read(&copy), b"new");
@@ -621,7 +769,7 @@ mod tests {
         let copy = tree.root().join("kit-a.md");
         mkdir(&copy);
 
-        assert!(write(&OsFiles, &copy, b"new").is_err());
+        assert!(write(&OsFiles, &OsFiles, &copy, b"new").is_err());
         assert!(copy.is_dir());
     }
 
@@ -630,7 +778,7 @@ mod tests {
         let tree = tree();
         let copy = tree.root().join("kit-a.md");
         let (first, second) = ("a".repeat(64 * 1024), "b".repeat(48 * 1024));
-        write(&OsFiles, &copy, first.as_bytes()).unwrap();
+        write(&OsFiles, &OsFiles, &copy, first.as_bytes()).unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
 
         std::thread::scope(|scope| {
@@ -640,7 +788,7 @@ mod tests {
                     let copy = &copy;
                     scope.spawn(move || {
                         for _ in 0..200 {
-                            write(&OsFiles, copy, content.as_bytes()).unwrap();
+                            write(&OsFiles, &OsFiles, copy, content.as_bytes()).unwrap();
                         }
                     })
                 })
@@ -1751,5 +1899,321 @@ mod tests {
         });
         let table: toml::Table = toml::from_str(&copy).unwrap();
         assert_eq!(table.keys().collect::<Vec<_>>(), ["name", "last"]);
+    }
+
+    /// The file port, refusing every write of a path under `under`.
+    struct RefusingWrites<'a> {
+        under: &'a str,
+    }
+
+    impl RefusingWrites<'_> {
+        fn check(&self, path: &Path) -> io::Result<()> {
+            if path.to_string_lossy().contains(self.under) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        }
+    }
+
+    impl WriteFiles for RefusingWrites<'_> {
+        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+            OsFiles.create_dir_all(path)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            OsFiles.remove(path)
+        }
+        fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+            OsFiles.remove_empty_dir(path)
+        }
+        fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+            self.check(path)?;
+            OsFiles.update(path, edit)
+        }
+        fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+            OsFiles.symlink(target, link)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            OsFiles.rename(from, to)
+        }
+        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+            OsFiles.rename_new(from, to)
+        }
+        fn exchange(&self, first: &Path, second: &Path) -> io::Result<()> {
+            OsFiles.exchange(first, second)
+        }
+        fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
+            OsFiles.copy_tree(from, to)
+        }
+        fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+            self.check(path)?;
+            OsFiles.replace(path, mode, content)
+        }
+        fn writable_mode(&self, path: &Path) -> io::Result<u32> {
+            OsFiles.writable_mode(path)
+        }
+    }
+
+    const REV: &str = "---\ndescription: rev\n---\nReview.\n";
+
+    /// A workspace at the tree's root and the adopted standalone `kit`, whose agent `rev.md` holds `source`.
+    fn kit(tree: &TempTree, source: &str) -> (Workspace, Extension, ExtensionManifest) {
+        let root = tree.root();
+        put(&root.join(".winter/config.toml"), b"");
+        let workspace = crate::config_load::load(&OsFiles, root).unwrap();
+        let checkout = root.join("kit");
+        mkdir(&checkout.join("agents"));
+        put(&checkout.join("agents/rev.md"), source.as_bytes());
+        let extension = Extension {
+            name: "kit".into(),
+            kind: crate::extensions::ExtensionKind::Standalone,
+            membership: crate::extensions::Membership::Adopted,
+            manifest: true,
+            source: checkout,
+            prefix: None,
+            load: None,
+            entry: None,
+            config_dir: root.join(".winter/config/kit"),
+        };
+        let manifest = ExtensionManifest {
+            prefix: "kit".into(),
+            skills_dir: None,
+            agents_dir: None,
+            hooks: Vec::new(),
+            doctor: None,
+            lint: Vec::new(),
+            requires: Vec::new(),
+            description: None,
+            load: None,
+            exclude_paths: Vec::new(),
+            exclude_space_kinds: Vec::new(),
+        };
+        (workspace, extension, manifest)
+    }
+
+    /// The copy of `rev` for each harness under `root`.
+    fn rev_copies(root: &Path) -> [PathBuf; 3] {
+        [
+            root.join(".claude/agents/kit-rev.md"),
+            root.join(".codex/agents/kit-rev.toml"),
+            root.join(".opencode/agent/kit-rev.md"),
+        ]
+    }
+
+    /// The bytes of each harness's copy of the agent `source`.
+    fn expected(source: &str) -> Vec<Vec<u8>> {
+        let agent = canonical::parse(source, "rev").unwrap();
+        crate::agent_models::native::project(&agent, &TierTable::build(&[]), &[], &mut |_| {})
+            .unwrap()
+            .iter()
+            .map(serialize)
+            .collect()
+    }
+
+    fn projected(
+        writer: &dyn WriteFiles,
+        workspace: &Workspace,
+        extension: &Extension,
+        manifest: &ExtensionManifest,
+    ) -> (PassOutcome, Vec<InitEvent>) {
+        let mut events = Vec::new();
+        let outcome = project_agents(
+            &OsFiles,
+            writer,
+            workspace,
+            extension,
+            manifest,
+            &mut |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|_| panic!("the sink refused"));
+        (outcome, events)
+    }
+
+    /// A stale copy `kit-old.md` in each harness's agent directory, which only a prune removes.
+    fn stale(root: &Path) -> Vec<PathBuf> {
+        HARNESSES
+            .map(|vendor| {
+                let path = root.join(agents_dir(vendor)).join("kit-old.md");
+                mkdir(path.parent().unwrap());
+                put(&path, b"old");
+                path
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn a_first_write_that_fails_changes_no_copy_of_the_agent_and_prunes_nothing() {
+        let tree = tree();
+        let (workspace, extension, manifest) = kit(&tree, REV);
+        let copies = rev_copies(tree.root());
+        for copy in &copies {
+            mkdir(copy.parent().unwrap());
+            put(copy, b"before");
+        }
+        let stale = stale(tree.root());
+
+        let (outcome, events) = projected(
+            &RefusingWrites {
+                under: ".claude/agents",
+            },
+            &workspace,
+            &extension,
+            &manifest,
+        );
+
+        assert_eq!(outcome, PassOutcome::Failed);
+        for copy in &copies {
+            assert_eq!(read(copy), b"before", "{}", copy.display());
+        }
+        assert!(stale.iter().all(|path| path.exists()));
+        let [InitEvent::RepoError { repo, error }] = events.as_slice() else {
+            panic!("one repo_error, got {events:?}");
+        };
+        assert_eq!(repo, "kit");
+        assert!(
+            error.starts_with(&format!("{} — ", copies[0].display())),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_codex_write_that_fails_keeps_the_claude_copy_and_a_repeat_makes_all_current() {
+        let tree = tree();
+        let (workspace, extension, manifest) = kit(&tree, REV);
+        let copies = rev_copies(tree.root());
+        mkdir(copies[2].parent().unwrap());
+        put(&copies[2], b"before");
+        let stale = stale(tree.root());
+        let expected = expected(REV);
+
+        let (outcome, events) = projected(
+            &RefusingWrites {
+                under: ".codex/agents",
+            },
+            &workspace,
+            &extension,
+            &manifest,
+        );
+
+        assert_eq!(outcome, PassOutcome::Failed);
+        assert_eq!(read(&copies[0]), expected[0]);
+        assert!(!copies[1].exists());
+        assert_eq!(read(&copies[2]), b"before");
+        assert!(stale.iter().all(|path| path.exists()));
+        let [
+            InitEvent::RepoAction {
+                repo,
+                location,
+                action: Action::AgentCreated,
+                ..
+            },
+            InitEvent::RepoError {
+                repo: failed,
+                error,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("the Claude copy's event, then one repo_error, got {events:?}");
+        };
+        assert_eq!((repo.as_str(), failed.as_str()), ("kit", "kit"));
+        assert_eq!(*location, copies[0].display().to_string());
+        assert!(
+            error.starts_with(&format!("{} — ", copies[1].display())),
+            "{error}"
+        );
+
+        let (outcome, _) = projected(&OsFiles, &workspace, &extension, &manifest);
+
+        assert_eq!(outcome, PassOutcome::Done);
+        for (copy, bytes) in copies.iter().zip(&expected) {
+            assert_eq!(read(copy), *bytes, "{}", copy.display());
+        }
+        assert!(stale.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn a_warning_skips_the_agent_and_prunes_its_earlier_copies() {
+        for (source, action) in [
+            (
+                "---\nname: a/b\ndescription: rev\n---\n",
+                Action::AgentParseWarning,
+            ),
+            (
+                "---\ndescription: rev\nmodel: nowhere\n---\n",
+                Action::AgentRenderWarning,
+            ),
+        ] {
+            let tree = tree();
+            let (workspace, extension, manifest) = kit(&tree, REV);
+            projected(&OsFiles, &workspace, &extension, &manifest);
+            put(&extension.source.join("agents/rev.md"), source.as_bytes());
+
+            let (outcome, events) = projected(&OsFiles, &workspace, &extension, &manifest);
+
+            assert_eq!(outcome, PassOutcome::Done);
+            let warned = extension.source.join("agents/rev.md").display().to_string();
+            let actions: Vec<_> = events
+                .iter()
+                .map(|event| match event {
+                    InitEvent::RepoAction {
+                        location, action, ..
+                    } => (*action, location.clone()),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            let mut want = vec![(action, warned)];
+            want.extend(
+                rev_copies(tree.root())
+                    .map(|copy| (Action::AgentRemoved, copy.display().to_string())),
+            );
+            assert_eq!(actions, want, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_tool_restriction_a_harness_cannot_hold_is_a_warning_and_the_agent_is_projected() {
+        let source = "---\ndescription: rev\ntools: [Read]\nopencode:\n  permission: {}\n---\n";
+        let tree = tree();
+        let (workspace, extension, manifest) = kit(&tree, source);
+
+        let (outcome, events) = projected(&OsFiles, &workspace, &extension, &manifest);
+
+        assert_eq!(outcome, PassOutcome::Done);
+        let InitEvent::RepoAction {
+            location,
+            action: Action::AgentRenderWarning,
+            detail,
+            ..
+        } = &events[0]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(location, "");
+        assert!(
+            detail.contains("rev") && detail.contains("`tools`") && detail.contains("codex"),
+            "{detail}"
+        );
+        assert_eq!(events.len(), 4);
+        for (copy, bytes) in rev_copies(tree.root()).iter().zip(expected(source)) {
+            assert_eq!(read(copy), bytes);
+        }
+    }
+
+    #[test]
+    fn no_agent_root_prunes_every_owned_copy() {
+        let tree = tree();
+        let (workspace, extension, manifest) = kit(&tree, REV);
+        let stale = stale(tree.root());
+        let agents = extension.source.join("agents");
+        OsFiles.remove(&agents.join("rev.md")).unwrap();
+        OsFiles.remove_empty_dir(&agents).unwrap();
+
+        let (outcome, events) = projected(&OsFiles, &workspace, &extension, &manifest);
+
+        assert_eq!(outcome, PassOutcome::Done);
+        assert_eq!(events.len(), 3);
+        assert!(stale.iter().all(|path| !path.exists()));
     }
 }
