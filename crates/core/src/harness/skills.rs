@@ -165,6 +165,35 @@ pub enum InstallError {
     /// A tree could not be hashed.
     #[error("{0}")]
     Hash(#[from] TreeHashError),
+    #[error("skill link {operation} {} to {}: {source}", from.display(), to.display())]
+    Link {
+        operation: &'static str,
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("copy skill tree {} to {}: {source}", from.display(), to.display())]
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("update staged skill {}: {source}", path.display())]
+    StageUpdate {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{operation} {} to {}: {source}", from.display(), to.display())]
+    Publish {
+        operation: &'static str,
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("{0}")]
     Io(#[from] io::Error),
 }
@@ -266,7 +295,9 @@ fn link(
             Ok(Some(Action::SkillUpdated))
         }
         Ok(None) if files.missing(destination) => {
-            writer.symlink(target, destination)?;
+            writer
+                .symlink(target, destination)
+                .map_err(|error| link_error("symlink", target, destination, error))?;
             Ok(Some(Action::SkillCreated))
         }
         Ok(None) => Err(InstallError::NotASymlink {
@@ -286,7 +317,7 @@ fn replace(
     destination: &Path,
     target: &Path,
     prefix: &str,
-) -> io::Result<()> {
+) -> Result<(), InstallError> {
     let mut draws = 0;
     let staging = loop {
         let staging = dir.join(format!(
@@ -298,12 +329,24 @@ fn replace(
             Ok(()) => break staging,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && draws < STAGING_DRAWS => {
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(link_error("symlink", target, &staging, error)),
         }
     };
-    writer.rename(&staging, destination).inspect_err(|_| {
-        let _ = writer.remove(&staging);
-    })
+    writer
+        .rename(&staging, destination)
+        .inspect_err(|_| {
+            let _ = writer.remove(&staging);
+        })
+        .map_err(|error| link_error("rename", &staging, destination, error))
+}
+
+fn link_error(operation: &'static str, from: &Path, to: &Path, source: io::Error) -> InstallError {
+    InstallError::Link {
+        operation,
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    }
 }
 
 /// Removes the symbolic links of `dir`, sorted by name, that `prefix` owns and `kept` does not name, and says
@@ -395,7 +438,7 @@ fn copy_skill(
     };
     if let Err(error) = placed {
         let _ = writer.remove(&staging);
-        return Err(error.into());
+        return Err(error);
     }
     Ok(Some(if replaced {
         Action::SkillUpdated
@@ -420,10 +463,15 @@ fn stage_copy(
             Ok(()) => break staging,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && draws < STAGING_DRAWS => {
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error.into()),
             Err(error) => {
-                let _ = writer.remove(&staging);
-                return Err(error.into());
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    let _ = writer.remove(&staging);
+                }
+                return Err(InstallError::Copy {
+                    from: skill.dir.clone(),
+                    to: staging,
+                    source: error,
+                });
             }
         }
     };
@@ -444,10 +492,13 @@ fn stage_copy(
         (named != current).then(|| named.into_bytes())
     });
     let error = match written {
-        Ok(_) if missing => io::Error::from_raw_os_error(2).into(),
+        Ok(_) if missing => InstallError::StageUpdate {
+            path: file,
+            source: io::Error::from_raw_os_error(2),
+        },
         Ok(_) if !not_utf8 => return Ok(staging),
         Ok(_) => TreeHashError::NotUtf8(skill.dir.join("SKILL.md")).into(),
-        Err(error) => error.into(),
+        Err(source) => InstallError::StageUpdate { path: file, source },
     };
     let _ = writer.remove(&staging);
     Err(error)
@@ -455,10 +506,30 @@ fn stage_copy(
 
 /// Moves the staging tree to a destination where nothing was: `rename_new`, or `rename` where the filesystem
 /// takes no flag.
-fn place_new(writer: &dyn WriteFiles, staging: &Path, destination: &Path) -> io::Result<()> {
+fn place_new(
+    writer: &dyn WriteFiles,
+    staging: &Path,
+    destination: &Path,
+) -> Result<(), InstallError> {
     match writer.rename_new(staging, destination) {
-        Err(error) if takes_no_flag(&error) => writer.rename(staging, destination),
-        result => result,
+        Err(error) if takes_no_flag(&error) => writer
+            .rename(staging, destination)
+            .map_err(|error| publish_error("rename", staging, destination, error)),
+        result => result.map_err(|error| publish_error("rename_new", staging, destination, error)),
+    }
+}
+
+fn publish_error(
+    operation: &'static str,
+    from: &Path,
+    to: &Path,
+    source: io::Error,
+) -> InstallError {
+    InstallError::Publish {
+        operation,
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
     }
 }
 
@@ -470,7 +541,7 @@ fn swap_in(
     staging: &Path,
     destination: &Path,
     prefix: &str,
-) -> io::Result<()> {
+) -> Result<(), InstallError> {
     match writer.exchange(staging, destination) {
         Ok(()) => {
             let _ = writer.remove(staging);
@@ -478,29 +549,45 @@ fn swap_in(
         }
         Err(error) if takes_no_flag(&error) => {
             let aside = staging_name(dir, prefix);
-            writer.rename(destination, &aside)?;
+            writer
+                .rename(destination, &aside)
+                .map_err(|error| publish_error("rename aside", destination, &aside, error))?;
             if let Err(error) = writer.rename(staging, destination) {
                 let _ = writer.rename_new(&aside, destination);
-                return Err(error);
+                return Err(publish_error("rename", staging, destination, error));
             }
             let _ = writer.remove(&aside);
             Ok(())
         }
-        Err(error) => Err(error),
+        Err(error) => Err(publish_error("exchange", staging, destination, error)),
     }
 }
 
 /// Detaches a prune candidate before recursively deleting it. A publisher can only rename its original
 /// staging name: once detached, even a remover holding an open directory cannot damage a published tree.
 /// Own-copy cleanup needs no detachment: its publisher has already finished or abandoned that staging name.
-fn remove_copy(writer: &dyn WriteFiles, dir: &Path, path: &Path, prefix: &str) -> io::Result<bool> {
+fn remove_copy(
+    writer: &dyn WriteFiles,
+    dir: &Path,
+    path: &Path,
+    prefix: &str,
+) -> Result<bool, InstallError> {
     for draw in 0..STAGING_DRAWS {
         let quarantine = staging_name(dir, prefix);
         match place_new(writer, path, &quarantine) {
-            Ok(()) => return writer.remove(&quarantine).map(|()| true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists && draw + 1 < STAGING_DRAWS => {}
+            Ok(()) => {
+                return writer
+                    .remove(&quarantine)
+                    .map(|()| true)
+                    .map_err(Into::into);
+            }
+            Err(InstallError::Publish { source, .. })
+                if source.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(false);
+            }
+            Err(InstallError::Publish { source, .. })
+                if source.kind() == io::ErrorKind::AlreadyExists && draw + 1 < STAGING_DRAWS => {}
             Err(error) => return Err(error),
         }
     }
@@ -542,7 +629,7 @@ fn prune_copies(
         match remove_copy(writer, dir, &path, prefix) {
             Ok(true) => removed.push(path),
             Ok(false) => {}
-            Err(error) => return Err((removed, error.into())),
+            Err(error) => return Err((removed, error)),
         }
     }
     Ok(removed)
@@ -911,9 +998,18 @@ mod tests {
             taken: Some(PathBuf::from("/ws/.claude/skills/kit-a")),
             ..Recording::default()
         };
-        let Err(InstallError::Io(error)) = run(&files, &writer) else {
+        let Err(InstallError::Link {
+            operation,
+            from,
+            to,
+            source: error,
+        }) = run(&files, &writer)
+        else {
             panic!("not the io error");
         };
+        assert_eq!(operation, "symlink");
+        assert_eq!(from, Path::new("../../../ext/skills/a"));
+        assert_eq!(to, Path::new("/ws/.claude/skills/kit-a"));
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     }
 
@@ -926,9 +1022,24 @@ mod tests {
             rename_fails: true,
             ..Recording::default()
         };
-        let Err(InstallError::Io(error)) = run(&files, &writer) else {
+        let Err(InstallError::Link {
+            operation,
+            from,
+            to,
+            source: error,
+        }) = run(&files, &writer)
+        else {
             panic!("not the io error");
         };
+        assert_eq!(operation, "rename");
+        assert!(from.starts_with("/ws/.claude/skills"));
+        assert!(
+            from.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("kit-.winter-staging-")
+        );
+        assert_eq!(to, Path::new("/ws/.claude/skills/kit-a"));
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(*writer.staged.lock().unwrap(), Vec::<PathBuf>::new());
         assert!(
