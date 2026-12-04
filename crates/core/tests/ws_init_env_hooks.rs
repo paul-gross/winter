@@ -311,3 +311,76 @@ fn a_repeat_runs_the_hook_again() {
     }
     assert_eq!(read(&tree, "a/runs"), "run\nrun\n");
 }
+
+#[test]
+fn all_runs_the_workspace_hook_once_and_then_each_environments_own() {
+    let config = [
+        PORTS,
+        &project("api"),
+        "[[project_repository]]\nname = 'ext'\nurl = 'https://fixture.invalid/ext.git'\nextension = true\n",
+    ]
+    .concat();
+    let tree = fixture(&config, &["api", "ext"]);
+    hook(
+        &tree,
+        "projects/ext",
+        "echo \"env $WINTER_ENV $WINTER_ENV_INDEX\"",
+    );
+    manifest(
+        &tree,
+        "projects/ext",
+        "[hooks]\non_workspace_reconcile = 'workspace-hook'\non_env_init = 'hook'\n",
+    );
+    tree.executable(
+        &path(&tree, "projects/ext/workspace-hook"),
+        "#!/bin/sh\necho workspace\n",
+    )
+    .expect("an executable hook");
+    for env in ["alpha", "beta"] {
+        Git::new(&tree)
+            .expect("git")
+            .add_worktree(
+                &path(&tree, "projects/api"),
+                &path(&tree, &format!("{env}/api")),
+                env,
+                "main",
+            )
+            .expect("a worktree");
+    }
+
+    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"]).run();
+
+    assert_eq!(ended.termination.exit_code(), 0, "{}", ended.stdout);
+    let events: Vec<Value> = ended
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an event"))
+        .collect();
+    let (alpha, beta) = (index(&tree, "alpha"), index(&tree, "beta"));
+    assert_eq!(
+        lines(&events, "ext"),
+        [
+            "workspace".to_owned(),
+            format!("env alpha {alpha}"),
+            format!("env beta {beta}"),
+        ]
+    );
+    let alpha_started = events
+        .iter()
+        .position(|event| event["type"] == "target_started" && event["target"] == "alpha")
+        .expect("alpha's target");
+    let workspace_line = events
+        .iter()
+        .position(|event| event["line"] == "workspace")
+        .expect("the workspace hook's line");
+    assert!(workspace_line < alpha_started, "{events:?}");
+    let ran: Vec<_> = of(&events, "ext")
+        .into_iter()
+        .filter(|event| event["action"] == "hook_ran")
+        .map(|event| event["detail"].as_str().expect("a phase"))
+        .collect();
+    assert_eq!(
+        ran,
+        ["on_workspace_reconcile", "on_env_init", "on_env_init"]
+    );
+}
