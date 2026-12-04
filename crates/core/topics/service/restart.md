@@ -34,6 +34,6 @@ directory name; when two providers declare one name; and when what the patterns 
 
 An interrupt while a call runs lets that call return, calls no further provider, and exits 1 with `aborted`.
 
-Docker and tmux are the providers built in: `.winter/config/service-docker/config.toml` or
-`.winter/config/service-tmux/config.toml` under the workspace root activates one, and a process-compose configuration
-still activates nothing.
+Docker, process-compose, and tmux are the providers built in: `.winter/config/service-docker/config.toml`,
+`.winter/config/service-process-compose/config.toml`, or `.winter/config/service-tmux/config.toml` under the workspace
+root activates one.

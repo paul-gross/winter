@@ -256,7 +256,7 @@ fn service_orchestration_describes_the_tmux_provider() {
 }
 
 #[test]
-fn the_service_topics_say_docker_and_tmux_are_built_in() {
+fn the_service_topics_say_docker_process_compose_and_tmux_are_built_in() {
     for topic in [
         "service/up",
         "service/down",
@@ -267,10 +267,14 @@ fn the_service_topics_say_docker_and_tmux_are_built_in() {
         let stdout = printed(&[topic]);
         let flat = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            flat.contains("Docker and tmux are the providers built in"),
+            flat.contains("Docker, process-compose, and tmux are the providers built in"),
             "{topic}: {stdout}"
         );
-        assert!(!flat.contains("or tmux configuration still"), "{topic}");
+        assert!(
+            flat.contains("`.winter/config/service-process-compose/config.toml`"),
+            "{topic}: {stdout}"
+        );
+        assert!(!flat.contains("activates nothing"), "{topic}");
     }
 }
 

@@ -42,8 +42,8 @@ shares what it changes. Otherwise the handler is skipped with a warning. Nothing
 ## Required services
 
 A stage whose handlers declare `required_services` checks them first: it starts only the named services that are not
-running, waits for them, and leaves them running. The check goes through the active service providers; docker is the one
-built in, so in a workspace with no docker configuration such a stage fails. `--no-service-check` skips the check, and
+running, waits for them, and leaves them running. The check goes through the active service providers, so in a
+workspace with no provider configuration such a stage fails. `--no-service-check` skips the check, and
 the result says so.
 
 ## Results and interrupts

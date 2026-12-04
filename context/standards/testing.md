@@ -397,12 +397,6 @@ An OS-host or program-port component test may list `/proc` read-only, read `/pro
 a child it started inside its isolated tree, and read `/proc/<pid>/stat` only for that owned child. It reads nothing
 else under `/proc` and writes nothing there. Listing numeric PIDs does not authorize inspecting those processes.
 
-One narrower exception: a component test of the built-in process-compose provider over `OsProviderHost` may let the
-library's scan for the daemon's session after a launch list `/proc` and read `/proc/<pid>/cmdline` and
-`/proc/<pid>/stat` of any process, read-only. The test sends no signal and probes no process: no state file it leaves
-names a session. No assertion depends on what the scan finds; the identity record is unit-tested over the in-memory
-host.
-
 Such a test may signal only its owned child, including the host's `Term` and `Probe` operations. It keeps ownership
 through cleanup, kills and reaps the child on every way out, including unwind, and does not signal a reused PID.
 Because `invoke` returns only after completion and exposes no live-child handle, this test may keep a local
@@ -437,6 +431,15 @@ One component test of a command uses it as well: the follow test of `crates/core
 `service logs --follow` through `InProcess::pinned` with a stdout of its own that closes. The test makes its FIFO in its
 tree itself, and each `docker` stand-in the library follows holds it open for writing, so end of file after the command
 returns witnesses the stop kill of each.
+
+The process-compose daemon-session scan is an exception to the owned-child limit on `/proc` reads above and to the rule
+that tests do not inspect descendant `/proc` files. It holds for the component tests of
+`crates/core/tests/service_process_compose.rs` alone, which drive `service up` over the OS host. After the stand-in
+daemon is launched, the library's scan lists `/proc` and reads `/proc/<pid>/cmdline` and `/proc/<pid>/stat` of any
+process, the stand-in included, read-only. Nothing else is read, and nothing is written there. The tests send no
+signal and probe no process: each asserts after a launch that no `state.json` names a session, and the one they write
+themselves names none. No assertion depends on what the scan finds; the identity record is unit-tested over the
+in-memory host.
 
 ## Tests that must fail
 

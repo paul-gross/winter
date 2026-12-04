@@ -894,10 +894,11 @@ tests of the library, under `workspace:unit-test`.
 
 Exercises `service status`, `service up` and its `start` alias, `service down`, and the hidden `service catalog`
 through the built binary. Use it when changing the `service` group, any of these commands, their domain entries, the
-provider set built into the binary, or their served guidance. No service, remote, or docker daemon is needed: docker is
-the one provider built in, and the steps that activate it run against a recording stand-in for `docker` under
-`$tree/bin`, never the host's. A process-compose or tmux configuration still activates nothing. The stand-in reaches
-the catalog of declared names, the starts, `--wait`, the status document, the provider's exit code and failure line,
+provider set built into the binary, or their served guidance. No service, remote, or docker daemon is needed.
+Docker, process-compose, and tmux are built in. Only docker is activated, and the steps that activate it run against a
+recording stand-in for `docker` under `$tree/bin`, never the host's. No step creates a process-compose or tmux
+configuration under its current name, since either would activate its provider and start that program from the `PATH`
+of the run. The stand-in reaches the catalog of declared names, the starts, `--wait`, the status document, the provider's exit code and failure line,
 and the stop. Exit 130 of `status` and of the wait, an interrupt of the start or stop calls, the not-made line, and
 several providers at once are not reached through the binary: the unit tests of `services/commands.rs` hold them.
 Complete the feature environment's provision step before building there.
@@ -996,9 +997,9 @@ Run the steps in order.
 3. `mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"`, then
    `run old service status`: exit 1, no stdout byte, and the diagnostic names both tmux paths and says to move the
    directory. `run old-catalog service catalog` and `run old-up service up alpha` end the same way. Then
-   `mv "$ws/.winter/config/winter-service-tmux" "$ws/.winter/config/service-tmux"`; `run current service status` exits 1
-   with the diagnostic of step 2, and `run current-catalog service catalog` prints the document of step 2, since the
-   binary holds no tmux backend.
+   `rm -r "$ws/.winter/config/winter-service-tmux"`; `run current service status` exits 1 with the diagnostic of step 2,
+   and `run current-catalog service catalog` prints the document of step 2. Moving the directory to its current name
+   instead would activate the tmux provider, which starts `tmux` from the `PATH` of the run.
 4. `printf '[capabilities]\n' >>"$ws/.winter/config.toml"`, then `run capabilities service status`: exit 1, no stdout
    byte, and the configuration error that names the replacement file.
 5. Activate docker: a configuration that declares `db` in the workspace scope and `api` and `web` in the default one, an
@@ -1072,9 +1073,10 @@ the output of each `run` and `calls`, archive `evidence/` outside `$tree`, then 
 
 Exercises `service restart` through the built binary. Use it when changing the `service` group, `service restart`, its
 domain entry, the routing of patterns, the provider set built into the binary, or its served guidance. No service or
-remote is needed, and no docker daemon: docker is the one provider built in, and the steps that activate it run against
-a recording stand-in for `docker` under `$tree/bin`, never the host's. A process-compose or tmux configuration still
-activates nothing. The stand-in reaches the containers call and the restart, a refused pattern, and the provider's exit
+remote is needed, and no docker daemon. Docker, process-compose, and tmux are built in. Only docker is activated, and
+the steps that activate it run against a recording stand-in for `docker` under `$tree/bin`, never the host's. No step
+creates a process-compose or tmux configuration under its current name, since either would activate its provider and
+start that program from the `PATH` of the run. The stand-in reaches the containers call and the restart, a refused pattern, and the provider's exit
 code and failure line. Routing among several providers and `aborted` after an interrupt are not reached through the
 binary: the unit tests of `services/route.rs`, `services/restart.rs`, and the command file hold them. Complete the
 feature environment's provision step before building there.
@@ -1200,9 +1202,10 @@ the output of each `run` and `calls`, archive `evidence/` outside `$tree`, then 
 
 Exercises `service logs` through the built binary. Use it when changing the `service` group, `service logs`, its domain
 entry, the routing of patterns, the provider set built into the binary, or its served guidance. No service or remote is
-needed, and no docker daemon: docker is the one provider built in, and the steps that activate it run against a
-recording stand-in for `docker` under `$tree/bin`, never the host's. A process-compose or tmux configuration still
-activates nothing. The stand-in reaches the records and their render, the tail and `--timestamps`, a follow's fan-out
+needed, and no docker daemon. Docker, process-compose, and tmux are built in. Only docker is activated, and the steps
+that activate it run against a recording stand-in for `docker` under `$tree/bin`, never the host's. No step creates a
+process-compose or tmux configuration under its current name, since either would activate its provider and start that
+program from the `PATH` of the run. The stand-in reaches the records and their render, the tail and `--timestamps`, a follow's fan-out
 over two services, its closed-stdout stop, and its process cleanup. The time bounds, the failure lines, the provider's
 exit code, exit 130 after an interrupt, and several providers at once are not reached through the binary: the unit tests
 of `services/logs.rs` and the command file and the component test of `crates/core/tests/service_logs.rs` hold them.
@@ -2970,16 +2973,15 @@ rewrite them.
       `jq -c .`, holds a `nested_env_destroyed` and a `nested_workspace_services_stopped` action, both before the first
       `worktree_removed`; `eta/` is gone.
 
-12. **Service stop.** The binary holds no tmux backend, so a tmux configuration reaches an active backend with no
-    implementation, which is silent, and the removed configuration layout, which is one warning for each environment.
-    Step 9 left the project nested, under which a new `ws init` fails, so remove that line first:
+12. **Service stop.** A tmux configuration under the removed layout reaches no backend: it is one warning for each
+    environment. No step creates a tmux or process-compose configuration under its current name, since either would
+    activate its built-in provider and start that program from the `PATH` of the run. Step 9 left the project nested,
+    under which a new `ws init` fails, so remove that line first:
 
     ```bash
     sed -i '/^nested = true$/d' "$ws/.winter/config.toml"
-    for env in theta iota kappa; do run "init-$env" ws init "$env" </dev/null; done
-    mkdir -p "$ws/.winter/config/service-tmux" && : >"$ws/.winter/config/service-tmux/config.toml"
-    run svc-current ws destroy theta --force --json </dev/null
-    mv "$ws/.winter/config/service-tmux" "$ws/.winter/config/winter-service-tmux"
+    for env in iota kappa; do run "init-$env" ws init "$env" </dev/null; done
+    mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"
     run svc-dry ws destroy iota kappa --dry-run </dev/null
     test -d "$ws/iota" && test -d "$ws/kappa" && echo kept >"$evidence/svc-dry.kept"
     run svc-removed ws destroy iota kappa --force --json </dev/null
@@ -2987,7 +2989,6 @@ rewrite them.
 
     Expect every `init-*` to exit 0, and:
 
-    - `svc-current`: exit 0, empty stderr, no `services_stopped` or `service_state_removed` on stdout; `theta/` is gone.
     - `svc-dry`: exit 0, empty stderr; `svc-dry.kept` holds `kept`.
     - `svc-removed`: exit 0; its stderr is exactly two lines that start `stopping services — service-tmux:`, one for
       each environment, each naming the old and the new configuration file; neither action is on stdout; `iota/` and
