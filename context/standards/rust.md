@@ -130,9 +130,8 @@ One field carries the same attribute, for the same reason: `log` of `Diagnostics
 domain entry that reports. An entry that writes only a notice reads the stderr handle alone, and the borrow keeps the
 log for the entry that writes a record.
 
-The `scripts` module temporarily allows dead code only
-for probe and lint seams without callers; hook dispatch uses its hook seam and needs no allowance. The `checks` module
-does the same for the parser of a probe's output: remove its allowance when the probe runners call it. The `hooks`
+The `scripts` and `checks` modules carry no dead-code allowance: hook dispatch and the probe and lint runners use
+every seam of `scripts` and both parsers of `checks`. The `hooks`
 module is exercised through named facade re-exports and carries no module-wide dead-code allowance.
 
 No other item of the library carries a lint attribute for code that nothing uses. Such code is not written until

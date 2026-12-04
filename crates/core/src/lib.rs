@@ -8,7 +8,6 @@ mod agent_models;
 mod agents_md;
 mod arguments;
 mod bootstrap;
-#[allow(dead_code, reason = "the lint runners consume this seam")]
 mod checks;
 mod config_edit;
 mod config_file;
@@ -104,7 +103,10 @@ pub use bootstrap::checkout::{
 pub use bootstrap::{
     Action, BootstrapError, InitError, InitEvent, InitSink, TextStream, reconcile, text,
 };
-pub use checks::{CheckStatus, ProbeResult, run_extension_probes, run_workspace_probe};
+pub use checks::{
+    CheckStatus, LintCheckOutcome, LintFinding, LintScope, LintScopeKind, ProbeResult,
+    run_extension_lint, run_extension_probes, run_workspace_lint, run_workspace_probe,
+};
 pub use config_edit::{
     CatalogError, RepositoryKind, StandaloneOption, sets_local_keys, upsert_local_keys,
 };
