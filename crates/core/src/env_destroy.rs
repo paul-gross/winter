@@ -5,10 +5,10 @@
 //! One environment is torn down in a fixed order: the directory and its confinement, the inventory of what
 //! it holds, the audit of the nested workspaces among it, the refusal of work that would be lost, the destroy
 //! of each environment of those workspaces and then the stop of their workspace services, the stop of the
-//! environment's own services, the removal of the worktrees and of an emptied directory, the exclude block, and
-//! the index. A dry run meets the same refusals, then reports what would become of the nested workspaces, the
-//! worktrees, the directory, and the exclude block, runs nothing more in a nested workspace, stops no service,
-//! and writes nothing.
+//! environment's own services, its `on_env_destroy` hooks, the removal of the worktrees and of an emptied
+//! directory, the exclude block, and the index. A dry run meets the same refusals, then reports what would
+//! become of the nested workspaces, the worktrees, the directory, and the exclude block, runs nothing more in a
+//! nested workspace, stops no service, runs no hook, and writes nothing.
 //!
 //! A nested workspace that cannot be read, whose environment cannot be destroyed, or whose services cannot be
 //! stopped keeps its environment, `force` or not. A service of the environment that cannot be stopped is only a
@@ -21,6 +21,7 @@
 //! its uncommitted work under `force`. Every git call runs through [`Ports::in_own_repository`], because its
 //! answer permits a removal.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::{Component, Path, PathBuf};
@@ -29,9 +30,11 @@ use crate::bootstrap::{Action, InitEvent, InitSink, git_text};
 use crate::config_load;
 use crate::config_model::{ProjectRepository, Workspace};
 use crate::diagnostics::{self, Diagnostics};
+use crate::env_index;
 use crate::env_name::{self, Reserved};
 use crate::env_selection::{self, EnvRule, ReachError};
 use crate::git::{self, GitFailure};
+use crate::hooks::{self, Phase, Scope};
 use crate::nested::Nesting;
 use crate::nested::teardown::{self, Audit, Child, Forwarded};
 use crate::pattern_match::{bare_name, is_glob};
@@ -161,14 +164,19 @@ pub(crate) fn run(
     let index = services::active(&dispatch).map(|active| {
         services::declared_index(&dispatch, diagnostics, &active, ReadDeclared::WhenSeveral)
     });
+    let recorded: BTreeMap<String, i64> = registry.into_iter().collect();
+    let aliases = &workspace.config.ports.env_aliases;
+    let slots = env_index::saturating_u32(workspace.config.ports.envs_per_workspace);
     let mut success = true;
     for name in &names {
+        let env_index = env_index::lookup(name, aliases, slots, &recorded).index;
         let ended = destroy(
             ports,
             env,
             diagnostics,
             &workspace,
             name,
+            env_index,
             options,
             &dispatch,
             &index,
@@ -226,7 +234,8 @@ fn check_patterns(workspace: &Workspace, patterns: &[String]) -> Result<(), Dest
 }
 
 /// Tears down the environment `name` of `workspace`, or under [`Options::dry_run`] only reports what that would
-/// do. The name is one the caller has already checked.
+/// do. The name is one the caller has already checked. `env_index` is the index the environment's
+/// `on_env_destroy` hooks are handed: the one the env index registry records, or else the one a lookup suggests.
 ///
 /// The environment's services are stopped through the providers of `index`, each called with what `dispatch`
 /// holds; an `Err` index calls none.
@@ -247,6 +256,7 @@ pub fn destroy(
     diagnostics: &mut Diagnostics<'_>,
     workspace: &Workspace,
     name: &str,
+    env_index: i64,
     options: Options,
     dispatch: &DispatchPorts<'_>,
     index: &Result<ProviderIndex<'_>, DispatchError>,
@@ -260,6 +270,7 @@ pub fn destroy(
             nesting: &nesting,
             workspace,
             name,
+            env_index,
             directory: workspace.root.join(name),
             dispatch,
             index,
@@ -284,6 +295,8 @@ struct Target<'t, 'd, 's> {
     nesting: &'t Nesting<'t>,
     workspace: &'t Workspace,
     name: &'t str,
+    /// The index the environment's hooks are handed.
+    env_index: i64,
     /// `<root>/<name>`.
     directory: PathBuf,
     dispatch: &'t DispatchPorts<'t>,
@@ -341,6 +354,7 @@ impl Target<'_, '_, '_> {
             return Ok(());
         }
         self.stop_services()?;
+        self.run_hooks()?;
         if !self.remove_worktrees(&inventory, options.force)? {
             return Ok(());
         }
@@ -770,6 +784,28 @@ impl Target<'_, '_, '_> {
             return Err(Termination::Aborted { interrupted: true });
         }
         self.remove_service_state(index, &cells)
+    }
+
+    /// Runs the `on_env_destroy` hook of each adopted extension in the environment directory, while its
+    /// worktrees are still there. A hook that fails fails the target, and the teardown goes on. The hooks are
+    /// started through the target's ports, which drop the inherited variables that locate a repository.
+    fn run_hooks(&mut self) -> Result<(), Termination> {
+        let (sink, diagnostics) = (&mut *self.sink, &mut *self.diagnostics);
+        let mut emit = |event: InitEvent| sink(&event, diagnostics);
+        let scope = Scope::Env {
+            name: self.name,
+            index: self.env_index,
+        };
+        let ran = hooks::dispatch(
+            self.ports,
+            self.env,
+            self.workspace,
+            Phase::OnEnvDestroy,
+            scope,
+            &mut emit,
+        )?;
+        self.success &= ran;
+        Ok(())
     }
 
     /// The warning of a refusal made before any provider was called.

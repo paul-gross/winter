@@ -5,8 +5,9 @@ title: Tear down feature environments
 
 `winter-workspace ws destroy <PATTERNS>...` runs the `destroy` of the data handlers and then of the resource handlers
 that the workspace declares under `[provision]` for each feature environment the patterns select, stops its services,
-then removes its worktrees, its directory when nothing else is in it, its block in the workspace
-exclude file, and its port-offset index. It is destructive: read what it keeps before you run it.
+runs each adopted extension's `on_env_destroy` hook, then removes its worktrees, its directory when nothing else is in
+it, its block in the workspace exclude file, and its port-offset index. It is destructive: read what it keeps before
+you run it.
 
 ## Selection
 
@@ -35,11 +36,11 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 - `--strict` keeps the environment when a provision teardown fails: the failure is reported, the run of that
   environment stops before its services are stopped, and its worktrees, exclude block, and index stay. Without it, the
   failure is reported, the environment's exit is 1, and the teardown goes on.
-- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing, and it lists each provision
-  handler that would run as `would_provision_teardown`. It refuses as the real run
-  would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment or nested work.
-  Ahead of the worktrees, it names each nested environment that would be destroyed and each nested workspace whose
-  services would be stopped, those that bind a service provider (see
+- `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing, runs and lists no
+  `on_env_destroy` hook, and it lists each provision handler that would run as `would_provision_teardown`. It refuses
+  as the real run would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment
+  or nested work. Ahead of the worktrees, it names each nested environment that would be destroyed and each nested
+  workspace whose services would be stopped, those that bind a service provider (see
   [Nested workspaces](#nested-workspaces)). It runs nothing in a nested workspace beyond the status read.
 - `--json` prints one event per line as it happens. It does not skip the question: when the command asks, the question
   is plain text ahead of the first event, so pair it with `--force` or `--dry-run`, or name one environment, to read
@@ -92,6 +93,18 @@ cannot be removed fails that environment, and the teardown goes on. So does stat
 directory, or that a symbolic link below it leads to, as when `<env>/.winter` is one: it is kept.
 
 `--dry-run` stops no service and does not list the stop; it may list `.winter` as keeping the directory.
+
+## Environment hooks
+
+After the services are stopped and before any worktree is removed, each adopted extension's `on_env_destroy` hook runs,
+one at a time in extension order, in `<root>/<env>` while its worktrees still exist. It gets `WINTER_ENV`,
+`WINTER_ENV_INDEX`, and `WINTER_PORT_BASE`. The index is the one the registry records for the environment, or else the
+one `winter-workspace ws index <env>` suggests. A hook that fails to start or exits non-zero fails that environment,
+whose exit is then 1, and stops no other hook; the teardown continues, and the worktrees, the directory, the exclude
+block, and the index go as they would have.
+
+No hook runs for an environment that a refusal, a nested workspace, or a `--strict` provision teardown failure keeps, or
+whose directory is already gone.
 
 ## What is removed and what stays
 

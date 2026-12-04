@@ -8,7 +8,7 @@ use winter_workspace_core::{
 #[path = "hosts.rs"]
 mod hosts;
 
-/// [`destroy`] with the providers of the run: none.
+/// [`destroy`] with the providers of the run: none, and the index 1 for the hooks of `name`.
 pub fn destroy_without_services(
     ports: &PinPorts<'_>,
     env: &ProcessEnv,
@@ -36,6 +36,7 @@ pub fn destroy_without_services(
         diagnostics,
         workspace,
         name,
+        1,
         options,
         &dispatch,
         &index,

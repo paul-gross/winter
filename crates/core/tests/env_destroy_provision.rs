@@ -241,6 +241,7 @@ impl Fixture {
                 &mut diagnostics,
                 &workspace,
                 "alpha",
+                1,
                 options,
                 &dispatch,
                 &index,
