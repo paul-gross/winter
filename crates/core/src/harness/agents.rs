@@ -1,10 +1,13 @@
-//! Writing and pruning the copies of agents in the harness agent directories.
+//! Naming, serializing, writing, and pruning the copies of agents in the harness agent directories.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{HARNESSES, RetractOutcome, agents_dir};
+use crate::agent_models::native::NativeAgent;
+use crate::agent_models::yaml::{YamlDate, YamlTimestamp, YamlValue, plain_is_string};
+use crate::config_model::Vendor;
 use crate::files::{ReadFiles, WriteFiles};
 use crate::init_events::{Action, Emit, InitEvent};
 use crate::termination::Termination;
@@ -137,6 +140,357 @@ pub(crate) fn retract_agents(
         }
     }
     Ok(RetractOutcome::Done)
+}
+
+/// The extension of a harness's agent copy.
+pub(crate) fn suffix(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude | Vendor::Opencode => ".md",
+        Vendor::Codex => ".toml",
+    }
+}
+
+/// The file name of an agent's copy: `<prefix>-<name><suffix>`, the agent's resolved name and never the stem
+/// of its source file.
+pub(crate) fn file_name(prefix: &str, native: &NativeAgent) -> String {
+    format!("{prefix}-{}{}", native.file_stem, suffix(native.vendor))
+}
+
+/// The bytes of one copy, as UTF-8.
+///
+/// A Claude or OpenCode copy is the fields as a block-style YAML mapping between two `---` lines, then a
+/// blank line and the body when the body is not empty. A Codex copy is the fields as a TOML document; a field
+/// TOML cannot hold is left out, and `native` builds no Codex agent that has one.
+pub(crate) fn serialize(native: &NativeAgent) -> Vec<u8> {
+    if native.vendor == Vendor::Codex {
+        let mut table = toml::Table::new();
+        for (key, value) in &native.fields {
+            if let (YamlValue::String(key), Some(value)) = (key, toml_value(value)) {
+                table.insert(key.clone(), value);
+            }
+        }
+        return table.to_string().into_bytes();
+    }
+    let mut text = String::from("---\n");
+    if native.fields.is_empty() {
+        text.push_str("{}\n");
+    }
+    for (key, value) in &native.fields {
+        entry(&mut text, key, value, 0);
+    }
+    text.push_str("---\n");
+    if let Some(body) = native.body.as_deref().filter(|body| !body.is_empty()) {
+        text.push('\n');
+        text.push_str(body);
+    }
+    text.into_bytes()
+}
+
+/// The longest key, in characters as written, that the YAML reader takes without a `?` before it.
+const IMPLICIT_KEY_LIMIT: usize = 1024;
+
+fn pad(out: &mut String, indent: usize) {
+    out.extend(std::iter::repeat_n(' ', indent));
+}
+
+/// One entry of a block mapping at `indent`: `key: value`, or `? key` and `: value` on two lines for a key
+/// that is a collection or is too long to be read as a key otherwise.
+fn entry(out: &mut String, key: &YamlValue, value: &YamlValue, indent: usize) {
+    pad(out, indent);
+    let implicit = inline(key)
+        .filter(|text| !is_collection(key) && text.chars().count() <= IMPLICIT_KEY_LIMIT);
+    match implicit {
+        Some(text) => {
+            out.push_str(&text);
+            out.push(':');
+        }
+        None => {
+            out.push('?');
+            node(out, key, indent);
+            pad(out, indent);
+            out.push(':');
+        }
+    }
+    node(out, value, indent);
+}
+
+/// What follows an indicator written at `indent`: a scalar or an empty collection on the same line, or the
+/// tag of a collection and then its lines, two columns further in.
+fn node(out: &mut String, value: &YamlValue, indent: usize) {
+    match inline(value) {
+        Some(text) => {
+            out.push(' ');
+            out.push_str(&text);
+            out.push('\n');
+        }
+        None => {
+            match value {
+                YamlValue::Set(_) => out.push_str(" !!set"),
+                YamlValue::Omap(_) => out.push_str(" !!omap"),
+                YamlValue::Pairs(_) => out.push_str(" !!pairs"),
+                _ => {}
+            }
+            out.push('\n');
+            block(out, value, indent + 2);
+        }
+    }
+}
+
+/// The lines of a collection that has entries, at `indent`.
+fn block(out: &mut String, value: &YamlValue, indent: usize) {
+    match value {
+        YamlValue::Sequence(items) => {
+            for item in items {
+                pad(out, indent);
+                out.push('-');
+                node(out, item, indent);
+            }
+        }
+        YamlValue::Mapping(mapping) => {
+            for (key, value) in mapping.iter() {
+                entry(out, key, value, indent);
+            }
+        }
+        YamlValue::Set(members) => {
+            for member in members {
+                entry(out, member, &YamlValue::Null, indent);
+            }
+        }
+        YamlValue::Omap(pairs) | YamlValue::Pairs(pairs) => {
+            for (key, value) in pairs {
+                pad(out, indent);
+                out.push_str("-\n");
+                entry(out, key, value, indent + 2);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_collection(value: &YamlValue) -> bool {
+    matches!(
+        value,
+        YamlValue::Sequence(_)
+            | YamlValue::Mapping(_)
+            | YamlValue::Set(_)
+            | YamlValue::Omap(_)
+            | YamlValue::Pairs(_)
+    )
+}
+
+/// The one-line form of a scalar or of an empty collection; `None` for a collection that has entries.
+fn inline(value: &YamlValue) -> Option<String> {
+    Some(match value {
+        YamlValue::Null => "null".to_owned(),
+        YamlValue::Bool(flag) => flag.to_string(),
+        YamlValue::Int(int) => int.to_string(),
+        YamlValue::Float(float) => float_text(*float),
+        YamlValue::String(text) if is_plain(text) => text.clone(),
+        YamlValue::String(text) => quoted(text),
+        YamlValue::Bytes(bytes) => format!("!!binary \"{}\"", base64(bytes)),
+        YamlValue::Date(date) => date_text(date),
+        YamlValue::Timestamp(timestamp) => timestamp_text(timestamp),
+        YamlValue::Sequence(items) if items.is_empty() => "[]".to_owned(),
+        YamlValue::Mapping(mapping) if mapping.is_empty() => "{}".to_owned(),
+        YamlValue::Set(members) if members.is_empty() => "!!set {}".to_owned(),
+        YamlValue::Omap(pairs) if pairs.is_empty() => "!!omap []".to_owned(),
+        YamlValue::Pairs(pairs) if pairs.is_empty() => "!!pairs []".to_owned(),
+        _ => return None,
+    })
+}
+
+/// Whether a character may stand as itself in a YAML text.
+fn is_printable(character: char) -> bool {
+    matches!(
+        character,
+        '\t' | '\n' | '\r' | ' '..='~' | '\u{85}' | '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..
+    )
+}
+
+/// Whether a character is written as an escape wherever it stands: one that is not printable, a line break,
+/// a tab, or the byte order mark.
+fn is_escaped(character: char) -> bool {
+    !is_printable(character)
+        || matches!(
+            character,
+            '\t' | '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
+        )
+}
+
+/// Whether a string is written without quotes: the reader takes the bare text for a string, and nothing in it
+/// is an indicator where it stands, as a value or as a key.
+fn is_plain(text: &str) -> bool {
+    let (Some(first), Some(last)) = (text.chars().next(), text.chars().next_back()) else {
+        return false;
+    };
+    !first.is_whitespace()
+        && !"-?:,[]{}#&*!|>'\"%@`".contains(first)
+        && !last.is_whitespace()
+        && last != ':'
+        && !text.contains(": ")
+        && !text.contains(" #")
+        && !text.starts_with("...")
+        && !text.chars().any(is_escaped)
+        && plain_is_string(text)
+}
+
+/// A string between double quotes, on one line.
+fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if !is_escaped(other) => out.push(other),
+            other => {
+                let code = u32::from(other);
+                // Every character past U+FFFF is printable, so four digits hold the rest.
+                out.push_str(&match code {
+                    0..=0xff => format!("\\x{code:02X}"),
+                    _ => format!("\\u{code:04X}"),
+                });
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A float as the YAML 1.1 float pattern has it: the shortest digits that read back to the same value, always
+/// with a point, and an exponent always with its sign.
+fn float_text(value: f64) -> String {
+    if value.is_nan() {
+        return ".nan".to_owned();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { ".inf" } else { "-.inf" }.to_owned();
+    }
+    let text = format!("{value:?}");
+    match text.split_once('e') {
+        None => text,
+        Some((mantissa, exponent)) => {
+            let point = if mantissa.contains('.') { "" } else { ".0" };
+            let sign = if exponent.starts_with('-') { "" } else { "+" };
+            format!("{mantissa}{point}e{sign}{exponent}")
+        }
+    }
+}
+
+fn date_text(date: &YamlDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year, date.month, date.day)
+}
+
+fn timestamp_text(timestamp: &YamlTimestamp) -> String {
+    let mut text = format!(
+        "{} {:02}:{:02}:{:02}",
+        date_text(&timestamp.date),
+        timestamp.hour,
+        timestamp.minute,
+        timestamp.second
+    );
+    if timestamp.microsecond != 0 {
+        text.push_str(&format!(".{:06}", timestamp.microsecond));
+    }
+    if let Some(offset) = timestamp.offset_seconds {
+        let sign = if offset < 0 { '-' } else { '+' };
+        let minutes = offset.unsigned_abs() / 60;
+        text.push_str(&format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60));
+    }
+    text
+}
+
+/// Base64 with the standard alphabet and padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = chunk
+            .iter()
+            .fold(0u32, |group, byte| (group << 8) | u32::from(*byte))
+            << (8 * (3 - chunk.len()));
+        for position in 0..4 {
+            if position <= chunk.len() {
+                let sextet = (group >> (18 - 6 * position)) & 0x3f;
+                text.push(char::from(ALPHABET[sextet as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+/// The TOML value of a YAML value; `None` for one TOML cannot hold: null, bytes, a set, a mapping key that is
+/// no string, or an integer outside the signed 64-bit range, at any depth.
+fn toml_value(value: &YamlValue) -> Option<toml::Value> {
+    Some(match value {
+        YamlValue::Null | YamlValue::Bytes(_) | YamlValue::Set(_) => return None,
+        YamlValue::String(text) => toml::Value::String(text.clone()),
+        YamlValue::Bool(flag) => toml::Value::Boolean(*flag),
+        YamlValue::Float(float) => toml::Value::Float(*float),
+        YamlValue::Int(int) => toml::Value::Integer(int.to_i64()?),
+        YamlValue::Date(date) => toml::Value::Datetime(toml::value::Datetime {
+            date: Some(toml_date(date)?),
+            time: None,
+            offset: None,
+        }),
+        YamlValue::Timestamp(timestamp) => {
+            let offset = match timestamp.offset_seconds {
+                None => None,
+                Some(seconds) if seconds % 60 == 0 => Some(toml::value::Offset::Custom {
+                    minutes: i16::try_from(seconds / 60).ok()?,
+                }),
+                Some(_) => return None,
+            };
+            toml::Value::Datetime(toml::value::Datetime {
+                date: Some(toml_date(&timestamp.date)?),
+                time: Some(toml::value::Time {
+                    hour: timestamp.hour,
+                    minute: timestamp.minute,
+                    second: Some(timestamp.second),
+                    nanosecond: Some(timestamp.microsecond.checked_mul(1000)?),
+                }),
+                offset,
+            })
+        }
+        YamlValue::Sequence(items) => {
+            toml::Value::Array(items.iter().map(toml_value).collect::<Option<_>>()?)
+        }
+        YamlValue::Mapping(mapping) => {
+            let mut table = toml::Table::new();
+            for (key, value) in mapping.iter() {
+                let YamlValue::String(key) = key else {
+                    return None;
+                };
+                table.insert(key.clone(), toml_value(value)?);
+            }
+            toml::Value::Table(table)
+        }
+        // A YAML ordered map or list of pairs is an array of two-item arrays.
+        YamlValue::Omap(pairs) | YamlValue::Pairs(pairs) => toml::Value::Array(
+            pairs
+                .iter()
+                .map(|(key, value)| {
+                    Some(toml::Value::Array(vec![
+                        toml_value(key)?,
+                        toml_value(value)?,
+                    ]))
+                })
+                .collect::<Option<_>>()?,
+        ),
+    })
+}
+
+fn toml_date(date: &YamlDate) -> Option<toml::value::Date> {
+    Some(toml::value::Date {
+        year: u16::try_from(date.year).ok()?,
+        month: date.month,
+        day: date.day,
+    })
 }
 
 #[cfg(test)]
@@ -539,5 +893,863 @@ mod tests {
         }
         assert!(matches!(outcome, RetractOutcome::Failed));
         assert!(events.is_empty());
+    }
+
+    use crate::agent_models::canonical::{self, CanonicalAgent};
+    use crate::agent_models::native::{AgentError, native};
+    use crate::agent_models::resolve::resolve;
+    use crate::agent_models::tiers::TierTable;
+    use crate::agent_models::yaml::{YamlInt, YamlMapping, read_yaml};
+
+    fn built(source: &str, vendor: Vendor) -> NativeAgent {
+        let agent = canonical::parse(source, "rev").unwrap();
+        let resolution = resolve(&agent, vendor, &TierTable::build(&[]), &[]).unwrap();
+        native(&agent, vendor, &resolution).1.unwrap()
+    }
+
+    fn written(native: &NativeAgent) -> String {
+        String::from_utf8(serialize(native)).unwrap()
+    }
+
+    /// The text between the two markers of a copy, and what follows the closing one.
+    fn split(copy: &str) -> (&str, &str) {
+        let rest = copy.strip_prefix("---\n").expect("an opening marker");
+        let end = rest.find("\n---\n").expect("a closing marker") + 1;
+        (&rest[..end], &rest[end + 4..])
+    }
+
+    fn entries(value: &YamlValue) -> Vec<(YamlValue, YamlValue)> {
+        let YamlValue::Mapping(mapping) = value else {
+            panic!("no mapping: {value:?}");
+        };
+        mapping
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+
+    /// The fields a Claude copy of `fields` reads back to.
+    fn round_trip(fields: &[(YamlValue, YamlValue)]) -> Vec<(YamlValue, YamlValue)> {
+        let copy = written(&NativeAgent {
+            vendor: Vendor::Claude,
+            file_stem: "review".into(),
+            fields: fields.to_vec(),
+            body: None,
+        });
+        let (frontmatter, rest) = split(&copy);
+        assert_eq!(rest, "");
+        match read_yaml(frontmatter) {
+            Ok(value) => entries(&value),
+            Err(error) => panic!("{error}:\n{frontmatter}"),
+        }
+    }
+
+    fn text(value: &str) -> YamlValue {
+        YamlValue::String(value.into())
+    }
+
+    fn int(value: i128) -> YamlValue {
+        YamlValue::Int(value.into())
+    }
+
+    fn mapping(values: Vec<(YamlValue, YamlValue)>) -> YamlValue {
+        let mut mapping = YamlMapping::new();
+        for (key, value) in values {
+            mapping.insert(key, value);
+        }
+        YamlValue::Mapping(mapping)
+    }
+
+    fn date(year: i32, month: u8, day: u8) -> YamlDate {
+        YamlDate { year, month, day }
+    }
+
+    fn timestamp(microsecond: u32, offset_seconds: Option<i32>) -> YamlValue {
+        YamlValue::Timestamp(YamlTimestamp {
+            date: date(2001, 12, 14),
+            hour: 21,
+            minute: 59,
+            second: 43,
+            microsecond,
+            offset_seconds,
+        })
+    }
+
+    const SOURCE: &str = "---\nname: review\ndescription: Reviews a change\ntools: [Read, Grep]\n---\nRead the diff.\n\nThen answer.\n";
+
+    #[test]
+    fn a_copy_is_named_for_the_agent_with_the_suffix_of_its_harness() {
+        assert_eq!(HARNESSES.map(suffix), [".md", ".toml", ".md"]);
+        assert_eq!(
+            HARNESSES.map(|vendor| file_name("kit", &built(SOURCE, vendor))),
+            ["kit-review.md", "kit-review.toml", "kit-review.md"]
+        );
+    }
+
+    #[test]
+    fn a_claude_and_an_opencode_copy_hold_the_fields_and_then_the_body() {
+        for vendor in [Vendor::Claude, Vendor::Opencode] {
+            let native = built(SOURCE, vendor);
+            let copy = written(&native);
+            let (frontmatter, rest) = split(&copy);
+            let read = read_yaml(frontmatter).unwrap();
+
+            assert_eq!(entries(&read), native.fields, "{vendor:?}");
+            assert_eq!(rest, "\nRead the diff.\n\nThen answer.\n");
+            assert!(copy.ends_with("---\n\nRead the diff.\n\nThen answer.\n"));
+            let YamlValue::Mapping(read) = read else {
+                panic!("no mapping");
+            };
+            let name = read.get(&text("name"));
+            let mode = read.get(&text("mode"));
+            if vendor == Vendor::Claude {
+                assert_eq!((name, mode), (Some(&text("review")), None));
+            } else {
+                assert_eq!((name, mode), (None, Some(&text("subagent"))));
+            }
+        }
+        assert_eq!(
+            written(&built(SOURCE, Vendor::Claude)),
+            "---\nname: review\ndescription: Reviews a change\nmodel: sonnet\ntools:\n  - Read\n  - Grep\n---\n\nRead the diff.\n\nThen answer.\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_body_ends_a_copy_at_its_closing_marker() {
+        let source = "---\nname: review\ndescription: Reviews a change\n---\n";
+        for vendor in [Vendor::Claude, Vendor::Opencode] {
+            let native = built(source, vendor);
+            assert_eq!(native.body.as_deref(), Some(""));
+            let copy = written(&native);
+            assert!(copy.ends_with("\n---\n"), "{copy}");
+            assert_eq!(split(&copy).1, "");
+        }
+        let mut native = built(source, Vendor::Claude);
+        native.body = None;
+        assert_eq!(split(&written(&native)).1, "");
+        native.fields.clear();
+        assert_eq!(written(&native), "---\n{}\n---\n");
+    }
+
+    #[test]
+    fn a_codex_copy_is_a_toml_document_that_holds_the_body_as_a_field() {
+        let native = built(SOURCE, Vendor::Codex);
+        let copy = written(&native);
+        let table: toml::Table = toml::from_str(&copy).unwrap();
+
+        assert_eq!(
+            table.keys().collect::<Vec<_>>(),
+            ["name", "description", "model", "developer_instructions"]
+        );
+        assert_eq!(table["name"].as_str(), Some("review"));
+        assert_eq!(table["description"].as_str(), Some("Reviews a change"));
+        assert!(
+            table["model"]
+                .as_str()
+                .is_some_and(|model| !model.is_empty())
+        );
+        assert_eq!(
+            table["developer_instructions"].as_str(),
+            Some("Read the diff.\n\nThen answer.\n")
+        );
+        assert!(!copy.contains("---"), "{copy}");
+        assert_eq!(copy, table.to_string());
+
+        let empty = built(
+            "---\nname: review\ndescription: Reviews a change\n---\n",
+            Vendor::Codex,
+        );
+        let table: toml::Table = toml::from_str(&written(&empty)).unwrap();
+        assert_eq!(
+            table.keys().collect::<Vec<_>>(),
+            ["name", "description", "model"]
+        );
+    }
+
+    fn strings() -> Vec<String> {
+        let mut strings: Vec<String> = [
+            "yes",
+            "on",
+            "null",
+            "~",
+            "1.0",
+            "017",
+            "0x1f",
+            "2024-01-01",
+            ".inf",
+            "Grüße",
+            "first line\nsecond line\n\n  indented\n",
+            "",
+            " leading",
+            "trailing ",
+            " ",
+            "a: b",
+            "a #b",
+            "#c",
+            "- x",
+            "key:",
+            "...",
+            "... more",
+            "---",
+            "--- more",
+            "a---",
+            "'single'",
+            "\"double\"",
+            "it's",
+            "say \"hi\"",
+            "back\\slash",
+            "\\",
+            "tab\there",
+            "\tleading tab",
+            "next\u{85}line",
+            "line\u{2028}separator",
+            "paragraph\u{2029}separator",
+            "byte\u{feff}order",
+            "\u{feff}",
+            "bell\u{7}",
+            "\u{0}",
+            "\u{1b}[0m",
+            "delete\u{7f}",
+            "c1\u{9f}",
+            "\u{fffe}",
+            "no\u{a0}break",
+            "\u{a0}",
+            "carriage\rreturn",
+            "<<",
+            "=",
+            "1_000",
+            "1:30",
+            "190:20:30.15",
+            "Yes",
+            "OFF",
+            "NULL",
+            "Null",
+            "0b101",
+            "0o17",
+            "-5",
+            "+5",
+            "1e3",
+            "1.5e+3",
+            ".nan",
+            "-.inf",
+            "2001-12-14t21:59:43.10-05:00",
+            "2001-12-14 21:59:43",
+            "a:b",
+            "a,b",
+            "[a]",
+            "{a}",
+            "a [b] {c}",
+            "x # y",
+            "x#y",
+            "a  b",
+            "日本語",
+            "emoji 🎉",
+            "true",
+            "word",
+            "two words",
+            "http://host/path?q=1",
+            "*",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for indicator in "-?:,[]{}#&*!|>'\"%@`".chars() {
+            strings.push(indicator.to_string());
+            strings.push(format!("{indicator}x"));
+            strings.push(format!("{indicator} x"));
+            strings.push(format!("x{indicator}"));
+            strings.push(format!("x {indicator}"));
+        }
+        strings
+    }
+
+    #[test]
+    fn every_string_reads_back_as_itself_as_a_value_and_as_a_key() {
+        for string in strings() {
+            let value = text(&string);
+            let fields = vec![
+                (value.clone(), value.clone()),
+                (
+                    text("in a sequence"),
+                    YamlValue::Sequence(vec![value.clone(), value.clone()]),
+                ),
+                (
+                    text("in a mapping"),
+                    mapping(vec![(value.clone(), value.clone())]),
+                ),
+                (text("in a set"), YamlValue::Set(vec![value.clone()])),
+                (
+                    text("in pairs"),
+                    YamlValue::Pairs(vec![(value.clone(), value.clone())]),
+                ),
+            ];
+            assert_eq!(round_trip(&fields), fields, "{string:?}");
+        }
+    }
+
+    #[test]
+    fn a_string_another_type_would_claim_is_quoted_and_other_text_is_not() {
+        let line = |string: &str| {
+            let copy = written(&NativeAgent {
+                vendor: Vendor::Opencode,
+                file_stem: "review".into(),
+                fields: vec![(text("k"), text(string))],
+                body: None,
+            });
+            split(&copy).0.to_owned()
+        };
+        for string in [
+            "yes",
+            "on",
+            "null",
+            "~",
+            "1.0",
+            "017",
+            "0x1f",
+            "2024-01-01",
+            ".inf",
+            "<<",
+            "=",
+        ] {
+            assert_eq!(line(string), format!("k: \"{string}\"\n"));
+        }
+        assert_eq!(line("Grüße"), "k: Grüße\n");
+        assert_eq!(line("two words"), "k: two words\n");
+        assert_eq!(line("a\nb"), "k: \"a\\nb\"\n");
+        assert_eq!(
+            line("\u{1}\u{85}\u{2028}\u{feff}\u{1f389}\u{fffe}\"\\\t\r"),
+            "k: \"\\x01\\x85\\u2028\\uFEFF\u{1f389}\\uFFFE\\\"\\\\\\t\\r\"\n"
+        );
+    }
+
+    #[test]
+    fn a_key_too_long_as_written_is_read_back_whatever_its_length() {
+        let escaped = "\u{1}".repeat(600);
+        assert!(escaped.chars().count() < IMPLICIT_KEY_LIMIT);
+        let mut keys = vec![
+            text(&escaped),
+            YamlValue::Bytes(vec![7; 900]),
+            text(&"long value ".repeat(400)),
+        ];
+        for length in 1016..=1030 {
+            keys.push(text(&"a".repeat(length)));
+            keys.push(text(&"ü".repeat(length)));
+            keys.push(text(&format!(" {}", "b".repeat(length))));
+        }
+        for key in keys {
+            let fields = vec![
+                (key.clone(), key.clone()),
+                (
+                    text("nested"),
+                    mapping(vec![(
+                        key.clone(),
+                        YamlValue::Sequence(vec![key.clone(), int(1)]),
+                    )]),
+                ),
+                (text("set"), YamlValue::Set(vec![key.clone()])),
+                (
+                    text("omap"),
+                    YamlValue::Omap(vec![(key.clone(), key.clone())]),
+                ),
+            ];
+            assert_eq!(round_trip(&fields), fields);
+        }
+
+        let copy = written(&NativeAgent {
+            vendor: Vendor::Claude,
+            file_stem: "review".into(),
+            fields: vec![(text(&escaped), int(1))],
+            body: None,
+        });
+        assert!(copy.starts_with("---\n? \"\\x01"), "{copy}");
+        assert!(copy.ends_with("\\x01\"\n: 1\n---\n"), "{copy}");
+    }
+
+    #[test]
+    fn the_values_of_an_override_block_read_back_as_they_were_written() {
+        let source = concat!(
+            "---\n",
+            "name: review\n",
+            "description: Reviews a change\n",
+            "claude:\n",
+            "  zero: 0\n",
+            "  negative: -5\n",
+            "  least: -9223372036854775808\n",
+            "  most: 9223372036854775807\n",
+            "  big: 123456789012345678901234567890\n",
+            "  set: true\n",
+            "  unset: false\n",
+            "  list: [a, 1, true, [nested]]\n",
+            "  table: {a: 1, b: {c: [x, y]}}\n",
+            "  half: 1.5\n",
+            "  large: 1.0e+20\n",
+            "  small: 1.5e-7\n",
+            "  minus_zero: -0.0\n",
+            "  inf: .inf\n",
+            "  minus_inf: -.inf\n",
+            "  nan: .nan\n",
+            "---\n",
+        );
+        let native = built(source, Vendor::Claude);
+        let copy = written(&native);
+        let (frontmatter, _) = split(&copy);
+        let read = entries(&read_yaml(frontmatter).unwrap());
+
+        assert_eq!(read.len(), native.fields.len());
+        let float = |key: &str| match read.iter().find(|(held, _)| held == &text(key)) {
+            Some((_, YamlValue::Float(float))) => *float,
+            other => panic!("{key} is no float: {other:?}"),
+        };
+        for (read, built) in read.iter().zip(&native.fields) {
+            if read.0 != text("nan") {
+                assert_eq!(read, built);
+            }
+        }
+        assert!(float("nan").is_nan());
+        assert_eq!(float("half"), 1.5);
+        assert_eq!(float("large"), 1e20);
+        assert_eq!(float("small"), 1.5e-7);
+        assert!(float("minus_zero") == 0.0 && float("minus_zero").is_sign_negative());
+        assert_eq!(float("inf"), f64::INFINITY);
+        assert_eq!(float("minus_inf"), f64::NEG_INFINITY);
+        assert!(native.fields.contains(&(
+            text("big"),
+            YamlValue::Int(YamlInt::from_parts(
+                false,
+                vec![0x4e3f_0ad2, 0xc373_e0ee, 0x8ee9_0ff6, 1]
+            ))
+        )));
+        for line in [
+            "zero: 0\n",
+            "negative: -5\n",
+            "least: -9223372036854775808\n",
+            "most: 9223372036854775807\n",
+            "big: 123456789012345678901234567890\n",
+            "set: true\n",
+            "unset: false\n",
+            "list:\n  - a\n  - 1\n  - true\n  -\n    - nested\n",
+            "table:\n  a: 1\n  b:\n    c:\n      - x\n      - y\n",
+            "half: 1.5\n",
+            "large: 1.0e+20\n",
+            "small: 1.5e-7\n",
+            "minus_zero: -0.0\n",
+            "inf: .inf\n",
+            "minus_inf: -.inf\n",
+            "nan: .nan\n",
+        ] {
+            assert!(frontmatter.contains(line), "{line:?} in:\n{frontmatter}");
+        }
+    }
+
+    /// One value of every type and shape, those TOML cannot hold among them.
+    fn samples() -> Vec<YamlValue> {
+        let sequence = YamlValue::Sequence(vec![text("a"), int(1)]);
+        let table = mapping(vec![(text("k"), text("v"))]);
+        vec![
+            YamlValue::Null,
+            YamlValue::Bool(true),
+            YamlValue::Bool(false),
+            int(0),
+            int(-5),
+            int(i128::from(i64::MIN)),
+            int(i128::from(i64::MAX)),
+            int(i128::from(i64::MIN) - 1),
+            int(i128::from(i64::MAX) + 1),
+            int(1 << 64),
+            int(-(1 << 64)),
+            YamlValue::Float(1.5),
+            YamlValue::Float(1e20),
+            YamlValue::Float(f64::INFINITY),
+            YamlValue::Float(f64::NEG_INFINITY),
+            text("plain"),
+            text(""),
+            text("yes"),
+            YamlValue::Bytes(Vec::new()),
+            YamlValue::Bytes(vec![0]),
+            YamlValue::Bytes(vec![0, 255]),
+            YamlValue::Bytes(vec![1, 2, 3]),
+            YamlValue::Bytes((0..=255).collect()),
+            YamlValue::Date(date(2024, 1, 2)),
+            YamlValue::Date(date(1, 1, 1)),
+            YamlValue::Date(date(9999, 12, 31)),
+            timestamp(0, None),
+            timestamp(100_000, None),
+            timestamp(0, Some(19_800)),
+            timestamp(123_456, Some(19_800)),
+            timestamp(0, Some(-28_800)),
+            timestamp(7, Some(-28_800)),
+            timestamp(0, Some(0)),
+            timestamp(500_000, Some(0)),
+            YamlValue::Sequence(Vec::new()),
+            mapping(Vec::new()),
+            YamlValue::Set(Vec::new()),
+            YamlValue::Omap(Vec::new()),
+            YamlValue::Pairs(Vec::new()),
+            sequence.clone(),
+            table.clone(),
+            YamlValue::Sequence(vec![sequence.clone(), YamlValue::Sequence(Vec::new())]),
+            YamlValue::Sequence(vec![table.clone(), mapping(Vec::new()), text("x")]),
+            mapping(vec![
+                (text("list"), sequence.clone()),
+                (text("table"), table.clone()),
+                (text("empty"), mapping(Vec::new())),
+            ]),
+            YamlValue::Set(vec![text("member"), int(3), YamlValue::Null]),
+            YamlValue::Omap(vec![(text("a"), int(1)), (text("b"), text("two"))]),
+            YamlValue::Pairs(vec![(text("a"), int(1)), (text("a"), int(2))]),
+            YamlValue::Omap(vec![
+                (sequence.clone(), text("a sequence key")),
+                (table.clone(), sequence.clone()),
+                (YamlValue::Sequence(Vec::new()), mapping(Vec::new())),
+            ]),
+            YamlValue::Pairs(vec![
+                (sequence.clone(), table.clone()),
+                (table.clone(), text("a mapping key")),
+                (
+                    YamlValue::Set(vec![text("member")]),
+                    YamlValue::Omap(vec![(text("a"), int(1))]),
+                ),
+                (YamlValue::Null, YamlValue::Null),
+            ]),
+            mapping(vec![
+                (YamlValue::Bool(false), text("bool")),
+                (int(7), text("int")),
+                (YamlValue::Null, text("null")),
+                (YamlValue::Float(2.5), text("float")),
+                (YamlValue::Float(f64::INFINITY), text("inf")),
+                (YamlValue::Date(date(2024, 1, 2)), text("date")),
+                (timestamp(100_000, Some(-18_000)), text("timestamp")),
+                (YamlValue::Bytes(vec![0, 255]), text("bytes")),
+                (YamlValue::Bytes(Vec::new()), text("no bytes")),
+                (text(""), text("empty")),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn a_value_of_every_type_reads_back_equal() {
+        let samples = samples();
+        let mut fields: Vec<(YamlValue, YamlValue)> = samples
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (text(&format!("field {index}")), value.clone()))
+            .collect();
+        fields.push((text("together"), YamlValue::Sequence(samples.clone())));
+        fields.push((
+            text("under a key"),
+            mapping(
+                samples
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| (int(index as i128), value.clone()))
+                    .collect(),
+            ),
+        ));
+        fields.push((
+            text("as pairs"),
+            YamlValue::Pairs(
+                samples
+                    .iter()
+                    .map(|value| (value.clone(), value.clone()))
+                    .collect(),
+            ),
+        ));
+        fields.push((YamlValue::Bool(true), YamlValue::Null));
+        fields.push((YamlValue::Bytes(vec![0, 255]), int(1 << 64)));
+        fields.push((YamlValue::Sequence(vec![text("a key")]), text("a value")));
+
+        // A collection is no key of a mapping the reader builds, so the last field is read on its own.
+        let last = fields.pop().unwrap();
+        assert_eq!(round_trip(&fields), fields);
+        let copy = written(&NativeAgent {
+            vendor: Vendor::Opencode,
+            file_stem: "review".into(),
+            fields: vec![last],
+            body: None,
+        });
+        assert_eq!(split(&copy).0, "?\n  - a key\n: a value\n");
+
+        let nan = round_trip(&[(text("nan"), YamlValue::Float(f64::NAN))]);
+        assert!(matches!(nan.as_slice(), [(_, YamlValue::Float(float))] if float.is_nan()));
+    }
+
+    #[test]
+    fn the_typed_scalars_and_the_tagged_collections_have_one_written_form() {
+        let fields = vec![
+            (text("null"), YamlValue::Null),
+            (
+                text("bytes"),
+                YamlValue::Bytes(b"any carnal pleas".to_vec()),
+            ),
+            (
+                text("pad one"),
+                YamlValue::Bytes(b"any carnal pleasu".to_vec()),
+            ),
+            (
+                text("pad none"),
+                YamlValue::Bytes(b"any carnal pleasur".to_vec()),
+            ),
+            (text("date"), YamlValue::Date(date(2024, 1, 2))),
+            (text("naive"), timestamp(0, None)),
+            (text("east"), timestamp(100_000, Some(19_800))),
+            (text("west"), timestamp(0, Some(-28_800))),
+            (text("utc"), timestamp(0, Some(0))),
+            (text("set"), YamlValue::Set(vec![text("a"), int(1)])),
+            (
+                text("omap"),
+                YamlValue::Omap(vec![(text("a"), int(1)), (text("b"), int(2))]),
+            ),
+            (
+                text("pairs"),
+                YamlValue::Pairs(vec![(
+                    YamlValue::Sequence(vec![text("k")]),
+                    mapping(vec![(text("v"), YamlValue::Sequence(Vec::new()))]),
+                )]),
+            ),
+            (text("no set"), YamlValue::Set(Vec::new())),
+            (text("no omap"), YamlValue::Omap(Vec::new())),
+            (text("no pairs"), YamlValue::Pairs(Vec::new())),
+        ];
+        let copy = written(&NativeAgent {
+            vendor: Vendor::Claude,
+            file_stem: "review".into(),
+            fields: fields.clone(),
+            body: None,
+        });
+        assert_eq!(
+            split(&copy).0,
+            concat!(
+                "\"null\": null\n",
+                "bytes: !!binary \"YW55IGNhcm5hbCBwbGVhcw==\"\n",
+                "pad one: !!binary \"YW55IGNhcm5hbCBwbGVhc3U=\"\n",
+                "pad none: !!binary \"YW55IGNhcm5hbCBwbGVhc3Vy\"\n",
+                "date: 2024-01-02\n",
+                "naive: 2001-12-14 21:59:43\n",
+                "east: 2001-12-14 21:59:43.100000+05:30\n",
+                "west: 2001-12-14 21:59:43-08:00\n",
+                "utc: 2001-12-14 21:59:43+00:00\n",
+                "set: !!set\n",
+                "  a: null\n",
+                "  1: null\n",
+                "omap: !!omap\n",
+                "  -\n",
+                "    a: 1\n",
+                "  -\n",
+                "    b: 2\n",
+                "pairs: !!pairs\n",
+                "  -\n",
+                "    ?\n",
+                "      - k\n",
+                "    :\n",
+                "      v: []\n",
+                "no set: !!set {}\n",
+                "no omap: !!omap []\n",
+                "no pairs: !!pairs []\n",
+            )
+        );
+        assert_eq!(round_trip(&fields), fields);
+    }
+
+    #[test]
+    fn a_block_key_no_harness_defines_reaches_each_copy_as_written() {
+        let source = concat!(
+            "---\n",
+            "name: review\n",
+            "description: Reviews a change\n",
+            "claude:\n  x-custom: v\n",
+            "codex:\n  x-custom: v\n",
+            "opencode:\n  x-custom: v\n",
+            "---\n",
+            "Read the diff.\n",
+        );
+        for vendor in [Vendor::Claude, Vendor::Opencode] {
+            let copy = written(&built(source, vendor));
+            let (frontmatter, _) = split(&copy);
+            assert!(frontmatter.contains("\nx-custom: v\n"), "{frontmatter}");
+            let YamlValue::Mapping(read) = read_yaml(frontmatter).unwrap() else {
+                panic!("no mapping");
+            };
+            assert_eq!(read.get(&text("x-custom")), Some(&text("v")));
+        }
+        let table: toml::Table = toml::from_str(&written(&built(source, Vendor::Codex))).unwrap();
+        assert_eq!(table["x-custom"].as_str(), Some("v"));
+    }
+
+    #[test]
+    fn the_values_of_a_codex_block_are_the_toml_values_of_the_copy() {
+        use toml::Value;
+        use toml::value::{Date, Datetime, Offset, Time};
+
+        let source = concat!(
+            "---\n",
+            "name: review\n",
+            "description: Reviews a change\n",
+            "codex:\n",
+            "  text: hello\n",
+            "  least: -9223372036854775808\n",
+            "  most: 9223372036854775807\n",
+            "  flag: true\n",
+            "  ratio: 1.5\n",
+            "  day: 2024-01-02\n",
+            "  at: 2001-12-14t21:59:43.10-05:00\n",
+            "  utc: 2001-12-14 21:59:43Z\n",
+            "  local: 2001-12-14 21:59:43\n",
+            "  array: [1, two, 3.5, [nested]]\n",
+            "  table: {inner: {k: v}, n: 1}\n",
+            "  ordered: !!omap [{a: 1}, {b: two}]\n",
+            "---\n",
+        );
+        let copy = written(&built(source, Vendor::Codex));
+        let table: toml::Table = toml::from_str(&copy).unwrap();
+
+        let day = Date {
+            year: 2001,
+            month: 12,
+            day: 14,
+        };
+        let time = |nanosecond| Time {
+            hour: 21,
+            minute: 59,
+            second: Some(43),
+            nanosecond: Some(nanosecond),
+        };
+        let mut inner = toml::Table::new();
+        inner.insert("k".into(), Value::String("v".into()));
+        let mut nested = toml::Table::new();
+        nested.insert("inner".into(), Value::Table(inner));
+        nested.insert("n".into(), Value::Integer(1));
+        let expected = [
+            ("name", Value::String("review".into())),
+            ("description", Value::String("Reviews a change".into())),
+            ("text", Value::String("hello".into())),
+            ("least", Value::Integer(i64::MIN)),
+            ("most", Value::Integer(i64::MAX)),
+            ("flag", Value::Boolean(true)),
+            ("ratio", Value::Float(1.5)),
+            (
+                "day",
+                Value::Datetime(Datetime {
+                    date: Some(Date {
+                        year: 2024,
+                        month: 1,
+                        day: 2,
+                    }),
+                    time: None,
+                    offset: None,
+                }),
+            ),
+            (
+                "at",
+                Value::Datetime(Datetime {
+                    date: Some(day),
+                    time: Some(time(100_000_000)),
+                    offset: Some(Offset::Custom { minutes: -300 }),
+                }),
+            ),
+            (
+                "utc",
+                Value::Datetime(Datetime {
+                    date: Some(day),
+                    time: Some(time(0)),
+                    offset: Some(Offset::Custom { minutes: 0 }),
+                }),
+            ),
+            (
+                "local",
+                Value::Datetime(Datetime {
+                    date: Some(day),
+                    time: Some(time(0)),
+                    offset: None,
+                }),
+            ),
+            (
+                "array",
+                Value::Array(vec![
+                    Value::Integer(1),
+                    Value::String("two".into()),
+                    Value::Float(3.5),
+                    Value::Array(vec![Value::String("nested".into())]),
+                ]),
+            ),
+            ("table", Value::Table(nested)),
+            (
+                "ordered",
+                Value::Array(vec![
+                    Value::Array(vec![Value::String("a".into()), Value::Integer(1)]),
+                    Value::Array(vec![Value::String("b".into()), Value::String("two".into())]),
+                ]),
+            ),
+        ];
+        for (key, value) in &expected {
+            assert_eq!(table.get(*key), Some(value), "{key} in:\n{copy}");
+        }
+        assert_eq!(table.len(), expected.len() + 1, "{copy}");
+        assert!(table["model"].is_str());
+    }
+
+    #[test]
+    fn native_refuses_for_codex_exactly_the_values_the_copy_cannot_hold() {
+        let mut refused = 0;
+        let mut held = 0;
+        for value in samples() {
+            for nested in [
+                value.clone(),
+                YamlValue::Sequence(vec![value.clone()]),
+                mapping(vec![(text("nested"), value.clone())]),
+                YamlValue::Omap(vec![(value.clone(), text("as a key"))]),
+                YamlValue::Pairs(vec![(text("as a value"), value.clone())]),
+            ] {
+                let YamlValue::Mapping(block) = mapping(vec![(text("outer"), nested.clone())])
+                else {
+                    unreachable!();
+                };
+                let agent = CanonicalAgent {
+                    name: "review".into(),
+                    description: "Reviews a change".into(),
+                    model_tier: "sonnet".into(),
+                    tools: None,
+                    body: String::new(),
+                    blocks: vec![(Vendor::Codex, block)],
+                };
+                let resolution =
+                    resolve(&agent, Vendor::Codex, &TierTable::build(&[]), &[]).unwrap();
+                let (_, result) = native(&agent, Vendor::Codex, &resolution);
+
+                match (toml_value(&nested), result) {
+                    (None, Err(AgentError::CodexValue { key, .. })) => {
+                        assert_eq!(key, "outer");
+                        refused += 1;
+                    }
+                    (Some(expected), Ok(native)) => {
+                        let table: toml::Table = toml::from_str(&written(&native)).unwrap();
+                        assert_eq!(table.get("outer"), Some(&expected), "{nested:?}");
+                        held += 1;
+                    }
+                    (converted, result) => {
+                        panic!(
+                            "{nested:?}: the copy holds {converted:?}, native answers {result:?}"
+                        )
+                    }
+                }
+            }
+        }
+        assert!(refused > 0 && held > 0);
+    }
+
+    #[test]
+    fn a_codex_field_toml_cannot_hold_is_left_out_of_the_copy() {
+        let copy = written(&NativeAgent {
+            vendor: Vendor::Codex,
+            file_stem: "review".into(),
+            fields: vec![
+                (text("name"), text("review")),
+                (text("nothing"), YamlValue::Null),
+                (int(1), text("no string key")),
+                (text("last"), int(1)),
+            ],
+            body: None,
+        });
+        let table: toml::Table = toml::from_str(&copy).unwrap();
+        assert_eq!(table.keys().collect::<Vec<_>>(), ["name", "last"]);
     }
 }

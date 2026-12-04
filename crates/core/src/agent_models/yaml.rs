@@ -1,6 +1,7 @@
 //! A YAML value as the canonical agent's frontmatter types it, and the ordered map keyed by such values, and the reader that builds them from YAML text.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -61,6 +62,51 @@ impl YamlInt {
             }
         };
         Some(YamlInt::from_parts(negative, magnitude))
+    }
+}
+
+impl YamlInt {
+    /// The integer as a signed 64-bit value; `None` when it lies outside that range.
+    pub fn to_i64(&self) -> Option<i64> {
+        let magnitude = match self.limbs.as_slice() {
+            [] => 0,
+            [low] => i128::from(*low),
+            [low, high] => i128::from(*low) | (i128::from(*high) << 32),
+            _ => return None,
+        };
+        i64::try_from(if self.negative { -magnitude } else { magnitude }).ok()
+    }
+}
+
+/// The exact decimal digits, with `-` before a negative integer.
+impl fmt::Display for YamlInt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const BASE: u64 = 1_000_000_000;
+        let mut limbs = self.limbs.clone();
+        let mut groups = Vec::new();
+        while !limbs.is_empty() {
+            let mut remainder = 0u64;
+            for limb in limbs.iter_mut().rev() {
+                let wide = (remainder << 32) | u64::from(*limb);
+                *limb = (wide / BASE) as u32;
+                remainder = wide % BASE;
+            }
+            while limbs.last() == Some(&0) {
+                limbs.pop();
+            }
+            groups.push(remainder);
+        }
+        if self.negative {
+            f.write_str("-")?;
+        }
+        match groups.pop() {
+            None => f.write_str("0")?,
+            Some(highest) => write!(f, "{highest}")?,
+        }
+        for group in groups.iter().rev() {
+            write!(f, "{group:09}")?;
+        }
+        Ok(())
     }
 }
 
@@ -463,6 +509,11 @@ fn implicit_tag(text: &str) -> &'static str {
         .iter()
         .find(|(_, regex)| regex.is_match(text).unwrap_or(false))
         .map_or(STR, |(tag, _)| tag)
+}
+
+/// Whether a plain scalar of this text reads back as a string: no implicit resolver types it as anything else.
+pub(crate) fn plain_is_string(text: &str) -> bool {
+    implicit_tag(text) == STR
 }
 
 /// What kind of node a constructor was handed, as its error names it.
@@ -980,6 +1031,52 @@ mod tests {
         mapping.insert(text("1"), text("a"));
         mapping.insert(int(1), text("b"));
         assert_eq!(mapping.len(), 2);
+    }
+
+    #[test]
+    fn an_int_displays_its_exact_decimal_digits() {
+        for value in [
+            0,
+            1,
+            -1,
+            i128::from(i64::MIN),
+            i128::from(i64::MAX),
+            1 << 64,
+            -(1 << 64),
+            999_999_999,
+            1_000_000_000,
+            1_000_000_000_000_000_000,
+        ] {
+            assert_eq!(YamlInt::from(value).to_string(), value.to_string());
+        }
+        // 123456789012345678901234567890 as little-endian 32-bit limbs.
+        let big = YamlInt::from_parts(false, vec![0x4e3f_0ad2, 0xc373_e0ee, 0x8ee9_0ff6, 1, 0]);
+        assert_eq!(big.to_string(), "123456789012345678901234567890");
+        let negative = YamlInt::from_parts(true, big.limbs().to_vec());
+        assert_eq!(negative.to_string(), "-123456789012345678901234567890");
+    }
+
+    #[test]
+    fn to_i64_holds_the_signed_64_bit_range_and_nothing_past_it() {
+        let (min, max) = (i128::from(i64::MIN), i128::from(i64::MAX));
+        assert_eq!(YamlInt::from(0).to_i64(), Some(0));
+        assert_eq!(YamlInt::from(-7).to_i64(), Some(-7));
+        assert_eq!(YamlInt::from(min).to_i64(), Some(i64::MIN));
+        assert_eq!(YamlInt::from(max).to_i64(), Some(i64::MAX));
+        assert_eq!(YamlInt::from(min - 1).to_i64(), None);
+        assert_eq!(YamlInt::from(max + 1).to_i64(), None);
+        assert_eq!(YamlInt::from(1 << 64).to_i64(), None);
+        assert_eq!(YamlInt::from(-(1 << 64)).to_i64(), None);
+    }
+
+    #[test]
+    fn a_plain_text_is_a_string_only_when_no_resolver_types_it() {
+        for typed in ["yes", "1.0", "017", "<<", "null", "", "2024-01-01", "="] {
+            assert!(!plain_is_string(typed), "{typed:?}");
+        }
+        for word in ["word", "Grüße", "1.0.0", "nulls"] {
+            assert!(plain_is_string(word), "{word:?}");
+        }
     }
 
     #[test]
