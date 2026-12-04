@@ -132,13 +132,17 @@ Then, under one target named for the environment:
    the git identity and excludes; set what the branch tracks; run each `cmd` in the worktree.
 6. For a project that declares `nested`, once its `cmd` succeeded, [delegate to the nested
    workspace](#a-nested-project) and reconcile it.
+7. Run each adopted extension's `on_env_init` hook, one at a time in extension order, in `<root>/<env>`, with
+   `WINTER_ENV`, `WINTER_ENV_INDEX` (the index of step 1), and `WINTER_PORT_BASE` set. It runs whatever steps 3 to 6
+   reported, but not when step 1 or 2 failed. A hook that fails to start or exits non-zero fails the environment and
+   stops no other hook. Each run starts every hook again and reports `hook_ran` again.
 
 A pinned project's worktree tracks `origin/<main branch>`. Any other gets the inferred upstream when its branch is new
 or tracks nothing. A worktree on a detached `HEAD` or on another branch is reported and never switched. One project's
 failure does not stop another's, and no step is rolled back.
 
 Success means each step above succeeded. It claims nothing about the environment's dependencies, resources, data, or
-services being ready beyond what the configured commands did.
+services being ready beyond what the configured commands and hooks did.
 
 ### A nested project
 
@@ -178,7 +182,8 @@ reads `.winter/state.toml` before changing anything, then:
    directory in it is gone, there is no such warning: the environment is reconciled, and git refuses to add the
    worktree again while the old registration stands.
 4. Reconciles each environment found, in name order, as [One feature environment](#one-feature-environment) describes,
-   recording an index for one that has none.
+   recording an index for one that has none and running its `on_env_init` hooks with that environment's index. A
+   failing hook fails only its environment.
 
 Every environment found is attempted, whatever failed before it. The command exits 1 when the workspace part or any
 environment failed. It removes no branch, worktree, or directory of an environment.
@@ -195,9 +200,9 @@ Exit code 0 means reconciliation succeeded. A refused name and configuration, al
 managed-content, or output failures exit 1; unsupported arguments exit 2. Human failures go to stderr. Ctrl-C exits 1
 with `aborted`; after inspecting any partial checkout or command effects, rerun the same command to reconcile again.
 
-No form creates a workspace, prunes checkouts, provisions resources, starts services, or
-runs an environment hook; only the [workspace hooks](#workspace-hooks) run. Bare reconciliation does not reconcile
-feature environments or nested workspaces. It maintains workspace-owned skill projections and their exclude block;
-removed workspace skills withdraw their owned projections.
+No form creates a workspace, prunes checkouts, provisions resources, or starts services. Bare reconciliation runs
+only the [workspace hooks](#workspace-hooks), and an environment's reconciliation only its `on_env_init` hooks. Bare
+reconciliation does not reconcile feature environments or nested workspaces. It maintains workspace-owned skill
+projections and their exclude block; removed workspace skills withdraw their owned projections.
 
 Read `winter-workspace context ws/prune` to remove checkouts and links that no configuration declares any more.
