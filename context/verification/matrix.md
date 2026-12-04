@@ -2309,11 +2309,35 @@ evidence directory. Capture expected/observed exits and both streams for every i
 | Guard refusals | In separate fixtures with a healthy local standalone, add a frontmatter-name offender or non-UTF-8 skill. Exercise JSON and text: exit 1, a path-bearing workspace error, projects failure, and successful later-target continuation. No projection, pruning, new harness directories, or new workspace-skills block may occur. Repeat with existing good projections and a block; both are preserved. |
 | Destination conflict | Put a real directory at the Claude destination. Reconciliation exits 1 with a workspace error, preserves that directory, and leaves later harnesses untouched. |
 | Prefix collision | Configure an exact workspace/standalone prefix collision. Configuration refusal exits 1 before any target begins and changes no fixture state. |
-| Competing projection | Run overlapping pairs for several rounds using the owned-process supervision above and pre-existing checkouts. Use causal overlap witnesses, not launch-time sleeps. Join both invocations before changing source content/assets between rounds. Accept only success or projection-race errors permitted by staged-write recovery; unrelated Git errors and timeouts fail. Inspect complete published trees, not private staging trees, and finish with a successful repair whose transformed copies match their sources under the installer hash semantics. Retain overlap witnesses, separate exits/streams, complete-tree observations, and recovery comparisons. |
+| Competing projection | Follow **Projection concurrency evidence** below for several overlapping pairs and a successful repair. Accept only success or individually classified projection-race errors permitted by staged-write recovery. |
 | Served guidance | Read `context ws` and `context ws/init` through the built binary. Confirm the Projects description includes workspace-prefix projection into all three harness directories under every adoption mode, and the scope statements exclude extension projection rather than workspace skills. Run `workspace:manual-registration` separately in its own disposable scratch checkout and retain its prescribed discovery/failure evidence. |
 
 Retain source and projection byte snapshots and entry metadata, excludes before/after, and remote-ref comparisons.
-Wait for every fixture process before cleanup; retain evidence on failure.
+
+**Projection concurrency evidence.** Use the owned-process supervision above with pre-existing checkouts and stable
+local remotes, so clone or Git contention cannot obscure projection behavior. Keep source content/assets fixed during
+each pair; join both invocations before editing them for the next round. Retain causal witnesses that both invocations
+reached projection while overlapping, not just launch times or an earlier repository-command barrier.
+
+- Record each invocation's identity, exit, separate streams, and overlap witness. For every nonzero exit, retain
+  causal evidence identifying the failing operation and its operand paths, and explain why that operation and observed
+  contention are permitted by the write-recovery contract. Account for every reported error, not just one per pair.
+- Use precise operation/path diagnostics when they establish that cause; otherwise capture a bounded filesystem trace
+  or debugger observation of that invocation and its competitor. For a staging-prune failure, correlate the failing
+  operation on the staging path with the competing prune that removed it. A bare `ENOENT` or `EEXIST`, even in a
+  workspace `repo_error`, does not identify a permitted race.
+- A controlled reproduction establishes only its own cause. Matching error text, whole final trees, a successful
+  repair, or additional passing rounds cannot classify an earlier untraced failure. Retain and report any such failure
+  as unclassified; the manual method does not pass until its required outcomes are established. Unrelated Git errors
+  and timeouts fail the exercise.
+- Inspect complete published trees, not private staging trees, after each joined pair. Finish with an exit-0 repair
+  whose transformed copies match their sources under the installer hash semantics. Retain complete-tree observations
+  and source/copy comparisons separately from the causal error evidence.
+
+Tracing or debugging here is manual-only, confined to owned fixture processes with bounded waits and cleanup; preserve
+evidence outside the fixture workspace, retain it on failure, and reap all owned processes before cleanup. This grants no OS-inspection,
+process-spawning, or signalling exception to automated tests; their permitted scaffolding remains owned by
+[testing.md](../standards/testing.md).
 
 **Architecture probe, before push.** Run the evaluator-only
 [workspace skill architecture probe](./cold-evaluation.md#workspace-skill-architecture), following its sampled-agent

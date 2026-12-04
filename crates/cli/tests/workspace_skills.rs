@@ -18,7 +18,191 @@ fn invocation(tree: &TempTree, participant: &str, round: usize) -> Invocation {
     call
 }
 
-fn outcome(observed: &Observation, races: bool) {
+// Context identifies a candidate failure site; it does not by itself prove which
+// competing operation caused it. The deterministic component fixtures establish
+// the prune mechanism; manual acceptance still needs per-failure causal evidence.
+fn projection_race_site(error: &str, root: &Path) -> bool {
+    let directory = root.join(".opencode/skill");
+    let staging = |path: &Path| {
+        path.parent() == Some(directory.as_path())
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.strip_prefix("ws-.winter-staging-")
+                        .is_some_and(|suffix| {
+                            suffix.len() == 16
+                                && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                })
+    };
+    let published = |path: &Path| path == directory.join("ws-a") || path == directory.join("ws-b");
+    let Some((context, cause)) = error.split_once(": ") else {
+        return false;
+    };
+    let missing = "No such file or directory (os error 2)";
+    if let Some(paths) = context.strip_prefix("skill link symlink ") {
+        let Some((from, to)) = paths.split_once(" to ") else {
+            return false;
+        };
+        return cause == "File exists (os error 17)"
+            && ["a", "b"].iter().any(|name| {
+                from == format!("../../skills/{name}")
+                    && [".claude/skills", ".codex/skills"].iter().any(|harness| {
+                        Path::new(to) == root.join(harness).join(format!("ws-{name}"))
+                    })
+            });
+    }
+    if let Some(path) = context.strip_prefix("update staged skill ") {
+        let path = Path::new(path);
+        return cause == missing
+            && path.file_name().is_some_and(|name| name == "SKILL.md")
+            && path.parent().is_some_and(staging);
+    }
+    if let Some(copy) = context.strip_prefix("copy skill tree ") {
+        let Some((from, to)) = copy.split_once(" to ") else {
+            return false;
+        };
+        let to = Path::new(to);
+        if !staging(to)
+            || !["a", "b"]
+                .iter()
+                .any(|name| Path::new(from) == root.join("skills").join(name))
+        {
+            return false;
+        }
+        let Some((operation_path, errno)) = cause.split_once(": ") else {
+            return false;
+        };
+        return errno == missing
+            && [
+                "create_dir ",
+                "open directory ",
+                "create_new ",
+                "set_permissions ",
+            ]
+            .iter()
+            .any(|operation| {
+                operation_path.strip_prefix(operation).is_some_and(|path| {
+                    Path::new(path).strip_prefix(to).is_ok_and(|relative| {
+                        relative
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    })
+                })
+            });
+    }
+    for operation in ["rename_new ", "rename ", "exchange ", "rename aside "] {
+        if let Some(paths) = context.strip_prefix(operation) {
+            let Some((from, to)) = paths.split_once(" to ") else {
+                return false;
+            };
+            let (from, to) = (Path::new(from), Path::new(to));
+            let paths_match = if operation == "rename aside " {
+                published(from) && staging(to)
+            } else {
+                staging(from) && published(to)
+            };
+            return paths_match
+                && (cause == missing
+                    || (operation != "exchange "
+                        && matches!(
+                            cause,
+                            "File exists (os error 17)" | "Directory not empty (os error 39)"
+                        )));
+        }
+    }
+    if let Some(path) = context.strip_prefix("cannot read ") {
+        return cause == missing
+            && ["ws-a", "ws-b"].iter().any(|name| {
+                Path::new(path)
+                    .strip_prefix(directory.join(name))
+                    .is_ok_and(|relative| {
+                        relative
+                            .components()
+                            .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    })
+            });
+    }
+    false
+}
+
+#[test]
+fn race_site_classifier_rejects_unqualified_and_unrelated_io_failures() {
+    let tree = TempTree::new().expect("isolated tree");
+    let root = tree.workspace_dir();
+    let stage = root.join(".opencode/skill/ws-.winter-staging-0123456789abcdef");
+    let source = root.join("skills/a");
+    let missing = "No such file or directory (os error 2)";
+    for error in [
+        missing.to_owned(),
+        "File exists (os error 17)".into(),
+        "Directory not empty (os error 39)".into(),
+        format!(
+            "update staged skill {}/SKILL.md: Input/output error (os error 5)",
+            stage.display()
+        ),
+        format!(
+            "copy skill tree {} to {}: {missing}",
+            source.display(),
+            stage.display()
+        ),
+        format!(
+            "copy skill tree {} to {}: open file {}/SKILL.md: {missing}",
+            source.display(),
+            stage.display(),
+            source.display()
+        ),
+        format!(
+            "update staged skill {}/SKILL.md: {missing}",
+            source.display()
+        ),
+        format!(
+            "skill link symlink ../../skills/other to {}/.claude/skills/ws-a: File exists (os error 17)",
+            root.display()
+        ),
+        format!(
+            "skill link symlink ../../skills/a to {}/.claude/skills/ws-b: File exists (os error 17)",
+            root.display()
+        ),
+        format!(
+            "skill link symlink ../../skills/a to {}/.claude/skills/ws-a: {missing}",
+            root.display()
+        ),
+    ] {
+        assert!(!projection_race_site(&error, &root), "{error}");
+    }
+    for error in [
+        format!(
+            "update staged skill {}/SKILL.md: {missing}",
+            stage.display()
+        ),
+        format!(
+            "copy skill tree {} to {}: create_new {}/SKILL.md: {missing}",
+            source.display(),
+            stage.display(),
+            stage.display()
+        ),
+        format!(
+            "rename_new {} to {}/.opencode/skill/ws-a: File exists (os error 17)",
+            stage.display(),
+            root.display()
+        ),
+        format!(
+            "exchange {} to {}/.opencode/skill/ws-a: {missing}",
+            stage.display(),
+            root.display()
+        ),
+        format!(
+            "skill link symlink ../../skills/a to {}/.claude/skills/ws-a: File exists (os error 17)",
+            root.display()
+        ),
+    ] {
+        assert!(projection_race_site(&error, &root), "{error}");
+    }
+}
+
+fn outcome(observed: &Observation, races: bool, root: &Path) {
     assert!(observed.stderr.is_empty(), "{observed:?}");
     let events: Vec<Value> = String::from_utf8_lossy(&observed.stdout)
         .lines()
@@ -32,20 +216,15 @@ fn outcome(observed: &Observation, races: bool) {
         assert!(races, "repair must succeed: {observed:?}");
         assert_eq!(event["repo"], "workspace", "{observed:?}");
         let error = event["error"].as_str().expect("error text");
-        // writes.md permits a competing publication or a prune removing staging.
-        // Do not accept arbitrary I/O errors, Git failures, panics, or timeouts.
         assert!(
-            matches!(
-                error,
-                "File exists (os error 17)"
-                    | "No such file or directory (os error 2)"
-                    | "Directory not empty (os error 39)"
-            ) || (error.starts_with("cannot read ")
-                && error.contains("/.opencode/skill/ws-")
-                && error.ends_with(": No such file or directory (os error 2)")),
-            "not a permitted projection race: {observed:?}"
+            projection_race_site(error, root),
+            "not a qualified projection failure site: {observed:?}"
         );
     }
+    // This fixture bounds possible failure sites while checking whole publication
+    // and repair. It witnesses overlapping commands, not what removed a particular
+    // stage: manual verification must correlate each failed process with causal
+    // evidence independently. Accepting this site is not proof of a pruning race.
     assert_eq!(
         observed.exit,
         Exit::Code(if errors.is_empty() { 0 } else { 1 }),
@@ -159,8 +338,8 @@ cmd = ["{}"]
         let second = second
             .expect("second worker")
             .expect("second bounded process");
-        outcome(&first, true);
-        outcome(&second, true);
+        outcome(&first, true, &root);
+        outcome(&second, true, &root);
         for participant in ["first", "second"] {
             assert!(
                 tree.root()
@@ -183,7 +362,7 @@ cmd = ["{}"]
             }
         }
         let repair = invoke(invocation(&tree, "repair", round)).expect("bounded repair");
-        outcome(&repair, false);
+        outcome(&repair, false, &root);
         for name in ["a", "b"] {
             let current = expected(&root.join(format!("skills/{name}")), name);
             assert_eq!(

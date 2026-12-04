@@ -363,7 +363,9 @@ pub trait WriteFiles: Sync {
 
     /// Copies the tree at `from` to `to`, which must not exist. Symbolic links are followed, so each one
     /// becomes what it points to, and a link that dangles is an error. Permission bits and modification times
-    /// are kept.
+    /// are kept. The OS adapter adds operation/path context to errors, preserving their `kind()`.
+    /// For contextual errors, the original OS error (and its raw errno) is accessible through the wrapped
+    /// error's cause, not the outer `io::Error::raw_os_error()`.
     fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// Writes `content` to `path` through a temporary file beside it, renamed over whatever is there; a
@@ -706,26 +708,79 @@ fn rename_flagged(from: &Path, to: &Path, swap: Swap) -> io::Result<()> {
 
 /// Copies one entry, following links, and keeps its permission bits and modification time.
 fn copy_entry(from: &Path, to: &Path) -> io::Result<()> {
-    let metadata = std::fs::metadata(from)?;
-    let modified = metadata.modified()?;
+    let source_error = |operation, error| copy_io_error(operation, from, error);
+    let destination_error = |operation, error| copy_io_error(operation, to, error);
+    let metadata = std::fs::metadata(from).map_err(|e| source_error("metadata", e))?;
+    let modified = metadata
+        .modified()
+        .map_err(|e| source_error("modified", e))?;
     if metadata.is_dir() {
-        std::fs::create_dir(to)?;
+        std::fs::create_dir(to).map_err(|e| destination_error("create_dir", e))?;
         // Held across the copy, since a directory that refuses reads could not be opened afterwards.
-        let handle = std::fs::File::open(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let name = entry?.file_name();
+        let handle = std::fs::File::open(to).map_err(|e| destination_error("open directory", e))?;
+        for entry in std::fs::read_dir(from).map_err(|e| source_error("read_dir", e))? {
+            let name = entry
+                .map_err(|e| source_error("read_dir entry", e))?
+                .file_name();
             copy_entry(&from.join(&name), &to.join(&name))?;
         }
-        handle.set_modified(modified)?;
+        handle
+            .set_modified(modified)
+            .map_err(|e| destination_error("set_modified", e))?;
         // The permissions come last: a directory that refuses writes could not be filled.
         std::fs::set_permissions(to, metadata.permissions())
+            .map_err(|e| destination_error("set_permissions", e))
     } else {
-        let mut source = std::fs::File::open(from)?;
-        let mut copy = std::fs::File::create_new(to)?;
-        io::copy(&mut source, &mut copy)?;
-        copy.set_permissions(metadata.permissions())?;
+        let mut source = std::fs::File::open(from).map_err(|e| source_error("open file", e))?;
+        let mut copy =
+            std::fs::File::create_new(to).map_err(|e| destination_error("create_new", e))?;
+        // Both handles are open; an I/O failure here does not identify either path as missing.
+        io::copy(&mut source, &mut copy).map_err(|e| copy_bytes_error(from, to, e))?;
+        copy.set_permissions(metadata.permissions())
+            .map_err(|e| destination_error("set_permissions", e))?;
         copy.set_modified(modified)
+            .map_err(|e| destination_error("set_modified", e))
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{operation} {}: {source}", path.display())]
+struct CopyIoError {
+    operation: &'static str,
+    path: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+fn copy_io_error(operation: &'static str, path: &Path, source: io::Error) -> io::Error {
+    io::Error::new(
+        source.kind(),
+        CopyIoError {
+            operation,
+            path: path.to_path_buf(),
+            source,
+        },
+    )
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("copy bytes from {} to {}: {source}", from.display(), to.display())]
+struct CopyBytesError {
+    from: PathBuf,
+    to: PathBuf,
+    #[source]
+    source: io::Error,
+}
+
+fn copy_bytes_error(from: &Path, to: &Path, source: io::Error) -> io::Error {
+    io::Error::new(
+        source.kind(),
+        CopyBytesError {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            source,
+        },
+    )
 }
 
 /// Takes the exclusive advisory lock of `directory`, waiting for as long as another handle holds it.
@@ -1765,6 +1820,124 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert_eq!(std::fs::read(root.join("a/f")).expect("a"), b"two");
         assert!(!root.join("missing").exists());
+    }
+
+    #[test]
+    fn copy_bytes_error_names_both_operands_and_preserves_the_original_cause() {
+        // Exercise the mapping without trying to induce a device failure in the isolated filesystem.
+        let from = Path::new("source/asset");
+        let to = Path::new("staging/asset");
+        let original = io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());
+        let expected = format!("copy bytes from source/asset to staging/asset: {original}");
+        let kind = original.kind();
+        let error = copy_bytes_error(from, to, original);
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.raw_os_error(), None);
+        assert_eq!(error.to_string(), expected);
+        let context = error
+            .get_ref()
+            .expect("copy context")
+            .downcast_ref::<CopyBytesError>()
+            .expect("two-operand context");
+        assert_eq!(context.from, from);
+        assert_eq!(context.to, to);
+        let cause = std::error::Error::source(context)
+            .expect("original cause")
+            .downcast_ref::<io::Error>()
+            .expect("original I/O error");
+        assert_eq!(
+            cause.raw_os_error(),
+            Some(rustix::io::Errno::IO.raw_os_error())
+        );
+        assert_eq!(cause.kind(), kind);
+    }
+
+    #[test]
+    fn copy_errors_identify_missing_source_entries_including_nested_links() {
+        let (_tree, root) = tree_with(&[]);
+        let missing = root.join("missing");
+        let destination = root.join("copy");
+        let error = OsFiles
+            .copy_tree(&missing, &destination)
+            .expect_err("missing source");
+        assert_copy_error(&error, "metadata", &missing, rustix::io::Errno::NOENT);
+        assert!(!destination.exists());
+
+        let source = root.join("source");
+        std::fs::create_dir_all(source.join("nested")).expect("source tree");
+        let dangling = source.join("nested/dangling");
+        std::os::unix::fs::symlink(&missing, &dangling).expect("dangling source link");
+        let error = OsFiles
+            .copy_tree(&source, &destination)
+            .expect_err("missing nested source");
+        assert_copy_error(&error, "metadata", &dangling, rustix::io::Errno::NOENT);
+        assert!(destination.join("nested").is_dir());
+        assert!(!destination.join("nested/dangling").exists());
+    }
+
+    #[test]
+    fn copy_errors_identify_occupied_destination_directories_and_files() {
+        let (_tree, root) = tree_with(&[("source-file", "source"), ("destination-file", "kept")]);
+        let source = root.join("source");
+        let destination = root.join("destination");
+        std::fs::create_dir(&source).expect("source directory");
+        std::fs::create_dir(&destination).expect("destination directory");
+        let error = OsFiles
+            .copy_tree(&source, &destination)
+            .expect_err("occupied directory");
+        assert_copy_error(&error, "create_dir", &destination, rustix::io::Errno::EXIST);
+
+        let destination = root.join("destination-file");
+        let error = OsFiles
+            .copy_tree(&root.join("source-file"), &destination)
+            .expect_err("occupied file");
+        assert_copy_error(&error, "create_new", &destination, rustix::io::Errno::EXIST);
+        assert_eq!(
+            std::fs::read(&destination).expect("unchanged destination"),
+            b"kept"
+        );
+    }
+
+    #[test]
+    fn copy_errors_identify_a_missing_destination_parent_without_blaming_the_source() {
+        let (_tree, root) = tree_with(&[("source", "source bytes")]);
+        let source = root.join("source");
+        let destination = root.join("missing/copy");
+        let error = OsFiles
+            .copy_tree(&source, &destination)
+            .expect_err("missing parent");
+        assert_copy_error(&error, "create_new", &destination, rustix::io::Errno::NOENT);
+        assert_eq!(
+            std::fs::read(&source).expect("unchanged source"),
+            b"source bytes"
+        );
+    }
+
+    fn assert_copy_error(
+        error: &io::Error,
+        operation: &str,
+        path: &Path,
+        errno: rustix::io::Errno,
+    ) {
+        let original = io::Error::from_raw_os_error(errno.raw_os_error());
+        assert_eq!(error.kind(), original.kind());
+        let context = error
+            .get_ref()
+            .expect("operation context")
+            .downcast_ref::<CopyIoError>()
+            .expect("typed copy context");
+        assert_eq!(context.operation, operation);
+        assert_eq!(context.path, path);
+        assert_eq!(
+            error.to_string(),
+            format!("{operation} {}: {original}", path.display())
+        );
+        let cause = std::error::Error::source(context)
+            .expect("original cause")
+            .downcast_ref::<io::Error>()
+            .expect("original I/O error");
+        assert_eq!(cause.raw_os_error(), Some(errno.raw_os_error()));
+        assert_eq!(cause.kind(), error.kind());
     }
 
     #[test]

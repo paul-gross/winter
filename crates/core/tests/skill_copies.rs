@@ -332,8 +332,19 @@ impl WriteFiles for Failing {
     }
     fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
         if self.lose_stage {
-            OsFiles.remove(path.parent().expect("staged file has a parent"))?;
+            let stage = path.parent().expect("staged file has a parent");
+            assert!(stage.join("assets/x.txt").is_file(), "copy completed");
+            let ws = stage.ancestors().nth(3).expect("workspace ancestor");
+            let prune = run(ws, None);
+            prune.result.expect("competing prune succeeds");
+            assert_eq!(prune.events.len(), 1);
+            assert_eq!(prune.events[0].0, Action::SkillRemoved);
+            assert!(!stage.exists(), "competing prune removed this stage");
         }
+        if self.call == "update" {
+            assert!(path.is_file(), "injected failure is not a lost stage");
+        }
+        self.fail("update")?;
         OsFiles.update(path, edit)
     }
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
@@ -356,6 +367,9 @@ impl WriteFiles for Failing {
     }
     fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.fail("copy_tree")?;
+        if self.call == "source_disappears" {
+            OsFiles.remove(from)?;
+        }
         OsFiles.copy_tree(from, to)
     }
     fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
@@ -367,6 +381,7 @@ impl WriteFiles for Failing {
 }
 
 const EINVAL: i32 = 22;
+const ENOENT: i32 = 2;
 const EIO: i32 = 5;
 const ENOTSUP: i32 = 95;
 
@@ -378,14 +393,100 @@ fn a_stage_lost_before_transform_is_not_recreated_and_published_empty() {
         ..Failing::new("", EIO)
     };
     let pass = run_with(&ws, Some(&src), &writer);
-    let Err(InstallError::Io(error)) = pass.result else {
+    let Err(InstallError::StageUpdate { path, source }) = pass.result else {
         panic!("the missing staged skill must fail the copy");
     };
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
+    assert_eq!(path.file_name().unwrap(), "SKILL.md");
+    assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&ws));
+    assert!(
+        path.parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("kit-.winter-staging-")
+    );
     assert!(pass.events.is_empty());
     assert!(entries(&skills(&ws)).is_empty());
     run(&ws, Some(&src)).result.expect("next run repairs");
     assert_eq!(asset(&ws), "x1");
+}
+
+#[test]
+fn unrelated_copy_enoent_keeps_its_source_and_destination_context() {
+    let (_tree, ws, src) = tree();
+    let pass = run_with(&ws, Some(&src), &Failing::new("copy_tree", ENOENT));
+    let error = pass.result.expect_err("injected copy failure");
+    let message = error.to_string();
+    let InstallError::Copy { from, to, source } = error else {
+        panic!("copy failure must not be reported as a staged update");
+    };
+    assert_eq!(from, src[0].dir);
+    assert_eq!(to.parent().unwrap(), skills(&ws));
+    assert_eq!(source.raw_os_error(), Some(ENOENT));
+    assert_eq!(
+        message,
+        format!(
+            "copy skill tree {} to {}: {source}",
+            from.display(),
+            to.display()
+        )
+    );
+    assert!(pass.events.is_empty());
+    assert!(entries(&skills(&ws)).is_empty());
+}
+
+#[test]
+fn a_missing_copy_source_names_the_source_operation_not_a_pruned_stage() {
+    let (_tree, ws, src) = tree();
+    let pass = run_with(&ws, Some(&src), &Failing::new("source_disappears", ENOENT));
+    let error = pass.result.expect_err("source removed before copy");
+    let message = error.to_string();
+    let InstallError::Copy { from, to, source } = error else {
+        panic!("source failure belongs to copying, not staging update");
+    };
+    assert_eq!(from, src[0].dir);
+    assert_eq!(to.parent().unwrap(), skills(&ws));
+    assert_eq!(source.kind(), io::ErrorKind::NotFound);
+    assert_eq!(
+        message,
+        format!(
+            "copy skill tree {} to {}: metadata {}: No such file or directory (os error 2)",
+            from.display(),
+            to.display(),
+            from.display()
+        )
+    );
+    assert!(pass.events.is_empty());
+    assert!(entries(&skills(&ws)).is_empty());
+}
+
+#[test]
+fn staged_update_context_does_not_claim_that_an_unrelated_failure_was_a_prune() {
+    for errno in [ENOENT, EIO] {
+        let (_tree, ws, src) = tree();
+        let pass = run_with(&ws, Some(&src), &Failing::new("update", errno));
+        let error = pass
+            .result
+            .expect_err("injected update failure with stage present");
+        let message = error.to_string();
+        let InstallError::StageUpdate { path, source } = error else {
+            panic!("update failure retains operation context");
+        };
+        assert_eq!(source.raw_os_error(), Some(errno));
+        assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&ws));
+        assert_eq!(
+            message,
+            format!("update staged skill {}: {source}", path.display())
+        );
+        assert!(!message.contains("prune"), "context is not causal proof");
+        assert!(pass.events.is_empty());
+        assert!(entries(&skills(&ws)).is_empty());
+        run(&ws, Some(&src)).result.expect("repair");
+        assert_eq!(asset(&ws), "x1");
+    }
 }
 
 #[test]
@@ -433,7 +534,7 @@ fn asset(ws: &Path) -> String {
 fn a_failing_copy_leaves_the_destination_and_no_staging_entry() {
     let (_tree, ws, src) = stale();
     let pass = run_with(&ws, Some(&src), &Failing::new("copy_tree", EIO));
-    let Err(InstallError::Io(error)) = pass.result else {
+    let Err(InstallError::Copy { source: error, .. }) = pass.result else {
         panic!("not the io error");
     };
     assert_eq!(error.raw_os_error(), Some(EIO));
@@ -455,7 +556,9 @@ fn a_swap_the_filesystem_cannot_make_takes_the_fallback() {
 fn a_swap_that_fails_otherwise_leaves_the_old_tree_whole() {
     let (_tree, ws, src) = stale();
     let pass = run_with(&ws, Some(&src), &Failing::new("exchange", EIO));
-    assert!(matches!(pass.result, Err(InstallError::Io(_))));
+    assert!(
+        matches!(pass.result, Err(InstallError::Publish { source, operation: "exchange", .. }) if source.raw_os_error() == Some(EIO))
+    );
     assert_eq!(pass.events, []);
     assert_eq!(asset(&ws), "x1");
     assert_eq!(
@@ -473,7 +576,12 @@ fn a_rename_without_flags_fails_over_an_entry_another_run_put_there() {
         ..Failing::new("rename_new", ENOTSUP)
     };
     let pass = run_with(&ws, Some(&src), &double);
-    let Err(InstallError::Io(error)) = pass.result else {
+    let Err(InstallError::Publish {
+        source: error,
+        operation: "rename",
+        ..
+    }) = pass.result
+    else {
         panic!("not the io error");
     };
     assert_eq!(error.raw_os_error(), Some(39), "ENOTEMPTY");
@@ -547,7 +655,13 @@ fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
     let seen = concurrent_copies(
         sources.len(),
         |index, _round| match run(&ws, Some(&sources[index])).result {
-            Ok(()) | Err(InstallError::Io(_)) => {}
+            Ok(())
+            | Err(
+                InstallError::Io(_)
+                | InstallError::Copy { .. }
+                | InstallError::StageUpdate { .. }
+                | InstallError::Publish { .. },
+            ) => {}
             Err(other) => panic!("not a write failure: {other}"),
         },
         |required| {
