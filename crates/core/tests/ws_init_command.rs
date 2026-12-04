@@ -919,17 +919,25 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
 
     let ended = run(&tree, true);
 
-    // The projection's error and the exclude step's alone precede the refresh of the extension blocks.
+    // The projection's error and the exclude step's precede the refresh of the extension blocks; the workspace hook
+    // step reports the manifest again, after the standalone target.
+    ended.assert_reported("a manifest that is not TOML");
     let rows = in_process::parsed(&ended.stdout);
     let refreshed = rows
         .iter()
         .position(|e| e["repo"] == "winter-extensions")
         .expect("the refresh of the extension blocks");
+    let completed = rows
+        .iter()
+        .position(|e| e["type"] == "target_completed" && e["target"] == "standalone/")
+        .expect("the standalone target");
     let errors: Vec<usize> = (0..rows.len())
         .filter(|&i| rows[i]["type"] == "repo_error" && rows[i]["repo"] == "kit")
         .collect();
-    assert_eq!(errors.len(), 2, "{}", ended.stdout);
+    assert_eq!(errors.len(), 3, "{}", ended.stdout);
     assert!(errors[1] < refreshed, "{}", ended.stdout);
+    assert!(completed < errors[2], "{}", ended.stdout);
+    assert_eq!(rows[completed]["success"], false, "{}", ended.stdout);
     assert_block(&tree, &block("kit", None, &[]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
 }
@@ -1229,13 +1237,23 @@ fn a_manifest_whose_hooks_is_no_table_is_one_warning_record_naming_the_extension
     let ended = run(&tree, false);
     // The projection fails the run on the manifest it cannot load.
     ended.assert_reported("hooks not a table");
-    // The projection and the exclude step report the manifest first; the check adds its one record.
+    // The projection and the exclude step report the manifest first; the check adds its one record; the workspace
+    // hook step reports the manifest again after the standalone target.
+    assert!(
+        ended.stderr.starts_with(
+            "[tools] ERROR: hooks must be a table, found integer\n\
+             [tools] ERROR: hooks must be a table, found integer\n\
+             tools: the manifest's `hooks` is not a table\n\
+             ✗ standalone/ failed\n[tools] ERROR: "
+        ),
+        "{}",
+        ended.stderr
+    );
     assert_eq!(
-        ended.stderr,
-        "[tools] ERROR: hooks must be a table, found integer\n\
-         [tools] ERROR: hooks must be a table, found integer\n\
-         tools: the manifest's `hooks` is not a table\n\
-         ✗ standalone/ failed\n"
+        ended.stderr.matches("not a table").count(),
+        1,
+        "{}",
+        ended.stderr
     );
     assert!(
         ended.stdout.contains(&detail("'alpha'")),

@@ -317,3 +317,49 @@ fn a_space_kind_under_the_home_directory_of_the_process_gives_the_rule_of_that_d
     );
     assert!(!home.exists());
 }
+
+#[test]
+fn the_workspace_hook_reads_the_binary_stdin_and_sees_no_git_prompt_the_invocation_lacks() {
+    let tree = TempTree::new().expect("isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config("[[standalone_repository]]\nname = 'kit'\n")
+        .root_repository("")
+        .build()
+        .expect("workspace");
+    let source = tree.workspace_dir().join("kit");
+    let git = Git::new(&tree).expect("git");
+    git.init(&source, "main").expect("extension repository");
+    git.commit(
+        &source,
+        &CommitSpec {
+            message: "seed".into(),
+            files: vec![(
+                "winter-ext.toml".into(),
+                b"[hooks]\non_workspace_reconcile = 'hook'\n".to_vec(),
+            )],
+            ..CommitSpec::default()
+        },
+    )
+    .expect("manifest");
+    let log = tree.root().join("hook.log");
+    tree.executable(
+        &source.join("hook"),
+        &format!(
+            "#!/bin/sh\nread line\nprintf '%s|%s\\n' \"$line\" \"${{GIT_TERMINAL_PROMPT-unset}}\" >>'{}'\n",
+            log.display()
+        ),
+    )
+    .expect("executable hook");
+    let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
+    invocation.args = ["ws", "init"].map(Into::into).into();
+    invocation.stdin = b"answer\n".to_vec();
+    invocation.env.remove("GIT_TERMINAL_PROMPT");
+
+    let observed = invoke(invocation).expect("bounded invocation");
+
+    success(&observed);
+    assert_eq!(
+        fs::read_to_string(&log).expect("hook log"),
+        "answer|unset\n"
+    );
+}

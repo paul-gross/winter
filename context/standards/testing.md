@@ -46,6 +46,8 @@ Choose the lowest tier that can make the claim:
   process group and reaps its child on failure as on success. Keep script descendants in that owned group.
   This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
   harness, not hook dispatch: product hooks have no deadline.
+  A component test of a command that dispatches hooks may write hook scripts the same way, inside its own tree, and
+  run them through that command; a script that ends on its own needs no contained fixture.
 - A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.
   The unit tests of the file port, `crates/core/src/files.rs`, touch the file system, and only inside a `TempTree` of
   their own. In the binary package, a unit test whose subject ends its own process or changes its own environment starts
@@ -205,7 +207,8 @@ nothing. `crates/test-support/src/env.rs` holds the whole table. What it pins:
 - Author, committer, and their dates are fixed, the time zone is UTC, and the locale is `C.UTF-8`.
 - Colour is off and the terminal is `dumb`, 80 columns by 24 lines.
 
-A test that needs another variable adds it with `PinnedEnv::set`. Nothing else of the developer's environment reaches a
+A test that needs another variable adds it with `PinnedEnv::set`; one that needs a pinned variable unset removes it
+with `PinnedEnv::remove`. Nothing else of the developer's environment reaches a
 child, because the child's environment is cleared first.
 
 ## The process runner
