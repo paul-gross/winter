@@ -1,0 +1,22 @@
+summary = "A SKILL.md with CRLF line ends is copied for OpenCode with LF once its name is inserted and then stays, while one whose unclosed frontmatter leaves the text as it is keeps its CRLF and is copied again on every run."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\r\ndescription: Alpha skill\r\n---\r\n\r\n# Alpha\r\n", "skills/beta/SKILL.md" = "---\r\ndescription: Beta skill\r\n\r\n# Beta\r\n" }
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

@@ -1,0 +1,13 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/kit.git
+d ws
+d ws/.claude
+d ws/.claude/skills
+d ws/.claude/skills/kit-beta
+f - fd1901d2daca06b8d66759141eb2aaea9f434c2f ws/.claude/skills/kit-beta/notes.md
+d ws/.git
+d ws/.winter
+f - 3fc45a9b4e507d2a999fce216c4a78f2c1022482 ws/.winter/config.toml

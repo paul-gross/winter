@@ -1,0 +1,51 @@
+repository
+    remotes/kit.git
+    kind: bare
+head
+    e1453006049cc858e2d139c0defe0fc46a16648d
+    refs/heads/main
+refs
+    refs/heads/main e1453006049cc858e2d139c0defe0fc46a16648d  
+worktrees
+    worktree <ROOT>/remotes/kit.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    e1453006049cc858e2d139c0defe0fc46a16648d  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    3633ed45229508885b231387557809df9a336b0e
+    refs/heads/main
+refs
+    refs/heads/main 3633ed45229508885b231387557809df9a336b0e  
+worktrees
+    worktree <ROOT>/ws
+    HEAD 3633ed45229508885b231387557809df9a336b0e
+    branch refs/heads/main
+    
+status
+    # branch.oid 3633ed45229508885b231387557809df9a336b0e
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    3633ed45229508885b231387557809df9a336b0e  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
