@@ -1,0 +1,36 @@
+summary = "ws destroy runs each extension's on_env_destroy in declaration order, from the environment directory with its recorded index, and removes the environment."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[stub]]
+name = "hookcall"
+exit = 0
+env = [
+  "WINTER_WORKSPACE_DIR",
+  "WINTER_EXT_DIR",
+  "WINTER_EXT_PREFIX",
+  "WINTER_EXT_CONFIG_DIR",
+  "WINTER_SERVICE_PREFIX",
+  "WINTER_WORKSPACE_PORT_BASE",
+  "WINTER_ENV",
+  "WINTER_ENV_INDEX",
+  "WINTER_PORT_BASE",
+]
+
+[[step]]
+args = ["ws", "init", "feat"]
+
+[[step]]
+args = ["ws", "destroy", "feat", "--force"]

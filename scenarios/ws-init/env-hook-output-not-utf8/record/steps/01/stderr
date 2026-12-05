@@ -1,0 +1,38 @@
+unexpected error reconciling env feat: 'utf-8' codec can't decode byte 0xff in position 4: invalid start byte
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 236, in reconcile_env
+    success = self._reconcile_env_body(name, reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 288, in _reconcile_env_body
+    if not self._extension_hook_svc.run_env_init_hooks(
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+        extension_repos,
+        ^^^^^^^^^^^^^^^^
+    ...<2 lines>...
+        reporter,
+        ^^^^^^^^^
+    ):
+    ^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_hook_service.py", line 82, in run_env_init_hooks
+    return self._run_env_hooks(
+           ~~~~~~~~~~~~~~~~~~~^
+        repos,
+        ^^^^^^
+    ...<3 lines>...
+        reporter,
+        ^^^^^^^^^
+    )
+    ^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_hook_service.py", line 171, in _run_env_hooks
+    if not self._run_one_hook(repo, manifest_path, hook_name, env_root, env_name, reporter):
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_hook_service.py", line 197, in _run_one_hook
+    self._run_hook(repo, manifest, hook, hook_name, cwd, env_name, reporter)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_hook_service.py", line 248, in _run_hook
+    for line in proc.stdout_lines:
+                ^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/local_subprocess_runner.py", line 87, in stdout_lines
+    for line in self._proc.stdout:
+                ^^^^^^^^^^^^^^^^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 4: invalid start byte

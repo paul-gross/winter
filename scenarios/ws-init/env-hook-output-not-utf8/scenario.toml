@@ -1,0 +1,26 @@
+summary = "An on_env_init line that is not UTF-8 is reported with U+FFFD, and the hook's exit code decides its result."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "feat", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:reference-crashes"
