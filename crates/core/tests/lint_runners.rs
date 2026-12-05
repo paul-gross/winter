@@ -9,7 +9,11 @@ use winter_workspace_core::{
     OsFiles, OsPrograms, PinPorts, ProcessEnv, RunPrograms, Workspace, load_workspace,
     resolve_extensions, run_extension_lint, run_workspace_lint,
 };
-use winter_workspace_test_support::{TempTree, WorkspaceBuilder, invoke};
+use winter_workspace_test_support::{TempTree, WorkspaceBuilder};
+
+#[macro_use]
+#[path = "support/contained.rs"]
+mod contained;
 
 struct Fixture {
     tree: TempTree,
@@ -142,41 +146,6 @@ fn fail(source: &str, message: &str) -> LintFinding {
     finding(source, "lint", CheckStatus::Fail, message, None)
 }
 
-// Every real-script case has the runner's outer deadline, even though product lint checks have none.
-fn contained(name: &str) {
-    let tree = TempTree::new().expect("runner tree");
-    let mut invocation = tree.invocation(&std::env::current_exe().expect("test executable"));
-    invocation.args = ["--ignored", "--exact", name].map(Into::into).to_vec();
-    invocation.env.set("WINTER_TEST_FIXTURE", name);
-    invocation.env.set(
-        "WINTER_TEST_TMPDIR",
-        tree.root().join("tmp").to_str().expect("path"),
-    );
-    let observed = invoke(invocation).expect("bounded fixture");
-    assert_eq!(
-        observed.exit,
-        winter_workspace_test_support::Exit::Code(0),
-        "{observed:?}"
-    );
-}
-
-macro_rules! case {
-    ($test:ident, $fixture:ident, $body:block) => {
-        #[test]
-        fn $test() {
-            contained(stringify!($fixture));
-        }
-        #[test]
-        #[ignore]
-        fn $fixture() {
-            if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok(stringify!($fixture)) {
-                return;
-            }
-            $body
-        }
-    };
-}
-
 case!(
     a_failing_workspace_script_does_not_stop_the_next,
     workspace_order_fixture,
@@ -247,6 +216,7 @@ case!(
         let joined = format!("{}\n{}", paths[0].display(), paths[1].display());
         assert_eq!(f.read("ws-seen"), common);
         assert_eq!(f.read("ws-seen.paths"), joined);
+        assert_eq!(f.read("ws-seen.ext"), "unset|unset|unset|unset\n");
         assert_eq!(f.read("ext-seen"), common);
         assert_eq!(f.read("ext-seen.paths"), joined);
         assert_eq!(
@@ -402,6 +372,36 @@ case!(
     }
 );
 
+case!(
+    refused_workspace_scripts_fail_alone_and_the_rest_run,
+    workspace_refusal_fixture,
+    {
+        let f = Fixture::new("lint = ['../outside.sh', 'missing.sh', 'ok.sh']\n");
+        f.script("ok.sh", &passes("ok"));
+
+        let outcome = f.workspace_lint(&f.programs, &all());
+
+        let missing = fs::canonicalize(f.root()).expect("root").join("missing.sh");
+        assert_eq!(
+            outcome,
+            Some(LintCheckOutcome {
+                source: "project".into(),
+                findings: vec![
+                    fail(
+                        "project",
+                        "lint path `../outside.sh` escapes the workspace directory"
+                    ),
+                    fail(
+                        "project",
+                        &format!("lint script not found at {}", missing.display())
+                    ),
+                    pass("project", "ok"),
+                ],
+            })
+        );
+    }
+);
+
 /// A program port whose every start fails.
 struct Unstartable;
 impl RunPrograms for Unstartable {
@@ -411,24 +411,30 @@ impl RunPrograms for Unstartable {
 }
 
 #[test]
-fn a_script_that_cannot_start_is_one_fail_with_the_error_text() {
-    let f = Fixture::new("lint = 'ws.sh'\n");
-    f.script("ws.sh", "exit 0");
+fn a_script_that_cannot_start_is_one_fail_and_the_next_still_runs() {
+    let f = Fixture::new("lint = ['first.sh', 'second.sh']\n");
+    f.script("first.sh", "exit 0");
+    f.script("second.sh", "exit 0");
 
-    let outcome = f.workspace_lint(&Unstartable, &all()).expect("an outcome");
+    let outcome = f.workspace_lint(&Unstartable, &all());
 
-    let [failure] = outcome.findings.as_slice() else {
-        panic!("one finding: {outcome:?}");
+    let started = |name: &str| {
+        fail(
+            "project",
+            &format!(
+                "lint script {} could not be started or did not run to completion: exec format refused",
+                fs::canonicalize(f.root())
+                    .expect("root")
+                    .join(name)
+                    .display()
+            ),
+        )
     };
-    assert_eq!(failure.source, "project");
-    assert_eq!(failure.check, "lint");
-    assert_eq!(failure.status, CheckStatus::Fail);
-    assert!(
-        failure.message.contains("could not be started"),
-        "{failure:?}"
-    );
-    assert!(
-        failure.message.contains("exec format refused"),
-        "{failure:?}"
+    assert_eq!(
+        outcome,
+        Some(LintCheckOutcome {
+            source: "project".into(),
+            findings: vec![started("first.sh"), started("second.sh")],
+        })
     );
 }
