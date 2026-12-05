@@ -1,0 +1,11 @@
+{"type": "target_started", "target": "projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/.winter/logs/"}
+{"type": "target_completed", "target": "projects/", "success": true}
+{"type": "target_started", "target": "standalone/"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "exists", "detail": ""}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "extension_installed", "detail": "prefix=kit skills=1"}
+{"type": "repo_error", "repo": "kit", "error": "unexpected error (UnicodeDecodeError): 'utf-8' codec can't decode byte 0xe9 in position 30: invalid continuation byte"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "kit"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/AGENTS.winter.md", "action": "agents_winter_updated", "detail": "kit"}
+{"type": "target_completed", "target": "standalone/", "success": false}

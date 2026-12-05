@@ -1,0 +1,33 @@
+unexpected error reconciling repo kit: 'utf-8' codec can't decode byte 0xe9 in position 30: invalid continuation byte
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 323, in _run_per_repo
+    ok = fut.result()
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/concurrent/futures/_base.py", line 453, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/concurrent/futures/_base.py", line 402, in __get_result
+    raise self._exception
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/concurrent/futures/thread.py", line 59, in run
+    result = self.fn(*self.args, **self.kwargs)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 160, in <lambda>
+    success = self._run_per_repo(repos, lambda r: self._reconcile_standalone(r, reporter), reporter)
+                                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 453, in _reconcile_standalone
+    return self._project_extension(repo, reporter)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/init_service.py", line 473, in _project_extension
+    ok &= self._extension_agent_svc.process(repo, reporter)
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/modules/workspace/agent_install.py", line 94, in process
+    text = self._fs.read_text(entry)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.13/site-packages/winter_cli/core/internal/local_filesystem.py", line 41, in read_text
+    return path.read_text()
+           ~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/pathlib/_local.py", line 546, in read_text
+    return PathBase.read_text(self, encoding, errors, newline)
+           ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.13.18-linux-x86_64-gnu/lib/python3.13/pathlib/_abc.py", line 633, in read_text
+    return f.read()
+           ~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position 30: invalid continuation byte

@@ -1,0 +1,26 @@
+summary = "A legacy symbolic link to the canonical agent source at a Claude copy's path is replaced by the rendered file, and the source it pointed at is left as it was."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"
