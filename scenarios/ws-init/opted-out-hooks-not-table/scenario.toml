@@ -1,0 +1,26 @@
+summary = "An opted-out standalone whose manifest declares hooks as a string retracts nothing, and the run goes on to write its exclude block and exit 0, on each of two runs."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\nhooks = \"x\"\n", "index.md" = "# Kit\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = ["decision:reference-crashes", "decision:agent-ready-operation/reconciliation-report"]

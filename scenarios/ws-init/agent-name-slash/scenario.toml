@@ -1,0 +1,25 @@
+summary = "An agent whose name holds a slash is skipped with a parse warning and no copy is written, on each of two runs."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "agents/rev.md" = "---\nname: a/b\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
+
+[compare]
+message_text = ["/detail"]
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = ["decision:agent-ready-operation/agent-names", "decision:agent-ready-operation/reconciliation-report"]
