@@ -1,0 +1,4 @@
+name = "rev"
+description = "Reviews a change"
+model = "gpt-6.1-terra"
+developer_instructions = "Review the change."

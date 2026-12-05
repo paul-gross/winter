@@ -1,0 +1,11 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"skill_removed","detail":"","location":"<ROOT>/ws/.claude/skills/kit-beta","repo":"kit","type":"repo_action"}
+{"action":"skill_removed","detail":"","location":"<ROOT>/ws/.codex/skills/kit-beta","repo":"kit","type":"repo_action"}
+{"action":"skill_removed","detail":"","location":"<ROOT>/ws/.opencode/skill/kit-beta","repo":"kit","type":"repo_action"}
+{"action":"agent_removed","detail":"","location":"<ROOT>/ws/.claude/agents/kit-doc.md","repo":"kit","type":"repo_action"}
+{"action":"agent_removed","detail":"","location":"<ROOT>/ws/.codex/agents/kit-doc.toml","repo":"kit","type":"repo_action"}
+{"action":"agent_removed","detail":"","location":"<ROOT>/ws/.opencode/agent/kit-doc.md","repo":"kit","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}
