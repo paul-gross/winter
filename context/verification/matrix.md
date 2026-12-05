@@ -1704,21 +1704,30 @@ the signal, with no notice. Read the exit code from `wait` on the id.
 A script starts a background command with SIGINT ignored unless job control is on, which is why the first case turns it
 on. A binary left waiting ends when the shell that holds descriptor 3 ends, since its write then fails.
 
-**Hook process group.** Use the isolated setup and `fixture` of `workspace:manual-ws-init` in a separate shell. In a
-fresh `fixture hook-interrupt`, declare a local standalone `sleeper` with `on_env_init = "hook"`. Its executable hook
-writes a readiness file under `$tree`, traps SIGINT to write a second file there, and waits in `sleep 300`. Start
-`ws init alpha` in a new session, with stdout and stderr under `$evidence`. A background shell command inherits ignored
-SIGINT, so reset it before exec; this supervisor keeps the session leader's PID in `$!`:
+**Hook process group.** Use the isolated setup and `fixture` of
+[`workspace:manual-ws-init`](#workspacemanual-ws-init) in a separate shell. In a fresh `fixture hook-interrupt`,
+declare a local standalone `sleeper` with `on_env_init = "hook"` and make it a git repository as in that method's
+**Workspace hooks** case. Write its executable hook, with `$tree` expanded when the script is written:
 
 ```bash
-(cd "$ws" && exec python3 -c 'import os,signal,sys; os.setsid(); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
-  "${pin[@]}" "$binary" ws init alpha) >"$evidence/signal.stdout" 2>"$evidence/signal.stderr" & pid=$!
+cat >"$ws/sleeper/hook" <<SH
+#!/bin/sh
+trap 'echo received >"$tree/hook-signalled"; exit 130' INT
+echo hook-ready
+sleep 300
+SH
+chmod +x "$ws/sleeper/hook"
 ```
 
-Once the readiness file exists, send SIGINT to the negative session leader PID (`kill -INT -- "-$pid"`); wait for that
-PID and record its exit. Bound
-the readiness and exit waits, and on timeout terminate only that reserved process group. The binary prints `aborted` and
-exits 1 without waiting for 300 seconds; the hook's signal file shows it received SIGINT too.
+Use the **Interrupt/restart** supervisor of `workspace:manual-ws-init`, including its reserved session leader,
+ownership check, bounded waits, release, and failure cleanup. In its scratch supervisor script, start
+`"$binary" ws init alpha --json` instead of bare `ws init --json`; in both readiness checks replace
+`interrupt-ready` with `hook-ready`. Before the ownership-checked SIGINT, also wait, with the same readiness deadline,
+for `ps -eo pgid=,args=` to show `sleep 300` in the reserved group. Require both that observation and the readiness
+event again before signalling. The trap is installed before the event, and observing the foreground sleep ensures the
+signal reaches it as well as the hook. Do not signal on a timeout; use the supervisor's ownership-checked failure
+cleanup. The binary exits 1 with `aborted` on stderr without waiting for 300 seconds, and `$tree/hook-signalled`
+contains `received`. Verify the signal file and the absence of other session members before releasing the leader.
 
 **Success.** Each case ends as stated, and `git status` of the scratch copy shows only `notice`: git does not list a
 pipe. The hook case leaves no process in its reserved group.
