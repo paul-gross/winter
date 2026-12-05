@@ -1,0 +1,34 @@
+summary = "a failing workspace hook fails reconciliation."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Hook fixture\"\n[hooks]\non_workspace_reconcile = \"workspace-hook\"\non_env_init = \"env-hook\"\n", "index.md" = "# Kit\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[stub]]
+name = "hookcall"
+exit = 7
+env = ["WINTER_WORKSPACE_DIR", "WINTER_EXT_DIR", "WINTER_EXT_PREFIX", "WINTER_EXT_CONFIG_DIR", "WINTER_SERVICE_PREFIX", "WINTER_WORKSPACE_PORT_BASE", "WINTER_ENV", "WINTER_ENV_INDEX", "WINTER_PORT_BASE"]
+
+[[step]]
+args = ["ws", "init"]

@@ -1,0 +1,12 @@
+→ projects/
+[winter] workspace excludes updated: /projects/
+[winter] workspace excludes updated: /.winter/logs/
+[api] exists at <ROOT>/ws/projects/api
+✓ projects/ done
+→ standalone/
+[kit] exists at <ROOT>/ws/kit
+[winter-extensions] workspace excludes updated: kit
+[winter-extensions] AGENTS.winter.md updated: kit
+✓ standalone/ done
+[kit] $ hook on_workspace_reconcile
+[kit] on_workspace_reconcile ran
