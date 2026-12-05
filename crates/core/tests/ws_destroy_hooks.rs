@@ -254,6 +254,72 @@ fn a_failing_hook_fails_the_environment_and_the_teardown_goes_on() {
 }
 
 #[test]
+fn strict_hook_failure_keeps_the_environment_and_reports_earlier_events() {
+    let tree = fixture(&["feat"], "feat = 17\n", "echo failing; exit 3");
+    let state = read(&tree, STATE);
+    let exclude = read(&tree, EXCLUDE);
+
+    let events = destroy(&tree, &["feat", "--force", "--strict"]).events(1, "strict hook");
+
+    completed(&events, "feat", false);
+    let hook_error = position(&events, "ext", "repo_error");
+    let abort = events
+        .iter()
+        .position(|event| {
+            event["type"] == "repo_error"
+                && event["error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("on_env_destroy hook") && s.contains("--strict"))
+        })
+        .expect("strict abort");
+    assert!(hook_error < abort, "{events:?}");
+    assert!(
+        events[..hook_error]
+            .iter()
+            .any(|event| event.to_string().contains("provision")),
+        "{events:?}"
+    );
+    assert!(path(&tree, "feat/api/.git").exists());
+    assert!(path(&tree, "feat/web/.git").exists());
+    assert_eq!(read(&tree, STATE), state);
+    assert_eq!(read(&tree, EXCLUDE), exclude);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["action"] == "worktree_removed")
+    );
+}
+
+#[test]
+fn strict_hook_failure_stops_only_its_target() {
+    let tree = fixture(
+        &["alpha", "beta"],
+        "alpha = 1\nbeta = 2\n",
+        "test \"$WINTER_ENV\" != alpha",
+    );
+
+    let events =
+        destroy(&tree, &["alpha", "beta", "--force", "--strict"]).events(1, "strict targets");
+
+    completed(target(&events, "alpha"), "alpha", false);
+    completed(target(&events, "beta"), "beta", true);
+    assert!(path(&tree, "alpha/api/.git").exists());
+    assert!(path(&tree, "alpha/web/.git").exists());
+    assert!(read(&tree, EXCLUDE).contains(&block("alpha")));
+    assert!(read(&tree, STATE).contains("alpha = 1"));
+    torn_down(&tree, "beta");
+}
+
+#[test]
+fn strict_successful_hook_allows_teardown() {
+    let tree = fixture(&["feat"], "feat = 17\n", "exit 0");
+    let events = destroy(&tree, &["feat", "--force", "--strict"]).events(0, "strict success");
+    completed(&events, "feat", true);
+    before_the_worktrees(&events);
+    torn_down(&tree, "feat");
+}
+
+#[test]
 fn each_environment_of_a_run_has_its_own_hook_and_index_and_one_failure_keeps_none() {
     let tree = fixture(
         &["alpha", "beta"],

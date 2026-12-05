@@ -1523,6 +1523,8 @@ fn origin(found: &Option<String>) -> String {
 pub enum StrictPhase {
     #[error("provision teardown")]
     ProvisionTeardown,
+    #[error("on_env_destroy hook")]
+    Hook,
 }
 
 /// Why a stage of a provision teardown failed.
