@@ -93,6 +93,14 @@ fn installed_copy_states_are_reported_without_writes() {
         );
     };
     check(["missing"; 3]);
+    let human = inspect(&tree, &["agents"]);
+    human.assert_succeeded("human missing copies");
+    let row = human
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("rev "))
+        .unwrap();
+    assert_eq!(row.matches("model  [missing]").count(), 3, "{row}");
     let root = tree.workspace_dir();
     for (path, content) in [
         (
