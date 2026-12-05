@@ -1,0 +1,46 @@
+summary = "Over an earlier projection, a skill and an agent gone from the source are pruned from every harness, and the rest stays unreported."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "skills/beta/SKILL.md" = "---\ndescription: Beta skill\n---\n\n# Beta\n", "agents/doc.md" = "---\nname: doc\ndescription: Writes the notes\nmodel: sonnet\n---\n\nWrite the notes.", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change." }
+
+# The source loses one of the two skills and one of the two agents the earlier run projected.
+[[fixture.remote.commit]]
+message = "Drop the beta skill and the doc agent"
+delete = ["skills/beta/SKILL.md", "agents/doc.md"]
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+# files/exclude-seed becomes the exclude file the earlier run left; dirty/ holds the skills and agent copies it
+# projected from the first commit. Each agent body is one line with no line end, so the Codex copy the earlier run
+# wrote holds no multi-line string and the remaining agent's copies stay current.
+[[fixture.git]]
+cwd = "."
+args = ["config", "alias.seed", "!mkdir -p .git/info && mv exclude-seed .git/info/exclude"]
+
+[[fixture.git]]
+cwd = "."
+args = ["seed"]
+
+[[fixture.git]]
+cwd = "."
+args = ["config", "--unset", "alias.seed"]
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"
