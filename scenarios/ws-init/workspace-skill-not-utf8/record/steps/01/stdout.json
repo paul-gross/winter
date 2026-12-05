@@ -1,0 +1,3 @@
+{"target":"projects/","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/projects/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"/.winter/logs/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}

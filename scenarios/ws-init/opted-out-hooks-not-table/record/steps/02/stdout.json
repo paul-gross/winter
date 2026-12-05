@@ -1,0 +1,4 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
