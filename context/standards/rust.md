@@ -130,8 +130,7 @@ One field carries the same attribute, for the same reason: `log` of `Diagnostics
 domain entry that reports. An entry that writes only a notice reads the stderr handle alone, and the borrow keeps the
 log for the entry that writes a record.
 
-The `harness` module temporarily allows dead code for its shared projection seam, which lands before its independent
-passes. Remove the allowance when those passes use the seam. The `scripts` module temporarily allows dead code only
+The `scripts` module temporarily allows dead code only
 for probe and lint seams without callers; hook dispatch uses its hook seam and needs no allowance. The `checks` module
 does the same for the parser of a probe's output: remove its allowance when the probe runners call it. The `hooks`
 module is exercised through named facade re-exports and carries no module-wide dead-code allowance.
