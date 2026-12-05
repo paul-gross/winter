@@ -1,0 +1,4 @@
+name = "doc"
+description = "Writes the notes"
+model = "gpt-6.1-terra"
+developer_instructions = "Write the notes."

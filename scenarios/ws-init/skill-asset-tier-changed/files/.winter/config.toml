@@ -1,0 +1,6 @@
+[model_tiers.sonnet]
+codex = "gpt-6.1-sol"
+opencode = "anthropic/claude-opus-5-5"
+
+[[standalone_repository]]
+url = "https://fixture.invalid/kit.git"
