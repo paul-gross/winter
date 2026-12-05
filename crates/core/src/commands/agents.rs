@@ -11,6 +11,7 @@ use crate::agent_models::resolve::{AgentResolution, EffortLayer};
 use crate::agent_models::tiers::{ModelLayer, SourcedValue};
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
+use crate::harness::copies::{CopyStatus, OnDisk};
 use crate::output;
 use crate::registry::Registration;
 use crate::termination::{ConfigFileName, Termination};
@@ -44,10 +45,24 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         Ok(matrix) => matrix,
         Err(error) => return Termination::Config(Box::new(error)),
     };
+    let disk = OnDisk {
+        files: cx.files,
+        root: matrix.root.clone(),
+    };
+    let states: Vec<_> = matrix
+        .agents
+        .iter()
+        .map(|entry| {
+            entry
+                .native
+                .as_ref()
+                .map(|native| disk.status(&entry.prefix, native))
+        })
+        .collect();
     if matches.get_flag("json") {
-        output::document(cx.out, &document(&matrix))
+        output::document(cx.out, &document(&matrix, &states))
     } else {
-        let ending = output::text(cx.out, &text(&matrix, cx.out_is_terminal));
+        let ending = output::text(cx.out, &text(&matrix, &states, cx.out_is_terminal));
         if matches!(ending, Termination::Success) {
             matrix::report_unmatched(&matrix, &mut diagnostics);
         }
@@ -126,7 +141,7 @@ fn resolution(value: &AgentResolution) -> (Value, Value) {
     )
 }
 
-fn document(matrix: &Matrix) -> Value {
+fn document(matrix: &Matrix, states: &[Option<CopyStatus>]) -> Value {
     let tiers: Vec<_> = matrix
         .tiers
         .iter()
@@ -171,7 +186,8 @@ fn document(matrix: &Matrix) -> Value {
     let agents: Vec<_> = matrix
         .agents
         .iter()
-        .map(|entry| {
+        .zip(states)
+        .map(|(entry, state)| {
             let (model, effort, error) = match &entry.resolution {
                 Ok(value) => {
                     let (model, effort) = resolution(value);
@@ -183,6 +199,11 @@ fn document(matrix: &Matrix) -> Value {
                 "agent": entry.agent, "extension": entry.extension,
                 "installed_name": entry.installed_name, "harness": harness(entry.vendor),
                 "model": model, "effort": effort, "error": error,
+                "on_disk": state.map(|s| match s {
+                    CopyStatus::InSync => "in_sync",
+                    CopyStatus::Stale => "stale",
+                    CopyStatus::Missing => "missing",
+                }),
             })
         })
         .collect();
@@ -195,6 +216,8 @@ struct Cell {
     plain: String,
     styled: String,
 }
+
+type AgentCells<'a> = [Option<(&'a AgentEntry, Option<CopyStatus>)>; 3];
 
 impl Cell {
     fn new(text: &str) -> Self {
@@ -229,7 +252,7 @@ fn marker(text: &str, terminal: bool) -> Cell {
     cell
 }
 
-fn agent_cell(entry: &AgentEntry, terminal: bool) -> Cell {
+fn agent_cell(entry: &AgentEntry, state: Option<CopyStatus>, terminal: bool) -> Cell {
     let mut cell = Cell::default();
     match &entry.resolution {
         Err(_) => cell.push("error", "31", terminal),
@@ -247,6 +270,11 @@ fn agent_cell(entry: &AgentEntry, terminal: bool) -> Cell {
                     EffortLayer::Inherited => "2",
                 };
                 cell.push(effort, style, terminal);
+            }
+            match state {
+                Some(CopyStatus::Stale) => cell.push("  [stale]", "33", terminal),
+                Some(CopyStatus::Missing) => cell.push("  [missing]", "33", terminal),
+                _ => {}
             }
         }
     }
@@ -289,7 +317,7 @@ fn header(first: &[&str]) -> Vec<Cell> {
         .collect()
 }
 
-fn text(matrix: &Matrix, terminal: bool) -> String {
+fn text(matrix: &Matrix, states: &[Option<CopyStatus>], terminal: bool) -> String {
     let mut defaults = vec![header(&["tier"])];
     for label in DEFAULT_TIER_ORDER {
         let mut row = vec![Cell::new(label)];
@@ -332,10 +360,10 @@ fn text(matrix: &Matrix, terminal: bool) -> String {
         }
         overrides.push(row);
     }
-    let mut agents: BTreeMap<(&str, &str), [Option<&AgentEntry>; 3]> = BTreeMap::new();
-    for entry in &matrix.agents {
+    let mut agents: BTreeMap<(&str, &str), AgentCells<'_>> = BTreeMap::new();
+    for (entry, state) in matrix.agents.iter().zip(states) {
         let index = column(entry.vendor);
-        agents.entry((&entry.extension, &entry.agent)).or_default()[index] = Some(entry);
+        agents.entry((&entry.extension, &entry.agent)).or_default()[index] = Some((entry, *state));
     }
     let effective = if agents.is_empty() {
         "(no installed agents)\n".to_owned()
@@ -344,7 +372,10 @@ fn text(matrix: &Matrix, terminal: bool) -> String {
         for ((extension, agent), cells) in agents {
             let mut row = vec![Cell::new(agent), Cell::new(extension)];
             row.extend(cells.map(|cell| {
-                cell.map_or_else(|| marker("-", terminal), |e| agent_cell(e, terminal))
+                cell.map_or_else(
+                    || marker("-", terminal),
+                    |(e, state)| agent_cell(e, state, terminal),
+                )
             }));
             rows.push(row);
         }
@@ -381,6 +412,14 @@ mod tests {
     use crate::files::MemoryFiles;
     use crate::logging::Log;
     use std::path::Path;
+
+    fn text(matrix: &Matrix, terminal: bool) -> String {
+        super::text(matrix, &vec![None; matrix.agents.len()], terminal)
+    }
+
+    fn document(matrix: &Matrix) -> Value {
+        super::document(matrix, &vec![None; matrix.agents.len()])
+    }
 
     fn fixture(extra: &str, agents: &[(&str, &str)]) -> Matrix {
         let mut files = MemoryFiles::default()
