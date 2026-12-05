@@ -1,0 +1,9 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"cloned","detail":"","location":"<ROOT>/ws/extra","repo":"extra","type":"repo_action"}
+{"action":"extension_installed","detail":"prefix=kit-x skills=1","location":"<ROOT>/ws/extra","repo":"extra","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"extra, kit","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"agents_winter_updated","detail":"extra","location":"<ROOT>/ws/AGENTS.winter.md","repo":"winter-extensions","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}

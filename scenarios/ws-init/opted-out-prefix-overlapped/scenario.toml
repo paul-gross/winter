@@ -1,0 +1,51 @@
+summary = "Opting out an extension whose prefix a newly added live extension's prefix extends removes none of the copies an earlier run projected, on either run."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "skills/beta/SKILL.md" = "---\ndescription: Beta skill\n---\n\n# Beta\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
+
+[[fixture.remote]]
+name = "extra"
+
+[[fixture.remote.commit]]
+message = "Initial extra"
+files = { "winter-ext.toml" = "description = \"Extra fixture extension\"\nprefix = \"kit-x\"\n", "index.md" = "# Extra\n", "skills/gamma/SKILL.md" = "---\ndescription: Gamma skill\n---\n\n# Gamma\n", "agents/aud.md" = "---\nname: aud\ndescription: Audits a change\nmodel: sonnet\n---\n\nAudit the change.\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+# files/exclude-seed becomes the exclude file a run under `winter` left with kit alone adopted; dirty/ holds the skills
+# and agent copies that run projected.
+[[fixture.git]]
+cwd = "."
+args = ["config", "alias.seed", "!mkdir -p .git/info && mv exclude-seed .git/info/exclude"]
+
+[[fixture.git]]
+cwd = "."
+args = ["seed"]
+
+[[fixture.git]]
+cwd = "."
+args = ["config", "--unset", "alias.seed"]
+
+[[compare.fan_out]]
+types = ["repo_action"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

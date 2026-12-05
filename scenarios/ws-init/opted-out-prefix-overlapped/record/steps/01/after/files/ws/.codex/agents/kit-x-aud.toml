@@ -1,0 +1,4 @@
+name = "aud"
+description = "Audits a change"
+model = "gpt-6.1-terra"
+developer_instructions = "Audit the change.\n"

@@ -1,0 +1,59 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/extra.git
+d remotes/kit.git
+d ws
+d ws/.claude
+d ws/.claude/agents
+f - ea818ac0249a1b3a7b138cf245f6663b7ed0d6a1 ws/.claude/agents/kit-rev.md
+f - 8c371ef22d2a07ed34698ef54f59cf024d491afc ws/.claude/agents/kit-x-aud.md
+d ws/.claude/skills
+l ws/.claude/skills/kit-alpha -> ../../kit/skills/alpha
+l ws/.claude/skills/kit-beta -> ../../kit/skills/beta
+l ws/.claude/skills/kit-x-gamma -> ../../extra/skills/gamma
+d ws/.codex
+d ws/.codex/agents
+f - 46b09b88ecd54be941fce0cfaa611dc5c751032b ws/.codex/agents/kit-rev.toml
+f - caa021fa440d6c3e0717ac3d1bd4fb1b52d1c101 ws/.codex/agents/kit-x-aud.toml
+d ws/.codex/skills
+l ws/.codex/skills/kit-alpha -> ../../kit/skills/alpha
+l ws/.codex/skills/kit-beta -> ../../kit/skills/beta
+l ws/.codex/skills/kit-x-gamma -> ../../extra/skills/gamma
+d ws/.git
+d ws/.opencode
+d ws/.opencode/agent
+f - 7c945210433c01af0a71ae25ef8a2b70e87e540d ws/.opencode/agent/kit-rev.md
+f - deaba6c153bc97f1a9b82d15d9ae9cb4eef1b8bd ws/.opencode/agent/kit-x-aud.md
+d ws/.opencode/skill
+d ws/.opencode/skill/kit-alpha
+f - 1a11507b56a5a429d9d875d69e94b439eb9d187c ws/.opencode/skill/kit-alpha/SKILL.md
+d ws/.opencode/skill/kit-beta
+f - ca649fde435f1754271fa18383fce08fd94d789e ws/.opencode/skill/kit-beta/SKILL.md
+d ws/.opencode/skill/kit-x-gamma
+f - 20f294b1df8c5c1f9b0502ad8aa831938fdf5b30 ws/.opencode/skill/kit-x-gamma/SKILL.md
+d ws/.winter
+f - f6fff488cd308212a9e55ced2a1f66d98694594a ws/.winter/config.toml
+f - 0da9baed8ce4c7e6acbd26d2465820c5365c30b9 ws/AGENTS.winter.md
+d ws/extra
+d ws/extra/.git
+d ws/extra/agents
+f - 8c371ef22d2a07ed34698ef54f59cf024d491afc ws/extra/agents/aud.md
+f - 64021dc75187a7546c5ed138bf16f8cb50b02839 ws/extra/index.md
+d ws/extra/skills
+d ws/extra/skills/gamma
+f - 972df079d4f8825f87390eb40458b690879ed42a ws/extra/skills/gamma/SKILL.md
+f - df2a2021f5a682b5929f27a8322ac053adbf74a8 ws/extra/winter-ext.toml
+d ws/kit
+d ws/kit/.git
+d ws/kit/agents
+f - ea818ac0249a1b3a7b138cf245f6663b7ed0d6a1 ws/kit/agents/rev.md
+f - 610e49ee971e580db3dc71618eb6061aed0cdc63 ws/kit/index.md
+d ws/kit/skills
+d ws/kit/skills/alpha
+f - ce7356cbf64d91ccb89b633ed9587e974b284f0d ws/kit/skills/alpha/SKILL.md
+d ws/kit/skills/beta
+f - 1063c83316835dfee49b37089450b5fb3a908ee4 ws/kit/skills/beta/SKILL.md
+f - ac5b2f003cef84a9498307e58cba760539281488 ws/kit/winter-ext.toml
+d ws/projects
