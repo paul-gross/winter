@@ -84,6 +84,17 @@ What to know when writing one:
 - A fixture can remove a path through a git alias, which needs `workspace_git = true`: two `[[fixture.git]]` calls,
   `["config", "alias.drop", "!rm -rf alpha"]` then `["drop"]`, as in `ws-init/env-registration-gone`. Nothing checks the
   shell command of an alias, so each path it names must be relative and stay inside the workspace.
+- Bare `ws init` never advances an existing checkout, so a change between two runs — a changed or removed source, a
+  changed configuration — starts from the earlier run's artifacts beside the current configuration and sources. Take
+  them from a `--keep` tree of the reference's own run over the earlier state, never by hand: projected skill links,
+  skill copies, and agent copies go in `dirty/`, which keeps links and leaves them uncommitted as a real run does, with
+  every absolute path of the kept tree in a link target or a file rewritten to `<ROOT>`, which `dirty/` and `files/`
+  replace with the tree's root; the earlier exclude file and `AGENTS.winter.md` go in as `ws-init/extension-opted-out`
+  seeds them. A `repo add` or `repo remove` step replaces a seed where it makes the change itself.
+- The binary writes a YAML block sequence of an agent copy indented under its key, and the reference does not: under
+  `decision:functional-parity` the layout is the emitter's, but the `.md` copies then differ in bytes, and a seeded
+  reference copy compares stale and is rewritten. Keep sequences and values that need quotes out of fixture agents; a
+  scenario that pins one relaxes its Claude and OpenCode copies with `mode = "presence"`, naming that decision.
 - A `ws destroy` step keeps `text` stdout: no recorded `ws-destroy` step holds the reference's JSON, and a replayed
   `json-lines` step compares only what the record stored. The binary reports provision teardown even with no handler
   declared, as the reference does in its JSON, so the stream is covered by the component tests until a step records it.
