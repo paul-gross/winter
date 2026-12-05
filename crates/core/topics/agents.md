@@ -9,6 +9,8 @@ writes no files, and does not install or repair harness copies.
 
 The human result shows Code defaults, Global overrides, and an Effective matrix. An inherited effort has no effort
 suffix; a failed cell shows `error`. No adopted agents produces `(no installed agents)`.
+Successful cells show `[stale]` or `[missing]` when their installed copy differs from the bytes `ws init` would write,
+or is absent or unreadable, respectively. An in-sync copy has no marker. Inspection follows symbolic links.
 
 ## Agent input
 
@@ -58,7 +60,8 @@ The document has three arrays:
 - `agent_overrides`: entries with `agent`, `source`, `matches_installed`, `tier`, and `harnesses`. `tier` is the
   tier-form label or null. `harnesses` has `claude`, `codex`, and `opencode` keys; each value is null when inapplicable,
   or an object with `model`, `effort`, and `error`. On failure, `error` is a message and model and effort are null.
-- `agents`: entries with `agent`, `extension`, `installed_name`, `harness`, `model`, `effort`, and `error`.
+- `agents`: entries with `agent`, `extension`, `installed_name`, `harness`, `model`, `effort`, `error`, and `on_disk`.
+  `on_disk` is `in_sync`, `stale`, or `missing` for successful cells and null for failed cells.
   A successful `model` has `declared_tier`, `code_default`, `tier_override`, `harness_block`, `agent_override`,
   `effective`, and `effective_layer`. Its `agent_override` is `{ "value", "tier", "source" }` or null.
   A successful `effort` has `harness_block`, `agent_override`, `effective`, and `effective_layer`; its override is

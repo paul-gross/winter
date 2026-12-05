@@ -68,6 +68,66 @@ fn inspect(tree: &TempTree, args: &[&str]) -> Ended {
 }
 
 #[test]
+fn installed_copy_states_are_reported_without_writes() {
+    let tree = TempTree::new().unwrap();
+    WorkspaceBuilder::new(&tree)
+        .config("adopt_extensions = 'all'\n[[standalone_repository]]\nname = 'kit'\n[model_tiers.custom]\nclaude = 'model'\ncodex = 'model'\nopencode = 'model'\n")
+        .file("kit/winter-ext.toml", b"prefix = 'kit'\n")
+        .file("kit/agents/rev.md", b"---\nname: rev\ndescription: agent\nmodel: custom\n---\n")
+        .file("kit/agents/bad.md", b"---\nname: bad\ndescription: bad\nmodel: unknown\n---\n")
+        .build().unwrap();
+    let check = |expected: [&str; 3]| {
+        let doc = inspect(&tree, &["agents", "--json"]).document("copy states");
+        let rows = doc["agents"].as_array().unwrap();
+        for (harness, state) in ["claude", "codex", "opencode"].into_iter().zip(expected) {
+            let row = rows
+                .iter()
+                .find(|r| r["agent"] == "rev" && r["harness"] == harness)
+                .unwrap();
+            assert_eq!(row["on_disk"], state);
+        }
+        assert!(
+            rows.iter()
+                .filter(|r| r["agent"] == "bad")
+                .all(|r| r["on_disk"].is_null() && r["error"].is_string())
+        );
+    };
+    check(["missing"; 3]);
+    let root = tree.workspace_dir();
+    for (path, content) in [
+        (
+            ".claude/agents/kit-rev.md",
+            "---\nname: rev\ndescription: agent\nmodel: model\n---\n",
+        ),
+        (
+            ".codex/agents/kit-rev.toml",
+            "name = \"rev\"\ndescription = \"agent\"\nmodel = \"model\"\n",
+        ),
+        (
+            ".opencode/agent/kit-rev.md",
+            "---\ndescription: agent\nmodel: model\nmode: subagent\n---\n",
+        ),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    check(["in_sync"; 3]);
+    std::fs::write(root.join(".codex/agents/kit-rev.toml"), b"edited\n").unwrap();
+    check(["in_sync", "stale", "in_sync"]);
+    let human = inspect(&tree, &["agents"]);
+    human.assert_succeeded("human copy states");
+    let row = human
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("rev "))
+        .unwrap();
+    assert!(row.contains("model  [stale]"), "{row}");
+    assert_eq!(row.matches("[stale]").count(), 1);
+    assert!(!row.contains("[missing]"));
+}
+
+#[test]
 fn document_keeps_provenance_nulls_order_duplicates_and_failed_cells() {
     let tree = fixture("all");
     let ended = inspect(&tree, &["agents", "--json"]);
@@ -142,7 +202,15 @@ fn document_keeps_provenance_nulls_order_duplicates_and_failed_cells() {
                 row["installed_name"],
                 format!("fx-{}", row["agent"].as_str().unwrap())
             );
-            assert_eq!(row.as_object().unwrap().len(), 7);
+            assert_eq!(row.as_object().unwrap().len(), 8);
+            assert_eq!(
+                row["on_disk"],
+                if row["error"].is_null() {
+                    json!("missing")
+                } else {
+                    Value::Null
+                }
+            );
         }
     }
     assert_eq!(
@@ -333,7 +401,7 @@ fn local_tier_and_installed_effort_only_override_keep_distinct_provenance() {
                 "agent_override": {"value": "high", "source": "config.toml"},
                 "effective": "high", "effective_layer": "agent_override"
             },
-            "error": null
+            "error": null, "on_disk": "missing"
         })
     );
 }
