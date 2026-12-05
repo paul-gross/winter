@@ -1,0 +1,11 @@
+{"type": "target_started", "target": "projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/.winter/logs/"}
+{"type": "target_completed", "target": "projects/", "success": true}
+{"type": "target_started", "target": "standalone/"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "cloned", "detail": ""}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "extension_warning", "detail": "extension kit has SKILL.md files with frontmatter `name` set, which would override the prefixed directory name and break namespacing. Remove the `name` field so the directory name (set by winter) is authoritative. Offenders: alpha/SKILL.md sets `name: alpha`"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "extension_installed", "detail": "prefix=kit skills=2"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "kit"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/AGENTS.winter.md", "action": "agents_winter_updated", "detail": "kit"}
+{"type": "target_completed", "target": "standalone/", "success": true}

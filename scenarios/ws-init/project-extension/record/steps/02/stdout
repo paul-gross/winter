@@ -1,0 +1,6 @@
+{"type": "target_started", "target": "projects/"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/projects/kit", "action": "exists", "detail": ""}
+{"type": "target_completed", "target": "projects/", "success": true}
+{"type": "target_started", "target": "standalone/"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/projects/kit", "action": "extension_installed", "detail": "prefix=kit skills=2"}
+{"type": "target_completed", "target": "standalone/", "success": true}
