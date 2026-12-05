@@ -1672,7 +1672,8 @@ nothing. The evidence under `$evidence` is retained outside the tree; remove onl
 ### `workspace:manual-interrupt`
 
 Exercises what the built binary does with SIGINT: that `main` calls the installer of `crates/cli/src/interrupt.rs`, and
-what an interrupt then does to the process. Use it when a change touches that file or the start of `main`.
+what an interrupt then does to the process. Use it when a change touches that file, the start of `main`, or hook
+execution.
 
 Nothing automatic shows this. The unit tests of `interrupt.rs` prove the installer and the handler in a test process
 that raises the signal on itself, and no test sends SIGINT to the binary, by the rule on signals of
@@ -1703,8 +1704,24 @@ the signal, with no notice. Read the exit code from `wait` on the id.
 A script starts a background command with SIGINT ignored unless job control is on, which is why the first case turns it
 on. A binary left waiting ends when the shell that holds descriptor 3 ends, since its write then fails.
 
+**Hook process group.** Use the isolated setup and `fixture` of `workspace:manual-ws-init` in a separate shell. In a
+fresh `fixture hook-interrupt`, declare a local standalone `sleeper` with `on_env_init = "hook"`. Its executable hook
+writes a readiness file under `$tree`, traps SIGINT to write a second file there, and waits in `sleep 300`. Start
+`ws init alpha` in a new session, with stdout and stderr under `$evidence`. A background shell command inherits ignored
+SIGINT, so reset it before exec; this supervisor keeps the session leader's PID in `$!`:
+
+```bash
+(cd "$ws" && exec python3 -c 'import os,signal,sys; os.setsid(); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+  "${pin[@]}" "$binary" ws init alpha) >"$evidence/signal.stdout" 2>"$evidence/signal.stderr" & pid=$!
+```
+
+Once the readiness file exists, send SIGINT to the negative session leader PID (`kill -INT -- "-$pid"`); wait for that
+PID and record its exit. Bound
+the readiness and exit waits, and on timeout terminate only that reserved process group. The binary prints `aborted` and
+exits 1 without waiting for 300 seconds; the hook's signal file shows it received SIGINT too.
+
 **Success.** Each case ends as stated, and `git status` of the scratch copy shows only `notice`: git does not list a
-pipe.
+pipe. The hook case leaves no process in its reserved group.
 
 ### `workspace:manual-repo-add`
 
@@ -1863,7 +1880,8 @@ this exercise runs against the real workspace.
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
 environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
 bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, the exclude
-lines of extensions, the projection or retraction of extension skills or agents, `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
+lines of extensions, `hooks.rs`, `scripts.rs`, the projection or retraction of extension skills or agents,
+`AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
 development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
 this method is not new recorded-reference parity.
@@ -2176,6 +2194,22 @@ hrun hook-all fourth ws init --all --json
 - `hook-env` exits 0 with no hook row, and `hook.log` matches `hook.log.before-env`.
 - `hook-all` exits 0, runs each hook once, and its last `hook_ran` precedes `target_started` `feat`.
 - `hook.log` holds one line per bare or `--all` run, in order: the piped line, `$ws`, `unset`, and `ambient`.
+
+**All hook phases.** Use a fresh `fixture phases`. Declare local standalone extensions `a`, `b`, and `c`, in that
+order, each a git repository as in **Workspace hooks**. Give `a` all three hooks, each an executable script that
+appends its phase, `$PWD`, and all `WINTER_*` variables to a log under `$tree`. Compare `WINTER_WORKSPACE_DIR` to
+`$ws`, the index to `$ws/.winter/state.toml`, and `WINTER_EXT_DIR` to `$ws/a`. Capture each run's exit and streams with
+`run`.
+
+- Bare `ws init` logs `on_workspace_reconcile` once at `$ws`.
+- `ws init alpha` logs only `on_env_init` at `$ws/alpha`, with `alpha` and its recorded index.
+- `ws init --all` logs the workspace hook once, then `on_env_init` once for each environment, at its directory and
+  with its recorded name and index.
+- Give `b` an `on_env_init` hook that prints a line and exits 3; leave `c` without that hook. `ws init alpha` prints
+  `a`'s hook start, output and success, then `b`'s start and output. Stderr reports `b`'s exit 3 and the failed target;
+  the invocation exits 1. No hook starts for `c`.
+- Set `adopt_extensions = "none"` at the top of the fixture configuration and repeat bare `ws init`, `ws init alpha`,
+  and `ws init --all`. Each exits 0 and adds nothing to the log or hook events.
 
 **Pinned state and concurrent runs.** Use a separate fresh `fixture concurrent`; add `ref = "v1"` inside the standalone
 block. Lock creation is an intentional tracked artifact, not part of the clean-root assertion above. Replace api's
