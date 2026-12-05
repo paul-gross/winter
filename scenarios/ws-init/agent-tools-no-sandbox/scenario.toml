@@ -1,0 +1,30 @@
+summary = "An agent that restricts its tools and names no Codex sandbox mode is projected into every harness with a render warning for the dropped restriction, on each run."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\ntools:\n  - Read\n  - Grep\n---\n\nReview the change.\n" }
+
+[compare]
+message_text = ["/detail"]
+
+[[compare.file]]
+path = "ws/.claude/agents/kit-rev.md"
+mode = "presence"
+reason = "decision:functional-parity leaves the layout of a YAML block sequence to the emitter"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

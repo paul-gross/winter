@@ -1,0 +1,1 @@
+process agents: kit — tier resolution error for fast.md: agent 'fast': model tier 'swift' has no mapping for vendor 'codex'; add a 'codex' entry under [model_tiers.swift]

@@ -1,0 +1,6 @@
+[[standalone_repository]]
+url = "https://fixture.invalid/kit.git"
+
+[model_tiers.swift]
+claude = "haiku"
+opencode = "anthropic/claude-haiku-5-5"

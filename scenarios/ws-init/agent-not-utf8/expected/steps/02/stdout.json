@@ -1,0 +1,6 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"error":"unexpected error (UnicodeDecodeError): 'utf-8' codec can't decode byte 0xe9 in position 30: invalid continuation byte","repo":"kit","type":"repo_error"}
+{"success":false,"target":"standalone/","type":"target_completed"}

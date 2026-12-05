@@ -1,0 +1,17 @@
+{"target":"projects/","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/projects/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"/.winter/logs/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"cloned","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"skill_created","detail":"","location":"<ROOT>/ws/.claude/skills/kit-alpha","repo":"kit","type":"repo_action"}
+{"action":"skill_created","detail":"","location":"<ROOT>/ws/.codex/skills/kit-alpha","repo":"kit","type":"repo_action"}
+{"action":"skill_created","detail":"","location":"<ROOT>/ws/.opencode/skill/kit-alpha","repo":"kit","type":"repo_action"}
+{"action":"agent_render_warning","detail":"agent 'fast': model tier 'swift' has no mapping for vendor 'codex'; add a 'codex' entry under [model_tiers.swift]","location":"<ROOT>/ws/kit/agents/fast.md","repo":"kit","type":"repo_action"}
+{"action":"agent_created","detail":"","location":"<ROOT>/ws/.claude/agents/kit-rev.md","repo":"kit","type":"repo_action"}
+{"action":"agent_created","detail":"","location":"<ROOT>/ws/.codex/agents/kit-rev.toml","repo":"kit","type":"repo_action"}
+{"action":"agent_created","detail":"","location":"<ROOT>/ws/.opencode/agent/kit-rev.md","repo":"kit","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"kit","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"exclude_block_created","detail":"kit","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"agents_winter_updated","detail":"kit","location":"<ROOT>/ws/AGENTS.winter.md","repo":"winter-extensions","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}
