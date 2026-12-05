@@ -11,7 +11,11 @@ use winter_workspace_core::{
     OsPrograms, PinPorts, ProcessEnv, ReadFiles, RepoMessage, RunPrograms, StreamError,
     Termination, Workspace, dispatch_hooks, load_workspace,
 };
-use winter_workspace_test_support::{TempTree, WorkspaceBuilder, invoke, snapshot};
+use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
+
+#[macro_use]
+#[path = "support/contained.rs"]
+mod contained;
 
 struct Fixture {
     tree: TempTree,
@@ -141,41 +145,6 @@ fn error(repo: &str, error: HookError) -> InitEvent {
         repo: repo.into(),
         error: RepoMessage::Hook(error).to_string(),
     }
-}
-
-// Every real-script case has the runner's outer deadline, even though product hooks have none.
-fn contained(name: &str) {
-    let tree = TempTree::new().expect("runner tree");
-    let mut invocation = tree.invocation(&std::env::current_exe().expect("test executable"));
-    invocation.args = ["--ignored", "--exact", name].map(Into::into).to_vec();
-    invocation.env.set("WINTER_TEST_FIXTURE", name);
-    invocation.env.set(
-        "WINTER_TEST_TMPDIR",
-        tree.root().join("tmp").to_str().expect("path"),
-    );
-    let observed = invoke(invocation).expect("bounded fixture");
-    assert_eq!(
-        observed.exit,
-        winter_workspace_test_support::Exit::Code(0),
-        "{observed:?}"
-    );
-}
-
-macro_rules! case {
-    ($test:ident, $fixture:ident, $body:block) => {
-        #[test]
-        fn $test() {
-            contained(stringify!($fixture));
-        }
-        #[test]
-        #[ignore]
-        fn $fixture() {
-            if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok(stringify!($fixture)) {
-                return;
-            }
-            $body
-        }
-    };
 }
 
 case!(ordered_success_failure_and_absent_phase, ordered_fixture, {

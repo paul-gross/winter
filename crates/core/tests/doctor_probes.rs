@@ -10,7 +10,11 @@ use winter_workspace_core::{
     ProcessEnv, RunPrograms, Workspace, load_workspace, resolve_extensions, run_extension_probes,
     run_workspace_probe,
 };
-use winter_workspace_test_support::{TempTree, WorkspaceBuilder, invoke};
+use winter_workspace_test_support::{TempTree, WorkspaceBuilder};
+
+#[macro_use]
+#[path = "support/contained.rs"]
+mod contained;
 
 struct Fixture {
     tree: TempTree,
@@ -114,41 +118,6 @@ impl RunPrograms for Unstartable {
         self.0.lock().expect("calls").push(call.args[0].into());
         Err(io::Error::other("spawn fault"))
     }
-}
-
-// Every real-script case has the runner's outer deadline, even though product probes have none.
-fn contained(name: &str) {
-    let tree = TempTree::new().expect("runner tree");
-    let mut invocation = tree.invocation(&std::env::current_exe().expect("test executable"));
-    invocation.args = ["--ignored", "--exact", name].map(Into::into).to_vec();
-    invocation.env.set("WINTER_TEST_FIXTURE", name);
-    invocation.env.set(
-        "WINTER_TEST_TMPDIR",
-        tree.root().join("tmp").to_str().expect("path"),
-    );
-    let observed = invoke(invocation).expect("bounded fixture");
-    assert_eq!(
-        observed.exit,
-        winter_workspace_test_support::Exit::Code(0),
-        "{observed:?}"
-    );
-}
-
-macro_rules! case {
-    ($test:ident, $fixture:ident, $body:block) => {
-        #[test]
-        fn $test() {
-            contained(stringify!($fixture));
-        }
-        #[test]
-        #[ignore]
-        fn $fixture() {
-            if std::env::var("WINTER_TEST_FIXTURE").as_deref() != Ok(stringify!($fixture)) {
-                return;
-            }
-            $body
-        }
-    };
 }
 
 case!(

@@ -42,9 +42,10 @@ Choose the lowest tier that can make the claim:
   `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
   `/bin/sh` and base utilities on the pinned `PATH`.
   To contain a real-script case, the test may read its own test executable's path and start an ignored child fixture
-  through bounded `invoke`, guarded by `WINTER_TEST_FIXTURE` as in
-  [Tests that must fail](#tests-that-must-fail). The child uses the tree's pinned snapshot; the runner kills its owned
-  process group and reaps its child on failure as on success. Keep script descendants in that owned group.
+  through bounded `invoke`, guarded by `WINTER_TEST_FIXTURE` as in [Tests that must fail](#tests-that-must-fail). The
+  scaffold `crates/core/tests/support/contained.rs` owns that child and its `case!` macro; a test file declares it by
+  `#[path]` and holds no copy of either. The child uses the tree's pinned snapshot; the runner kills its owned process
+  group and reaps its child on failure as on success. Keep script descendants in that owned group.
   This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
   harness, not hook dispatch, the probe runners, or the lint runners: product hooks, probes, and lint scripts have no
   deadline.
