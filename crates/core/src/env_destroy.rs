@@ -354,7 +354,9 @@ impl Target<'_, '_, '_> {
             return Ok(());
         }
         self.stop_services()?;
-        self.run_hooks()?;
+        if !self.run_hooks(options.strict)? {
+            return Ok(());
+        }
         if !self.remove_worktrees(&inventory, options.force)? {
             return Ok(());
         }
@@ -787,9 +789,9 @@ impl Target<'_, '_, '_> {
     }
 
     /// Runs the `on_env_destroy` hook of each adopted extension in the environment directory, while its
-    /// worktrees are still there. A hook that fails fails the target, and the teardown goes on. The hooks are
+    /// worktrees are still there. A hook that fails fails the target, and strict mode stops the teardown. The hooks are
     /// started through the target's ports, which drop the inherited variables that locate a repository.
-    fn run_hooks(&mut self) -> Result<(), Termination> {
+    fn run_hooks(&mut self, strict: bool) -> Result<bool, Termination> {
         let (sink, diagnostics) = (&mut *self.sink, &mut *self.diagnostics);
         let mut emit = |event: InitEvent| sink(&event, diagnostics);
         let scope = Scope::Env {
@@ -805,7 +807,15 @@ impl Target<'_, '_, '_> {
             &mut emit,
         )?;
         self.success &= ran;
-        Ok(())
+        if !ran && strict {
+            let message = RepoMessage::StrictAbort {
+                env: self.name.to_owned(),
+                phase: StrictPhase::Hook,
+            };
+            self.env_error(message.to_string())?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// The warning of a refusal made before any provider was called.

@@ -3171,19 +3171,19 @@ rewrite them.
       `block`, and `index`.
     - `prov-both`: exit 0, `provision.log` unchanged since `prov-strict.log`, `xi/` gone.
 
-14. **Environment hooks.** Create two environments, then declare a standalone extension whose `on_env_destroy` hook
-    reports where it runs and fails for `pi`:
+14. **Environment hooks.** Create three environments, then declare a standalone extension whose `on_env_destroy` hook
+    reports where it runs and fails for `pi` and `rho`:
 
     ```bash
-    for env in omicron pi; do run "init-$env" ws init "$env" </dev/null; done
-    grep -E '^(omicron|pi) = ' "$ws/.winter/state.toml" >"$evidence/hook.indexes"
+    for env in omicron pi rho; do run "init-$env" ws init "$env" </dev/null; done
+    grep -E '^(omicron|pi|rho) = ' "$ws/.winter/state.toml" >"$evidence/hook.indexes"
     mkdir -p "$ws/hooker"
     printf '[hooks]\non_env_destroy = "hook"\n' >"$ws/hooker/winter-ext.toml"
     cat >"$ws/hooker/hook" <<'EOF'
     #!/bin/sh
     echo "$PWD|$WINTER_ENV|$WINTER_ENV_INDEX"
     test -e api/.git && echo api-present
-    test "$WINTER_ENV" != pi
+    test "$WINTER_ENV" != pi && test "$WINTER_ENV" != rho
     EOF
     chmod +x "$ws/hooker/hook"
     printf '[[standalone_repository]]\nname = "hooker"\n' >>"$ws/.winter/config.toml"
@@ -3191,9 +3191,11 @@ rewrite them.
     run hook ws destroy omicron --no-provision-teardown --json </dev/null
     run hook-fail ws destroy pi --no-provision-teardown </dev/null
     kept hook-fail pi
+    run hook-strict ws destroy rho --force --strict --json </dev/null
+    kept hook-strict rho
     ```
 
-    Expect both `init-*` to exit 0, and:
+    Expect all three `init-*` to exit 0, and:
 
     - `hook-dry`: exit 0, no event of `hooker`, and `omicron/` kept.
     - `hook`: exit 0; the events of `hooker` are `cmd_started` for `hook on_env_destroy`, the output lines
@@ -3201,6 +3203,8 @@ rewrite them.
       `cmd_completed` 0 and `hook_ran` at `$ws/omicron`, all before the first `worktree_removed`; `omicron/` is gone.
     - `hook-fail`: exit 1; stdout shows the hook's line for `pi` with its recorded index and `api-present`; stderr
       holds `[hooker] ERROR: hook on_env_destroy exited with code 1`; `pi/` is gone and `hook-fail.kept` is empty.
+    - `hook-strict`: exit 1; the hook's error precedes a `repo_error` naming `on_env_destroy hook` and `--strict`.
+      Earlier provision events remain in stdout; `hook-strict.kept` holds `worktree`, `block`, and `index`.
 
 **Success.** Every step has the stated exit, streams, and state; nothing a step does not name changes in a sibling
 environment or in `projects/`; and after the last step, `g -C "$tree/remote.git" show-ref | cmp -

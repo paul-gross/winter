@@ -35,7 +35,8 @@ input exits 1 with `aborted` and nothing done. One literal name never asks.
 - `--no-provision-teardown` skips the `destroy` of the provision handlers. The services are still stopped.
 - `--strict` keeps the environment when a provision teardown fails: the failure is reported, the run of that
   environment stops before its services are stopped, and its worktrees, exclude block, and index stay. Without it, the
-  failure is reported, the environment's exit is 1, and the teardown goes on.
+  failure is reported, the environment's exit is 1, and the teardown goes on. A failing environment hook also stops
+  that environment with its worktrees, directory, exclude block, and index kept. Earlier teardown effects remain.
 - `--dry-run` does not ask, and reports what would be removed and kept. It writes nothing, runs and lists no
   `on_env_destroy` hook, and it lists each provision handler that would run as `would_provision_teardown`. It refuses
   as the real run would: a nested workspace that cannot be read, with `--force` too, and without it a dirty environment
@@ -100,8 +101,8 @@ After the services are stopped and before any worktree is removed, each adopted 
 one at a time in extension order, in `<root>/<env>` while its worktrees still exist. It gets `WINTER_ENV`,
 `WINTER_ENV_INDEX`, and `WINTER_PORT_BASE`. The index is the one the registry records for the environment, or else the
 one `winter-workspace ws index <env>` suggests. A hook that fails to start or exits non-zero fails that environment,
-whose exit is then 1, and stops no other hook; the teardown continues, and the worktrees, the directory, the exclude
-block, and the index go as they would have.
+whose exit is then 1, and stops no other hook. Without `--strict`, the teardown continues, and the worktrees, the
+directory, the exclude block, and the index go as they would have. With `--strict`, they stay.
 
 No hook runs for an environment that a refusal, a nested workspace, or a `--strict` provision teardown failure keeps, or
 whose directory is already gone.

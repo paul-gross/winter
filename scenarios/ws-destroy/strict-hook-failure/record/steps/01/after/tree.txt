@@ -1,0 +1,21 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d ws
+d ws/.git
+d ws/.winter
+f - c6ce089ff3b20e0cad00c37694883d116255bea5 ws/.winter/config.toml
+f - 440db8e50f6ddef8ac77763f081d0c358291c8b4 ws/.winter/state.toml
+d ws/feat
+d ws/feat/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/feat/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/feat/api/README.md
+d ws/hooker
+f x 526d7ed604206ab820067e2e803b777e5321d5a7 ws/hooker/hook
+f - 05f6c50dae6ed4437b9145e4e11dd097bb48d1e2 ws/hooker/winter-ext.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
