@@ -1509,8 +1509,11 @@ Exercises the process-compose provider against a real process-compose daemon thr
 `context setup/service-orchestration` says what the run showed. Use it when changing the provider or the process-compose
 topic text. No automated tier starts a real process-compose, so it alone shows the dependency order, a repeated `up`
 updating a running daemon, the log truncation a restart makes and the follow over it, the recovery of a killed daemon,
-the refusal of a live one that does not answer, the wait on a stopped one, and the fallback socket. Complete the feature
-environment's provision step before building there. It needs Linux and process-compose 1.122.0 on the host's `PATH`.
+the refusal of a live one that does not answer, the unbounded wait on a stopped one, and the fallback socket. It does
+not show a `url` probe, a restart policy or startup retries, a failing probe and its threshold, or the restart a changed
+`--timeout` or substituted value makes; those claims of the topic rest on the code and the supervisor's documentation.
+Complete the feature environment's provision step before building there. It needs Linux and exactly process-compose
+1.122.0 on the host's `PATH`.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run. Run
@@ -1518,12 +1521,14 @@ from the checkout after bootstrap, in one Bash shell without `set -e`, since the
 statuses. The host may run process-compose daemons and a `winter` binary of its own: the fixture never reaches either.
 Every invocation runs through `run`, whose `PATH` is `$tree/bin` and the base system only: `$tree/bin` holds a link to
 the host's process-compose, so no other program of its directory is found, and a stand-in `winter` that answers
-`env <scope> --resolve` with one fixed `export` and never starts the built binary. `XDG_RUNTIME_DIR` is `$tree/run`, so
-a fallback socket can only be made inside the tree. The tree is named short, since the fallback socket path must fit 107
-bytes. The scopes are `workspace`, the feature environment `alpha`, and one whose name is just long enough that its
-primary socket path does not fit. Each service runs `$tree/bin/svc <name>`, which prints `<name>-<n>` once a second and
-leaves a `sleep 600` child, a grandchild of the daemon, so the command line of every service holds `$tree` and a killed
-daemon leaves something of its session to reap. Never substitute a live workspace for the fixture.
+`env <scope> --resolve` with one fixed `export` and never starts the built binary. `TMPDIR` is `$tree/tmp`, where every
+process-compose client writes its own log, and `XDG_RUNTIME_DIR` is `$tree/run`, so a fallback socket can only be made
+inside the tree. The tree is named short, since the fallback socket path must fit 107 bytes. The scopes are `workspace`,
+the feature environment `alpha`, and one whose name is just long enough that its primary socket path does not fit; which
+path a scope takes depends on the length of the temporary root, so the cases read the socket from `state.json`. Each
+service runs `$tree/bin/svc <name>`, which prints `<name>-<n>` once a second and leaves a `$tree/bin/linger` child, a
+grandchild of the daemon, so a killed daemon leaves something of its session to reap, and every process of the run but
+a `sleep` has `$tree` on its command line. Never substitute a live workspace for the fixture.
 
 ```bash
 cargo build --workspace --locked || exit 1
@@ -1541,8 +1546,8 @@ while :; do
 done
 tree=$(mktemp -d "$root/mpc.XXXXXX") || exit 1
 ws=$tree/workspace; evidence=$root/mpc-evidence.${tree##*.}
-mkdir -p "$ws/.winter/config/service-process-compose" "$ws/alpha" "$tree/bin" "$tree/home" "$tree/run" "$evidence" ||
-  exit 1
+mkdir -p "$ws/.winter/config/service-process-compose" "$ws/alpha" "$tree/bin" "$tree/home" "$tree/run" "$tree/tmp" \
+  "$evidence" || exit 1
 printf 'service_prefix = "mpc"\n' >"$ws/.winter/config.toml"
 ln -s "$(realpath "$pc")" "$tree/bin/process-compose"
 cat >"$tree/bin/winter" <<'STAND'
@@ -1550,12 +1555,13 @@ cat >"$tree/bin/winter" <<'STAND'
 test "$1" = env && test "$3" = --resolve || { echo "stand-in winter: unexpected $*" >&2; exit 2; }
 printf 'export MPC_SCOPE=%s\n' "$2"
 STAND
-cat >"$tree/bin/svc" <<'SVC'
+cat >"$tree/bin/svc" <<SVC
 #!/bin/sh
-sleep 600 &
-i=0; while :; do i=$((i+1)); echo "$1-$i"; sleep 1; done
+"$tree/bin/linger" &
+i=0; while :; do i=\$((i+1)); echo "\$1-\$i"; sleep 1; done
 SVC
-chmod +x "$tree/bin/winter" "$tree/bin/svc"
+printf '#!/bin/sh\nwhile :; do sleep 5; done\n' >"$tree/bin/linger"
+chmod +x "$tree/bin/winter" "$tree/bin/svc" "$tree/bin/linger"
 long=l; while test $(( ${#ws} + 1 + ${#long} + 32 )) -le 107; do long=${long}l; done
 mkdir "$ws/$long" || exit 1
 printf '[env_index]\nalpha = 1\n%s = 2\n' "$long" >"$ws/.winter/state.toml"
@@ -1566,18 +1572,19 @@ for scope in "$ws" "$ws/alpha" "$ws/$long"; do
   if test ${#primary} -le 107; then kind=primary; else kind=fallback; fi
   printf '%s: %s, primary %s bytes\n' "$scope" "$kind" ${#primary}
 done | tee "$evidence/sockets.txt"
+pcenv() { env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" "TMPDIR=$tree/tmp" OTEL_SDK_DISABLED=true \
+  "XDG_RUNTIME_DIR=$tree/run" "$@"; }
 run() { # run <name> <arguments>...: the exit, stdout, and stderr of one invocation, kept under evidence
   name=$1; shift
-  (cd "$ws" && env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" OTEL_SDK_DISABLED=true \
-    "XDG_RUNTIME_DIR=$tree/run" "$B" "$@") >"$evidence/$name.out" 2>"$evidence/$name.err"
+  (cd "$ws" && pcenv "$B" "$@") >"$evidence/$name.out" 2>"$evidence/$name.err"
   code=$?
   printf '%s: %s -> exit %s\n' "$name" "$*" "$code"
   cat "$evidence/$name.out" "$evidence/$name.err"
 }
-found=$(env -i "PATH=$tree/bin:/usr/bin:/bin" sh -c 'command -v winter')
+found=$(pcenv sh -c 'command -v winter')
 test "$found" = "$tree/bin/winter" || { printf 'winter resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
-env -i "PATH=$tree/bin:/usr/bin:/bin" "HOME=$tree/home" process-compose version 2>/dev/null |
-  grep -q '^Version: *v1\.122\.0$' || { echo 'process-compose is not 1.122.0' >&2; exit 1; }
+pcenv process-compose version 2>/dev/null | grep -q '^Version: *v1\.122\.0$' ||
+  { echo 'process-compose is not 1.122.0' >&2; exit 1; }
 cat >"$ws/.winter/config/service-process-compose/config.toml" <<TOML
 [[service]]
 name = "cache"
@@ -1601,55 +1608,66 @@ cmd = "$tree/bin/svc worker"
 TOML
 st=$ws/alpha/.winter/process-compose
 sid() { sed 's/.*"sid":\([0-9]*\).*/\1/' "$st/state.json"; }
+sock() { sed 's/.*"socket":"\([^"]*\)".*/\1/' "$st/state.json"; }
 ```
 
-`$ws` and `$ws/alpha` take the primary socket where `sockets.txt` says so, and `$ws/$long` the fallback. process-compose
-prints a notice of a newer version on stderr, which `run` shows; it is not a failure. `ps -o pid,args -s "$(sid)"`
-lists the processes of `alpha`'s daemon session. Run the cases in order, with `sleep 2` after each start.
+`sockets.txt` names the scopes that take the primary socket and those that take the fallback. process-compose prints a
+notice of a newer version on stderr, which `run` shows; it is not a failure. `ps -o pid,args -s "$(sid)"` lists the
+processes of `alpha`'s daemon session, and `sock` prints its socket. Run the cases in order, with `sleep 2` after each
+start.
 
 1. **Up.** `run up service up alpha --wait`, then `run status service status --json`. `up` exits 0. The document shows
    `workspace/cache`, and `alpha`'s `db`, `api`, and `worker`, `running`, with `db` and `api` `healthy`, and the `since`
-   of `api` after that of `db`. `$long`'s services are `stopped`. `tr '\0' '\n' </proc/$(pgrep -f "$tree/bin/svc
-   api$")/environ` holds `MPC_SCOPE=alpha`: the launch line ran the stand-in.
+   of `api` after that of `db`. `$long`'s services are `stopped`.
+   `tr '\0' '\n' </proc/$(pgrep -f "$tree/bin/svc api$")/environ` holds `MPC_SCOPE=alpha`: the launch line ran the
+   stand-in.
 2. **Repeated up.** `pgrep -af "$tree/bin/svc"`, `run up-again service up alpha`, and `pgrep -af "$tree/bin/svc"` again:
-   every pid is kept. Then change `api`'s `cmd` to `$tree/bin/svc api-v2` in `config.toml` and `run up-changed service
-   up alpha`: `api-v2` has a new pid, and `db`, `worker`, and `cache` keep theirs. The first line of
-   `$st/logs/api.log` holds `api-v2-1`.
-3. **Undeclared.** Remove the `worker` table from `config.toml`, then `run up-removed service up alpha` and `run
-   status-removed service status --json alpha`: no `worker` in the document, and none in `pgrep -af "$tree/bin/svc"`.
+   every pid is kept. Then change `api`'s `cmd` to `$tree/bin/svc api-v2` in `config.toml` and
+   `run up-changed service up alpha`: `api-v2` has a new pid, and `db`, `worker`, and `cache` keep theirs. The first
+   line of `$st/logs/api.log` holds `api-v2-1`.
+3. **Undeclared.** Remove the `worker` table from `config.toml`, then `run up-removed service up alpha` and
+   `run status-removed service status --json alpha`: no `worker` in the document, and none in
+   `pgrep -af "$tree/bin/svc"`.
 4. **Partial down.** `run down-api service down alpha/api`, then `ps -o pid,args -s "$(sid)"`: the daemon and `db`
    remain, and no `api`. Then `run up-api service up alpha` starts `api` again.
-5. **Follow and restart.** `set -m; run follow service logs --follow workspace alpha & fp=$!; set +m`, then
-   `sleep 4; run restart-db service restart alpha/db; sleep 1; head -1 $st/logs/db.log`, then
-   `sleep 4; kill -INT -- -$fp; wait $fp`. The restart exits 0, and the log's first line holds `db-1`: the restart
-   truncated it. `run` prints the follow's exit, 130, with an empty `follow.err`. `follow.out` holds lines of
-   `workspace/cache`, `alpha/db`, and `alpha/api`; the `alpha/db` lines count up from `db-1`, then start again at
-   `db-1` after the restart, and no line of the run before the restart appears twice. `pgrep -af "$tree/bin/svc"` shows
-   every service still running.
-6. **Killed daemon.** `s=$(sid); kill -KILL $s; sleep 1; ps -o pid,args -s $s`: only the `sleep 600` grandchildren are
-   left. `run down-killed service down alpha` exits 0 with one warning that it ended 2 leftover processes of the daemon
-   at the socket; `ps -o pid,args -s $s` lists nothing; `$st` holds neither `pc.sock` nor `state.json`.
-7. **Daemon that does not answer.** `run up-live service up alpha; s=$(sid); rm "$st/pc.sock"; : >"$st/pc.sock"`, then
+5. **Follow and restart.** `set -m; run follow service logs --follow --tail all workspace alpha & fp=$!; set +m`, then
+   `sleep 4; n=$(wc -l <"$st/logs/db.log"); last=$(tail -1 "$st/logs/db.log")`, then
+   `run restart-db service restart alpha/db; sleep 1; wc -l <"$st/logs/db.log"; grep -cF -- "$last" "$st/logs/db.log"`,
+   then `sleep 4; kill -INT -- -$fp; wait $fp`. The restart exits 0. The log holds fewer lines than `n` and no copy of
+   `$last`, and its first line holds `db-1`: the restart truncated it. `run` prints the follow's exit, 130, with an
+   empty `follow.err`. `follow.out` holds lines of `workspace/cache`, `alpha/db`, and `alpha/api`; the `alpha/db` lines
+   count up from `db-1`, then start again at `db-1` after the restart, and no line of the run before the restart
+   appears twice. `pgrep -af "$tree/bin/svc"` shows every service still running.
+6. **Killed daemon.** `s=$(sid); k=$(sock); kill -KILL $s; sleep 1; ps -o pid,args -s $s`: only `linger` processes and
+   their `sleep` children are left. `run down-killed service down alpha` exits 0 with one warning that it ended the
+   leftover processes of the daemon at `$k`; `ps -o pid,args -s $s` lists nothing; neither `$k` nor `$st/state.json`
+   exists.
+7. **Daemon that does not answer.** `run up-live service up alpha; s=$(sid); k=$(sock); rm "$k"; : >"$k"`, then
    `run up-refused service up alpha` and `run down-refused service down alpha`: each exits 1 naming session `$s` and
-   the socket, and `ps -o pid,args -s $s` still lists the daemon and every service. Then `kill -TERM $s; sleep 2` and
-   `run down-ended service down alpha`: exit 0, the session is empty, and the socket and `state.json` are gone.
-8. **Stopped daemon.** `run up-stop service up alpha; s=$(sid); kill -STOP $s`, then `run up-stopped service up alpha &
-   up=$!; sleep 30; ps -o pid,stat,args -s $s`: after 30 seconds the `up` still runs, a `process-compose … process list`
-   client waits on the socket, and the session's processes are all there: nothing was signalled. Then
-   `kill -CONT $s; wait $up`: the `up` exits 0 within a few seconds. Record how long the `up` waited.
+   `$k`, and `ps -o pid,args -s $s` still lists the daemon and every service. Then `kill -TERM $s; sleep 2` and
+   `run down-ended service down alpha`: exit 0, the session is empty, and neither `$k` nor `$st/state.json` exists.
+8. **Stopped daemon.** `run up-stop service up alpha; s=$(sid); k=$(sock); kill -STOP $s; t0=$(date +%s)`, then
+   `run up-stopped service up alpha --timeout 5 & up=$!; sleep 30`, then `pgrep -af 'process list' | grep -F -- "$k"`
+   and `ps -o pid,stat,args -s $s`: 30 seconds on, six times the `--timeout`, the `up` still runs, one
+   `process-compose … process list` client of `$k` waits, and the session's processes are all there with the daemon in
+   state `T`: nothing was signalled. Then `kill -CONT $s; wait $up; echo $(( $(date +%s) - t0 ))`: the `up` exits 0
+   within a few seconds of the SIGCONT. Record how long it waited.
 9. **Long scope root.** `run up-long service up $long`, then `cat $ws/$long/.winter/process-compose/state.json` and
    `stat -c %a "$tree/run/winter-pc-$(id -u)"`: exit 0, the `socket` is `$tree/run/winter-pc-<uid>/<16 hex>.sock`, and
    the directory's mode is `700`.
 10. **The topic.** `run topic context setup/service-orchestration`: the `## process-compose` section agrees with cases 1
     to 9: the dependency order, the update of a repeated `up`, the truncation by a restart and the follow over it, the
     recovery of a killed daemon, the refusal of a live one that does not answer, the unbounded wait on a stopped one,
-    and the fallback socket. It claims nothing the run contradicted.
+    and the fallback socket. It claims nothing the run contradicted. The claims this method does not show, named above,
+    are not judged here.
 
 **Success.** Every case ends as stated. `run final-alpha service down alpha`, `run final-long service down $long`, and
 `run final-workspace service down workspace` each exit 0, after which `pgrep -af "$tree"` finds nothing and
-`$tree/run/winter-pc-<uid>/` is empty. Nothing outside `$tree` and `$evidence` changed, and no host daemon was reached.
-The evidence under `$evidence` is retained outside the tree; remove only the exact fresh directory: `cd "$root"`, then
-`case "$tree" in "$root"/mpc.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
+`$tree/run/winter-pc-<uid>/` is empty. Nothing outside `$tree` and `$evidence` changed: every process-compose client log
+is under `$tree/tmp`, and no host daemon was reached. When a run ends early, end its processes first, all of them
+started from `$tree`: `pkill -CONT -f -- "$tree"`, then `pkill -KILL -f -- "$tree"`, then `pgrep -af "$tree"` finds
+nothing. The evidence under `$evidence` is retained outside the tree; remove only the exact fresh directory:
+`cd "$root"`, then `case "$tree" in "$root"/mpc.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 
 ### `workspace:manual-interrupt`
 
