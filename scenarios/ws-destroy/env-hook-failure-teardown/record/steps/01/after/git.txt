@@ -1,0 +1,134 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    refs/heads/main
+refs
+    refs/heads/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    b43f581c8c03193f8e301075a93aad136296d2ca
+    refs/heads/main
+refs
+    refs/heads/main b43f581c8c03193f8e301075a93aad136296d2ca  
+worktrees
+    worktree <ROOT>/ws
+    HEAD b43f581c8c03193f8e301075a93aad136296d2ca
+    branch refs/heads/main
+    
+status
+    # branch.oid b43f581c8c03193f8e301075a93aad136296d2ca
+    # branch.head main
+    ? .winter/state.toml
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+    # >>> winter-dir/feat (managed by winter)
+    /feat/
+    # <<< winter-dir/feat
+log
+    refs/heads/main
+    b43f581c8c03193f8e301075a93aad136296d2ca  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
+
+repository
+    ws/feat/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+head
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    refs/heads/feat
+refs
+    refs/heads/feat 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+    refs/heads/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  refs/remotes/origin/main
+    refs/remotes/origin/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+status
+    # branch.oid 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    # branch.head feat
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/feat
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
+    refs/heads/main
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
+
+repository
+    ws/projects/api
+    kind: main
+dot-git
+    directory
+head
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    refs/heads/main
+refs
+    refs/heads/feat 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+    refs/heads/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  refs/remotes/origin/main
+    refs/remotes/origin/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
+worktrees
+    worktree <ROOT>/ws/projects/api
+    HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/feat/api
+    HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    branch refs/heads/feat
+    
+status
+    # branch.oid 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/feat
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
+    refs/heads/main
+    7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api

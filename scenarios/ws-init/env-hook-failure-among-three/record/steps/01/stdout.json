@@ -1,0 +1,11 @@
+{"target":"feat","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/feat/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/ws/feat/api","repo":"api","type":"repo_action"}
+{"command":"hook on_env_init","repo":"a","type":"cmd_started"}
+{"command":"hook on_env_init","repo":"a","returncode":0,"type":"cmd_completed"}
+{"action":"hook_ran","detail":"on_env_init","location":"<ROOT>/ws/feat","repo":"a","type":"repo_action"}
+{"command":"hook on_env_init","repo":"b","type":"cmd_started"}
+{"line":"hook-failed","repo":"b","type":"cmd_output_line"}
+{"command":"hook on_env_init","repo":"b","returncode":3,"type":"cmd_completed"}
+{"error":"hook on_env_init exited with code 3","repo":"b","type":"repo_error"}
+{"success":false,"target":"feat","type":"target_completed"}

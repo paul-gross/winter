@@ -1,0 +1,41 @@
+summary = "An on_env_init script without its execute bit is refused for that extension, which fails the run 1, and the other extension's hook still runs."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[stub]]
+name = "hookcall"
+exit = 0
+env = [
+  "WINTER_WORKSPACE_DIR",
+  "WINTER_EXT_DIR",
+  "WINTER_EXT_PREFIX",
+  "WINTER_EXT_CONFIG_DIR",
+  "WINTER_SERVICE_PREFIX",
+  "WINTER_WORKSPACE_PORT_BASE",
+  "WINTER_ENV",
+  "WINTER_ENV_INDEX",
+  "WINTER_PORT_BASE",
+]
+
+[compare]
+message_text = ["/error"]
+
+[[compare.fan_out]]
+types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
+key = "/repo"
+
+[[step]]
+args = ["ws", "init", "feat", "--json"]
+stdout = "json-lines"

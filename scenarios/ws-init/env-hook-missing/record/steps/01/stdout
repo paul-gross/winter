@@ -1,0 +1,8 @@
+{"type": "target_started", "target": "feat"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/feat/"}
+{"type": "repo_action", "repo": "api", "location": "<ROOT>/ws/feat/api", "action": "worktree_created", "detail": ""}
+{"type": "repo_error", "repo": "a", "error": "hook `missing.sh` not found at <ROOT>/ws/a/missing.sh"}
+{"type": "cmd_started", "repo": "b", "command": "hook on_env_init"}
+{"type": "cmd_completed", "repo": "b", "command": "hook on_env_init", "returncode": 0}
+{"type": "repo_action", "repo": "b", "location": "<ROOT>/ws/feat", "action": "hook_ran", "detail": "on_env_init"}
+{"type": "target_completed", "target": "feat", "success": false}

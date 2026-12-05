@@ -1,0 +1,5 @@
+[[project_repository]]
+name = "api"
+
+[[standalone_repository]]
+name = "a"

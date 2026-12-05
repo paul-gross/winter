@@ -1,0 +1,4 @@
+{"type": "target_started", "target": "feat"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/feat/"}
+{"type": "repo_action", "repo": "api", "location": "<ROOT>/ws/feat/api", "action": "worktree_created", "detail": ""}
+{"type": "target_completed", "target": "feat", "success": true}

@@ -1,0 +1,3 @@
+[a] ✗ hook on_env_destroy (exit 3)
+[a] ERROR: hook on_env_destroy exited with code 3
+on_env_destroy failed for extension a
