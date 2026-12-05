@@ -1,0 +1,4 @@
+name = "scout"
+description = "Explores the code"
+model = "gpt-6.1-sol"
+developer_instructions = "Explore the code."
