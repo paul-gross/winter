@@ -1,0 +1,22 @@
+summary = "A first ws init projects the two skills and one agent of a project repository whose checkout holds a manifest, and a second run changes nothing."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "skills/beta/SKILL.md" = "---\ndescription: Beta skill\n---\n\n# Beta\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

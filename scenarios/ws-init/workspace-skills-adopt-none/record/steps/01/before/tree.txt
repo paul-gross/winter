@@ -1,0 +1,13 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d ws
+d ws/.git
+d ws/.winter
+f - 1ee60191440566eea4da344037479bc6e2c2d06a ws/.winter/config.toml
+d ws/skills
+d ws/skills/alpha
+f - ce7356cbf64d91ccb89b633ed9587e974b284f0d ws/skills/alpha/SKILL.md
+d ws/skills/beta
+f - 1063c83316835dfee49b37089450b5fb3a908ee4 ws/skills/beta/SKILL.md

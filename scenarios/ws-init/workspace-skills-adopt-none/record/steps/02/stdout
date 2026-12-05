@@ -1,0 +1,3 @@
+{"type": "target_started", "target": "projects/"}
+{"type": "repo_action", "repo": "workspace", "location": "<ROOT>/ws/skills", "action": "workspace_skills_installed", "detail": "prefix=ws skills=2"}
+{"type": "target_completed", "target": "projects/", "success": true}

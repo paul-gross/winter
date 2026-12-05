@@ -1,0 +1,12 @@
+summary = "With adopt_extensions = \"none\" a first ws init still projects the workspace's own two skills into every harness under the default prefix, and a second run repeats its one line and changes nothing."
+
+[fixture]
+workspace_git = true
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"

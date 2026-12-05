@@ -1,0 +1,6 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"error":"extension kit has SKILL.md files with frontmatter `name` set, which would override the prefixed directory name and break namespacing. Remove the `name` field so the directory name (set by winter) is authoritative. Offenders: alpha/SKILL.md sets `name: alpha`","repo":"kit","type":"repo_error"}
+{"success":false,"target":"standalone/","type":"target_completed"}
