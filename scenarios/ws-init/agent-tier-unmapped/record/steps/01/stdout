@@ -1,0 +1,11 @@
+{"type": "target_started", "target": "projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/projects/"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/.winter/logs/"}
+{"type": "target_completed", "target": "projects/", "success": true}
+{"type": "target_started", "target": "standalone/"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "cloned", "detail": ""}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit", "action": "extension_installed", "detail": "prefix=kit skills=1"}
+{"type": "repo_action", "repo": "kit", "location": "<ROOT>/ws/kit/agents/fast.md", "action": "agent_render_warning", "detail": "agent 'fast': model tier 'swift' has no mapping for vendor 'codex'; add a 'codex' entry under [model_tiers.swift]"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "kit"}
+{"type": "repo_action", "repo": "winter-extensions", "location": "<ROOT>/ws/AGENTS.winter.md", "action": "agents_winter_updated", "detail": "kit"}
+{"type": "target_completed", "target": "standalone/", "success": true}

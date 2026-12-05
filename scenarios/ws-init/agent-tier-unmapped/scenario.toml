@@ -1,0 +1,25 @@
+summary = "An agent whose custom tier maps no Codex model is reported as a render warning and written to no harness, while the agent beside it is projected."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "agents/fast.md" = "---\nname: fast\ndescription: Answers quickly\nmodel: swift\n---\n\nAnswer quickly.\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
+
+[compare]
+message_text = ["/detail"]
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"

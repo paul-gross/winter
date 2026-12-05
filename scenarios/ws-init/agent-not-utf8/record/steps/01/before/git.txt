@@ -1,0 +1,91 @@
+repository
+    remotes/kit.git
+    kind: bare
+head
+    a9d5a1bc8ec5aeb806e37fa738f56a30116100e6
+    refs/heads/main
+refs
+    refs/heads/main a9d5a1bc8ec5aeb806e37fa738f56a30116100e6  
+worktrees
+    worktree <ROOT>/remotes/kit.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    a9d5a1bc8ec5aeb806e37fa738f56a30116100e6  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    054184fecaf64967f6397df4e121d138d19523aa
+    refs/heads/main
+refs
+    refs/heads/main 054184fecaf64967f6397df4e121d138d19523aa  
+worktrees
+    worktree <ROOT>/ws
+    HEAD 054184fecaf64967f6397df4e121d138d19523aa
+    branch refs/heads/main
+    
+status
+    # branch.oid 054184fecaf64967f6397df4e121d138d19523aa
+    # branch.head main
+    1 .M S..U 160000 160000 160000 a9d5a1bc8ec5aeb806e37fa738f56a30116100e6 a9d5a1bc8ec5aeb806e37fa738f56a30116100e6 kit
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    054184fecaf64967f6397df4e121d138d19523aa  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
+
+repository
+    ws/kit
+    kind: main
+dot-git
+    directory
+head
+    a9d5a1bc8ec5aeb806e37fa738f56a30116100e6
+    refs/heads/main
+refs
+    refs/heads/main a9d5a1bc8ec5aeb806e37fa738f56a30116100e6 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD a9d5a1bc8ec5aeb806e37fa738f56a30116100e6  refs/remotes/origin/main
+    refs/remotes/origin/main a9d5a1bc8ec5aeb806e37fa738f56a30116100e6  
+worktrees
+    worktree <ROOT>/ws/kit
+    HEAD a9d5a1bc8ec5aeb806e37fa738f56a30116100e6
+    branch refs/heads/main
+    
+status
+    # branch.oid a9d5a1bc8ec5aeb806e37fa738f56a30116100e6
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+    ? agents/zed.md
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/kit.git
+in-progress
+exclude
+log
+    refs/heads/main
+    a9d5a1bc8ec5aeb806e37fa738f56a30116100e6  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit

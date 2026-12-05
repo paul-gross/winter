@@ -1,0 +1,8 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"extension_installed","detail":"prefix=kit skills=1","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"agent_render_warning","detail":"agent 'rev': common field 'tools' has no equivalent for vendor 'codex' and was dropped","location":"","repo":"kit","type":"repo_action"}
+{"action":"agent_render_warning","detail":"agent 'rev': common field 'tools' has no equivalent for vendor 'opencode' and was dropped","location":"","repo":"kit","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}

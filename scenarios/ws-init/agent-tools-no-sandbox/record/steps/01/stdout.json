@@ -1,0 +1,12 @@
+{"target":"projects/","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/projects/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"/.winter/logs/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"cloned","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"extension_installed","detail":"prefix=kit skills=1","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"agent_render_warning","detail":"agent 'rev': common field 'tools' has no equivalent for vendor 'codex' and was dropped","location":"","repo":"kit","type":"repo_action"}
+{"action":"agent_render_warning","detail":"agent 'rev': common field 'tools' has no equivalent for vendor 'opencode' and was dropped","location":"","repo":"kit","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"kit","location":"<ROOT>/ws/.git/info/exclude","repo":"winter-extensions","type":"repo_action"}
+{"action":"agents_winter_updated","detail":"kit","location":"<ROOT>/ws/AGENTS.winter.md","repo":"winter-extensions","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}

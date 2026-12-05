@@ -1,0 +1,7 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"extension_installed","detail":"prefix=kit skills=1","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"agent_parse_warning","detail":"canonical agent file must begin with a YAML frontmatter block (---)","location":"<ROOT>/ws/kit/agents/bad.md","repo":"kit","type":"repo_action"}
+{"success":true,"target":"standalone/","type":"target_completed"}
