@@ -827,9 +827,9 @@ fn an_agent_named_with_a_separator_is_one_warning_and_writes_nothing_anywhere() 
 }
 
 /// With the agents `a` and `rev` projected and stale copies placed, `break_rev` makes `rev.md` a source the
-/// pass fails on, or answers false when it cannot on this host. The run reports one error naming the file,
-/// writes the copies of `a`, which sorts before it, and prunes nothing.
-fn a_failing_source_keeps_every_copy(subject: &str, break_rev: impl Fn(&TempTree) -> bool) {
+/// pass fails on. The run reports one error naming the file, writes the copies of `a`, which sorts before it,
+/// and prunes nothing.
+fn a_failing_source_keeps_every_copy(subject: &str, break_rev: impl Fn(&TempTree)) {
     let (tree, _) = agents_projected(&[
         ("agents/a.md", b"---\ndescription: a\n---\nfirst\n"),
         ("agents/rev.md", REV),
@@ -840,9 +840,7 @@ fn a_failing_source_keeps_every_copy(subject: &str, break_rev: impl Fn(&TempTree
         "kit/agents/a.md",
         b"---\ndescription: a\n---\nsecond\n",
     );
-    if !break_rev(&tree) {
-        return;
-    }
+    break_rev(&tree);
 
     let ended = run(&tree);
     fs::set_permissions(path(&tree, REV_SOURCE), fs::Permissions::from_mode(0o644)).expect("chmod");
@@ -880,11 +878,26 @@ fn a_failing_source_keeps_every_copy(subject: &str, break_rev: impl Fn(&TempTree
 
 #[test]
 fn an_unreadable_agent_file_is_one_error_and_no_copy_is_pruned() {
-    a_failing_source_keeps_every_copy("an agent file of mode 0000", |tree| {
+    a_failing_source_keeps_every_copy("an agent file that cannot be read", |tree| {
         let source = path(tree, REV_SOURCE);
         fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).expect("chmod");
-        // Root reads a file of any mode, so the case is not asked of it.
-        fs::read(&source).is_err()
+        if fs::read(&source).is_err() {
+            return;
+        }
+        // Permissions do not bind the superuser, who reads a file of any mode. A file longer than any
+        // address space is one nobody reads whole: the read ends before it takes a byte.
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let longest = u64::try_from(i64::MAX).expect("a length");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .and_then(|file| file.set_len(longest))
+            .expect("a file system that holds a file of the longest length, for a superuser");
+        assert!(
+            fs::read(&source).is_err(),
+            "neither its mode nor its length keeps this process from reading {}",
+            source.display()
+        );
     });
 }
 
@@ -896,7 +909,6 @@ fn a_date_that_cannot_be_built_is_one_error_and_no_copy_is_pruned() {
             REV_SOURCE,
             b"---\ndescription: rev\ncreated: 2024-02-30\n---\nbody\n",
         );
-        true
     });
 }
 

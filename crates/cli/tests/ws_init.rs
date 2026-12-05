@@ -410,10 +410,30 @@ fn overlapping_initializations_never_show_a_reader_part_of_an_agent_copy() {
     .expect("manifest");
     fs::create_dir(source.join("agents")).expect("agent directory");
 
+    // A participant leaves a mark at its first call of git, so a mark is that of a run under way, and the
+    // worker that started the run has not finished before the run has ended. A pass of reads between the two
+    // is one taken while that run was under way; a pass before the mark or after the worker tells nothing.
+    let marks = tree.root().join("calls");
+    tree.executable(
+        &tree.root().join("bin/git"),
+        &format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\nexport PATH\n: > '{}'/\"$WINTER_TEST_PARTICIPANT\"\nexec git \"$@\"\n",
+            marks.display()
+        ),
+    )
+    .expect("marking git");
+
     let lines = ["the first body\n", "the second body\n"];
     let mut earlier: Option<[(&str, String); 3]> = None;
-    let mut reads = 0_usize;
     for round in 0..6 {
+        for participant in ["first", "second"] {
+            match fs::remove_file(marks.join(participant)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    panic!("round {round}: the mark of {participant}: {error}")
+                }
+                _ => {}
+            }
+        }
         let line = lines[round % 2];
         fs::write(
             source.join("agents/rev.md"),
@@ -426,9 +446,11 @@ fn overlapping_initializations_never_show_a_reader_part_of_an_agent_copy() {
             let first = scope.spawn(|| invoke(invocation(&tree, "first")));
             let second = scope.spawn(|| invoke(invocation(&tree, "second")));
             let mut done = false;
+            let mut during = 0_usize;
             // One more pass after both have ended reads what they left.
             while !done {
                 done = first.is_finished() && second.is_finished();
+                let under_way = [marks.join("first").exists(), marks.join("second").exists()];
                 for (index, (copy, expected)) in current.iter().enumerate() {
                     match fs::read(root.join(copy)) {
                         Ok(found) => {
@@ -447,9 +469,16 @@ fn overlapping_initializations_never_show_a_reader_part_of_an_agent_copy() {
                             "round {round}: {copy}: {error}"
                         ),
                     }
-                    reads += 1;
+                }
+                let still = [!first.is_finished(), !second.is_finished()];
+                if (under_way[0] && still[0]) || (under_way[1] && still[1]) {
+                    during += 1;
                 }
             }
+            assert!(
+                during > 0,
+                "round {round}: no pass of reads was taken while a run was under way"
+            );
             (first.join(), second.join())
         });
         success(
@@ -464,7 +493,6 @@ fn overlapping_initializations_never_show_a_reader_part_of_an_agent_copy() {
         );
         earlier = Some(current);
     }
-    assert!(reads > 6 * 3, "{reads} reads");
 
     success(&invoke(invocation(&tree, "rerun")).expect("bounded third invocation"));
     for (copy, expected) in rev_copies("the second body\n") {

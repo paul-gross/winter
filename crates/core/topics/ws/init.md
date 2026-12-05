@@ -52,12 +52,16 @@ each project adopted as an extension once every standalone has finished:
   standalone whose checkout failed is not projected.
 - Each agent of the extension, a `.md` file of its agents directory, is installed as `<prefix>-<name>` into
   `.claude/agents`, `.codex/agents` (as `.toml`), and `.opencode/agent`, a file rendered for that harness from its
-  model tier. A copy the prefix owns that no agent names any more is removed, and so is a link left at a copy's path.
-  An agent that fails to parse or render is skipped with a warning, and its earlier copies are removed. A `tools`
-  restriction a harness cannot express without its own `sandbox_mode` or `permission` is warned of, and the agent is
-  installed. An agent file that cannot be read, is not UTF-8, or holds a value that cannot be built, and a copy that
-  cannot be written, fail the extension's projection and the target, and remove no copy. The skill pass is skipped
-  only by a refusal that abandons it, which also skips the agents.
+  model tier. A link at a copy's path is replaced by the file, as an update. A copy the prefix owns that no agent
+  names any more is removed. An agent that fails to parse or render is skipped with a warning, and its earlier copies
+  are removed. A `tools` restriction a harness cannot express without its own `sandbox_mode` or `permission` is
+  warned of, and the agent is installed.
+- The agents of an extension fail its projection and the target, and remove no copy, when its `agents_dir` is no
+  string, or an agent file cannot be read, is not UTF-8, or holds a value that cannot be built, or a copy cannot be
+  written. A copy that cannot be removed, or an agent directory that cannot be read, also fails them; the agent
+  directories of the later harnesses are then left as they are.
+- The agents are not projected when the skills were refused outright, because the manifest's `skills_dir` is no
+  string or a `SKILL.md` is not UTF-8; any other failure of the skills still projects the agents.
 - Each repository opted out with `extension = false` then has every skill and agent copy its prefix owns removed from
   the three harnesses, unless that prefix equals, or extends after a hyphen, the prefix of an extension still adopted.
   A skill that cannot be removed, or a harness directory that cannot be read, fails the target without a message; an

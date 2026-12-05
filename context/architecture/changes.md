@@ -447,7 +447,11 @@ declares, is that step's own contract, and the load decides none of it.
 A warning about one extension that a step reports as an event is an `InitEvent::RepoAction` whose `action` is
 `Action::ExtensionWarning`, with the extension's name as `repo`, its source as `location`, and the warning as `detail`;
 `bootstrap::text` writes it on stderr. A step whose contract writes a WARNING log record instead writes it through the
-`Diagnostics` it is handed, never as a line of its own on stdout or stderr.
+`Diagnostics` it is handed, never as a line of its own on stdout or stderr. A step that runs on a fan-out worker is
+handed no `Diagnostics`: a warning of its own kind is an event with an action of its own, such as
+`Action::AgentParseWarning` or `Action::AgentRenderWarning` of the agent pass, and `harness::init_steps::deliver`, which
+the calling thread runs on each event of `reconcile_loaded`, writes the record the action carries before the sink
+receives the event. A new kind of such an action is added to `deliver`.
 
 ## A dependency
 

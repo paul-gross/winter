@@ -1035,6 +1035,231 @@ impl ReadFiles for MemoryFiles {
     }
 }
 
+/// A write of [`MemoryTree`] a test can have it refuse.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// `update` and `replace`.
+    Writes,
+    /// `remove`.
+    Removals,
+    /// `create_dir_all`.
+    Directories,
+}
+
+/// [`MemoryFiles`] that can also be written, for the unit tests of the modules that write through the port.
+///
+/// It reads as the [`MemoryFiles`] it was built over, and `create_dir_all`, `update`, `replace`,
+/// `writable_mode`, and `remove` change or answer from those entries; every other write is `Unsupported`. A
+/// write of a refused kind whose path contains a refused fragment is `PermissionDenied` and changes nothing.
+/// It models no lock, no temporary file, and no permission check of its own.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MemoryTree(std::sync::Mutex<MemoryTreeState>);
+
+/// What a [`MemoryTree`] holds: its entries, and each kind of write it refuses with the path fragment it
+/// refuses it under.
+#[cfg(test)]
+#[derive(Default)]
+struct MemoryTreeState {
+    files: MemoryFiles,
+    refused: Vec<(Refused, String)>,
+}
+
+#[cfg(test)]
+impl MemoryTree {
+    /// A tree that holds the entries of `files` and refuses nothing.
+    pub(crate) fn over(files: MemoryFiles) -> Self {
+        Self(std::sync::Mutex::new(MemoryTreeState {
+            files,
+            refused: Vec::new(),
+        }))
+    }
+
+    /// Refuses from now on each write of `kind` whose path contains `fragment`.
+    pub(crate) fn refuse(&self, kind: Refused, fragment: &str) {
+        self.held().refused.push((kind, fragment.to_owned()));
+    }
+
+    /// Refuses nothing from now on.
+    pub(crate) fn permit_all(&self) {
+        self.held().refused.clear();
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, MemoryTreeState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The entries, to change by a write of `kind` at `path`, unless that write is refused.
+    fn writing(
+        &self,
+        kind: Refused,
+        path: &Path,
+    ) -> io::Result<std::sync::MutexGuard<'_, MemoryTreeState>> {
+        let held = self.held();
+        let text = path.to_string_lossy();
+        if held
+            .refused
+            .iter()
+            .any(|(refused, fragment)| *refused == kind && text.contains(fragment.as_str()))
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        Ok(held)
+    }
+}
+
+#[cfg(test)]
+impl MemoryFiles {
+    /// Where the entry named by `path` is held: the links above it followed, and the name itself not.
+    fn unfollowed(&self, path: &Path) -> io::Result<PathBuf> {
+        let above = path.parent().and_then(|above| self.followed(above));
+        match (above, path.file_name()) {
+            (Some(above), Some(name)) => Ok(above.join(name)),
+            _ => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+        }
+    }
+
+    /// Puts `entry` at `at`, and a directory at every path above it that holds no entry yet.
+    fn put(&mut self, at: PathBuf, entry: MemoryEntry) {
+        for above in at.ancestors().skip(1) {
+            if !above.as_os_str().is_empty() {
+                self.0
+                    .entry(above.to_path_buf())
+                    .or_insert(MemoryEntry::Dir);
+            }
+        }
+        self.0.insert(at, entry);
+    }
+}
+
+#[cfg(test)]
+impl ReadFiles for MemoryTree {
+    fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.held().files.read(path)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.held().files.is_file(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.held().files.exists(path)
+    }
+
+    fn missing(&self, path: &Path) -> bool {
+        self.held().files.missing(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.held().files.is_dir(path)
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        self.held().files.is_executable(path)
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        self.held().files.entries(path)
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        self.held().files.read_link(path)
+    }
+}
+
+#[cfg(test)]
+impl WriteFiles for MemoryTree {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        let mut held = self.writing(Refused::Directories, path)?;
+        let files = &mut held.files;
+        let at = files
+            .followed(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        match files.0.get(&at) {
+            Some(MemoryEntry::Dir | MemoryEntry::FailingDir(_)) => {}
+            Some(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            None => files.put(at, MemoryEntry::Dir),
+        }
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        let mut held = self.writing(Refused::Removals, path)?;
+        let at = held.files.unfollowed(path)?;
+        held.files.0.retain(|held, _| !held.starts_with(&at));
+        Ok(())
+    }
+
+    fn remove_empty_dir(&self, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+        let mut held = self.writing(Refused::Writes, path)?;
+        let files = &mut held.files;
+        let at = files
+            .followed(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let (current, mode) = match files.0.get(&at) {
+            Some(MemoryEntry::File(bytes, mode)) => (Some(bytes.as_slice()), *mode),
+            Some(_) => return Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            None => (None, 0o644),
+        };
+        let Some(bytes) = edit(current) else {
+            return Ok(false);
+        };
+        files.put(at, MemoryEntry::File(bytes, mode));
+        Ok(true)
+    }
+
+    fn symlink(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn rename_new(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn exchange(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn copy_tree(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+        let mut held = self.writing(Refused::Writes, path)?;
+        let at = held.files.unfollowed(path)?;
+        if matches!(
+            held.files.0.get(&at),
+            Some(MemoryEntry::Dir | MemoryEntry::FailingDir(_))
+        ) {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        held.files.put(
+            at,
+            MemoryEntry::File(content.to_vec(), mode.unwrap_or(0o644)),
+        );
+        Ok(())
+    }
+
+    fn writable_mode(&self, path: &Path) -> io::Result<u32> {
+        match self.held().files.entry(path) {
+            Some((_, MemoryEntry::File(_, mode))) => Ok(*mode),
+            Some(_) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            None => Err(io::Error::from(io::ErrorKind::NotFound)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;

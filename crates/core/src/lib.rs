@@ -37,7 +37,6 @@ mod files;
 mod fingerprint;
 mod git;
 mod groups;
-#[allow(dead_code, reason = "projection passes consume this shared seam")]
 mod harness;
 mod history;
 mod hooks;
