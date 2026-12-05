@@ -23,7 +23,7 @@ is moved to the new name. Show the user both paths and move it.
 ## Backends
 
 - `docker`: this build holds this backend; see Docker, below.
-- `process-compose`: this build holds this backend; `.winter/config/service-process-compose/config.toml` activates it.
+- `process-compose`: this build holds this backend; see process-compose, below.
 - `tmux`: this build holds this backend; `.winter/config/service-tmux/config.toml` activates it; see tmux, below.
 
 ## Docker
@@ -89,6 +89,79 @@ plugin is installed (`docker compose version`). No container is started.
 | Daemon access   | socket permissions and group, rootless mode, Docker Desktop's context       | the `docker` CLI's own context selection; no `DOCKER_HOST` is set and no socket is read                   |
 | Port publishing | Linux bridge publishing, Docker Desktop's forwarder, IPv4 and IPv6 bindings | `PublishedPort` as docker reports it, once per port number, without the host address                      |
 | Compose         | the plugin's version                                                        | `ps --format json` as one JSON array or one object per line; `up -d`, `down`, `stop`, `rm -f`, `ps --all` |
+
+## process-compose
+
+`.winter/config/service-process-compose/config.toml` activates the process-compose provider. It runs the services of
+each scope as the processes of one process-compose daemon of that scope. A `config.local.toml` beside the file is not
+read, and nothing warns that it is not.
+
+### Configuration
+
+Only `[[service]]` tables are read: one per service, with a `name` and a `cmd`. A service has these keys: `cmd`, the
+command, run by a shell; `command`, the deprecated name of `cmd`, which warns; `scope`, `project` (the default, a
+feature environment) or `workspace`; `cwd`, relative to the scope root; `[service.env]`, a table of strings that may
+reference `$NAME`; `port`; `[service.health]`, with a `type` of `url` or `cmd`, a `target`, and an optional `timeout` in
+seconds; `depends_on`, a list of the bare names of services of the same scope; `[service.startup]`, with `retries` (0)
+and `retry_delay` (2 seconds); and `[service.restart]`, with a `policy` of `no`, `on_failure`, or `always`, and the
+optional `backoff_seconds` and `max_restarts`.
+
+A fault refuses the whole file when it loads, and no service of either scope starts: a blank or absent `cmd`, a `log` or
+`uptime` probe, a `depends_on` item naming another scope, a `[service.env]` key that is not a shell variable name, and a
+value of the wrong type, which the message names by its key. `target`, `log`, any other key of a `[[service]]` table,
+and every top-level key but `[[service]]` are ignored, with no warning, unlike Docker's.
+
+### Processes
+
+Every start of a process, in every scope, unlike tmux, first runs `winter env <scope> --resolve` in its shell, then
+exports its `[service.env]`, then runs its `cmd`. So `winter` must be on the `PATH` that `service up` runs with: the
+daemon inherits it.
+
+`depends_on` starts a service once each service it names is healthy, or started when that one has no probe, and a
+partial `up` starts the services it names with every service they depend on. A `[service.restart]` table alone sets the
+restart policy, even `policy = "no"`. Without one, `[service.startup]` with `retries` above 0 restarts the process on
+failure, up to `retries` times, `retry_delay` seconds apart, for the whole life of the process, not only its start.
+
+A repeated `up` updates the running daemon: a process whose declaration is unchanged keeps running with its pid, a
+changed one restarts, and one no longer declared is stopped and removed.
+
+### Probes
+
+A probe runs once a second, and the process is unhealthy once it has failed for `--timeout` seconds of `service up`,
+rounded up. A `url` probe is healthy on a 2xx answer to a GET, and a `cmd` probe on exit 0, each within its `timeout`.
+`${NAME}` in a `target` is replaced at `up` from the scope's environment, that of `service up` with the scope's own
+variables laid over it, not from `[service.env]`; an unset name fails the `up`. Both are written into the scope's
+`config.json`, so a changed substituted value restarts its process on the next `up`, and a changed `--timeout` restarts
+every probed process.
+
+### State and logs
+
+The provider's state is under `.winter/process-compose/` in the scope root, `<state>` below: the project file
+`config.json`, the daemon's record `state.json`, the daemon's own `daemon.log`, and the control socket. A process logs
+to `<state>/logs/<name>.log`. Each start of the process truncates its log, and nothing rotates it or keeps earlier
+output. `service logs --follow` starts over at a truncated log and does not repeat the lines it already printed.
+
+The control socket is `<state>/pc.sock` when that path is at most 107 bytes. Otherwise it is
+`<runtime>/winter-pc-<uid>/<16 hex>.sock`, where `<runtime>` is `XDG_RUNTIME_DIR` when set and not empty, else the first
+writable of `TMPDIR`, `TEMP`, `TMP`, `/tmp`, `/var/tmp`, `/usr/tmp`, and the working directory. When neither path fits,
+`up` exits 1 and says to set a shorter `XDG_RUNTIME_DIR`.
+
+### Recovery
+
+A daemon that refuses the calls at its socket is stale. On Linux, when the daemon's recorded session has ended,
+`service down` and `service up` end what is left of that session and remove the socket file and `state.json`. When the
+session's daemon is still running, they exit 1 naming the session and the socket, and signal nothing: end the daemon,
+then run `service down` on the scope again. On any other system a stale daemon makes them exit 1 and change nothing; by
+hand, stop the daemon's processes, remove the socket file, then run `service down` on the scope again.
+
+A stopped daemon, such as one sent SIGSTOP, is not stale: it takes the connection and never answers, so every call to it
+waits, with no limit and whatever `--timeout` says, until the daemon resumes. Send it SIGCONT, or end it.
+
+### Prerequisites
+
+process-compose 1.122.0 or newer must be on `PATH`. The doctor checks of the process-compose provider report its
+version, and `service up` refuses an older one, or one whose version it cannot read, naming the version found and the
+one required.
 
 ## tmux
 
