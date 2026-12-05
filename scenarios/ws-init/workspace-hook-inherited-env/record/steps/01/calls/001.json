@@ -1,0 +1,17 @@
+{
+  "argv": [
+    "workspace"
+  ],
+  "cwd": "<ROOT>/ws",
+  "env": {
+    "WINTER_ENV": "outer",
+    "WINTER_EXT_CONFIG_DIR": "<ROOT>/ws/.winter/config/kit",
+    "WINTER_EXT_DIR": "<ROOT>/ws/kit",
+    "WINTER_EXT_PREFIX": "kit",
+    "WINTER_SERVICE_PREFIX": "winter",
+    "WINTER_WORKSPACE_DIR": "<ROOT>/ws",
+    "WINTER_WORKSPACE_PORT_BASE": "4000"
+  },
+  "program": "hookcall",
+  "stdin_bytes": 0
+}
