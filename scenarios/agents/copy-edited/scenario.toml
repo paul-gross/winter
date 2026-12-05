@@ -1,0 +1,22 @@
+summary = "winter agents reports a hand-edited agent copy stale and the untouched copies of the same checkout in sync."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "skills/alpha/SKILL.md" = "---\ndescription: Alpha skill\n---\n\n# Alpha\n", "agents/rev.md" = "---\nname: rev\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.", "agents/scout.md" = "---\nname: scout\ndescription: Explores the code\nmodel: opus\n---\n\nExplore the code." }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[step]]
+args = ["agents", "--json"]
+stdout = "json"
+
+[deviation]
+decision = "decision:agent-ready-operation/agent-model-resolution/default-catalog"
