@@ -101,15 +101,20 @@ read, and nothing warns that it is not.
 Only `[[service]]` tables are read: one per service, with a `name` and a `cmd`. A service has these keys: `cmd`, the
 command, run by a shell; `command`, the deprecated name of `cmd`, which warns; `scope`, `project` (the default, a
 feature environment) or `workspace`; `cwd`, relative to the scope root; `[service.env]`, a table of strings that may
-reference `$NAME`; `port`; `[service.health]`, with a `type` of `url` or `cmd`, a `target`, and an optional `timeout` in
-seconds; `depends_on`, a list of the bare names of services of the same scope; `[service.startup]`, with `retries` (0)
-and `retry_delay` (2 seconds); and `[service.restart]`, with a `policy` of `no`, `on_failure`, or `always`, and the
-optional `backoff_seconds` and `max_restarts`.
+reference `$NAME`; `port`, a number in `1..=65535`, or `WINTER_PORT_BASE + <offset>`, which the `workspace` scope reads
+from `WINTER_WORKSPACE_PORT_BASE`; `[service.health]`, with a `type` of `url` or `cmd`, a `target`, and an optional
+`timeout` in seconds; `depends_on`, a list of the bare names of services of the same scope; `[service.startup]`, with
+`retries` (0) and `retry_delay` (2 seconds); and `[service.restart]`, with a `policy` of `no`, `on_failure`, or
+`always`, and the optional `backoff_seconds` and `max_restarts`.
 
-A fault refuses the whole file when it loads, and no service of either scope starts: a blank or absent `cmd`, a `log` or
-`uptime` probe, a `depends_on` item naming another scope, a `[service.env]` key that is not a shell variable name, and a
-value of the wrong type, which the message names by its key. `target`, `log`, any other key of a `[[service]]` table,
-and every top-level key but `[[service]]` are ignored, with no warning, unlike Docker's.
+A fault refuses the whole file when it loads, and no service of either scope starts. These are the faults: a value of
+the wrong type, which the message names by its key; a blank or absent `name` or `cmd`; a `log` or `uptime` probe, or any other
+`type` but `url` and `cmd`; a `scope` or restart `policy` not named above; a name declared twice, across both scopes; a
+`cwd` outside the scope root; a `port` of neither form; a `timeout` that is not above 0; a negative `retries`,
+`retry_delay`, `backoff_seconds`, or `max_restarts`; a `[service.env]` key that is not a shell variable name; and a
+`depends_on` item that names another scope, an undeclared service, or the service itself, or that closes a cycle.
+`target`, `log`, any other key of a `[[service]]` table, and every top-level key but `[[service]]` are ignored, with no
+warning, unlike Docker's.
 
 ### Processes
 
@@ -128,11 +133,13 @@ changed one restarts, and one no longer declared is stopped and removed.
 ### Probes
 
 A probe runs once a second, and the process is unhealthy once it has failed for `--timeout` seconds of `service up`,
-rounded up. A `url` probe is healthy on a 2xx answer to a GET, and a `cmd` probe on exit 0, each within its `timeout`.
-`${NAME}` in a `target` is replaced at `up` from the scope's environment, that of `service up` with the scope's own
-variables laid over it, not from `[service.env]`; an unset name fails the `up`. Both are written into the scope's
-`config.json`, so a changed substituted value restarts its process on the next `up`, and a changed `--timeout` restarts
-every probed process.
+rounded up. A `url` probe is healthy on a 200 answer to a GET, and no other status, a 204 included; a `cmd` probe is
+healthy on exit 0; each answers within its `timeout`. `${NAME}` in a `target` is replaced at `up` from the scope's
+environment, that of `service up` with the scope's own variables laid over it, not from `[service.env]`; an unset name
+fails the `up`. The substituted `target` and the failure threshold are both written into the scope's `config.json`, so
+on the next `up` a changed substituted value restarts its process, and a changed `--timeout` restarts every probed
+process. `provision` starts services with a budget of 120 seconds, so a provision after an `up` with another `--timeout`
+restarts them too.
 
 ### State and logs
 
@@ -148,11 +155,13 @@ writable of `TMPDIR`, `TEMP`, `TMP`, `/tmp`, `/var/tmp`, `/usr/tmp`, and the wor
 
 ### Recovery
 
-A daemon that refuses the calls at its socket is stale. On Linux, when the daemon's recorded session has ended,
-`service down` and `service up` end what is left of that session and remove the socket file and `state.json`. When the
-session's daemon is still running, they exit 1 naming the session and the socket, and signal nothing: end the daemon,
-then run `service down` on the scope again. On any other system a stale daemon makes them exit 1 and change nothing; by
-hand, stop the daemon's processes, remove the socket file, then run `service down` on the scope again.
+A daemon that refuses the calls at its socket is stale. On Linux, `service down` and `service up` read the daemon that
+`state.json` records, the leader of its own session. When that daemon is no longer running, they end every process left
+in its session and remove the socket file and `state.json`. When it is still running, they exit 1 naming the session and
+the socket, and signal nothing: end the daemon, then run `service down` on the scope again. With no readable
+`state.json`, which `up` does not write when the daemon does not lead its own session and warns that recovery is
+limited, they remove the socket file and end nothing. On any other system a stale daemon makes them exit 1 and change
+nothing; by hand, stop the daemon's processes, remove the socket file, then run `service down` on the scope again.
 
 A stopped daemon, such as one sent SIGSTOP, is not stale: it takes the connection and never answers, so every call to it
 waits, with no limit and whatever `--timeout` says, until the daemon resumes. Send it SIGCONT, or end it.
@@ -160,9 +169,8 @@ waits, with no limit and whatever `--timeout` says, until the daemon resumes. Se
 ### Prerequisites
 
 process-compose 1.122.0 or newer must be on `PATH`. The doctor checks of the process-compose provider report its
-version, and `service up` refuses an older one, or one whose version it cannot read, naming the version found and the
-one required.
-
+version, and `service up` refuses an older one, naming the version found and the one required, and one whose version it
+cannot read, showing what `process-compose version` printed.
 ## tmux
 
 `.winter/config/service-tmux/config.toml` activates the tmux provider. It runs each service in a pane of a tmux session

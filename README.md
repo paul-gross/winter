@@ -254,10 +254,11 @@ stderr, one more names the calls not attempted, when there are any and no interr
 started stays started. When no pattern names `workspace` and none of several providers declares a workspace service, the
 command exits 1 naming `'workspace'` though the patterns are started. `--wait` then polls until every selected service
 is observed and none is unhealthy; it does not say the workload is prepared. `--timeout`, `120.0` by default, is the
-time of each start call and of the wait. The exit code is that of the first failure, as for `service status`, and 1 for
-a wait that times out. A configuration under the old directory name is refused as for `service status`. With no active
-provider, which is every workspace without a provider configuration, it reports that none is active and exits 1. Read
-`winter-workspace context service/up`.
+time of each start call and of the wait; what a start call does with that time is the provider's own, which
+`winter-workspace context setup/service-orchestration` gives for each provider. The exit code is that of the first
+failure, as for `service status`, and 1 for a wait that times out. A configuration under the old directory name is
+refused as for `service status`. With no active provider, which is every workspace without a provider configuration, it
+reports that none is active and exits 1. Read `winter-workspace context service/up`.
 
 `service logs PATTERNS...` prints the log backlog of the matched services, the last 200 lines unless `--tail N` or
 `--tail all` says otherwise, taken over every provider of a backlog together. `--since` and `--until` bound the timestamped records,
