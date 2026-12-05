@@ -120,6 +120,7 @@ fn changed_tier_and_edited_removed_orphaned_copies_are_reported() {
     write(&root.join(PATHS[0]), b"edited");
     fs::remove_file(root.join(PATHS[1])).unwrap();
     write(&root.join(".opencode/agent/kit-old.md"), b"old");
+    write(&root.join(".opencode/agent/foreign-old.md"), b"old");
     let d = drift(&tree);
     assert_eq!(d[0].issues, [AgentIssue::Stale("kit-a.md".into())]);
     assert_eq!(d[1].issues, [AgentIssue::Missing("kit-a.toml".into())]);
