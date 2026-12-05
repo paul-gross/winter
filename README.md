@@ -230,15 +230,15 @@ succeeded or only globs matched nothing, 1 on a failure, a refusal, or an interr
 service providers answer it, and changes nothing; `--json` prints one document. Each failure is one line on stderr, the
 document printed then is incomplete, and the exit code is that of the first: a failing provider's own, or 1 when the
 variables of a scope cannot be computed. A provider configuration under the old `winter-service-<backend>/` directory
-alone is refused, naming where to move it. The docker provider is built in: a
-`.winter/config/service-docker/config.toml` under the workspace root activates it, while a process-compose or tmux
-configuration still activates nothing. With no active provider it reports that none is active, naming the configuration
-files that would activate one, and exits 1. Read `winter-workspace context service/status`.
+alone is refused, naming where to move it. The docker, process-compose, and tmux providers are built in: a
+`.winter/config/service-<backend>/config.toml` under the workspace root activates that backend's provider. With no
+active provider it reports that none is active, naming the configuration files that would activate one, and exits 1.
+Read `winter-workspace context service/status`.
 
 `service down PATTERNS...`, also `service stop`, stops the matched services. Every call is made whatever the earlier ones
 returned, each failure is one line on stderr, and the exit code is that of the first, as for `service status`. A glob
 never matches `workspace`, so the shared services stop only when it is named. A configuration under the old directory
-name is refused as for `service status`. With no active provider, which is every workspace without a docker
+name is refused as for `service status`. With no active provider, which is every workspace without a provider
 configuration, it reports that none is active and exits 1. Read `winter-workspace context service/down`.
 
 `service restart PATTERNS...` restarts the matched services and no others. Every pattern is checked before anything is
@@ -246,7 +246,7 @@ restarted, and a refused one is named in one line on stderr and ends the command
 called at most once; a failed call is one line on stderr, the other providers are still called, and the exit code is
 that of the first failing provider. No runtime values are loaded again unless the provider runs
 `winter env SCOPE --resolve`, and no readiness is checked. With no active provider, which is every workspace without a
-docker configuration, it exits 1. Read `winter-workspace context service/restart`.
+provider configuration, it exits 1. Read `winter-workspace context service/restart`.
 
 `service up PATTERNS... [--wait] [--timeout SECONDS]`, also `service start`, starts the matched services, the
 workspace's first when no pattern names `workspace`. A failing call ends the start it belongs to: it is one line on
@@ -256,7 +256,7 @@ command exits 1 naming `'workspace'` though the patterns are started. `--wait` t
 is observed and none is unhealthy; it does not say the workload is prepared. `--timeout`, `120.0` by default, is the
 time of each start call and of the wait. The exit code is that of the first failure, as for `service status`, and 1 for
 a wait that times out. A configuration under the old directory name is refused as for `service status`. With no active
-provider, which is every workspace without a docker configuration, it reports that none is active and exits 1. Read
+provider, which is every workspace without a provider configuration, it reports that none is active and exits 1. Read
 `winter-workspace context service/up`.
 
 `service logs PATTERNS...` prints the log backlog of the matched services, the last 200 lines unless `--tail N` or
@@ -266,7 +266,7 @@ warned about and the others are still served. A failed provider is one line on s
 the exit code is that of the first failing provider. `-f` or `--follow` follows every provider at once and prints the
 lines in the order they arrive; each provider applies the tail itself, and it is not applied again to the combined
 lines. One provider's end does not end the others, and the first failure is the first in the order they ended. With no
-active provider, which is every workspace without a docker configuration, it exits 1. Read
+active provider, which is every workspace without a provider configuration, it exits 1. Read
 `winter-workspace context service/logs`.
 
 ## Tracing, exit codes, and logging
@@ -332,10 +332,9 @@ or the start calls of `service up` run, it waits for the running one, makes no l
 `service restart` runs, it waits for that call, calls no further provider, and ends with `aborted` and exit code 1.
 While a call of a `service logs` backlog runs, it waits for that call, calls no further provider, prints nothing more,
 and exits 130. While `service logs --follow` runs, it stops every provider, prints no further record, and exits 130.
-During the wait of `service up --wait` it exits 130, after what the command had already written. Docker is the one
-provider built in, so these calls run only in a workspace with a docker configuration, and in any other no interrupt
-gives 130. A process that was started with the interrupt signal ignored leaves it ignored, and an interrupt does nothing
-to it.
+During the wait of `service up --wait` it exits 130, after what the command had already written. These calls run only
+in a workspace with an active provider, docker, process-compose, or tmux, and in any other no interrupt gives 130. A
+process that was started with the interrupt signal ignored leaves it ignored, and an interrupt does nothing to it.
 
 ### Logging
 

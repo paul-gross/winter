@@ -219,12 +219,24 @@ fn service_orchestration_describes_the_docker_provider() {
 }
 
 #[test]
-fn service_orchestration_says_process_compose_is_held() {
+fn service_orchestration_describes_the_process_compose_provider() {
+    let stdout = printed(&["setup/service-orchestration"]);
+
     assert_eq!(
         backend_lines("process-compose"),
-        [
-            "- `process-compose`: this build holds this backend; `.winter/config/service-process-compose/config.toml` activates it."
-        ]
+        ["- `process-compose`: this build holds this backend; see process-compose, below."]
+    );
+    assert!(stdout.contains("## process-compose"), "{stdout}");
+    assert!(
+        stdout.contains(".winter/config/service-process-compose/config.toml"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("1.122.0"), "{stdout}");
+    assert!(
+        !stdout
+            .lines()
+            .any(|line| line.contains("process-compose") && line.contains("does not yet hold")),
+        "{stdout}"
     );
 }
 
