@@ -1,0 +1,15 @@
+→ feat
+[feat] provision_teardown_started data
+[feat] provision_subtarget_started
+[feat] provision_no_handlers
+[feat] provision_subtarget_started
+[feat] provision_no_handlers
+[feat] provision_teardown_finished ok
+[a] $ hook on_env_destroy
+[a] hook-failed
+[b] $ hook on_env_destroy
+[b] on_env_destroy ran
+[api] worktree removed at <ROOT>/ws/feat/api
+[feat] env directory removed at <ROOT>/ws/feat
+[feat] workspace excludes updated: removed /feat/
+✓ feat done

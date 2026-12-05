@@ -1,0 +1,17 @@
+{
+  "argv": [],
+  "cwd": "<ROOT>/ws/feat",
+  "env": {
+    "WINTER_ENV": "feat",
+    "WINTER_ENV_INDEX": "18",
+    "WINTER_EXT_CONFIG_DIR": "<ROOT>/ws/.winter/config/b",
+    "WINTER_EXT_DIR": "<ROOT>/ws/b",
+    "WINTER_EXT_PREFIX": "b",
+    "WINTER_PORT_BASE": "4360",
+    "WINTER_SERVICE_PREFIX": "winter",
+    "WINTER_WORKSPACE_DIR": "<ROOT>/ws",
+    "WINTER_WORKSPACE_PORT_BASE": "4000"
+  },
+  "program": "hookcall",
+  "stdin_bytes": 0
+}

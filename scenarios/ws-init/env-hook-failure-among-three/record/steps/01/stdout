@@ -1,0 +1,11 @@
+{"type": "target_started", "target": "feat"}
+{"type": "repo_action", "repo": "winter", "location": "<ROOT>/ws/.git/info/exclude", "action": "workspace_excludes_updated", "detail": "/feat/"}
+{"type": "repo_action", "repo": "api", "location": "<ROOT>/ws/feat/api", "action": "worktree_created", "detail": ""}
+{"type": "cmd_started", "repo": "a", "command": "hook on_env_init"}
+{"type": "cmd_completed", "repo": "a", "command": "hook on_env_init", "returncode": 0}
+{"type": "repo_action", "repo": "a", "location": "<ROOT>/ws/feat", "action": "hook_ran", "detail": "on_env_init"}
+{"type": "cmd_started", "repo": "b", "command": "hook on_env_init"}
+{"type": "cmd_output_line", "repo": "b", "line": "hook-failed"}
+{"type": "cmd_completed", "repo": "b", "command": "hook on_env_init", "returncode": 3}
+{"type": "repo_error", "repo": "b", "error": "hook on_env_init exited with code 3"}
+{"type": "target_completed", "target": "feat", "success": false}
