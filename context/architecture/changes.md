@@ -264,8 +264,8 @@ A domain module is a file `crates/core/src/<domain>.rs`, with its children in `c
 one `mod` line in `lib.rs` or in its parent. Modules stay private; what the binary or a test needs is re-exported by
 name from `lib.rs`.
 
-A step that runs a program declared by an extension or the workspace uses the preflight and call of
-`crates/core/src/scripts.rs`. Its tests use scripts written into the isolated tree.
+A step that runs a declared hook, probe, or lint script uses the preflight and call of `crates/core/src/scripts.rs`;
+[structure.md](./structure.md#modules) owns that boundary. Its tests use scripts written into the isolated tree.
 
 The function a command file calls, the module's entry, returns a typed value or the module's failure, never a
 `Termination`. The command file maps the failure: `repository_catalog::remove` fails with `RemoveError`, a sum of the
