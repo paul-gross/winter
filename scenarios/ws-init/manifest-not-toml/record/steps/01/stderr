@@ -1,0 +1,3 @@
+process symlinks: failed for kit — reading winter-ext.toml — reading <ROOT>/ws/kit/winter-ext.toml — Expected '=' after a key in a key/value pair (at line 4, column 6)
+process agents: failed for kit — reading winter-ext.toml — reading <ROOT>/ws/kit/winter-ext.toml — Expected '=' after a key in a key/value pair (at line 4, column 6)
+on_workspace_reconcile failed for extension kit

@@ -1,0 +1,29 @@
+summary = "A standalone whose winter-ext.toml is not TOML is reported as a repo error by the skill pass, the agent pass, the exclude lines, the context file, and the hook dispatch; its exclude block holds its path line alone, its declared hook does not run, and the run exits 1."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\n[hooks]\non_workspace_reconcile = \"workspace-hook\"\nthis is not toml\n", "index.md" = "# Kit\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[stub]]
+name = "hookcall"
+exit = 0
+
+[[step]]
+args = ["ws", "init", "--json"]
+stdout = "json-lines"
+
+[compare]
+message_text = ["/error"]
+
+[deviation]
+decision = "decision:agent-ready-operation/reconciliation-report"
