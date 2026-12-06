@@ -1,0 +1,3 @@
+process symlinks: failed for kit — reading winter-ext.toml — `[excludes] paths` must be a list of strings; got str
+process agents: failed for kit — reading winter-ext.toml — `[excludes] paths` must be a list of strings; got str
+on_workspace_reconcile failed for extension kit
