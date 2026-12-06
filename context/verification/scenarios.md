@@ -40,8 +40,8 @@ directory, a name outside the pattern.
 
 `<ROOT>` stands for the root of the tree in everything stored, so a record does not depend on where it was made. The
 workspace's `.winter/config.toml` and every other workspace file come from `files/`. A file there is copied byte for
-byte and may hold bytes that are not UTF-8; such a file is written with a byte tool, as `printf '\377\376\n'` writes the
-one of `ws-index/config-not-utf8`.
+byte, apart from each `<ROOT>` in it, which becomes the root of the tree, and may hold bytes that are not UTF-8; such a
+file is written with a byte tool, as `printf '\377\376\n'` writes the one of `ws-index/config-not-utf8`.
 
 ### scenario.toml
 
@@ -90,11 +90,15 @@ What to know when writing one:
   skill copies, and agent copies go in `dirty/`, which keeps links and leaves them uncommitted as a real run does, with
   every absolute path of the kept tree in a link target or a file rewritten to `<ROOT>`, which `dirty/` and `files/`
   replace with the tree's root; the earlier exclude file and `AGENTS.winter.md` go in as `ws-init/extension-opted-out`
-  seeds them. A `repo add` or `repo remove` step replaces a seed where it makes the change itself.
+  seeds them. A `repo add` or `repo remove` step replaces a seed where it makes the change itself. A seeded agent copy
+  compares in sync only when the binary would write the same bytes: a fixture agent body that ends in a newline makes
+  the reference's Codex copy differ in TOML layout, so the binary rewrites it and reports `agent_updated`; end each
+  seeded agent's body without one.
 - The binary writes a YAML block sequence of an agent copy indented under its key, and the reference does not: under
   `decision:functional-parity` the layout is the emitter's, but the `.md` copies then differ in bytes, and a seeded
   reference copy compares stale and is rewritten. Keep sequences and values that need quotes out of fixture agents; a
-  scenario that pins one relaxes its Claude and OpenCode copies with `mode = "presence"`, naming that decision.
+  scenario that pins one relaxes the copies that hold it with `mode = "presence"`, naming that decision: for `tools`,
+  the Claude copy alone, since the OpenCode copy does not carry the field and matches byte for byte.
 - A `ws destroy` step keeps `text` stdout: no recorded `ws-destroy` step holds the reference's JSON, and a replayed
   `json-lines` step compares only what the record stored. The binary reports provision teardown even with no handler
   declared, as the reference does in its JSON, so the stream is covered by the component tests until a step records it.
