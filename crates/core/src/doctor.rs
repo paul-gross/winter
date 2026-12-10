@@ -670,6 +670,32 @@ mod tests {
                 ("port", "registry drift", CheckStatus::Fail),
                 ("env-vars", "env bands", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
+                (
+                    "skills",
+                    "workspace skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: codex",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                ("skills", "skill discoverability: codex", CheckStatus::Pass),
+                (
+                    "skills",
+                    "skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
             ]
         );
         assert!(outcome.results().iter().any(|r| r.0 == "agents"));
