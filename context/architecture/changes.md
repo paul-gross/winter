@@ -433,8 +433,9 @@ One step departs from this as its specification gives: `agent_models::overrides:
 the `all` mode when the workspace's mode is `none`, because it reads agents under `none` as the reference does, though
 nothing is projected there.
 
-`winter-ext.toml` is read only through `extensions::manifest::load`, which other modules call as
-`extensions::load_manifest`, with the member's `manifest` flag as `present`. No other code opens or parses the file.
+For extension contributions, `winter-ext.toml` is read only through `extensions::manifest::load`, which other modules
+call as `extensions::load_manifest`, with the member's `manifest` flag as `present`. The lint exemption pass separately
+reads the manifest of the checkout being checked, without extension membership or adoption.
 The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that
 acts on what a manifest declares, by writing a file or starting a program, does so in its own code after `load`
 returns, and adds nothing to `load` that writes or starts anything.

@@ -3,9 +3,622 @@
 //! A pattern is matched against the path within its repository: `*` and `?` stay in one directory, `**` spans any
 //! number. `compile` is total: any text yields a [`PathGlob`] or a [`GlobError`], never a panic.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use fancy_regex::{Regex, RegexBuilder};
+use toml::{Table, Value};
+
+use crate::checks::{CheckStatus, LintFinding, LintScope};
+use crate::files::ReadFiles;
+use crate::termination::ConfigError;
+use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
+use crate::{config_file, config_merge, config_model};
+
+/// A single exemption and its declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IgnoreRule {
+    pub repo: String,
+    pub root: PathBuf,
+    pub glob: String,
+    pub check: Option<String>,
+    pub origin: Option<Origin>,
+}
+
+/// The workspace declaration of a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Origin {
+    pub table: String,
+    pub key: String,
+    pub spelled: String,
+}
+
+impl IgnoreRule {
+    /// The declaration as it appears in reports.
+    pub fn label(&self) -> String {
+        if let Some(origin) = &self.origin {
+            format!(
+                "workspace [{}] {} = \"{}\"",
+                origin.table, origin.key, origin.spelled
+            )
+        } else if let Some(check) = &self.check {
+            format!(
+                "{} [lint.ignore.checks] {} = \"{}\"",
+                self.repo, check, self.glob
+            )
+        } else {
+            format!("{} [lint.ignore] paths = \"{}\"", self.repo, self.glob)
+        }
+    }
+}
+
+/// Findings retained, suppressed, and produced by the exemption pass.
+pub struct Outcome {
+    pub kept: Vec<LintFinding>,
+    pub ignored: Vec<(LintFinding, IgnoreRule)>,
+    pub diagnostics: Vec<LintFinding>,
+}
+
+/// Exemption state shared by all scopes of one run.
+pub struct Exemptions<'f> {
+    files: &'f dyn ReadFiles,
+    root: PathBuf,
+}
+
+const REPO_FIX: &str = "Fix the ignore declaration — as written it suppresses nothing.";
+const WS_FIX: &str =
+    "Fix the declaration or remove it. A rule winter cannot read suppresses nothing.";
+
+impl<'f> Exemptions<'f> {
+    pub fn new(files: &'f dyn ReadFiles, root: &Path) -> Self {
+        Self {
+            files,
+            root: files.resolve(root),
+        }
+    }
+
+    pub fn apply(&mut self, findings: Vec<LintFinding>, scope: &LintScope) -> Outcome {
+        let paths: Vec<_> = scope.paths.iter().map(|p| self.files.resolve(p)).collect();
+        let mut diagnostics = Vec::new();
+        let mut rules = self.repository_rules(&paths, &mut diagnostics);
+        rules.extend(self.workspace_rules(&paths, &mut diagnostics));
+        let mut live = Vec::new();
+        for rule in rules {
+            match compile(&rule.glob) {
+                Ok(glob) => live.push((rule, glob)),
+                Err(error) => diagnostics.push(self.diag(
+                    CheckStatus::Warn,
+                    format!("unusable glob in {} — {error}", rule.label()),
+                    self.rel(&rule.root.join("winter-ext.toml")),
+                    REPO_FIX,
+                )),
+            }
+        }
+        let mut kept = Vec::new();
+        let mut ignored = Vec::new();
+        for finding in findings {
+            let matched = finding
+                .file
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.contains('\0'))
+                .and_then(|file| {
+                    let path = Path::new(file);
+                    let absolute = self.files.resolve(
+                        if path.is_absolute() {
+                            path.to_path_buf()
+                        } else {
+                            self.root.join(path)
+                        }
+                        .as_path(),
+                    );
+                    live.iter().find(|(rule, glob)| {
+                        rule.check.as_ref().is_none_or(|c| c == &finding.check)
+                            && absolute
+                                .strip_prefix(&rule.root)
+                                .ok()
+                                .is_some_and(|p| glob.matches(&relative(p)))
+                    })
+                });
+            if let Some((rule, _)) = matched {
+                ignored.push((finding, rule.clone()));
+            } else {
+                kept.push(finding);
+            }
+        }
+        Outcome {
+            kept,
+            ignored,
+            diagnostics,
+        }
+    }
+
+    fn diag(&self, status: CheckStatus, message: String, file: String, fix: &str) -> LintFinding {
+        LintFinding {
+            source: "core".into(),
+            check: "lint-ignore".into(),
+            status,
+            message,
+            file: Some(file),
+            line: None,
+            remediation: Some(fix.into()),
+        }
+    }
+
+    fn rel(&self, path: &Path) -> String {
+        relative(path.strip_prefix(&self.root).unwrap_or(path))
+    }
+
+    fn repository_rules(&self, paths: &[PathBuf], diags: &mut Vec<LintFinding>) -> Vec<IgnoreRule> {
+        let mut roots = Vec::new();
+        for path in paths {
+            if !path.starts_with(&self.root) {
+                continue;
+            }
+            let mut c = if self.files.is_dir(path) {
+                Some(path.as_path())
+            } else {
+                path.parent()
+            };
+            while let Some(dir) = c {
+                if dir == self.root || !dir.starts_with(&self.root) {
+                    break;
+                }
+                if self.files.is_file(&dir.join("winter-ext.toml")) {
+                    if !roots.iter().any(|p: &PathBuf| p == dir) {
+                        roots.push(dir.to_path_buf());
+                    }
+                    break;
+                }
+                c = dir.parent();
+            }
+        }
+        let mut rules = Vec::new();
+        for root in roots {
+            let file = root.join("winter-ext.toml");
+            let table = match config_file::read(self.files, &file) {
+                Ok(t) => t,
+                Err(e) => {
+                    diags.push(self.diag(
+                        CheckStatus::Fail,
+                        format!("cannot read winter-ext.toml — {}", read_cause(&e)),
+                        self.rel(&file),
+                        REPO_FIX,
+                    ));
+                    continue;
+                }
+            };
+            let file = self.rel(&file);
+            let Some(ignore) = self.ignore_table(&table, false, &file, diags) else {
+                continue;
+            };
+            let repo = table
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    root.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                });
+            for (check, glob) in self.rule_globs(ignore, "lint.ignore", &file, REPO_FIX, diags) {
+                rules.push(IgnoreRule {
+                    repo: repo.clone(),
+                    root: root.clone(),
+                    glob,
+                    check,
+                    origin: None,
+                });
+            }
+        }
+        rules
+    }
+
+    fn ignore_table<'a>(
+        &self,
+        table: &'a Table,
+        workspace: bool,
+        file: &str,
+        diags: &mut Vec<LintFinding>,
+    ) -> Option<&'a Table> {
+        let lint = table.get("lint")?.as_table()?;
+        let fix = if workspace { WS_FIX } else { REPO_FIX };
+        self.unknown_keys(lint, "lint", &["ignore", "scripts"], file, fix, diags);
+        let value = lint.get("ignore")?;
+        let Some(ignore) = value.as_table() else {
+            diags.push(self.diag(
+                CheckStatus::Warn,
+                "`lint.ignore` must be a table".into(),
+                file.into(),
+                fix,
+            ));
+            return None;
+        };
+        let keys: &[&str] = if workspace {
+            &["checks", "paths", "repo", "repos"]
+        } else {
+            &["checks", "paths"]
+        };
+        self.unknown_keys(ignore, "lint.ignore", keys, file, fix, diags);
+        Some(ignore)
+    }
+
+    fn unknown_keys(
+        &self,
+        table: &Table,
+        prefix: &str,
+        keys: &[&str],
+        file: &str,
+        fix: &str,
+        diags: &mut Vec<LintFinding>,
+    ) {
+        let mut unknown: Vec<_> = table
+            .keys()
+            .filter(|k| !keys.contains(&k.as_str()))
+            .collect();
+        unknown.sort();
+        let expected = keys
+            .iter()
+            .map(|k| format!("`{k}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for key in unknown {
+            diags.push(self.diag(
+                CheckStatus::Warn,
+                format!("unknown key `{prefix}.{key}` — expected one of {expected}"),
+                file.into(),
+                fix,
+            ));
+        }
+    }
+
+    fn globs(
+        &self,
+        value: Option<&Value>,
+        key: &str,
+        noun: &str,
+        file: &str,
+        fix: &str,
+        diags: &mut Vec<LintFinding>,
+    ) -> Vec<String> {
+        let Some(value) = value else {
+            return Vec::new();
+        };
+        let mut result = Vec::new();
+        match value {
+            Value::String(s) if !s.is_empty() => result.push(s.clone()),
+            Value::String(_) => diags.push(self.diag(
+                CheckStatus::Warn,
+                format!("`{key}` contains an empty {noun}"),
+                file.into(),
+                fix,
+            )),
+            Value::Array(values) => {
+                for value in values {
+                    if let Some(s) = value.as_str().filter(|s| !s.is_empty()) {
+                        result.push(s.to_owned());
+                    } else {
+                        diags.push(self.diag(
+                            CheckStatus::Warn,
+                            format!(
+                                "`{key}` contains a non-{noun} entry {}",
+                                config_model::config_value(value)
+                            ),
+                            file.into(),
+                            fix,
+                        ));
+                    }
+                }
+            }
+            _ => diags.push(self.diag(
+                CheckStatus::Warn,
+                format!("`{key}` must be a {noun} or a list of {noun}s"),
+                file.into(),
+                fix,
+            )),
+        }
+        result
+    }
+
+    fn rule_globs(
+        &self,
+        table: &Table,
+        prefix: &str,
+        file: &str,
+        fix: &str,
+        diags: &mut Vec<LintFinding>,
+    ) -> Vec<(Option<String>, String)> {
+        let mut result: Vec<_> = self
+            .globs(
+                table.get("paths"),
+                &format!("{prefix}.paths"),
+                "glob",
+                file,
+                fix,
+                diags,
+            )
+            .into_iter()
+            .map(|g| (None, g))
+            .collect();
+        if let Some(value) = table.get("checks") {
+            if let Some(checks) = value.as_table() {
+                let mut names: Vec<_> = checks.keys().collect();
+                names.sort();
+                for name in names {
+                    result.extend(
+                        self.globs(
+                            checks.get(name),
+                            &format!("{prefix}.checks.{name}"),
+                            "glob",
+                            file,
+                            fix,
+                            diags,
+                        )
+                        .into_iter()
+                        .map(|g| (Some(name.clone()), g)),
+                    );
+                }
+            } else {
+                diags.push(self.diag(
+                    CheckStatus::Warn,
+                    format!("`{prefix}.checks` must be a table of check names"),
+                    file.into(),
+                    fix,
+                ));
+            }
+        }
+        result
+    }
+
+    fn workspace_rules(&self, paths: &[PathBuf], diags: &mut Vec<LintFinding>) -> Vec<IgnoreRule> {
+        let file = CONFIG_FILE;
+        let mut tables = Vec::new();
+        for name in [file, LOCAL_CONFIG_FILE] {
+            match config_file::read(self.files, &self.root.join(name)) {
+                Ok(t) => tables.push(t),
+                Err(e) => {
+                    diags.push(self.diag(
+                        CheckStatus::Fail,
+                        format!("cannot read {name} — {}", read_cause(&e)),
+                        file.into(),
+                        WS_FIX,
+                    ));
+                    return Vec::new();
+                }
+            }
+        }
+        let table = match config_merge::merge(tables.remove(0), tables.remove(0)) {
+            Ok(table) => table,
+            Err(error) => {
+                diags.push(self.diag(
+                    CheckStatus::Fail,
+                    format!("cannot read {file} — {error}"),
+                    file.into(),
+                    WS_FIX,
+                ));
+                return Vec::new();
+            }
+        };
+        let Some(ignore) = self.ignore_table(&table, true, file, diags) else {
+            return Vec::new();
+        };
+        let mut rules = Vec::new();
+        for (check, glob) in self.rule_globs(ignore, "lint.ignore", file, WS_FIX, diags) {
+            rules.push(ws_rule(
+                &self.root,
+                "workspace",
+                "lint.ignore",
+                glob,
+                check,
+                None,
+            ));
+        }
+        let mut known = HashSet::new();
+        if let Some(entries) = table.get("project_repository").and_then(Value::as_array) {
+            for entry in entries.iter().filter_map(Value::as_table) {
+                if let Some(name) = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    known.insert(name.to_owned());
+                } else if let Some(url) = entry
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let name = url
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or_default();
+                    known.insert(name.strip_suffix(".git").unwrap_or(name).to_owned());
+                }
+            }
+        }
+        let mut named = known.clone();
+        if let Some(value) = ignore.get("repos") {
+            if let Some(s) = value.as_str()
+                && !s.is_empty()
+            {
+                named.insert(s.to_owned());
+            }
+            if let Some(a) = value.as_array() {
+                named.extend(
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+        }
+        if let Some(t) = ignore.get("repo").and_then(Value::as_table) {
+            named.extend(t.keys().cloned());
+        }
+        let mut dirs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for path in paths {
+            if let Ok(rel) = path.strip_prefix(&self.root) {
+                let mut dir = self.root.clone();
+                for part in rel.components().take(2) {
+                    dir.push(part);
+                    let name = part.as_os_str().to_string_lossy().into_owned();
+                    if named.contains(&name) && self.files.is_dir(&dir) {
+                        let found = dirs.entry(name).or_default();
+                        if !found.contains(&dir) {
+                            found.push(dir.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let repos = self.globs(
+            ignore.get("repos"),
+            "lint.ignore.repos",
+            "repo name",
+            file,
+            WS_FIX,
+            diags,
+        );
+        for name in repos {
+            if self.unknown_repo(&known, &name, "lint.ignore.repos", diags) {
+                continue;
+            }
+            if let Some(found) = dirs.get(&name) {
+                for dir in found {
+                    rules.push(ws_rule(
+                        dir,
+                        &name,
+                        "lint.ignore",
+                        "**".into(),
+                        None,
+                        Some(("repos", &name)),
+                    ));
+                }
+            }
+        }
+        if let Some(value) = ignore.get("repo") {
+            if let Some(repos) = value.as_table() {
+                let mut names: Vec<_> = repos.keys().collect();
+                names.sort();
+                for name in names {
+                    let prefix = format!("lint.ignore.repo.\"{name}\"");
+                    let Some(entry) = repos[name].as_table() else {
+                        diags.push(self.diag(
+                            CheckStatus::Warn,
+                            format!("`{prefix}` must be a table"),
+                            file.into(),
+                            WS_FIX,
+                        ));
+                        continue;
+                    };
+                    self.unknown_keys(entry, &prefix, &["checks", "paths"], file, WS_FIX, diags);
+                    if self.unknown_repo(&known, name, &prefix, diags) {
+                        continue;
+                    }
+                    let globs = self.rule_globs(entry, &prefix, file, WS_FIX, diags);
+                    if let Some(found) = dirs.get(name) {
+                        for (check, glob) in &globs {
+                            for dir in found {
+                                rules.push(ws_rule(
+                                    dir,
+                                    name,
+                                    &prefix,
+                                    glob.clone(),
+                                    check.clone(),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else {
+                diags.push(self.diag(
+                    CheckStatus::Warn,
+                    "`lint.ignore.repo` must be a table keyed by repo name".into(),
+                    file.into(),
+                    WS_FIX,
+                ));
+            }
+        }
+        rules
+    }
+
+    fn unknown_repo(
+        &self,
+        known: &HashSet<String>,
+        name: &str,
+        table: &str,
+        diags: &mut Vec<LintFinding>,
+    ) -> bool {
+        if !known.is_empty() && !known.contains(name) {
+            diags.push(self.diag(
+                CheckStatus::Warn,
+                format!("`{table}` names `{name}`, which is not a declared project repository"),
+                CONFIG_FILE.into(),
+                WS_FIX,
+            ));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn ws_rule(
+    root: &Path,
+    repo: &str,
+    table: &str,
+    glob: String,
+    check: Option<String>,
+    explicit: Option<(&str, &str)>,
+) -> IgnoreRule {
+    let (key, spelled) = explicit
+        .map(|(k, s)| (k.to_owned(), s.to_owned()))
+        .unwrap_or_else(|| {
+            (
+                check.clone().unwrap_or_else(|| "paths".into()),
+                glob.clone(),
+            )
+        });
+    let table = if check.is_some() {
+        format!("{table}.checks")
+    } else {
+        table.to_owned()
+    };
+    IgnoreRule {
+        repo: repo.into(),
+        root: root.to_path_buf(),
+        glob,
+        check,
+        origin: Some(Origin {
+            table,
+            key,
+            spelled,
+        }),
+    }
+}
+
+fn relative(path: &Path) -> String {
+    if path.is_absolute() {
+        return path.to_string_lossy().into_owned();
+    }
+    let text = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    if text.is_empty() { ".".into() } else { text }
+}
+
+fn read_cause(error: &ConfigError) -> String {
+    match error {
+        ConfigError::FileRead { cause, .. } => cause.to_string(),
+        other => other.to_string(),
+    }
+}
 
 /// A compiled `[lint.ignore]` path pattern.
 #[derive(Debug)]
@@ -136,6 +749,44 @@ fn class_at(chars: &[char], b: usize) -> Result<Option<(usize, String)>, GlobErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_labels_describe_the_declaration() {
+        let mut rule = IgnoreRule {
+            repo: "api".into(),
+            root: PathBuf::from("/ws/api"),
+            glob: "x/**".into(),
+            check: None,
+            origin: None,
+        };
+        assert_eq!(rule.label(), "api [lint.ignore] paths = \"x/**\"");
+        rule.check = Some("file-size".into());
+        assert_eq!(
+            rule.label(),
+            "api [lint.ignore.checks] file-size = \"x/**\""
+        );
+        rule.origin = Some(Origin {
+            table: "lint.ignore.repo.\"api\".checks".into(),
+            key: "file-size".into(),
+            spelled: "x/**".into(),
+        });
+        assert_eq!(
+            rule.label(),
+            "workspace [lint.ignore.repo.\"api\".checks] file-size = \"x/**\""
+        );
+        rule.origin = Some(Origin {
+            table: "lint.ignore".into(),
+            key: "paths".into(),
+            spelled: "notes/**".into(),
+        });
+        assert_eq!(rule.label(), "workspace [lint.ignore] paths = \"notes/**\"");
+        rule.origin = Some(Origin {
+            table: "lint.ignore".into(),
+            key: "repos".into(),
+            spelled: "vendored".into(),
+        });
+        assert_eq!(rule.label(), "workspace [lint.ignore] repos = \"vendored\"");
+    }
 
     fn glob(pattern: &str) -> PathGlob {
         compile(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"))
