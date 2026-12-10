@@ -97,6 +97,10 @@ pub(crate) fn run(
     pass(checks::run_workspace_probe(ports, &workspace))?;
     pass(checks::run_extension_probes(ports, &workspace, &set))?;
     pass(borrowed::providers(&dispatch, diagnostics))?;
+    pass(provision::provision(
+        &workspace.config.provision,
+        &workspace.config.project_repositories,
+    ))?;
     Ok(summary)
 }
 
@@ -346,6 +350,39 @@ mod tests {
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
+        assert_eq!(outcome.writes, 0);
+    }
+
+    #[test]
+    fn provision_faults_follow_the_services_row_and_the_run_goes_on() {
+        let files = with_bad_extension(workspace(&format!(
+            "{STANDALONE}[provision]\nseeds = []\ndata = \"x\"\n"
+        )))
+        .with(
+            "/ws/tools/winter-ext.toml",
+            b"[provision]\ndata = [{ scope = \"workspace\", apply = \"a\" }]\n",
+        );
+
+        let outcome = run_with(&files, Scripted::default(), None);
+
+        assert_eq!(
+            outcome.results(),
+            [
+                ("tools", "manifest", CheckStatus::Fail),
+                ("services", "providers", CheckStatus::Warn),
+                (
+                    "provision",
+                    "provision manifest: project",
+                    CheckStatus::Fail
+                ),
+                (
+                    "provision",
+                    "provision manifest: project",
+                    CheckStatus::Fail
+                ),
+            ]
+        );
+        assert_eq!(outcome.answer.unwrap().fails, 3);
         assert_eq!(outcome.writes, 0);
     }
 
