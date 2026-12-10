@@ -680,7 +680,7 @@ fn walk_reaches_deep_directories() {
     let nested = format!("{}/leaf.md", vec!["d"; 700].join("/"));
     f.write(
         "projects/api/winter-ext.toml",
-        format!("name = 'api'\n[lint.ignore]\npaths = '{nested}'\n"),
+        "name = 'api'\n[lint.ignore]\npaths = '**/leaf.md'\n",
     );
     f.write(&format!("projects/api/{nested}"), "leaf");
     let out = f.apply(&f.scope(LintScopeKind::Repo, &["projects/api"]), vec![]);
