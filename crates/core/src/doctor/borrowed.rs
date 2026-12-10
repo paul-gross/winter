@@ -317,14 +317,17 @@ fn error_result(error: &DriftError, root: &Path) -> ProbeResult {
             .display()
             .to_string()
     };
-    let subject = match error {
-        DriftError::SkillsDirType { extension } => extension.clone(),
-        DriftError::SkillNotUtf8 { path } | DriftError::SkillUnreadable { path } => relative(path),
-        DriftError::AgentNotUtf8 { extension, .. } => extension.clone(),
+    let name = match error {
+        DriftError::SkillsDirType { extension } => format!("skill source: {extension}"),
+        DriftError::SkillNotUtf8 { path } | DriftError::SkillUnreadable { path } => {
+            format!("skill source: {}", relative(path))
+        }
+        // `skill_drift` never answers it; the agent step owns this row.
+        DriftError::AgentNotUtf8 { extension, .. } => format!("agent source: {extension}"),
     };
     ProbeResult {
         source: "skills".to_owned(),
-        name: format!("skill source: {subject}"),
+        name,
         status: CheckStatus::Warn,
         message: error.to_string(),
         remediation: None,
@@ -895,5 +898,18 @@ mod tests {
         let rows = skill_rows(&files);
 
         assert_eq!(names(&rows), &ALL_SIX[..3]);
+    }
+
+    #[test]
+    fn an_agent_error_is_named_as_an_agent_source() {
+        let error = DriftError::AgentNotUtf8 {
+            extension: "kit".into(),
+            path: "/ws/kit/agents/a.md".into(),
+        };
+
+        let row = error_result(&error, Path::new("/ws"));
+
+        assert_eq!(row.name, "agent source: kit");
+        assert_eq!(row.status, CheckStatus::Warn);
     }
 }
