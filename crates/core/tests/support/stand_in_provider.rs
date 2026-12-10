@@ -1,4 +1,5 @@
 //! A stand-in service provider for the component tests of `destroy`, and the log of what it was called with.
+#![allow(dead_code, reason = "each test target uses part of the module")]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ pub fn note(calls: &Calls, line: String) {
 pub struct StandIn {
     pub backend: Backend,
     pub declared: Vec<(&'static str, DeclaredScope)>,
+    pub declared_failure: Option<ProviderFailure>,
     pub down: Result<(), ProviderFailure>,
     /// Whether `down` leaves an interrupt pending, as a program call that deferred one does.
     pub interrupting: bool,
@@ -34,6 +36,7 @@ impl StandIn {
         Self {
             backend,
             declared: vec![(service, DeclaredScope::Env)],
+            declared_failure: None,
             down: Ok(()),
             interrupting: false,
             state: None,
@@ -68,6 +71,9 @@ impl ServiceProvider for StandIn {
         &self,
         _: &mut ProviderInvocation<'_, '_>,
     ) -> Result<Vec<DeclaredService>, ProviderFailure> {
+        if let Some(failure) = &self.declared_failure {
+            return Err(failure.clone());
+        }
         Ok(self
             .declared
             .iter()
