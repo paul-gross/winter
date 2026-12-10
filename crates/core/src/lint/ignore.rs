@@ -610,17 +610,20 @@ impl<'f> Exemptions<'f> {
 }
 
 fn walk_entries(files: &dyn ReadFiles, root: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(names) = files.entries(root) else {
-        return;
-    };
-    for name in names {
-        let path = root.join(&name);
-        found.push(path.clone());
-        if files.is_dir(&path)
-            && !PRUNE.iter().any(|pruned| name == *pruned)
-            && matches!(files.read_link(&path), Ok(None))
-        {
-            walk_entries(files, &path, found);
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(names) = files.entries(&dir) else {
+            continue;
+        };
+        for name in names {
+            let path = dir.join(&name);
+            found.push(path.clone());
+            if files.is_dir(&path)
+                && !PRUNE.iter().any(|pruned| name == *pruned)
+                && matches!(files.read_link(&path), Ok(None))
+            {
+                pending.push(path);
+            }
         }
     }
 }
