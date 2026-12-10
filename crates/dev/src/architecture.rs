@@ -84,7 +84,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 49] = [
+const COMMAND_FILE_NAMES: [&str; 50] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -1537,7 +1537,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_forty_nine() {
+    fn the_names_no_command_file_may_hold_are_these_fifty() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
