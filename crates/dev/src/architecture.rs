@@ -129,6 +129,7 @@ const COMMAND_FILE_NAMES: [&str; 49] = [
     "provision::teardown",
     "lint::ignore",
     "lint::scopes",
+    "lint::builtin",
     "hooks::",
     "scripts::",
     // The file formats.
@@ -1536,7 +1537,7 @@ mod tests {
     const COMMAND_FILE: &str = "crates/core/src/commands/repo/add.rs";
 
     #[test]
-    fn the_names_no_command_file_may_hold_are_these_forty_eight() {
+    fn the_names_no_command_file_may_hold_are_these_forty_nine() {
         assert_eq!(
             COMMAND_FILE_NAMES,
             [
@@ -1580,6 +1581,7 @@ mod tests {
                 "provision::teardown",
                 "lint::ignore",
                 "lint::scopes",
+                "lint::builtin",
                 "hooks::",
                 "scripts::",
                 "toml::",
