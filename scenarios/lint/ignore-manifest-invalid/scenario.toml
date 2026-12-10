@@ -1,0 +1,17 @@
+summary = "An unreadable repository TOML manifest is a failing lint-ignore finding."
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Invalid manifest"
+files = { "winter-ext.toml" = "[invalid\n", "file.md" = "file\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "--json", "--show-ignored"]
+stdout = "json-lines"
+[compare]
+message_text = ["/message"]

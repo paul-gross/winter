@@ -1,0 +1,4 @@
+{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
+{"source": "core", "check": "lint-ignore", "status": "warn", "message": "stale ignore rule \u2014 workspace [lint.ignore] paths = \"missing.md\" matches no file in the repo", "file": ".winter/config.toml", "line": null, "remediation": "Delete the rule. An ignore that suppresses nothing is a false claim about the repo.", "type": "finding"}
+{"source": "core", "check": "lint-ignore", "status": "warn", "message": "stale ignore rule \u2014 workspace [lint.ignore] paths = \"projects/api/present.md\" suppressed no finding", "file": ".winter/config.toml", "line": null, "remediation": "Delete the rule. An ignore that suppresses nothing is a false claim about the repo.", "type": "finding"}
+{"type": "finished", "contributors": 3, "total": 2, "fails": 0, "warns": 2, "ignored": 0}

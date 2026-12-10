@@ -1,0 +1,2 @@
+{"type": "started", "scope": "all", "label": "all envs", "paths": ["<ROOT>/ws/alpha/api", "<ROOT>/ws/alpha/app", "<ROOT>/ws/beta/api", "<ROOT>/ws/beta/app"]}
+{"type": "finished", "contributors": 3, "total": 0, "fails": 0, "warns": 0, "ignored": 0}

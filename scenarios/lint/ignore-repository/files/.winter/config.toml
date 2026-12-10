@@ -1,0 +1,5 @@
+main_branch = "main"
+[lint]
+scripts = "lint.sh"
+[[project_repository]]
+name = "api"

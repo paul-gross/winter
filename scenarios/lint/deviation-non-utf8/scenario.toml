@@ -1,0 +1,23 @@
+summary = "A checked manifest that is not UTF-8 is reported instead of crashing."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "# API\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+
+
+[deviation]
+decision = "decision:reference-crashes"

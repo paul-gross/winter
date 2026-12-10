@@ -1,0 +1,12 @@
+main_branch = "main"
+[lint]
+scripts = "lint.sh"
+[lint.ignore]
+paths = ["projects/api/one.md"]
+repos = ["web"]
+[lint.ignore.repo.api]
+paths = ["two.md"]
+[[project_repository]]
+name = "api"
+[[project_repository]]
+name = "web"

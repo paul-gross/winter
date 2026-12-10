@@ -1,0 +1,8 @@
+main_branch = "main"
+env_aliases = ["alpha"]
+[[project_repository]]
+name = "api"
+[[standalone_repository]]
+name = "winter-b"
+[[standalone_repository]]
+name = "winter-c"

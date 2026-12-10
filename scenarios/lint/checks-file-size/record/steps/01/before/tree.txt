@@ -1,0 +1,22 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d ws
+d ws/.winter
+f - 93caf5ddb6c9653934bd1b00dcc91f8b9fc69d66 ws/.winter/config.toml
+f - e7f871cf07ef2be0326b531fc5ac7d66597a5acf ws/AGENTS.md
+d ws/alpha
+d ws/alpha/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
+f - 3135ac0656739967816b40cd1e8a2b579740e2e4 ws/alpha/api/.gitignore
+f - 699eba14bd9436cb33fc9a5793c5449994a89b14 ws/alpha/api/README.md
+f - 4dba0945aa449e986b646a2ad2a9e781487d61cc ws/alpha/api/eager.md
+f - b4f86c4494b162a5cd678b536385c4db50e0ac43 ws/alpha/api/ignored.md
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - 3135ac0656739967816b40cd1e8a2b579740e2e4 ws/projects/api/.gitignore
+f - 699eba14bd9436cb33fc9a5793c5449994a89b14 ws/projects/api/README.md
+f - 4dba0945aa449e986b646a2ad2a9e781487d61cc ws/projects/api/eager.md

@@ -1,0 +1,25 @@
+summary = "Malformed and valid-shaped service references are checked without an active provider."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "README.md" = "api\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"
+
+[compare]
+message_text = ["/message", "/remediation"]

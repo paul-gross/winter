@@ -1,0 +1,40 @@
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/.venv/bin/winter", line 10, in <module>
+    sys.exit(cli())
+             ~~~^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 431, in cli
+    exit_code = _cli_group.main(standalone_mode=False, obj=CliContext(container_source))
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1406, in main
+    rv = self.invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 223, in invoke
+    result = super().invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1873, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1269, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 824, in invoke
+    return callback(*args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/lint/command.py", line 79, in lint_command
+    handler.run(LintParams(scope=request, output_json=output_json, show_ignored=show_ignored))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/lint/handler.py", line 68, in run
+    summary = self._lint_service.run(scope, reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/lint/lint_service.py", line 51, in run
+    outcomes.extend(self._extension_lint_svc.run(scope, extension_repos))
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/lint/extension_lint_service.py", line 53, in run
+    outcome = self._run_one(scope, repo)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/lint/extension_lint_service.py", line 63, in _run_one
+    manifest = self._manifest_loader.load(repo, manifest_path)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_manifest.py", line 313, in load
+    data = self._config_file_reader.load(manifest_path)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/tomllib_config_file_reader.py", line 21, in load
+    return tomllib.load(f)
+           ~~~~~~~~~~~~^^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/tomllib/_parser.py", line 136, in load
+    s = b.decode()
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte

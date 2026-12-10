@@ -1,0 +1,11 @@
+main_branch = "main"
+env_aliases = ["alpha"]
+
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+
+[lint]
+scripts = "check.sh"
+[lint.ignore]
+paths = "**"

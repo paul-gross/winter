@@ -1,0 +1,18 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d ws
+d ws/.winter
+f - 8c4d9654ec782f82ea669cec6d4f49bfdfdc5d87 ws/.winter/config.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - cd3815580ce2b176b9e9f0aec1bf5edf5671ab91 ws/projects/api/committed.md
+f - 150e416ef7da4c70c6c68ce1d4a0d5d95386c559 ws/projects/api/final.md
+d ws/projects/api/new-dir
+f - 7739bb39d1ce268afd9115a7dc9e57c4487654c1 ws/projects/api/new-dir/nested.md
+f - 835e85c62e0c01ab6ddf5efbf60597d2ca09f02c ws/projects/api/staged.md
+f - 924d2c42704905b558ac04e31e1c80aa6ca4d758 ws/projects/api/unstaged.md
+f - 7e1b9391b0a8f02415f43e2220afdfa4d841a731 ws/projects/api/untracked.md

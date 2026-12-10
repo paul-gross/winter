@@ -1,0 +1,18 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/web.git
+d ws
+d ws/.winter
+f - 948d1b2ca471b0ba91f92d3e86ab31251718847c ws/.winter/config.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - 970695bf3e4db623de83d8af0b48881f3d5b7401 ws/projects/api/present.md
+f - 2623bafdf1e8ef7c04808d73f674e3088583ecbb ws/projects/api/winter-ext.toml
+d ws/projects/web
+d ws/projects/web/.git
+f - 053a8ae94dd9dc12c73c61cafcfa8de441ddb053 ws/projects/web/outside.md
+f - 7fcf09f1cf3de20390dba54e0be689c5f3660360 ws/projects/web/winter-ext.toml

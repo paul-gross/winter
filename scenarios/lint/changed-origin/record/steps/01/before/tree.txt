@@ -1,0 +1,12 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d ws
+d ws/.winter
+f - 8c4d9654ec782f82ea669cec6d4f49bfdfdc5d87 ws/.winter/config.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - 150e416ef7da4c70c6c68ce1d4a0d5d95386c559 ws/projects/api/committed.md

@@ -1,0 +1,2 @@
+{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
+{"type": "finished", "contributors": 4, "total": 0, "fails": 0, "warns": 0, "ignored": 2}

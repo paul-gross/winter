@@ -1,0 +1,6 @@
+{"label":"env: alpha","paths":["<ROOT>/ws/alpha/api","<ROOT>/ws/alpha/app"],"scope":"env","type":"started"}
+{"contributors":3,"fails":0,"ignored":0,"total":0,"type":"finished","warns":0}
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"contributors":3,"fails":0,"ignored":0,"total":0,"type":"finished","warns":0}
+{"label":"repo: app","paths":["<ROOT>/ws/projects/app"],"scope":"repo","type":"started"}
+{"contributors":3,"fails":0,"ignored":0,"total":0,"type":"finished","warns":0}

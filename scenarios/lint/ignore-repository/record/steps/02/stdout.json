@@ -1,0 +1,4 @@
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"y","file":"projects/api/path.md","line":null,"message":"","remediation":null,"rule":"api [lint.ignore] paths = \"path.md\"","source":"project","status":"fail","type":"ignored"}
+{"check":"x","file":"projects/api/check.md","line":null,"message":"","remediation":null,"rule":"api [lint.ignore.checks] x = \"check.md\"","source":"project","status":"fail","type":"ignored"}
+{"contributors":4,"fails":0,"ignored":2,"total":0,"type":"finished","warns":0}

@@ -1,0 +1,23 @@
+summary = "An unmatched rule and an in-scope unused rule warn; content outside the selected scope does not."
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "api"
+files = { "winter-ext.toml" = "name = 'api'\n", "present.md" = "present\n" }
+[[fixture.remote]]
+name = "web"
+[[fixture.remote.commit]]
+message = "web"
+files = { "winter-ext.toml" = "name = 'web'\n", "outside.md" = "outside\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "--json", "--show-ignored"]
+stdout = "json-lines"

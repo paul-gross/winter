@@ -1,0 +1,4 @@
+[lint]
+scripts = "lint.sh"
+[lint.ignore]
+paths = ["projects/api/local.md"]

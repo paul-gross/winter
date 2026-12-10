@@ -1,0 +1,14 @@
+summary = "Changed scope with no changed paths emits only start and zero-count finish."
+
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[step]]
+args = ["lint", "--changed", "--json"]
+cwd = "projects/api"
+stdout = "json-lines"

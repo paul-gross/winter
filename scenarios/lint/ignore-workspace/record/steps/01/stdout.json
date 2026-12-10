@@ -1,0 +1,6 @@
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/web/file.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}
+{"label":"repo: web","paths":["<ROOT>/ws/projects/web"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/api/two.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}

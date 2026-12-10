@@ -1,0 +1,22 @@
+summary = "File-size applies the configured injected threshold while excluding ignored markdown."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "README.md" = "short\n", ".gitignore" = "ignored.md\n", "eager.md" = "abcdefghijklmno\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"

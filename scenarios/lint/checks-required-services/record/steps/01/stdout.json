@@ -1,0 +1,4 @@
+{"label":"env: alpha","paths":["<ROOT>/ws/alpha/api"],"scope":"env","type":"started"}
+{"check":"required-services","file":".winter/config.toml","line":1,"message":".winter/config.toml: required_services entry 'invalid' in 'project' is not a valid scope-qualified name. Expected format: 'workspace/<service>' or '<env>/<service>'.","remediation":"Use 'workspace/<service>' for workspace-scoped services or '<env>/<service>' for env-scoped services.","source":"core","status":"fail","type":"finding"}
+{"check":"required-services","file":".winter/config.toml","line":null,"message":"required_services references cannot be validated: no service orchestrator is registered in .winter/config.toml","remediation":"Register a service orchestrator via `[capabilities] service` in .winter/config.toml, or remove the required_services declarations.","source":"core","status":"warn","type":"finding"}
+{"contributors":3,"fails":1,"ignored":0,"total":2,"type":"finished","warns":1}

@@ -1,0 +1,6 @@
+[[project_repository]]
+name = "alpha"
+
+[[standalone_repository]]
+name = "tools"
+path = "tools"

@@ -1,0 +1,45 @@
+summary = "Changed scope combines a tracked branch's unpushed commit with staged, unstaged, untracked, directory, and rename entries."
+
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "staged.md" = "before\n", "unstaged.md" = "before\n", "old.md" = "rename\n", "committed.md" = "before\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[fixture.git]]
+cwd = "projects/api"
+args = ["checkout", "-b", "base"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["mv", "old.md", "baseline.md"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["commit", "-m", "Upstream baseline"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["checkout", "-b", "feature", "--track", "base"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["config", "alias.edit-fixture", "!printf 'committed edit\\n' > committed.md; printf 'staged edit\\n' > staged.md"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["edit-fixture"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["add", "committed.md"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["commit", "-m", "Unpushed"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["mv", "baseline.md", "final.md"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["add", "staged.md"]
+
+[[step]]
+args = ["lint", "--changed", "--json"]
+cwd = "projects/api"
+stdout = "json-lines"

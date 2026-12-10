@@ -1,0 +1,33 @@
+summary = "Disabled extension adoption omits an otherwise failing extension script."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "README.md" = "api\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "winter-ext.toml" = "prefix = \"px\"\nlint = [\"check.sh\"]\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"

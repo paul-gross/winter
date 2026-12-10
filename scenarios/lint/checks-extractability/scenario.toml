@@ -1,0 +1,44 @@
+summary = "Extractability distinguishes dependencies, examples, cross-module imports, core layering, and cycles."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "winter-ext.toml" = "name = \"winter-a\"\nrequires = [\"winter-missing\"]\n", "guide.md" = "winter-b:/index.md\nwinter-unknown:/index.md\nwinter-missing:/index.md\n```\nwinter-fenced:/index.md\n```\n\n<!-- winter-lint:example -->\nwinter-example:/index.md\n\n@../../winter-b/index.md\n", "core/winter-ext.toml" = "name = \"winter\"\n", "core/guide.md" = "winter-b:/index.md\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.remote]]
+name = "winter-b"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "winter-ext.toml" = "name = \"winter-b\"\nrequires = [\"winter-c\"]\n", "index.md" = "# kit\n" }
+
+[[fixture.checkout]]
+remote = "winter-b"
+path = "winter-b"
+
+[[fixture.remote]]
+name = "winter-c"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "winter-ext.toml" = "name = \"winter-c\"\nrequires = [\"winter-b\"]\n" }
+
+[[fixture.checkout]]
+remote = "winter-c"
+path = "winter-c"
+
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"

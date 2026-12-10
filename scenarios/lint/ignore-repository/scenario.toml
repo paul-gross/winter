@@ -1,0 +1,17 @@
+summary = "Repository path and check rules suppress matching findings, with ignored events shown on request."
+
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Repository ignore rules"
+files = { "winter-ext.toml" = "name = 'api'\n[lint.ignore]\npaths = ['path.md']\n[lint.ignore.checks]\nx = ['check.md']\n", "path.md" = "path\n", "check.md" = "check\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "--json", "--show-ignored"]
+stdout = "json-lines"

@@ -1,0 +1,2 @@
+{"type": "started", "scope": "changed", "label": "changed (api)", "paths": ["<ROOT>/ws/projects/api/dirty.md"]}
+{"type": "finished", "contributors": 3, "total": 0, "fails": 0, "warns": 0, "ignored": 0}
