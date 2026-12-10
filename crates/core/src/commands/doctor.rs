@@ -14,7 +14,7 @@ use crate::termination::Termination;
 pub(crate) const REGISTRATION: Registration = Registration::Command {
     args,
     run,
-    hidden: true,
+    hidden: false,
 };
 
 fn args(command: clap::Command) -> clap::Command {
