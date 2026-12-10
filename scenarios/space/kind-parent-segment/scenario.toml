@@ -1,0 +1,4 @@
+summary = "A kind directory of ../out keeps its parent segment: exit 0, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]

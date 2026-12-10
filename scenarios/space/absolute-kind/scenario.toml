@@ -1,0 +1,4 @@
+summary = "A kind with an absolute directory is printed as it is: exit 0, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]
