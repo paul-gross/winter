@@ -82,7 +82,10 @@ Choose the lowest tier that can make the claim:
   `InProcess` takes no part of, `crates/core/tests/doctor_probes.rs`, which calls `run_workspace_probe` and
   `run_extension_probes`, reached through `run`, to run real scripts under the bounded fixture this section grants
   them, and `crates/core/tests/agent_drift.rs`, which calls `agent_drift` and asserts on the typed `AgentDrift` values
-  that doctor's rows only render.
+  that doctor's rows only render. The component test files of `lint-scopes`, `extractability`, `file-size`,
+  `required-services`, `ignore-rules`, `ignore-staleness`, and `lint-run` also call entries that `winter lint` now
+  reaches: each asserts on typed values (`Resolution`, `LintFinding`, `IgnoreOutcome`, `LintEvent`) or on fixtures, such
+  as unreadable files and a fake program port, that the command cannot set up through its arguments.
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's

@@ -422,6 +422,8 @@ pub enum CommandError {
     Chain(#[from] ChainError),
     #[error(transparent)]
     Provision(#[from] ProvisionCommandError),
+    #[error(transparent)]
+    Lint(#[from] LintScopeError),
 }
 
 /// A refusal of `provision` or `clean` before any phase starts.
