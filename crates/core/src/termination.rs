@@ -393,6 +393,8 @@ fn quoted(values: &[String]) -> String {
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
     #[error(transparent)]
+    Space(#[from] crate::space::SpaceError),
+    #[error(transparent)]
     Catalog(#[from] CatalogError),
     #[error(transparent)]
     Selection(#[from] SelectionError),

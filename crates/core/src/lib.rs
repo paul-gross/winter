@@ -70,6 +70,7 @@ mod restack;
 mod scope_env;
 mod scripts;
 mod services;
+mod space;
 mod state_registry;
 mod status;
 mod targets;
@@ -315,6 +316,7 @@ pub use services::tmux::{
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,
 };
+pub use space::SpaceError;
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
     CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
