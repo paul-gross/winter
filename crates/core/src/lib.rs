@@ -169,7 +169,7 @@ pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use hooks::{Phase as HookPhase, Scope as HookScope, dispatch as dispatch_hooks};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use lint::LintError;
-pub use lint::builtin::{CORE, extractability, required_services};
+pub use lint::builtin::{CORE, effective_bytes, extractability, file_size, required_services};
 pub use lint::ignore::{
     Exemptions, GlobError, IgnoreRule, Origin, Outcome as IgnoreOutcome, PathGlob,
     compile as compile_glob,

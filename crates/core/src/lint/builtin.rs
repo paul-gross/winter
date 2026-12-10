@@ -5,6 +5,8 @@
 //! prints.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -12,9 +14,12 @@ use toml::{Table, Value};
 
 use crate::checks::{CheckStatus, LintFinding, lines, strip};
 use crate::config_file;
+use crate::config_model::FileSizeLimits;
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::files::ReadFiles;
+use crate::git;
 use crate::logging::Level;
+use crate::programs::{Exit, RunPrograms};
 use crate::services::dispatch::DispatchPorts;
 use crate::services::provider::Backend;
 use crate::services::{self, ReadDeclared};
@@ -242,6 +247,18 @@ pub(crate) const PRUNE: [&str; 6] = [
 /// The name of the check this module holds.
 const EXTRACTABILITY: &str = "extractability";
 
+/// The name of the check of file sizes.
+const FILE_SIZE: &str = "file-size";
+
+/// The origin of the log records of the checks.
+const ORIGIN: &str = "lint";
+
+/// The files `file_size` starts the injected set from, under the root.
+const INJECTED_ROOTS: [&str; 3] = ["AGENTS.md", "AGENTS.winter.md", "CLAUDE.md"];
+
+/// How many paths one `git check-ignore` call is given.
+const IGNORE_BATCH: usize = 500;
+
 /// The manifest that names a module.
 const MANIFEST: &str = "winter-ext.toml";
 
@@ -342,6 +359,322 @@ pub fn extractability(
         ));
     }
     findings
+}
+
+/// `path` relative to `root`, `/`-joined; as given when it is outside.
+fn relative(files: &dyn ReadFiles, root: &Path, path: &Path) -> String {
+    match files.resolve(path).strip_prefix(files.resolve(root)) {
+        Ok(inside) => inside
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// The size of `text` once each run of white space is one space and each run of four or more equal
+/// characters that are not alphanumeric is three: the length of the result in UTF-8 bytes.
+pub fn effective_bytes(text: &str) -> usize {
+    let mut collapsed = String::with_capacity(text.len());
+    let mut in_space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !in_space {
+                collapsed.push(' ');
+            }
+            in_space = true;
+        } else {
+            collapsed.push(c);
+            in_space = false;
+        }
+    }
+    let mut size = 0;
+    let mut chars = collapsed.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mut run = 1;
+        while chars.next_if_eq(&c).is_some() {
+            run += 1;
+        }
+        let kept = if run >= 4 && !c.is_alphanumeric() {
+            3
+        } else {
+            run
+        };
+        size += kept * c.len_utf8();
+    }
+    size
+}
+
+/// The files eagerly imported from the root: those the root's `AGENTS.md`, `AGENTS.winter.md`, and `CLAUDE.md`
+/// import, and those they import, each by resolved path; a root that does not exist is skipped.
+fn injected_set(files: &dyn ReadFiles, root: &Path) -> HashSet<PathBuf> {
+    let mut stack: Vec<PathBuf> = INJECTED_ROOTS
+        .iter()
+        .map(|name| root.join(name))
+        .filter(|path| files.exists(path))
+        .map(|path| files.resolve(&path))
+        .collect();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    while let Some(path) = stack.pop() {
+        if !seen.insert(path.clone()) || !files.is_file(&path) {
+            continue;
+        }
+        let Ok(Some(bytes)) = files.read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let parent = path.parent().unwrap_or(Path::new(""));
+        for line in lines(&text) {
+            for raw in import_paths(line) {
+                let target = files.resolve(&parent.join(raw));
+                if !seen.contains(&target) && files.is_file(&target) {
+                    stack.push(target);
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// The findings of the file size check over the Markdown of `paths`: one for each file whose effective size
+/// exceeds the injected threshold, for a file the root eagerly imports, or the reference threshold.
+///
+/// A file named by path is measured as given; a directory is walked, and what git ignores in it is not
+/// measured when the directory is its own git top.
+pub fn file_size(
+    files: &dyn ReadFiles,
+    programs: &dyn RunPrograms,
+    diagnostics: &mut Diagnostics<'_>,
+    root: &Path,
+    limits: &FileSizeLimits,
+    paths: &[PathBuf],
+) -> Vec<LintFinding> {
+    let mut collected: Vec<PathBuf> = Vec::new();
+    let mut taken: HashSet<PathBuf> = HashSet::new();
+    for path in paths {
+        if files.is_file(path) {
+            if path.extension().is_some_and(|ext| ext == "md") && taken.insert(files.resolve(path))
+            {
+                collected.push(path.clone());
+            }
+        } else {
+            let found: Vec<PathBuf> = walk(files, path)
+                .into_iter()
+                .filter(|found| taken.insert(files.resolve(found)))
+                .collect();
+            collected.extend(ignored(files, programs, diagnostics, path, found));
+        }
+    }
+    let injected = injected_set(files, root);
+    let mut findings = Vec::new();
+    for file in &collected {
+        let Ok(Some(bytes)) = files.read(file) else {
+            continue;
+        };
+        let size = effective_bytes(&String::from_utf8_lossy(&bytes));
+        let (kind, key, threshold) = if injected.contains(&files.resolve(file)) {
+            ("injected", "injected_bytes", limits.injected_bytes)
+        } else {
+            ("reference", "reference_bytes", limits.reference_bytes)
+        };
+        if i128::try_from(size).unwrap_or(i128::MAX) <= i128::from(threshold) {
+            continue;
+        }
+        let rel = relative(files, root, file);
+        findings.push(LintFinding {
+            source: CORE.to_string(),
+            check: FILE_SIZE.to_string(),
+            status: CheckStatus::Fail,
+            message: format!(
+                "{rel}: {size} effective bytes ({} raw) exceeds the {kind} threshold of {threshold} \
+                 effective bytes",
+                bytes.len()
+            ),
+            file: Some(rel),
+            line: None,
+            remediation: Some(format!(
+                "Trim or split this file to bring it under {threshold} effective bytes — whitespace \
+                 runs and repeated rule characters are already normalized away, so reformatting alone \
+                 will not move it. Override the threshold in .winter/config.toml under \
+                 [core_checks.file_size] {key}."
+            )),
+        });
+    }
+    findings
+}
+
+fn log(diagnostics: &mut Diagnostics<'_>, level: Level, message: &str) {
+    diagnostics::record(
+        diagnostics.err,
+        diagnostics.log,
+        &Record {
+            level,
+            origin: ORIGIN,
+            message,
+            only_when_switched: false,
+        },
+    );
+}
+
+/// `candidates` without the files git ignores in `top`, when `top` is its own git top; whole otherwise, and
+/// for each batch git cannot answer.
+fn ignored(
+    files: &dyn ReadFiles,
+    programs: &dyn RunPrograms,
+    diagnostics: &mut Diagnostics<'_>,
+    top: &Path,
+    candidates: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    if candidates.is_empty() {
+        return candidates;
+    }
+    let owner = git::run(programs, top, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .filter(|finished| finished.exit.number() == 0)
+        .map(|finished| String::from_utf8_lossy(&finished.stdout).trim().to_string())
+        .filter(|top_level| !top_level.is_empty());
+    if owner.is_none_or(|owner| files.resolve(Path::new(&owner)) != files.resolve(top)) {
+        let message = format!(
+            "{} is not its own git toplevel; leaving {} candidate(s) unfiltered",
+            top.display(),
+            candidates.len()
+        );
+        log(diagnostics, Level::Debug, &message);
+        return candidates;
+    }
+    let mut dropped: HashSet<Vec<u8>> = HashSet::new();
+    for batch in candidates.chunks(IGNORE_BATCH) {
+        let mut args: Vec<OsString> = ["-c", "core.quotePath=false", "check-ignore"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        args.extend(
+            batch
+                .iter()
+                .map(|path| absolute(files, path).into_os_string()),
+        );
+        let finished = match git::run(programs, top, &args) {
+            Ok(done) if matches!(done.exit, Exit::Code(0 | 1)) => done,
+            other => {
+                let (exit, stderr) = match &other {
+                    Ok(done) => (
+                        done.exit.number(),
+                        String::from_utf8_lossy(&done.stderr).trim().to_string(),
+                    ),
+                    Err(_) => (-1, String::new()),
+                };
+                diagnostics::record(
+                    diagnostics.err,
+                    diagnostics.log,
+                    &Record {
+                        level: Level::Warning,
+                        origin: ORIGIN,
+                        message: &format!(
+                            "git check-ignore failed in {} (exit {exit}): {} candidate(s) left \
+                             unfiltered: {stderr}",
+                            top.display(),
+                            batch.len()
+                        ),
+                        only_when_switched: false,
+                    },
+                );
+                continue;
+            }
+        };
+        for line in lines(&String::from_utf8_lossy(&finished.stdout)) {
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('"') {
+                match unquote(line) {
+                    Some(bytes) => {
+                        dropped.insert(bytes);
+                    }
+                    None => {
+                        let message = format!(
+                            "could not decode check-ignore output line {} in {}",
+                            repr(line),
+                            top.display()
+                        );
+                        log(diagnostics, Level::Debug, &message);
+                    }
+                }
+            } else {
+                dropped.insert(line.as_bytes().to_vec());
+            }
+        }
+    }
+    let kept: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|path| !dropped.contains(absolute(files, path).as_os_str().as_bytes()))
+        .cloned()
+        .collect();
+    let message = format!(
+        "{}: dropped {} of {} candidate(s) as gitignored",
+        top.display(),
+        candidates.len() - kept.len(),
+        candidates.len()
+    );
+    log(diagnostics, Level::Debug, &message);
+    kept
+}
+
+/// `path` as `git check-ignore` is given it and echoes it: as is when absolute, resolved otherwise.
+fn absolute(files: &dyn ReadFiles, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        files.resolve(path)
+    }
+}
+
+/// The bytes of a C-quoted `line`, as git writes a path: double quotes around it, with the escapes
+/// `\a \b \t \n \v \f \r \" \\` and one to three octal digits for a byte. None when it is no such quoting.
+fn unquote(line: &str) -> Option<Vec<u8>> {
+    let bytes = line.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
+        return None;
+    }
+    let inner = &bytes[1..bytes.len() - 1];
+    let mut out = Vec::with_capacity(inner.len());
+    let mut at = 0;
+    while at < inner.len() {
+        let byte = inner[at];
+        at += 1;
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let escape = *inner.get(at)?;
+        at += 1;
+        out.push(match escape {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => 9,
+            b'n' => 10,
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => 13,
+            b'"' => b'"',
+            b'\\' => b'\\',
+            b'0'..=b'7' => {
+                let mut value = u32::from(escape - b'0');
+                for _ in 0..2 {
+                    match inner.get(at) {
+                        Some(digit @ b'0'..=b'7') => {
+                            value = value * 8 + u32::from(digit - b'0');
+                            at += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                u8::try_from(value & 0xFF).ok()?
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
 }
 
 /// One `fail` of the check.
@@ -684,6 +1017,28 @@ fn cycles(adjacency: &BTreeMap<&str, &[String]>) -> Vec<Vec<String>> {
 mod tests {
     use super::*;
     use crate::files::MemoryFiles;
+
+    #[test]
+    fn effective_bytes_collapses_white_space_and_rule_runs() {
+        assert_eq!(effective_bytes("a  \n\t b"), 3);
+        assert_eq!(effective_bytes("====="), 3);
+        assert_eq!(effective_bytes("aaaaa"), 5);
+        assert_eq!(effective_bytes("é"), 2);
+        assert_eq!(effective_bytes("a\u{1c}b"), 3);
+        assert_eq!(effective_bytes(""), 0);
+    }
+
+    #[test]
+    fn unquote_decodes_what_git_quotes_and_refuses_the_rest() {
+        assert_eq!(
+            unquote(r#""a\303\251.md""#),
+            Some("aé.md".as_bytes().to_vec())
+        );
+        assert_eq!(unquote(r#""a\tb""#), Some(b"a\tb".to_vec()));
+        for bad in [r#""a\qb""#, r#""a\""#, r#""x"#, r#"""#] {
+            assert_eq!(unquote(bad), None, "{bad}");
+        }
+    }
 
     fn map<'a>(entries: &'a [(&'a str, Vec<String>)]) -> BTreeMap<&'a str, &'a [String]> {
         entries
