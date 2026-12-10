@@ -117,11 +117,11 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
         }
     }
     assert_eq!(
-        results[3]["remediation"],
+        results[5]["remediation"],
         serde_json::Value::Null,
         "no remediation is null"
     );
-    assert!(results[4]["remediation"].is_string());
+    assert!(results[6]["remediation"].is_string());
     let finished = events.last().unwrap();
     assert_eq!(finished["type"], "finished");
     assert_eq!(finished["total"], 17);
