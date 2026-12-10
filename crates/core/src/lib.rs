@@ -22,6 +22,8 @@ mod diff;
 #[cfg(test)]
 #[path = "../build/discover.rs"]
 mod discover;
+#[allow(dead_code, reason = "the doctor command calls run")]
+mod doctor;
 mod drift;
 mod env_create;
 mod env_destroy;

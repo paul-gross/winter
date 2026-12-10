@@ -130,6 +130,9 @@ One field carries the same attribute, for the same reason: `log` of `Diagnostics
 domain entry that reports. An entry that writes only a notice reads the stderr handle alone, and the borrow keeps the
 log for the entry that writes a record.
 
+The `doctor` module carries `#[allow(dead_code, reason = "the doctor command calls run")]` on its `mod` line, a shared
+seam landing before the command that calls `run`; the command's change removes it.
+
 The `scripts` and `checks` modules carry no dead-code allowance: hook dispatch and the probe and lint runners use
 every seam of `scripts` and both parsers of `checks`. The `hooks`
 module is exercised through named facade re-exports and carries no module-wide dead-code allowance.
