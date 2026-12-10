@@ -76,7 +76,7 @@ impl fmt::Display for HandlerScope {
 }
 
 /// Every scope a handler may declare.
-const SCOPES: [HandlerScope; 3] = [
+pub(crate) const SCOPES: [HandlerScope; 3] = [
     HandlerScope::Workspace,
     HandlerScope::Environment,
     HandlerScope::Worktree,
@@ -128,7 +128,7 @@ impl Handler {
 }
 
 /// The keys a `[provision]` entry may hold.
-const ENTRY_KEYS: [&str; 8] = [
+pub(crate) const ENTRY_KEYS: [&str; 8] = [
     "name",
     "scope",
     "apply",
@@ -330,7 +330,7 @@ fn handler(
 
 /// The commands `value` holds: a non-empty string is one command, and a non-empty array of non-empty strings
 /// is its items. No list it answers is empty.
-fn commands(value: &Value) -> Result<Vec<String>, CommandFault> {
+pub(crate) fn commands(value: &Value) -> Result<Vec<String>, CommandFault> {
     match value {
         Value::String(command) if command.is_empty() => Err(CommandFault::EmptyString),
         Value::String(command) => Ok(vec![command.clone()]),
