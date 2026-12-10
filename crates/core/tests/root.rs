@@ -366,7 +366,7 @@ fn every_command_the_root_help_lists_answers_its_own_help() {
 
 /// The groups and top-level commands this tree registers, in the order the help lists them. A change that adds
 /// a group, or a top-level command that is not hidden, adds its name here.
-const REGISTERED: [&str; 12] = [
+const REGISTERED: [&str; 13] = [
     "agents",
     "clean",
     "context",
@@ -374,6 +374,7 @@ const REGISTERED: [&str; 12] = [
     "env",
     "graph",
     "init",
+    "lint",
     "provision",
     "repo",
     "service",
