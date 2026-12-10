@@ -169,7 +169,10 @@ pub use hooks::{Phase as HookPhase, Scope as HookScope, dispatch as dispatch_hoo
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use lint::LintError;
 pub use lint::builtin::{CORE, extractability};
-pub use lint::ignore::{GlobError, PathGlob, compile as compile_glob};
+pub use lint::ignore::{
+    Exemptions, GlobError, IgnoreRule, Origin, Outcome as IgnoreOutcome, PathGlob,
+    compile as compile_glob,
+};
 pub use lint::scopes::{
     Request as LintRequest, Resolution as LintResolution, Resolved, invocation_cwd, report_env,
     resolve as resolve_lint_scopes,
