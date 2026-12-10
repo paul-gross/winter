@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use crate::agent_models::canonical::{
     AgentsDirType, KnownAgent, SourceError, Uncaught, known_agents,
@@ -11,7 +12,9 @@ use crate::config_model::{AdoptExtensions, Vendor, Workspace};
 use crate::diagnostics::{self, Diagnostics, Record};
 use crate::extensions::ExtensionSet;
 use crate::files::ReadFiles;
-use crate::harness::drift::{AgentDrift, DriftError, agent_drift};
+use crate::harness::drift::{
+    AgentDrift, DriftError, SkillDrift, SkillScope, agent_drift, skill_drift,
+};
 use crate::logging::Level;
 use crate::services::dispatch::DispatchPorts;
 use crate::services::{self, SourcedCheck};
@@ -239,6 +242,95 @@ fn override_targets(workspace: &Workspace, known: &[KnownAgent]) -> Option<Probe
     })
 }
 
+const WORKSPACE_REMEDIATION: &str = "Run `winter ws init` to sync workspace skill projections.";
+const EXTENSION_REMEDIATION: &str = "Run `winter ws init` to sync skill projections.";
+
+/// One result per `SkillDrift` of `skill_drift`, in the order returned, then one `warn` per `DriftError`.
+/// Reads through `files` alone.
+pub(super) fn skills(
+    files: &dyn ReadFiles,
+    workspace: &Workspace,
+    set: &ExtensionSet,
+) -> Vec<ProbeResult> {
+    let (drifts, errors) = skill_drift(files, workspace, set);
+    drifts
+        .iter()
+        .map(drift_result)
+        .chain(
+            errors
+                .iter()
+                .map(|error| error_result(error, &workspace.root)),
+        )
+        .collect()
+}
+
+fn vendor_label(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "claude-code",
+        Vendor::Codex => "codex",
+        Vendor::Opencode => "opencode",
+    }
+}
+
+fn drift_result(drift: &SkillDrift) -> ProbeResult {
+    let vendor = vendor_label(drift.vendor);
+    let (name, in_sync, remediation) = match drift.scope {
+        SkillScope::Workspace => (
+            format!("workspace skill discoverability: {vendor}"),
+            format!("{} workspace skill(s) in sync", drift.expected),
+            WORKSPACE_REMEDIATION,
+        ),
+        SkillScope::Extensions => (
+            format!("skill discoverability: {vendor}"),
+            format!("{} skill(s) in sync", drift.expected),
+            EXTENSION_REMEDIATION,
+        ),
+    };
+    if drift.issues.is_empty() {
+        return ProbeResult {
+            source: "skills".to_owned(),
+            name,
+            status: CheckStatus::Pass,
+            message: in_sync,
+            remediation: None,
+        };
+    }
+    let message = drift
+        .issues
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
+    ProbeResult {
+        source: "skills".to_owned(),
+        name,
+        status: CheckStatus::Warn,
+        message,
+        remediation: Some(remediation.to_owned()),
+    }
+}
+
+fn error_result(error: &DriftError, root: &Path) -> ProbeResult {
+    let relative = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    let subject = match error {
+        DriftError::SkillsDirType { extension } => extension.clone(),
+        DriftError::SkillNotUtf8 { path } | DriftError::SkillUnreadable { path } => relative(path),
+        DriftError::AgentNotUtf8 { extension, .. } => extension.clone(),
+    };
+    ProbeResult {
+        source: "skills".to_owned(),
+        name: format!("skill source: {subject}"),
+        status: CheckStatus::Warn,
+        message: error.to_string(),
+        remediation: None,
+    }
+}
+
 fn result(sourced: SourcedCheck) -> ProbeResult {
     ProbeResult {
         source: sourced.source.to_owned(),
@@ -253,7 +345,7 @@ fn result(sourced: SourcedCheck) -> ProbeResult {
 mod tests {
     use std::path::Path;
 
-    use super::{providers, result};
+    use super::{DriftError, error_result, providers, result};
     use crate::checks::{CheckStatus, ProbeResult};
     use crate::config_load;
     use crate::diagnostics::Diagnostics;
@@ -622,5 +714,186 @@ mod tests {
             assert!(rows.is_empty());
             assert!(err.is_empty());
         }
+    }
+
+    use super::skills;
+    use crate::extensions;
+
+    fn skill_rows(files: &MemoryFiles) -> Vec<ProbeResult> {
+        let workspace = config_load::load(files, Path::new("/ws")).expect("a workspace");
+        let set = extensions::resolve(files, &workspace);
+        skills(files, &workspace, &set)
+    }
+
+    fn names(rows: &[ProbeResult]) -> Vec<&str> {
+        rows.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    const ALL_SIX: [&str; 6] = [
+        "workspace skill discoverability: claude-code",
+        "workspace skill discoverability: codex",
+        "workspace skill discoverability: opencode",
+        "skill discoverability: claude-code",
+        "skill discoverability: codex",
+        "skill discoverability: opencode",
+    ];
+
+    fn base() -> MemoryFiles {
+        MemoryFiles::default().with("/ws/.winter/config.toml", b"")
+    }
+
+    /// A workspace skill `a` projected as `ws-a` on every harness.
+    fn projected(files: MemoryFiles) -> MemoryFiles {
+        files
+            .with("/ws/skills/a/SKILL.md", b"---\nname: a\n---\nbody\n")
+            .link("/ws/.claude/skills/ws-a", "../../skills/a")
+            .link("/ws/.codex/skills/ws-a", "../../skills/a")
+            .with(
+                "/ws/.opencode/skill/ws-a/SKILL.md",
+                b"---\nname: ws-a\n---\nbody\n",
+            )
+    }
+
+    #[test]
+    fn a_projected_workspace_skill_passes_on_every_harness_with_no_remediation() {
+        // An extension that holds no skill still makes its prefix known, which keeps `ws-a` out of its scope.
+        let files = projected(
+            base()
+                .with(
+                    "/ws/.winter/config.toml",
+                    b"[[standalone_repository]]\nname = \"tools\"\nurl = \"https://fixture.invalid/tools.git\"\n",
+                )
+                .with("/ws/tools/winter-ext.toml", b"prefix = \"kit\"\n"),
+        );
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(names(&rows), ALL_SIX);
+        assert!(rows.iter().all(|r| r.source == "skills"
+            && r.status == CheckStatus::Pass
+            && r.remediation.is_none()));
+        for row in &rows[..3] {
+            assert_eq!(row.message, "1 workspace skill(s) in sync");
+        }
+        for row in &rows[3..] {
+            assert_eq!(row.message, "0 skill(s) in sync");
+        }
+    }
+
+    #[test]
+    fn no_skill_anywhere_gives_six_passing_rows() {
+        let rows = skill_rows(&base());
+
+        assert_eq!(names(&rows), ALL_SIX);
+        assert!(rows.iter().all(|r| r.status == CheckStatus::Pass));
+        assert_eq!(rows[0].message, "0 workspace skill(s) in sync");
+        assert_eq!(rows[5].message, "0 skill(s) in sync");
+    }
+
+    #[test]
+    fn a_workspace_skill_with_no_claude_link_warns_with_the_workspace_remediation() {
+        let files = base()
+            .with("/ws/skills/a/SKILL.md", b"---\nname: a\n---\nbody\n")
+            .link("/ws/.codex/skills/ws-a", "../../skills/a")
+            .with(
+                "/ws/.opencode/skill/ws-a/SKILL.md",
+                b"---\nname: ws-a\n---\nbody\n",
+            );
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(rows[0].status, CheckStatus::Warn);
+        assert_eq!(
+            rows[0].message,
+            "missing: ws-a (source exists, not projected)"
+        );
+        assert_eq!(
+            rows[0].remediation.as_deref(),
+            Some("Run `winter ws init` to sync workspace skill projections.")
+        );
+        assert_eq!(rows[1].status, CheckStatus::Pass);
+    }
+
+    #[test]
+    fn an_extension_skill_missing_on_codex_warns_with_the_extension_remediation() {
+        let files = base()
+            .with(
+                "/ws/.winter/config.toml",
+                b"[[standalone_repository]]\nname = \"tools\"\nurl = \"https://fixture.invalid/tools.git\"\n",
+            )
+            .with("/ws/tools/winter-ext.toml", b"prefix = \"kit\"\n")
+            .with("/ws/tools/skills/b/SKILL.md", b"---\nname: b\n---\nbody\n")
+            .link("/ws/.claude/skills/kit-b", "../../tools/skills/b")
+            .with(
+                "/ws/.opencode/skill/kit-b/SKILL.md",
+                b"---\nname: kit-b\n---\nbody\n",
+            );
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(rows[3].status, CheckStatus::Pass);
+        assert_eq!(rows[4].name, "skill discoverability: codex");
+        assert_eq!(rows[4].status, CheckStatus::Warn);
+        assert_eq!(
+            rows[4].remediation.as_deref(),
+            Some("Run `winter ws init` to sync skill projections.")
+        );
+    }
+
+    #[test]
+    fn a_skills_dir_that_is_not_a_string_warns_naming_the_extension_after_the_drift_rows() {
+        let files = base()
+            .with(
+                "/ws/.winter/config.toml",
+                b"[[standalone_repository]]\nname = \"tools\"\nurl = \"https://fixture.invalid/tools.git\"\n",
+            )
+            .with("/ws/tools/winter-ext.toml", b"prefix = \"kit\"\nskills_dir = 1\n");
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(rows.len(), 7);
+        let last = &rows[6];
+        assert_eq!(last.source, "skills");
+        assert_eq!(last.name, "skill source: tools");
+        assert_eq!(last.status, CheckStatus::Warn);
+        assert_eq!(
+            last.message,
+            "skills_dir of extension tools is not a string"
+        );
+        assert!(last.remediation.is_none());
+    }
+
+    #[test]
+    fn a_source_that_is_not_utf8_is_named_relative_to_the_root() {
+        let files = projected(base()).with("/ws/skills/a/SKILL.md", &[0xff, 0xfe]);
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(rows.len(), 7);
+        assert_eq!(rows[6].name, "skill source: skills/a/SKILL.md");
+        assert_eq!(rows[6].message, "/ws/skills/a/SKILL.md is not UTF-8");
+        assert_eq!(rows[6].status, CheckStatus::Warn);
+    }
+
+    #[test]
+    fn a_path_outside_the_root_is_named_whole() {
+        let error = DriftError::SkillUnreadable {
+            path: "/elsewhere/a/SKILL.md".into(),
+        };
+
+        let row = error_result(&error, Path::new("/ws"));
+
+        assert_eq!(row.name, "skill source: /elsewhere/a/SKILL.md");
+        assert_eq!(row.message, "cannot read /elsewhere/a/SKILL.md");
+    }
+
+    #[test]
+    fn adopting_no_extension_gives_only_the_three_workspace_rows() {
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"adopt_extensions = \"none\"\n");
+
+        let rows = skill_rows(&files);
+
+        assert_eq!(names(&rows), &ALL_SIX[..3]);
     }
 }
