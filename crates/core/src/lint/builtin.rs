@@ -461,9 +461,13 @@ pub fn file_size(
         } else {
             let found: Vec<PathBuf> = walk(files, path)
                 .into_iter()
-                .filter(|found| taken.insert(files.resolve(found)))
+                .filter(|found| !taken.contains(&files.resolve(found)))
                 .collect();
-            collected.extend(ignored(files, programs, diagnostics, path, found));
+            for kept in ignored(files, programs, diagnostics, path, found) {
+                if taken.insert(files.resolve(&kept)) {
+                    collected.push(kept);
+                }
+            }
         }
     }
     let injected = injected_set(files, root);

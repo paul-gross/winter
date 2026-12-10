@@ -213,3 +213,16 @@ fn a_failed_check_ignore_leaves_its_batch_unfiltered_with_a_warning() {
         "{stderr}"
     );
 }
+
+#[test]
+fn an_ignored_file_found_by_the_walk_is_still_measured_when_named_after_it() {
+    let (tree, root) = tree();
+    git_repo(&tree, &root);
+    write(&root, ".gitignore", "ignored.md\n");
+    write(&root, "ignored.md", "x\n");
+
+    let paths = [root.clone(), root.join("ignored.md")];
+    let (findings, _) = run(&tree, &root, (-1, -1), &paths, Log::DEFAULT);
+
+    assert_eq!(files_of(&findings), ["ignored.md"]);
+}
