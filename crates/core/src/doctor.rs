@@ -63,7 +63,7 @@ pub(crate) fn run(
         config_load::load(ports.files, start).map_err(|e| DoctorEnd::Config(Box::new(e)))?;
     sink(DoctorEvent::Started).map_err(DoctorEnd::Ended)?;
     let set = extensions::resolve(ports.files, &workspace);
-    let _registry: envs::Registry = state_registry::read_in_order(ports.files, &workspace.root);
+    let registry: envs::Registry = state_registry::read_in_order(ports.files, &workspace.root);
     let _dirs = envs::env_dirs(ports.files, &workspace.root);
 
     let providers = services::builtin();
@@ -94,6 +94,7 @@ pub(crate) fn run(
         }
         Ok(())
     };
+    pass(workspace::core(ports, &workspace, &registry))?;
     pass(checks::run_workspace_probe(ports, &workspace))?;
     pass(checks::run_extension_probes(ports, &workspace, &set))?;
     pass(borrowed::providers(&dispatch, diagnostics))?;
@@ -274,7 +275,13 @@ mod tests {
 {"name":"beta","status":"warn","message":"m"}
 "#;
 
+    /// Runs the doctor over `files`, with the `git --version` answer of the core step ahead of `programs`.
     fn run_with(files: &MemoryFiles, programs: Scripted, stop_after: Option<usize>) -> Outcome {
+        programs
+            .answers
+            .lock()
+            .expect("the answers")
+            .push_front(ended(0, "git version 2.43.0\n", ""));
         let writer = Writer::default();
         let ports = Ports {
             files,
@@ -323,8 +330,14 @@ mod tests {
     const STANDALONE: &str = "[[standalone_repository]]\nname = \"tools\"\nurl = \"https://fixture.invalid/tools.git\"\n";
 
     fn with_bad_extension(files: MemoryFiles) -> MemoryFiles {
-        files.with("/ws/tools/winter-ext.toml", b"hooks = 1\n")
+        files
+            .with("/ws/tools/.git", b"gitdir: x")
+            .with("/ws/tools/winter-ext.toml", b"hooks = 1\n")
     }
+
+    const GIT: (&str, &str, CheckStatus) = ("core", "git binary", CheckStatus::Pass);
+    const CONFIG: (&str, &str, CheckStatus) = ("core", ".winter/config.toml", CheckStatus::Pass);
+    const TOOLS: (&str, &str, CheckStatus) = ("core", "standalone repo: tools", CheckStatus::Pass);
 
     #[test]
     fn no_workspace_answers_config_and_never_calls_the_sink() {
@@ -355,6 +368,9 @@ mod tests {
         assert_eq!(
             outcome.results_before_agents(),
             [
+                GIT,
+                CONFIG,
+                TOOLS,
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -386,13 +402,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            outcome.events[2].as_ref().unwrap().message,
+            outcome.events[5].as_ref().unwrap().message,
             "no service provider is active"
         );
         assert_eq!(
             outcome.answer.unwrap(),
             Summary {
-                total: 12,
+                total: 15,
                 fails: 1,
                 warns: 1
             }
@@ -410,6 +426,9 @@ mod tests {
         assert_eq!(
             outcome.results_before_agents(),
             [
+                GIT,
+                CONFIG,
+                TOOLS,
                 ("project", "doctor", CheckStatus::Fail),
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
@@ -455,6 +474,8 @@ mod tests {
         assert_eq!(
             outcome.results_before_agents(),
             [
+                GIT,
+                CONFIG,
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
                 ("services", "providers", CheckStatus::Warn),
@@ -487,8 +508,8 @@ mod tests {
             ]
         );
         let made = outcome.programs.made();
-        assert_eq!(made.len(), 1);
-        assert_eq!(made[0].timeout, None);
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[1].timeout, None);
         assert_eq!(outcome.writes, 0);
     }
 
@@ -505,6 +526,9 @@ mod tests {
         assert_eq!(
             outcome.results(),
             [
+                GIT,
+                CONFIG,
+                TOOLS,
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
                 ("services", "providers", CheckStatus::Warn),
@@ -543,6 +567,9 @@ mod tests {
         assert_eq!(
             outcome.results_before_agents(),
             [
+                GIT,
+                CONFIG,
+                TOOLS,
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -584,6 +611,31 @@ mod tests {
             ]
         );
         assert_eq!(outcome.answer.unwrap().fails, 3);
+        assert_eq!(outcome.writes, 0);
+    }
+
+    #[test]
+    fn the_core_rows_come_first_and_a_failing_link_listing_leaves_the_later_steps_running() {
+        let files = workspace("doctor = \"probe.sh\"\n")
+            .with_mode("/ws/probe.sh", b"#!/bin/sh\n", 0o755)
+            .failing_dir("/ws/.claude/skills", std::io::ErrorKind::PermissionDenied)
+            .with("/ws/AGENTS.md", b"x");
+        let programs = Scripted::answering([ended(0, WORKSPACE_PROBE, "")]);
+
+        let outcome = run_with(&files, programs, None);
+
+        assert_eq!(
+            outcome.results_before_agents()[..7],
+            [
+                GIT,
+                CONFIG,
+                ("core", "extension symlinks", CheckStatus::Fail),
+                ("core", "AGENTS.md shim", CheckStatus::Fail),
+                ("project", "alpha", CheckStatus::Pass),
+                ("project", "beta", CheckStatus::Warn),
+                ("services", "providers", CheckStatus::Warn),
+            ]
+        );
         assert_eq!(outcome.writes, 0);
     }
 
@@ -755,10 +807,16 @@ mod tests {
         let outcome = run_with(&files, Scripted::default(), None);
 
         let results = outcome.results_before_agents();
-        assert_eq!(results.len(), 8);
-        assert_eq!(results[0], ("services", "providers", CheckStatus::Warn));
-        assert_eq!(results[6].1, "skill discoverability: opencode");
-        assert_eq!(results[7].0, "skills");
-        assert!(results[7].1.starts_with("skill source: "), "{results:?}");
+        let providers = results
+            .iter()
+            .position(|r| *r == ("services", "providers", CheckStatus::Warn))
+            .expect("the providers row");
+        assert_eq!(results.len(), providers + 8);
+        assert_eq!(results[providers + 6].1, "skill discoverability: opencode");
+        assert_eq!(results[providers + 7].0, "skills");
+        assert!(
+            results[providers + 7].1.starts_with("skill source: "),
+            "{results:?}"
+        );
     }
 }

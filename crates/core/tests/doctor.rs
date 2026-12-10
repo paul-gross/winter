@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use winter_workspace_core::Termination;
-use winter_workspace_test_support::{TempTree, WorkspaceBuilder, snapshot};
+use winter_workspace_test_support::{Git, TempTree, WorkspaceBuilder, snapshot};
 
 #[path = "support/in_process.rs"]
 mod in_process;
@@ -16,6 +16,7 @@ const EXTENSION: &str = "[[standalone_repository]]\nname = \"tools\"\n";
 fn workspace(tree: &TempTree, manifest: &[u8]) -> PathBuf {
     WorkspaceBuilder::new(tree)
         .config(EXTENSION)
+        .file("tools/.git", b"gitdir: x\n")
         .file("tools/winter-ext.toml", manifest)
         .build()
         .expect("a workspace")
@@ -59,6 +60,9 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
     assert_eq!(
         named,
         [
+            (Some("core"), Some("git binary"), Some("pass")),
+            (Some("core"), Some(".winter/config.toml"), Some("pass")),
+            (Some("core"), Some("standalone repo: tools"), Some("pass")),
             (Some("tools"), Some("manifest"), Some("fail")),
             (Some("services"), Some("providers"), Some("warn")),
             (
@@ -111,17 +115,17 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
         }
     }
     assert_eq!(
-        results[0]["remediation"],
+        results[3]["remediation"],
         serde_json::Value::Null,
         "no remediation is null"
     );
-    assert!(results[1]["remediation"].is_string());
+    assert!(results[4]["remediation"].is_string());
     let finished = events.last().unwrap();
     assert_eq!(finished["type"], "finished");
-    assert_eq!(finished["total"], 12);
+    assert_eq!(finished["total"], 15);
     assert_eq!(finished["fails"], 1);
     assert_eq!(finished["warns"], 1);
-    assert_eq!(events.len(), 14);
+    assert_eq!(events.len(), 17);
 }
 
 #[test]
@@ -150,7 +154,7 @@ fn the_human_report_groups_the_results_and_closes_on_stderr() {
         "a warn's remediation reaches --json alone"
     );
     assert!(
-        ended.stderr.ends_with("✗ 1 fail / 1 warn / 12 total\n"),
+        ended.stderr.ends_with("✗ 1 fail / 1 warn / 15 total\n"),
         "{}",
         ended.stderr
     );
@@ -166,7 +170,7 @@ fn a_run_with_no_failure_ends_in_success_in_both_forms() {
 
     human.assert_success("doctor");
     assert!(
-        human.stdout.ends_with("\n! 1 warn / 11 total\n"),
+        human.stdout.ends_with("\n! 1 warn / 14 total\n"),
         "{}",
         human.stdout
     );
@@ -247,4 +251,143 @@ fn doctor_help_succeeds() {
 
     ended.assert_succeeded("doctor --help");
     assert!(ended.stdout.contains("--json"), "{}", ended.stdout);
+}
+
+const ENV_CONFIG: &str = "env_aliases = [\"alpha\"]\n\n\
+    [[project_repository]]\nname = \"api\"\n\n[[project_repository]]\nname = \"web\"\n";
+
+fn env_workspace(tree: &TempTree) -> PathBuf {
+    WorkspaceBuilder::new(tree)
+        .config(ENV_CONFIG)
+        .state("[env_index]\nalpha = 1\n")
+        .seeded_project("api", &["alpha"])
+        .seeded_project("web", &["alpha"])
+        .build()
+        .expect("a workspace")
+        .root
+}
+
+fn git_in(tree: &TempTree, directory: &Path, args: &[&str]) {
+    Git::new(tree)
+        .expect("git")
+        .run(directory, args)
+        .expect("git output");
+}
+
+/// One core result: name, status, message, remediation.
+type CoreRow = (String, String, String, Option<String>);
+
+/// The `core` results of `doctor --json`, as `(name, status, message, remediation)`, and every source in order.
+fn core_results(root: &Path, exit: u8) -> (Vec<CoreRow>, Vec<String>) {
+    let ended = doctor(root, &["--json"]);
+    let events = ended.events(exit, "doctor --json");
+    let results: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "probe_result")
+        .collect();
+    let sources = results
+        .iter()
+        .map(|e| e["source"].as_str().expect("source").to_owned())
+        .collect();
+    let core = results
+        .iter()
+        .filter(|e| e["source"] == "core")
+        .map(|e| {
+            (
+                e["name"].as_str().expect("name").to_owned(),
+                e["status"].as_str().expect("status").to_owned(),
+                e["message"].as_str().expect("message").to_owned(),
+                e["remediation"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    (core, sources)
+}
+
+fn env_row(root: &Path, exit: u8) -> (String, String, Option<String>) {
+    let (core, _) = core_results(root, exit);
+    let row = core
+        .into_iter()
+        .find(|r| r.0 == "env: alpha")
+        .expect("the env row");
+    (row.1, row.2, row.3)
+}
+
+#[test]
+fn a_consistent_env_passes_and_every_core_row_precedes_every_other_source() {
+    let tree = TempTree::new().expect("tree");
+    let root = env_workspace(&tree);
+    let before = snapshot(tree.root());
+
+    let (status, message, remediation) = env_row(&root, 0);
+    let (_, sources) = core_results(&root, 0);
+    let human = doctor(&root, &[]);
+
+    assert_eq!(
+        (status.as_str(), message.as_str(), remediation),
+        ("pass", "2 worktrees consistent", None)
+    );
+    let last_core = sources
+        .iter()
+        .rposition(|s| s == "core")
+        .expect("core rows");
+    assert!(
+        sources[..=last_core].iter().all(|s| s == "core"),
+        "{sources:?}"
+    );
+    assert!(sources.len() > last_core + 1, "{sources:?}");
+    let first_core = human.stdout.find("[core]").expect("the core group");
+    assert!(
+        human
+            .stdout
+            .find("[services]")
+            .is_none_or(|at| first_core < at),
+        "{}",
+        human.stdout
+    );
+    assert_eq!(snapshot(tree.root()), before);
+}
+
+#[test]
+fn a_detached_worktree_fails_naming_head_with_the_reconcile_remediation() {
+    let tree = TempTree::new().expect("tree");
+    let root = env_workspace(&tree);
+    git_in(&tree, &root.join("alpha/api"), &["checkout", "--detach"]);
+
+    let (status, message, remediation) = env_row(&root, 1);
+
+    assert_eq!(status, "fail");
+    assert_eq!(message, "api on `HEAD` (expected `alpha`)");
+    assert_eq!(
+        remediation.as_deref(),
+        Some("Run `winter ws init alpha` to reconcile worktrees.")
+    );
+}
+
+#[test]
+fn a_worktree_on_main_fails_naming_main() {
+    let tree = TempTree::new().expect("tree");
+    let root = env_workspace(&tree);
+    git_in(&tree, &root.join("alpha/web"), &["checkout", "--detach"]);
+    git_in(
+        &tree,
+        &root.join("alpha/web"),
+        &["checkout", "--ignore-other-worktrees", "main"],
+    );
+
+    let (status, message, _) = env_row(&root, 1);
+
+    assert_eq!(status, "fail");
+    assert_eq!(message, "web on `main` (expected `alpha`)");
+}
+
+#[test]
+fn a_removed_worktree_fails_as_missing() {
+    let tree = TempTree::new().expect("tree");
+    let root = env_workspace(&tree);
+    std::fs::remove_dir_all(root.join("alpha/web")).expect("removed");
+
+    let (status, message, _) = env_row(&root, 1);
+
+    assert_eq!((status.as_str(), message.as_str()), ("fail", "web missing"));
 }

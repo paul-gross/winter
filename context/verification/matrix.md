@@ -1744,17 +1744,26 @@ Keep evidence in a sibling `evidence/` directory. Set `OTEL_SDK_DISABLED=true` f
 
 1. **Failing manifest.** `workspace/` declares one `[[standalone_repository]]` whose directory is a `git init`ed
    checkout holding `winter-ext.toml` = `hooks = 1`. Save a `find` listing. Run `"$binary" doctor --json`: exit 1;
-   stdout is `started`, the extension's `manifest` `fail`, the `services` `providers` `warn`, then `finished` with
-   `total 2, fails 1, warns 1`; stderr empty. Run `"$binary" doctor`: exit 1; stdout holds `[<extension>]` and
-   `[services]` groups and no footer; stderr ends `✗ 1 fail / 1 warn / 2 total`.
+   stdout is `started`, the `core` rows `git binary` `pass`, `.winter/config.toml` `pass` `parses`, and
+   `standalone repo: <extension>` `pass`, the extension's `manifest` `fail`, the `services` `providers` `warn`, then
+   `finished` with `total 5, fails 1, warns 1`; stderr empty. Run `"$binary" doctor`: exit 1; stdout holds `[<extension>]` and
+   `[services]` groups and no footer; stderr ends `✗ 1 fail / 1 warn / 5 total`.
 2. **Terminal styling.** Run human `doctor` with stdout on a PTY, as `workspace:manual-agents` obtains one: each glyph
    alone carries SGR 31 or 33. With stdout a pipe, no SGR byte appears.
 3. **Healthy.** Replace the manifest with a valid empty one. `doctor` exits 0 and stdout ends with an empty line and
-   `! 1 warn / 1 total`; `doctor --json` exits 0 with `finished` `fails 0`.
+   `! 1 warn / 4 total`; `doctor --json` exits 0 with `finished` `fails 0`.
 4. **No workspace, bad configuration.** From a directory with no workspace above it, and in a workspace whose
    `.winter/config.toml` does not parse, each form exits 1 with zero stdout bytes and the configuration error naming
    the file and cause on stderr.
 5. **Hidden.** `"$binary" --help` does not list `doctor`; `"$binary" doctor --help` exits 0.
+6. **Core.** Declare `api` and `web` as `[[project_repository]]`; `git init` and commit each under `projects/`. Run
+   `git worktree add -b alpha alpha/<p>` for both and write `.winter/state.toml` as `[env_index]` / `alpha = 2`. Save a
+   `find` listing. `doctor --json` shows `env: alpha` `pass` `2 worktrees consistent`. After
+   `git -C alpha/api checkout --detach`, `env: alpha` is a `fail` with ``api on `HEAD` (expected `alpha`)`` and the
+   remediation ``Run `winter ws init alpha` to reconcile worktrees.`` A dangling link `x-old` in a `.claude` extension link
+   directory gives an `extension symlinks` `fail` naming its path. A `CLAUDE.md` alone gives an `AGENTS.md shim` `fail`
+   `CLAUDE.md exists but AGENTS.md is missing`. In the human form every `[core]` group row comes before the other
+   groups. A `find` listing taken after these runs, less the files the steps created, equals the one before them.
 
 **Success.** Each exit and stream is as stated, a second `find` listing after steps 1 to 3 equals the first (no lock or
 state file), the evidence is kept, and nothing runs against a real workspace or the checkout.
