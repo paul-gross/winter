@@ -20,6 +20,25 @@ fn check(
     failed: bool,
     log: Log,
 ) -> (Vec<winter_workspace_core::LintFinding>, String) {
+    check_declared(
+        text,
+        config,
+        failed,
+        log,
+        vec![
+            ("db", DeclaredScope::Workspace),
+            ("api", DeclaredScope::Env),
+        ],
+    )
+}
+
+fn check_declared(
+    text: &str,
+    config: Option<&str>,
+    failed: bool,
+    log: Log,
+    declared: Vec<(&'static str, DeclaredScope)>,
+) -> (Vec<winter_workspace_core::LintFinding>, String) {
     let tree = TempTree::new().unwrap();
     let mut builder = WorkspaceBuilder::new(&tree).config("");
     if let Some(config) = config {
@@ -36,10 +55,7 @@ fn check(
     fs::write(root.join(".winter/config.toml"), text).unwrap();
     let calls = Calls::default();
     let mut provider = StandIn::new(Backend::Docker, "api", &calls);
-    provider.declared = vec![
-        ("db", DeclaredScope::Workspace),
-        ("api", DeclaredScope::Env),
-    ];
+    provider.declared = declared;
     if failed {
         provider.declared_failure = Some(ProviderFailure {
             exit: 1,
@@ -67,6 +83,47 @@ fn check(
     let mut err = Vec::new();
     let findings = required_services(&ports, &mut Diagnostics { err: &mut err, log });
     (findings, String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn suggestions_rank_scores_preserve_ties_and_limit_and_filter_results() {
+    let (f, err) = check_declared(
+        "required_services = ['alpha/abcd', 'alpha/zzzz']",
+        Some(CURRENT),
+        false,
+        Log::DEFAULT,
+        vec![
+            ("bcd", DeclaredScope::Env),
+            ("abcdx", DeclaredScope::Env),
+            ("unrelated", DeclaredScope::Env),
+            ("abcde", DeclaredScope::Env),
+            ("ab", DeclaredScope::Workspace),
+            ("abcd", DeclaredScope::Workspace),
+        ],
+    );
+    assert!(err.is_empty());
+    assert_eq!(f.len(), 2);
+    assert_eq!(
+        f[0].message,
+        ".winter/config.toml: unknown env-scoped (scope='alpha') service 'alpha/abcd' in 'project'. No provider declares a service named 'abcd' with scope 'project'. Did you mean: workspace/abcd, workspace/ab, */abcde?"
+    );
+    assert_eq!(
+        f[1].message,
+        ".winter/config.toml: unknown env-scoped (scope='alpha') service 'alpha/zzzz' in 'project'. No provider declares a service named 'zzzz' with scope 'project'."
+    );
+    // "abz" shares one of eleven bigrams with the reference: its score is below 0.1, not zero.
+    let (below, _) = check_declared(
+        "required_services = ['alpha/abcdefghijk']",
+        Some(CURRENT),
+        false,
+        Log::DEFAULT,
+        vec![("abz", DeclaredScope::Env)],
+    );
+    assert_eq!(below.len(), 1);
+    assert_eq!(
+        below[0].message,
+        ".winter/config.toml: unknown env-scoped (scope='alpha') service 'alpha/abcdefghijk' in 'project'. No provider declares a service named 'abcdefghijk' with scope 'project'."
+    );
 }
 
 const CURRENT: &str = ".winter/config/service-docker/config.toml";
