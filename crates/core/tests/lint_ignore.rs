@@ -93,7 +93,7 @@ fn repository_rules_match_by_check_and_path_and_keep_fileless_findings() {
             finding("x", Some("bad\0path"))
         ]
     );
-    assert!(out.diagnostics.is_empty());
+    assert_eq!(out.diagnostics.len(), 2);
 
     f.write("projects/api/winter-ext.toml", "name = 'api'\n[lint.ignore]\npaths = 'fixtures/**'\n[lint.ignore.checks]\nfile-size = ['big/*.md']\n");
     let out = f.apply(
@@ -120,7 +120,7 @@ fn repository_rules_match_by_check_and_path_and_keep_fileless_findings() {
             finding("file-size", Some("projects/api/big/sub/x.md")),
         ]
     );
-    assert!(out.diagnostics.is_empty());
+    assert_eq!(out.diagnostics.len(), 1);
 }
 
 #[test]
@@ -150,7 +150,11 @@ fn workspace_rules_bind_repositories_and_root_and_local_replaces_shared() {
     ] {
         let out = f.apply(&scope, vec![finding(check, Some(file))]);
         assert!(out.kept.is_empty());
-        assert!(out.diagnostics.is_empty());
+        assert!(
+            out.diagnostics
+                .iter()
+                .all(|d| d.message.starts_with("stale ignore rule"))
+        );
         assert_eq!(out.ignored.len(), 1);
         assert_eq!(out.ignored[0].1.label(), label);
     }
@@ -189,7 +193,8 @@ fn repository_rule_precedes_workspace_rule() {
         }
     );
     assert_eq!(out.ignored[0].1.label(), "api [lint.ignore] paths = \"**\"");
-    assert!(out.diagnostics.is_empty());
+    assert_eq!(out.diagnostics.len(), 1);
+    assert!(out.diagnostics[0].message.contains("suppressed no finding"));
 }
 
 #[test]
@@ -472,9 +477,10 @@ fn malformed_values_are_reported_in_key_order_and_valid_values_still_apply() {
             "`lint.ignore.paths` contains a non-glob entry string \"\"",
             "`lint.ignore.checks.a` contains a non-glob entry string \"\"",
             "`lint.ignore.checks.z` must be a glob or a list of globs",
+            "stale ignore rule — workspace [lint.ignore] paths = \"notes/**\" matches no file in the repo",
         ]
     );
-    for d in &out.diagnostics {
+    for d in &out.diagnostics[..4] {
         diagnostic(d, CheckStatus::Warn, ".winter/config.toml", WS_FIX);
     }
 }
@@ -510,4 +516,121 @@ fn backslash_in_a_unix_filename_is_not_a_path_separator() {
     assert!(out.diagnostics.is_empty());
     assert_eq!(out.ignored.len(), 1);
     assert_eq!(out.ignored[0].0, original);
+}
+
+const STALE_FIX: &str =
+    "Delete the rule. An ignore that suppresses nothing is a false claim about the repo.";
+
+#[test]
+fn stale_repository_rules_distinguish_missing_unused_and_suppressed() {
+    let f = Fixture::new("");
+    f.write("projects/api/fixtures/a.md", "a");
+    let scope = f.scope(LintScopeKind::Repo, &["projects/api"]);
+    for (rule, reason) in [
+        ("old/**", "matches no file in the repo"),
+        ("fixtures/**", "suppressed no finding"),
+    ] {
+        f.write(
+            "projects/api/winter-ext.toml",
+            format!("name = 'api'\n[lint.ignore]\npaths = '{rule}'\n"),
+        );
+        let out = f.apply(&scope, vec![]);
+        assert_eq!(out.diagnostics.len(), 1);
+        let d = &out.diagnostics[0];
+        diagnostic(
+            d,
+            CheckStatus::Warn,
+            "projects/api/winter-ext.toml",
+            STALE_FIX,
+        );
+        assert_eq!(d.line, None);
+        assert_eq!(
+            d.message,
+            format!("stale ignore rule — api [lint.ignore] paths = \"{rule}\" {reason}")
+        );
+    }
+    for paths in ["'fixtures/**'", "['fixtures/**', 'fixtures/**']"] {
+        f.write(
+            "projects/api/winter-ext.toml",
+            format!("name = 'api'\n[lint.ignore]\npaths = {paths}\n"),
+        );
+        let out = f.apply(
+            &scope,
+            vec![finding("x", Some("projects/api/fixtures/a.md"))],
+        );
+        assert_eq!(out.ignored.len(), 1);
+        assert!(out.diagnostics.is_empty());
+    }
+    f.write(
+        "projects/api/winter-ext.toml",
+        "name = 'api'\n[lint.ignore]\npaths = ['fixtures/**', 'fixtures/**']\n",
+    );
+    assert_eq!(f.apply(&scope, vec![]).diagnostics.len(), 2);
+}
+
+#[test]
+fn workspace_rule_only_warns_when_covered_content_is_in_scope() {
+    let f = Fixture::new("");
+    f.write(
+        ".winter/config.local.toml",
+        "[lint.ignore]\npaths = 'notes/**'\n",
+    );
+    f.write("notes/a.md", "a");
+    assert!(
+        f.apply(&f.scope(LintScopeKind::Repo, &["projects/web"]), vec![])
+            .diagnostics
+            .is_empty()
+    );
+    let out = f.apply(&f.scope(LintScopeKind::Changed, &["notes/a.md"]), vec![]);
+    assert_eq!(out.diagnostics.len(), 1);
+    diagnostic(
+        &out.diagnostics[0],
+        CheckStatus::Warn,
+        ".winter/config.toml",
+        STALE_FIX,
+    );
+    assert_eq!(
+        out.diagnostics[0].message,
+        "stale ignore rule — workspace [lint.ignore] paths = \"notes/**\" suppressed no finding"
+    );
+}
+
+#[test]
+fn walk_cache_is_reused_across_apply_calls() {
+    let f = Fixture::new("");
+    f.write(
+        "projects/api/winter-ext.toml",
+        "name = 'api'\n[lint.ignore]\npaths = 'old/**'\n",
+    );
+    let scope = f.scope(LintScopeKind::Repo, &["projects/api"]);
+    let mut exemptions = Exemptions::new(&OsFiles, &f.root);
+    let first = exemptions.apply(vec![], &scope);
+    f.write("projects/api/old/x.md", "x");
+    let second = exemptions.apply(vec![], &scope);
+    for out in [first, second] {
+        assert_eq!(out.diagnostics.len(), 1);
+        assert!(
+            out.diagnostics[0]
+                .message
+                .ends_with("matches no file in the repo")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_symlink_is_recorded_but_not_followed() {
+    let f = Fixture::new("");
+    f.write(
+        "projects/api/winter-ext.toml",
+        "name = 'api'\n[lint.ignore]\npaths = 'loop'\n",
+    );
+    std::os::unix::fs::symlink(".", f.root.join("projects/api/loop")).unwrap();
+    let out = f.apply(&f.scope(LintScopeKind::Repo, &["projects/api"]), vec![]);
+    assert_eq!(out.diagnostics.len(), 1);
+    assert!(
+        out.diagnostics[0]
+            .message
+            .ends_with("suppressed no finding")
+    );
 }

@@ -12,6 +12,7 @@ use toml::{Table, Value};
 
 use crate::checks::{CheckStatus, LintFinding, LintScope};
 use crate::files::ReadFiles;
+use crate::lint::builtin::PRUNE;
 use crate::termination::ConfigError;
 use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 use crate::{config_file, config_merge, config_model};
@@ -64,6 +65,7 @@ pub struct Outcome {
 pub struct Exemptions<'f> {
     files: &'f dyn ReadFiles,
     root: PathBuf,
+    walks: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 const REPO_FIX: &str = "Fix the ignore declaration — as written it suppresses nothing.";
@@ -75,6 +77,7 @@ impl<'f> Exemptions<'f> {
         Self {
             files,
             root: files.resolve(root),
+            walks: HashMap::new(),
         }
     }
 
@@ -124,6 +127,45 @@ impl<'f> Exemptions<'f> {
                 ignored.push((finding, rule.clone()));
             } else {
                 kept.push(finding);
+            }
+        }
+        for (rule, glob) in &live {
+            if ignored.iter().any(|(_, used)| used == rule) {
+                continue;
+            }
+            let entries = self.walks.entry(rule.root.clone()).or_insert_with(|| {
+                let mut entries = Vec::new();
+                walk_entries(self.files, &rule.root, &mut entries);
+                entries
+            });
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    glob.matches(&relative(entry.strip_prefix(&rule.root).unwrap_or(entry)))
+                })
+                .collect();
+            let reason = if matching.is_empty() {
+                Some("matches no file in the repo")
+            } else if matching
+                .iter()
+                .any(|entry| paths.iter().any(|path| entry.starts_with(path)))
+            {
+                Some("suppressed no finding")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                let file = if rule.origin.is_some() {
+                    CONFIG_FILE.into()
+                } else {
+                    self.rel(&rule.root.join("winter-ext.toml"))
+                };
+                diagnostics.push(self.diag(
+                    CheckStatus::Warn,
+                    format!("stale ignore rule — {} {reason}", rule.label()),
+                    file,
+                    "Delete the rule. An ignore that suppresses nothing is a false claim about the repo.",
+                ));
             }
         }
         Outcome {
@@ -563,6 +605,22 @@ impl<'f> Exemptions<'f> {
             true
         } else {
             false
+        }
+    }
+}
+
+fn walk_entries(files: &dyn ReadFiles, root: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(names) = files.entries(root) else {
+        return;
+    };
+    for name in names {
+        let path = root.join(&name);
+        found.push(path.clone());
+        if files.is_dir(&path)
+            && !PRUNE.iter().any(|pruned| name == *pruned)
+            && matches!(files.read_link(&path), Ok(None))
+        {
+            walk_entries(files, &path, found);
         }
     }
 }
