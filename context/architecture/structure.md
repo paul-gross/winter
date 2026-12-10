@@ -201,6 +201,9 @@ access outside injected ports; it grants no host access to provider tests.
 
 ## Modules
 
+`space` resolves an artifact directory through `config_load`, `config_model`, `process::Homes`, the supplied file
+port, and `termination`'s error types and `repr`; it does not create the directory.
+
 `crates/core/src/lib.rs` is a facade: its modules are private, and the public surface is the named re-exports it lists.
 A command receives a `Context`, built by `run` from the invocation, and reaches the outside only through it. Its `files`
 field is the read side of the file port: a domain module that reads a file or lists a directory takes `&dyn ReadFiles`
