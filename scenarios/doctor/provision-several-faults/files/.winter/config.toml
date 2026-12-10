@@ -1,0 +1,39 @@
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+
+[[provision.dependency]]
+scope = "workspace"
+apply = "true"
+project = "ghost"
+
+[[provision.dependency]]
+scope = "bogus"
+apply = ""
+destroy = []
+colour = "red"
+
+[[provision.dependency]]
+apply = ["a", 3]
+required_services = ["x"]
+
+[[provision.resource]]
+scope = "feature-environment"
+apply = "make"
+name = "db"
+project = "ghost"
+
+[[provision.resource]]
+scope = "feature-environment"
+apply = "make"
+name = "db"
+project = 4
+
+[[provision.data]]
+scope = "feature-environment"
+apply = 5
+reset = "r"
+name = ""
+
+[provision.extra]
+x = 1

@@ -1,0 +1,46 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ python version — python 3.14
+  ✓ .winter/config.toml — parses
+  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ env: alpha — 1 worktrees consistent
+  ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 1 registered, 1 on disk — consistent
+
+[provision]
+  ✗ provision manifest: project — 'project' is not allowed on provision.dependency[0] in 'project' with scope 'workspace'. 'project' may only be declared on 'feature-environment' handlers.
+  ✗ provision manifest: project — provision.dependency[0] in 'project'.project 'ghost' is not a declared [[project_repository]]. Declared repos: 'api'.
+  ✗ provision manifest: project — Unknown key(s) 'colour' in provision.dependency[1] in 'project'. Allowed keys: 'apply', 'clean', 'destroy', 'name', 'project', 'required_services', 'reset', 'scope'.
+  ✗ provision manifest: project — Invalid scope 'bogus' in provision.dependency[1] in 'project'. Must be one of: 'feature-environment', 'feature-worktree', 'workspace'.
+  ✗ provision manifest: project — provision.dependency[1] in 'project' field 'apply' must be a non-empty string (got empty string).
+  ✗ provision manifest: project — provision.dependency[1] in 'project' field 'destroy' must be a non-empty list (got empty list).
+  ✗ provision manifest: project — provision.dependency[2] in 'project' is missing required field 'scope'.
+  ✗ provision manifest: project — provision.dependency[2] in 'project' field 'apply'[1] must be a non-empty string (got 'int').
+  ✗ provision manifest: project — 'required_services' is not allowed on provision.dependency[2] in 'project'. 'required_services' may only be declared on 'resource' or 'data' handlers.
+  ✗ provision manifest: project — provision.resource[0] in 'project'.project 'ghost' is not a declared [[project_repository]]. Declared repos: 'api'.
+  ✗ provision manifest: project — provision.resource[1] in 'project'.project must be a non-empty string.
+  ✗ provision manifest: project — provision.resource[1] in 'project'.name 'db' duplicates another provision entry's name within scope 'feature-environment'. 'name' must be unique within its scope grouping.
+  ✗ provision manifest: project — provision.data[0] in 'project' field 'apply' must be a string or list of strings (got 'int').
+  ✗ provision manifest: project — provision.data[0] in 'project'.name must be a non-empty string.
+  ✗ provision manifest: project — Unknown provision sub-target 'extra' in 'project'. Must be one of: 'dependency', 'resource', 'data'.
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ✓ skill discoverability: claude-code — 0 skill(s) in sync
+  ✓ skill discoverability: codex — 0 skill(s) in sync
+  ✓ skill discoverability: opencode — 0 skill(s) in sync
+
+[agents]
+  ✓ agent copies: claude-code — 0 agent(s) in sync
+  ✓ agent copies: codex — 0 agent(s) in sync
+  ✓ agent copies: opencode — 0 agent(s) in sync
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+[capabilities]
+  ! slot: service — no provider installed

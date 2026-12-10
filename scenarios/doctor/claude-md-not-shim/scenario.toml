@@ -1,0 +1,31 @@
+summary = "A CLAUDE.md whose body is not the @AGENTS.md import fails the shim row."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]
+
+[compare]
+message_text = ["/message"]
+
+[deviation]
+decision = [
+  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
+  "decision:running-environments/service-orchestration/doctor-provider-sources",
+]

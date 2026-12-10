@@ -1,0 +1,49 @@
+summary = "An extension manifest declaring [provision] is refused rather than checked: its handlers are read nowhere, and no provision manifest row is written for it."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture\"\nprefix = \"kit\"\n[[provision.dependency]]\nscope = \"bogus\"\napply = \"true\"\n", "index.md" = "# Kit\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]
+
+[compare]
+message_text = ["/message"]
+
+[deviation]
+decision = [
+  "decision:workspace-provision-handlers",
+  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
+  "decision:running-environments/service-orchestration/doctor-provider-sources",
+]

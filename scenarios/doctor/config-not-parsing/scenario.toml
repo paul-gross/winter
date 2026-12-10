@@ -1,0 +1,11 @@
+summary = "A workspace configuration that does not parse ends doctor with exit 1 and nothing on stdout."
+
+[fixture]
+workspace_git = true
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]

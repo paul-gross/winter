@@ -1,0 +1,40 @@
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/.venv/bin/winter", line 10, in <module>
+    sys.exit(cli())
+             ~~~^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 431, in cli
+    exit_code = _cli_group.main(standalone_mode=False, obj=CliContext(container_source))
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1406, in main
+    rv = self.invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 223, in invoke
+    result = super().invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1873, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1269, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 824, in invoke
+    return callback(*args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/command.py", line 21, in doctor_command
+    handler.run(DoctorParams(output_json=output_json))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/handler.py", line 30, in run
+    summary = self._doctor_service.run(reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/doctor_service.py", line 95, in run
+    for result in self._skill_probe_svc.run(extension_repos):
+                  ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 72, in run
+    results.extend(self._probe_vendor(vendor, standalone_repos))
+                   ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 184, in _probe_vendor
+    ext_expected, prefix = self._expected_skills_with_prefix(repo, vendor)
+                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 256, in _expected_skills_with_prefix
+    skills_root = self._resolve_existing_dir(repo.path, manifest.skills_dirs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 360, in _resolve_existing_dir
+    path = base / candidate
+           ~~~~~^~~~~~~~~~~
+TypeError: unsupported operand type(s) for /: 'PosixPath' and 'int'

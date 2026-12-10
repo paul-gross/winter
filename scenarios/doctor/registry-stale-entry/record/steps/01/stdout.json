@@ -1,0 +1,22 @@
+{"type":"started"}
+{"message":"git 2.56","name":"git binary","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"python 3.14","name":"python version","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"parses","name":".winter/config.toml","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/projects/api","name":"project repo: api","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/kit","name":"standalone repo: kit","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"1 worktrees consistent","name":"env: alpha","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"CLAUDE.md is the @AGENTS.md shim","name":"AGENTS.md shim","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"envs_per_workspace=48 >= len(env_aliases)+2=12","name":"port config invariant","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"registry entry (index=3) has no env directory (<ROOT>/ws/ghost) — stale entry","name":"registry: ghost","remediation":"Run `winter ws destroy ghost` to remove the stale registry entry, or re-run `winter ws init ghost` to recreate the env.","source":"port","status":"warn","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: claude-code","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: codex","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: opencode","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"all canonical agent names are unique across extensions","name":"agent names: uniqueness","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"no provider installed","name":"slot: service","remediation":null,"source":"capabilities","status":"warn","type":"probe_result"}
+{"fails":0,"total":20,"type":"finished","warns":2}

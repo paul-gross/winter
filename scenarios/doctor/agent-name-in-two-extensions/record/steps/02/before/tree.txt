@@ -1,0 +1,34 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/kit.git
+d remotes/pack.git
+d ws
+d ws/.git
+d ws/.winter
+f - 485cab1e0e796be66620391d8e211a6466380fc0 ws/.winter/config.toml
+f - 497a71ce9107ece3574b6d0d3f37051b83a1a8ae ws/.winter/state.toml
+f - 111c0110602c62ff90bd68f44a98d84e4fc38b62 ws/AGENTS.md
+f - c140473a3a5fbe89301c99d9d0d1b76c5971f2c3 ws/CLAUDE.md
+d ws/alpha
+d ws/alpha/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/alpha/api/README.md
+d ws/kit
+d ws/kit/.git
+d ws/kit/agents
+f - ff2f00f0c71488a7b7740b9ec4abb65c8029370f ws/kit/agents/rev.md
+f - 610e49ee971e580db3dc71618eb6061aed0cdc63 ws/kit/index.md
+f - 8b0f0bde4ff4bdf474dd8e036961554a4956d226 ws/kit/winter-ext.toml
+d ws/pack
+d ws/pack/.git
+d ws/pack/agents
+f - ff2f00f0c71488a7b7740b9ec4abb65c8029370f ws/pack/agents/rev.md
+f - b8497e7139c7d379ef5e13456c3cc25ca1557460 ws/pack/index.md
+f - 7070b07b23ef89e14d39f8319ebe83b137f1d5b6 ws/pack/winter-ext.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md

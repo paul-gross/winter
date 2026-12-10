@@ -1,0 +1,29 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ python version — python 3.14
+  ✓ .winter/config.toml — parses
+  ✓ standalone repo: kit — <ROOT>/ws/kit
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 0 registered, 0 on disk — consistent
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ! skill discoverability: claude-code — missing: kit-alpha (source exists, not projected)
+  ! skill discoverability: codex — missing: kit-alpha (source exists, not projected)
+  ! skill discoverability: opencode — missing: kit-alpha (source exists, not projected)
+
+[agents]
+  ! agent copies: claude-code — missing copy: kit-rev.md (canonical source exists, copy absent); missing copy: kit-scout.md (canonical source exists, copy absent)
+  ! agent copies: codex — missing copy: kit-rev.toml (canonical source exists, copy absent); missing copy: kit-scout.toml (canonical source exists, copy absent)
+  ! agent copies: opencode — missing copy: kit-rev.md (canonical source exists, copy absent); missing copy: kit-scout.md (canonical source exists, copy absent)
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+[capabilities]
+  ! slot: service — no provider installed
+
+! 7 warn / 17 total

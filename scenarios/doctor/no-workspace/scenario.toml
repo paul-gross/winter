@@ -1,0 +1,8 @@
+summary = "doctor with no workspace configuration at or above the working directory ends with exit 1 and nothing on stdout."
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]

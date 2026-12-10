@@ -1,0 +1,7 @@
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+
+[[project_repository]]
+name = "web"
+url = "https://fixture.invalid/web.git"

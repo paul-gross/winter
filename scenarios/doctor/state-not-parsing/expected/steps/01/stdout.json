@@ -1,0 +1,21 @@
+{"type":"started"}
+{"message":"git 2.56","name":"git binary","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"parses","name":".winter/config.toml","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/projects/api","name":"project repo: api","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/kit","name":"standalone repo: kit","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"failed to enumerate envs: cannot parse <ROOT>/ws/.winter/state.toml","name":"envs","remediation":null,"source":"core","status":"fail","type":"probe_result"}
+{"message":"CLAUDE.md is the @AGENTS.md shim","name":"AGENTS.md shim","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"envs_per_workspace=48 >= len(env_aliases)+2=12","name":"port config invariant","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"cannot parse <ROOT>/ws/.winter/state.toml","name":"registry drift","remediation":null,"source":"port","status":"fail","type":"probe_result"}
+{"message":"no service provider is active","name":"providers","remediation":"to activate a provider, create its configuration: <ROOT>/ws/.winter/config/service-docker/config.toml, <ROOT>/ws/.winter/config/service-process-compose/config.toml, <ROOT>/ws/.winter/config/service-tmux/config.toml","source":"services","status":"warn","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: claude-code","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: codex","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: opencode","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"all canonical agent names are unique across extensions","name":"agent names: uniqueness","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"fails":2,"total":19,"type":"finished","warns":1}

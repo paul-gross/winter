@@ -1,0 +1,32 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ python version — python 3.14
+  ✓ .winter/config.toml — parses
+  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ env: alpha — 1 worktrees consistent
+  ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 1 registered, 1 on disk — consistent
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ✓ skill discoverability: claude-code — 0 skill(s) in sync
+  ✓ skill discoverability: codex — 0 skill(s) in sync
+  ✓ skill discoverability: opencode — 0 skill(s) in sync
+
+[agents]
+  ✓ agent copies: claude-code — 0 agent(s) in sync
+  ✓ agent copies: codex — 0 agent(s) in sync
+  ✓ agent copies: opencode — 0 agent(s) in sync
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+[capabilities]
+  ! slot: service — no provider installed
+
+! 1 warn / 20 total
