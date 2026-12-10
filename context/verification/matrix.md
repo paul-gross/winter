@@ -1732,6 +1732,33 @@ contains `received`. Verify the signal file and the absence of other session mem
 **Success.** Each case ends as stated, and `git status` of the scratch copy shows only `notice`: git does not list a
 pipe. The hook case leaves no process in its reserved group.
 
+### `workspace:manual-doctor`
+
+Exercises `doctor` through the built binary. Use it when changing the doctor command's wiring, its human report, or its
+events. Component and executable tests cover the same contract automatically.
+
+**Setup.** Build with `cargo build --workspace --locked`, then set `binary` to the absolute path of the resulting
+`target/debug/winter-workspace`. Create a fresh temporary directory outside any real workspace; verify that no ancestor
+holds `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run.
+Keep evidence in a sibling `evidence/` directory. Set `OTEL_SDK_DISABLED=true` for every invocation.
+
+1. **Failing manifest.** `workspace/` declares one `[[standalone_repository]]` whose directory is a `git init`ed
+   checkout holding `winter-ext.toml` = `hooks = 1`. Save a `find` listing. Run `"$binary" doctor --json`: exit 1;
+   stdout is `started`, the extension's `manifest` `fail`, the `services` `providers` `warn`, then `finished` with
+   `total 2, fails 1, warns 1`; stderr empty. Run `"$binary" doctor`: exit 1; stdout holds `[<extension>]` and
+   `[services]` groups and no footer; stderr ends `✗ 1 fail / 1 warn / 2 total`.
+2. **Terminal styling.** Run human `doctor` with stdout on a PTY, as `workspace:manual-agents` obtains one: each glyph
+   alone carries SGR 31 or 33. With stdout a pipe, no SGR byte appears.
+3. **Healthy.** Replace the manifest with a valid empty one. `doctor` exits 0 and stdout ends with an empty line and
+   `! 1 warn / 1 total`; `doctor --json` exits 0 with `finished` `fails 0`.
+4. **No workspace, bad configuration.** From a directory with no workspace above it, and in a workspace whose
+   `.winter/config.toml` does not parse, each form exits 1 with zero stdout bytes and the configuration error naming
+   the file and cause on stderr.
+5. **Hidden.** `"$binary" --help` does not list `doctor`; `"$binary" doctor --help` exits 0.
+
+**Success.** Each exit and stream is as stated, a second `find` listing after steps 1 to 3 equals the first (no lock or
+state file), the evidence is kept, and nothing runs against a real workspace or the checkout.
+
 ### `workspace:manual-repo-add`
 
 Exercises `repo add` through the built binary. Use it when changing addition's checks, block layout, or command wiring.

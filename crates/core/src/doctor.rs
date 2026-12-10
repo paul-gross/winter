@@ -13,7 +13,7 @@ use std::path::Path;
 
 use crate::checks::{self, CheckStatus, ProbeResult};
 use crate::config_load;
-use crate::diagnostics::Diagnostics;
+use crate::diagnostics::{self, Diagnostics};
 use crate::extensions;
 use crate::ports::Ports;
 use crate::process::{Interrupts, ProcessEnv};
@@ -104,13 +104,86 @@ pub(crate) fn run(
     Ok(summary)
 }
 
+/// The human report of `results`: a group per source in first-seen order, each opened by an empty line and
+/// `[<source>]`, then one line per result and the remediation of a failure. The glyph alone is styled, and
+/// only when `terminal`. A run with no failure ends with the stdout footer; one with a failure has none, for
+/// [`report_failed`] writes it to stderr.
+pub(crate) fn text(results: &[ProbeResult], summary: &Summary, terminal: bool) -> String {
+    let mut sources: Vec<&str> = Vec::new();
+    for result in results {
+        if !sources.contains(&result.source.as_str()) {
+            sources.push(&result.source);
+        }
+    }
+    let mut out = String::new();
+    for source in sources {
+        out.push_str(&format!("\n[{source}]\n"));
+        for result in results.iter().filter(|r| r.source == source) {
+            out.push_str(&format!(
+                "  {} {}",
+                glyph(result.status, terminal),
+                result.name
+            ));
+            if !result.message.is_empty() {
+                out.push_str(&format!(" — {}", result.message));
+            }
+            out.push('\n');
+            if result.status == CheckStatus::Fail
+                && let Some(remediation) = result.remediation.as_deref().filter(|r| !r.is_empty())
+            {
+                out.push_str(&format!("      → {remediation}\n"));
+            }
+        }
+    }
+    if summary.fails == 0 {
+        out.push('\n');
+        if summary.warns > 0 {
+            let line = format!("! {} warn / {} total", summary.warns, summary.total);
+            out.push_str(&format!("{}\n", styled(&line, 33, terminal)));
+        } else {
+            let line = format!("✓ {} pass", summary.total);
+            out.push_str(&format!("{}\n", styled(&line, 32, terminal)));
+        }
+    }
+    out
+}
+
+/// Writes the stderr footer of a run with failures: an empty line, then the counts, red when `terminal`.
+pub(crate) fn report_failed(summary: &Summary, terminal: bool, diagnostics: &mut Diagnostics<'_>) {
+    diagnostics::notice(diagnostics.err, "");
+    let line = format!(
+        "✗ {} fail / {} warn / {} total",
+        summary.fails, summary.warns, summary.total
+    );
+    diagnostics::notice(diagnostics.err, &styled(&line, 31, terminal));
+}
+
+/// The glyph of `status`, in its colour when `terminal`.
+fn glyph(status: CheckStatus, terminal: bool) -> String {
+    let (code, glyph) = match status {
+        CheckStatus::Pass => (32, "✓"),
+        CheckStatus::Warn => (33, "!"),
+        CheckStatus::Fail => (31, "✗"),
+    };
+    styled(glyph, code, terminal)
+}
+
+/// `text` in SGR colour `code` when `terminal`, and as it is otherwise.
+fn styled(text: &str, code: u8, terminal: bool) -> String {
+    if terminal {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{DoctorEnd, DoctorEvent, Summary, run};
+    use super::{DoctorEnd, DoctorEvent, Summary, report_failed, run, text};
     use crate::checks::{CheckStatus, ProbeResult};
     use crate::diagnostics::Diagnostics;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
@@ -406,5 +479,116 @@ mod tests {
 
         assert!(matches!(outcome.answer, Err(DoctorEnd::Ended(_))));
         assert_eq!(outcome.events.len(), 1);
+    }
+
+    fn result(
+        source: &str,
+        name: &str,
+        status: CheckStatus,
+        message: &str,
+        remediation: Option<&str>,
+    ) -> ProbeResult {
+        ProbeResult {
+            source: source.to_owned(),
+            name: name.to_owned(),
+            status,
+            message: message.to_owned(),
+            remediation: remediation.map(str::to_owned),
+        }
+    }
+
+    fn counted(results: &[ProbeResult]) -> Summary {
+        let count = |status| results.iter().filter(|r| r.status == status).count();
+        Summary {
+            total: results.len(),
+            fails: count(CheckStatus::Fail),
+            warns: count(CheckStatus::Warn),
+        }
+    }
+
+    fn rendered(results: &[ProbeResult], terminal: bool) -> String {
+        text(results, &counted(results), terminal)
+    }
+
+    #[test]
+    fn sources_group_in_first_seen_order_and_a_result_reads_glyph_name_message() {
+        let results = [
+            result("b", "one", CheckStatus::Pass, "fine", None),
+            result("a", "two", CheckStatus::Pass, "", None),
+            result("b", "three", CheckStatus::Pass, "ok", None),
+        ];
+
+        assert_eq!(
+            rendered(&results, false),
+            "\n[b]\n  ✓ one — fine\n  ✓ three — ok\n\n[a]\n  ✓ two\n\n✓ 3 pass\n"
+        );
+    }
+
+    #[test]
+    fn remediation_follows_a_fail_with_one_and_never_a_pass_or_warn() {
+        let results = [
+            result("s", "p", CheckStatus::Pass, "", Some("no")),
+            result("s", "w", CheckStatus::Warn, "", Some("no")),
+            result("s", "f", CheckStatus::Fail, "bad", Some("do this")),
+            result("s", "g", CheckStatus::Fail, "bad", Some("")),
+            result("s", "h", CheckStatus::Fail, "bad", None),
+        ];
+
+        assert_eq!(
+            rendered(&results, false),
+            "\n[s]\n  ✓ p\n  ! w\n  ✗ f — bad\n      → do this\n  ✗ g — bad\n  ✗ h — bad\n"
+        );
+    }
+
+    #[test]
+    fn only_the_glyph_carries_sgr_and_only_on_a_terminal() {
+        let results = [
+            result("s", "p", CheckStatus::Pass, "m", None),
+            result("s", "w", CheckStatus::Warn, "m", None),
+            result("s", "f", CheckStatus::Fail, "m", None),
+        ];
+
+        let styled = rendered(&results, true);
+
+        assert!(styled.contains("\x1b[32m✓\x1b[0m p — m"), "{styled:?}");
+        assert!(styled.contains("\x1b[33m!\x1b[0m w — m"), "{styled:?}");
+        assert!(styled.contains("\x1b[31m✗\x1b[0m f — m"), "{styled:?}");
+        assert!(!rendered(&results, false).contains('\x1b'));
+    }
+
+    #[test]
+    fn the_stdout_footer_is_a_warn_count_an_all_pass_count_or_nothing_after_a_fail() {
+        let pass = result("s", "p", CheckStatus::Pass, "", None);
+        let warn = result("s", "w", CheckStatus::Warn, "", None);
+        let fail = result("s", "f", CheckStatus::Fail, "", None);
+
+        assert!(rendered(&[pass.clone(), warn.clone()], false).ends_with("\n! 1 warn / 2 total\n"));
+        assert!(rendered(std::slice::from_ref(&pass), false).ends_with("\n✓ 1 pass\n"));
+        let failed = rendered(&[pass, warn, fail], false);
+        assert!(failed.ends_with("  ✗ f\n"), "{failed:?}");
+    }
+
+    fn footer(terminal: bool) -> String {
+        let mut err = Vec::new();
+        let mut diagnostics = Diagnostics {
+            err: &mut err,
+            log: Log::DEFAULT,
+        };
+        let summary = Summary {
+            total: 5,
+            fails: 2,
+            warns: 1,
+        };
+        report_failed(&summary, terminal, &mut diagnostics);
+        String::from_utf8(err).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_stderr_footer_is_an_empty_line_then_the_counts_red_on_a_terminal_only() {
+        assert_eq!(footer(false), "\n✗ 2 fail / 1 warn / 5 total\n");
+        assert_eq!(
+            footer(true),
+            "\n\x1b[31m✗ 2 fail / 1 warn / 5 total\x1b[0m\n"
+        );
     }
 }
