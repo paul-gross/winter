@@ -72,12 +72,13 @@ Choose the lowest tier that can make the claim:
   process observations and cleanup under the [OS-host/program-port exception](#os-hostprogram-port-exception), not
   arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
-  of the library reaches yet or that another epic's command calls. Three component tests call an entry a command does
+  of the library reaches yet or that another epic's command calls. Four component tests call an entry a command does
   reach: the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception),
   `crates/core/tests/provision_leg.rs`, which calls `run_leg` because its span assertions need a recording tracer that
-  `InProcess` takes no part of, and `crates/core/tests/doctor_probes.rs`, which calls `run_workspace_probe` and
+  `InProcess` takes no part of, `crates/core/tests/doctor_probes.rs`, which calls `run_workspace_probe` and
   `run_extension_probes`, reached through `run`, to run real scripts under the bounded fixture this section grants
-  them.
+  them, and `crates/core/tests/agent_drift.rs`, which calls `agent_drift` and asserts on the typed `AgentDrift` values
+  that doctor's rows only render.
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's

@@ -101,6 +101,7 @@ pub(crate) fn run(
         &workspace.config.provision,
         &workspace.config.project_repositories,
     ))?;
+    pass(borrowed::agents(ports.files, &workspace, &set, diagnostics))?;
     Ok(summary)
 }
 
@@ -252,6 +253,13 @@ mod tests {
     }
 
     impl Outcome {
+        /// The results of the steps before the agent step, which a workspace of no agents answers four rows of.
+        fn results_before_agents(&self) -> Vec<(&str, &str, CheckStatus)> {
+            let mut results = self.results();
+            results.retain(|(source, _, _)| *source != "agents");
+            results
+        }
+
         fn results(&self) -> Vec<(&str, &str, CheckStatus)> {
             self.events
                 .iter()
@@ -344,7 +352,7 @@ mod tests {
 
         assert!(outcome.events[0].is_none());
         assert_eq!(
-            outcome.results(),
+            outcome.results_before_agents(),
             [
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
@@ -357,7 +365,7 @@ mod tests {
         assert_eq!(
             outcome.answer.unwrap(),
             Summary {
-                total: 2,
+                total: 6,
                 fails: 1,
                 warns: 1
             }
@@ -373,7 +381,7 @@ mod tests {
         let outcome = run_with(&files, Scripted::default(), None);
 
         assert_eq!(
-            outcome.results(),
+            outcome.results_before_agents(),
             [
                 ("project", "doctor", CheckStatus::Fail),
                 ("tools", "manifest", CheckStatus::Fail),
@@ -392,7 +400,7 @@ mod tests {
         let outcome = run_with(&files, programs, None);
 
         assert_eq!(
-            outcome.results(),
+            outcome.results_before_agents(),
             [
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
@@ -439,7 +447,7 @@ mod tests {
         let outcome = run_with(&files, Scripted::default(), None);
 
         assert_eq!(
-            outcome.results(),
+            outcome.results_before_agents(),
             [
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
@@ -590,5 +598,31 @@ mod tests {
             footer(true),
             "\n\x1b[31m✗ 2 fail / 1 warn / 5 total\x1b[0m\n"
         );
+    }
+
+    #[test]
+    fn an_agents_dir_that_is_no_string_fails_while_the_other_agent_rows_still_come() {
+        let files = MemoryFiles::default()
+            .with(
+                "/ws/.winter/config.toml",
+                b"adopt_extensions = \"all\"\n[[standalone_repository]]\nname = \"tools\"\n",
+            )
+            .with(
+                "/ws/tools/winter-ext.toml",
+                b"prefix = \"tools\"\nagents_dir = 1\n",
+            );
+
+        let outcome = run_with(&files, Scripted::default(), None);
+
+        let results = outcome.results();
+        let total = results.len();
+        assert!(results.contains(&("agents", "agent names: uniqueness", CheckStatus::Pass)));
+        assert_eq!(
+            results.last(),
+            Some(&("agents", "agent source: tools", CheckStatus::Fail))
+        );
+        let summary = outcome.answer.expect("a summary");
+        assert!(summary.fails >= 1);
+        assert_eq!(summary.total, total);
     }
 }
