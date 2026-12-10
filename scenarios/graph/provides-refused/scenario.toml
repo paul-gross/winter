@@ -1,0 +1,36 @@
+summary = "A module declaring [provides] is a module in the reference and is refused by the manifest policy."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "prov"
+
+[[fixture.remote.commit]]
+message = "Initial prov"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"x\"]\n[provides]\ncapabilities = [\"service\"]\n", "index.md" = "# prov\n" }
+
+[[fixture.remote]]
+name = "plain"
+
+[[fixture.remote.commit]]
+message = "Initial plain"
+files = { "winter-ext.toml" = "description = \"fixture\"\n", "index.md" = "# plain\n" }
+
+[[fixture.checkout]]
+remote = "prov"
+path = "prov"
+
+[[fixture.checkout]]
+remote = "plain"
+path = "plain"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]
+
+[deviation]
+decision = "decision:agent-ready-operation/extension-declarations/manifest-policy"

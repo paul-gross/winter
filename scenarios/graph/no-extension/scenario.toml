@@ -1,0 +1,22 @@
+summary = "With no extension in the workspace, graph prints the empty object as JSON and a notice in text, and changes nothing."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "notes"
+
+[[fixture.remote.commit]]
+message = "Initial notes"
+files = { "index.md" = "# notes\n" }
+
+[[fixture.checkout]]
+remote = "notes"
+path = "projects/notes"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]

@@ -1,0 +1,7 @@
+[[standalone_repository]]
+url = "https://fixture.invalid/kit.git"
+extension = false
+
+[[standalone_repository]]
+url = "https://fixture.invalid/tools.git"
+

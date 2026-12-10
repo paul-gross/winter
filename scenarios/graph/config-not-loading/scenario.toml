@@ -1,0 +1,11 @@
+summary = "A configuration that does not load fails the command with nothing listed."
+
+[fixture]
+workspace_git = true
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]

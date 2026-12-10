@@ -1,0 +1,33 @@
+summary = "Two modules, one with requires naming an uninstalled module and one without, print as a sorted adjacency object and listing."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "alpha"
+
+[[fixture.remote.commit]]
+message = "Initial alpha"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"beta\", \"ghost\"]\n", "index.md" = "# alpha\n" }
+
+[[fixture.remote]]
+name = "beta"
+
+[[fixture.remote.commit]]
+message = "Initial beta"
+files = { "winter-ext.toml" = "description = \"fixture\"\n", "index.md" = "# beta\n" }
+
+[[fixture.checkout]]
+remote = "beta"
+path = "beta"
+
+[[fixture.checkout]]
+remote = "alpha"
+path = "alpha"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]

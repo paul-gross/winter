@@ -1,0 +1,149 @@
+repository
+    remotes/alpha.git
+    kind: bare
+head
+    0cf18c3573635328e944f5ec9c195cbfefc91afb
+    refs/heads/main
+refs
+    refs/heads/main 0cf18c3573635328e944f5ec9c195cbfefc91afb  
+worktrees
+    worktree <ROOT>/remotes/alpha.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    0cf18c3573635328e944f5ec9c195cbfefc91afb  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial alpha
+
+repository
+    remotes/beta.git
+    kind: bare
+head
+    53bb8e679ab7b38d441daa37d9e7e4a66c5057b8
+    refs/heads/main
+refs
+    refs/heads/main 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8  
+worktrees
+    worktree <ROOT>/remotes/beta.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    53bb8e679ab7b38d441daa37d9e7e4a66c5057b8  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial beta
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    335aa9c60dd12fc9f1db44ee73d8a12d2251c738
+    refs/heads/main
+refs
+    refs/heads/main 335aa9c60dd12fc9f1db44ee73d8a12d2251c738  
+worktrees
+    worktree <ROOT>/ws
+    HEAD 335aa9c60dd12fc9f1db44ee73d8a12d2251c738
+    branch refs/heads/main
+    
+status
+    # branch.oid 335aa9c60dd12fc9f1db44ee73d8a12d2251c738
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    335aa9c60dd12fc9f1db44ee73d8a12d2251c738  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Workspace root
+
+repository
+    ws/alpha
+    kind: main
+dot-git
+    directory
+head
+    0cf18c3573635328e944f5ec9c195cbfefc91afb
+    refs/heads/main
+refs
+    refs/heads/main 0cf18c3573635328e944f5ec9c195cbfefc91afb refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 0cf18c3573635328e944f5ec9c195cbfefc91afb  refs/remotes/origin/main
+    refs/remotes/origin/main 0cf18c3573635328e944f5ec9c195cbfefc91afb  
+worktrees
+    worktree <ROOT>/ws/alpha
+    HEAD 0cf18c3573635328e944f5ec9c195cbfefc91afb
+    branch refs/heads/main
+    
+status
+    # branch.oid 0cf18c3573635328e944f5ec9c195cbfefc91afb
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/alpha.git
+in-progress
+exclude
+log
+    refs/heads/main
+    0cf18c3573635328e944f5ec9c195cbfefc91afb  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial alpha
+
+repository
+    ws/beta
+    kind: main
+dot-git
+    directory
+head
+    53bb8e679ab7b38d441daa37d9e7e4a66c5057b8
+    refs/heads/main
+refs
+    refs/heads/main 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8  refs/remotes/origin/main
+    refs/remotes/origin/main 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8  
+worktrees
+    worktree <ROOT>/ws/beta
+    HEAD 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8
+    branch refs/heads/main
+    
+status
+    # branch.oid 53bb8e679ab7b38d441daa37d9e7e4a66c5057b8
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/beta.git
+in-progress
+exclude
+log
+    refs/heads/main
+    53bb8e679ab7b38d441daa37d9e7e4a66c5057b8  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial beta

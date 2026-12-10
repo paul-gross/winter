@@ -1,0 +1,149 @@
+repository
+    remotes/kit.git
+    kind: bare
+head
+    6f36f701aeba01c45a7ebf00393547e5992b195a
+    refs/heads/main
+refs
+    refs/heads/main 6f36f701aeba01c45a7ebf00393547e5992b195a  
+worktrees
+    worktree <ROOT>/remotes/kit.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    6f36f701aeba01c45a7ebf00393547e5992b195a  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
+
+repository
+    remotes/tools.git
+    kind: bare
+head
+    fa3e046c89735ada08bd5ebd600e85f84d80c034
+    refs/heads/main
+refs
+    refs/heads/main fa3e046c89735ada08bd5ebd600e85f84d80c034  
+worktrees
+    worktree <ROOT>/remotes/tools.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    fa3e046c89735ada08bd5ebd600e85f84d80c034  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial tools
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    da385aa7b1f15f7cce55fe65e941e7d26f9ce075
+    refs/heads/main
+refs
+    refs/heads/main da385aa7b1f15f7cce55fe65e941e7d26f9ce075  
+worktrees
+    worktree <ROOT>/ws
+    HEAD da385aa7b1f15f7cce55fe65e941e7d26f9ce075
+    branch refs/heads/main
+    
+status
+    # branch.oid da385aa7b1f15f7cce55fe65e941e7d26f9ce075
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    da385aa7b1f15f7cce55fe65e941e7d26f9ce075  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Workspace root
+
+repository
+    ws/kit
+    kind: main
+dot-git
+    directory
+head
+    6f36f701aeba01c45a7ebf00393547e5992b195a
+    refs/heads/main
+refs
+    refs/heads/main 6f36f701aeba01c45a7ebf00393547e5992b195a refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 6f36f701aeba01c45a7ebf00393547e5992b195a  refs/remotes/origin/main
+    refs/remotes/origin/main 6f36f701aeba01c45a7ebf00393547e5992b195a  
+worktrees
+    worktree <ROOT>/ws/kit
+    HEAD 6f36f701aeba01c45a7ebf00393547e5992b195a
+    branch refs/heads/main
+    
+status
+    # branch.oid 6f36f701aeba01c45a7ebf00393547e5992b195a
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/kit.git
+in-progress
+exclude
+log
+    refs/heads/main
+    6f36f701aeba01c45a7ebf00393547e5992b195a  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
+
+repository
+    ws/tools
+    kind: main
+dot-git
+    directory
+head
+    fa3e046c89735ada08bd5ebd600e85f84d80c034
+    refs/heads/main
+refs
+    refs/heads/main fa3e046c89735ada08bd5ebd600e85f84d80c034 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD fa3e046c89735ada08bd5ebd600e85f84d80c034  refs/remotes/origin/main
+    refs/remotes/origin/main fa3e046c89735ada08bd5ebd600e85f84d80c034  
+worktrees
+    worktree <ROOT>/ws/tools
+    HEAD fa3e046c89735ada08bd5ebd600e85f84d80c034
+    branch refs/heads/main
+    
+status
+    # branch.oid fa3e046c89735ada08bd5ebd600e85f84d80c034
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/tools.git
+in-progress
+exclude
+log
+    refs/heads/main
+    fa3e046c89735ada08bd5ebd600e85f84d80c034  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial tools

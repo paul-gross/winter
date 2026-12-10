@@ -1,0 +1,36 @@
+summary = "A module whose manifest has hooks = 1 is a module in the reference and is refused by the manifest policy."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "hk"
+
+[[fixture.remote.commit]]
+message = "Initial hk"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"x\"]\nhooks = 1\n", "index.md" = "# hk\n" }
+
+[[fixture.remote]]
+name = "plain"
+
+[[fixture.remote.commit]]
+message = "Initial plain"
+files = { "winter-ext.toml" = "description = \"fixture\"\n", "index.md" = "# plain\n" }
+
+[[fixture.checkout]]
+remote = "hk"
+path = "hk"
+
+[[fixture.checkout]]
+remote = "plain"
+path = "plain"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]
+
+[deviation]
+decision = "decision:agent-ready-operation/extension-declarations/manifest-policy"

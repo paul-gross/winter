@@ -1,0 +1,29 @@
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    c0073874301e69a92ac148c72d088897da2a3fa4
+    refs/heads/main
+refs
+    refs/heads/main c0073874301e69a92ac148c72d088897da2a3fa4  
+worktrees
+    worktree <ROOT>/ws
+    HEAD c0073874301e69a92ac148c72d088897da2a3fa4
+    branch refs/heads/main
+    
+status
+    # branch.oid c0073874301e69a92ac148c72d088897da2a3fa4
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    c0073874301e69a92ac148c72d088897da2a3fa4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Workspace root

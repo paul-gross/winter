@@ -1,0 +1,5 @@
+adopt_extensions = "none"
+
+[[standalone_repository]]
+url = "https://fixture.invalid/kit.git"
+

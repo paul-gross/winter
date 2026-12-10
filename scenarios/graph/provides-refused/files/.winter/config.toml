@@ -1,0 +1,6 @@
+[[standalone_repository]]
+url = "https://fixture.invalid/prov.git"
+
+[[standalone_repository]]
+url = "https://fixture.invalid/plain.git"
+

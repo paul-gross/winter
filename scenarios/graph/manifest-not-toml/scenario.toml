@@ -1,0 +1,33 @@
+summary = "A manifest that does not parse is skipped, and the other modules are listed."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "bad"
+
+[[fixture.remote.commit]]
+message = "Initial bad"
+files = { "winter-ext.toml" = "description = \"x\"\nthis is not toml\n", "index.md" = "# bad\n" }
+
+[[fixture.remote]]
+name = "good"
+
+[[fixture.remote.commit]]
+message = "Initial good"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"bad\"]\n", "index.md" = "# good\n" }
+
+[[fixture.checkout]]
+remote = "bad"
+path = "bad"
+
+[[fixture.checkout]]
+remote = "good"
+path = "good"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]
