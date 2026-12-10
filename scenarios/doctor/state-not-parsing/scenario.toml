@@ -45,4 +45,5 @@ message_text = ["/message"]
 decision = [
   "decision:agent-ready-operation/workspace-diagnostics/python-probe",
   "decision:running-environments/service-orchestration/doctor-provider-sources",
+  "decision:parallel-workspaces/workspace-configuration/state-read-failures",
 ]
