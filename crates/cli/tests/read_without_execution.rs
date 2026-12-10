@@ -184,7 +184,7 @@ fn the_control_script_writes_the_marker() {
 #[test]
 fn reading_commands_run_no_contribution() {
     let tree = fixture();
-    let reading: [&[&str]; 12] = [
+    let reading: [&[&str]; 14] = [
         &["ws", "status"],
         &["ws", "status", "--json"],
         &["ws", "list"],
@@ -194,6 +194,8 @@ fn reading_commands_run_no_contribution() {
         &["ws", "fingerprint"],
         &["ws", "prune"],
         &["repo", "list"],
+        &["graph"],
+        &["graph", "--json"],
         &["context"],
         &["context", "topics"],
         &["--help"],
