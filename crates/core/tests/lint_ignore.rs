@@ -615,6 +615,18 @@ fn walk_cache_is_reused_across_apply_calls() {
                 .ends_with("matches no file in the repo")
         );
     }
+    f.write(
+        "projects/web/winter-ext.toml",
+        "name = 'web'\n[lint.ignore]\npaths = 'old/**'\n",
+    );
+    f.write("projects/web/old/x.md", "x");
+    let web = exemptions.apply(vec![], &f.scope(LintScopeKind::Repo, &["projects/web"]));
+    assert_eq!(web.diagnostics.len(), 1);
+    assert!(
+        web.diagnostics[0]
+            .message
+            .ends_with("suppressed no finding")
+    );
 }
 
 #[cfg(unix)]
@@ -623,9 +635,54 @@ fn directory_symlink_is_recorded_but_not_followed() {
     let f = Fixture::new("");
     f.write(
         "projects/api/winter-ext.toml",
-        "name = 'api'\n[lint.ignore]\npaths = 'loop'\n",
+        "name = 'api'\n[lint.ignore]\npaths = ['loop', 'loop/winter-ext.toml']\n",
     );
     std::os::unix::fs::symlink(".", f.root.join("projects/api/loop")).unwrap();
+    let out = f.apply(&f.scope(LintScopeKind::Repo, &["projects/api"]), vec![]);
+    assert_eq!(out.diagnostics.len(), 2);
+    assert!(
+        out.diagnostics[0]
+            .message
+            .ends_with("suppressed no finding")
+    );
+    assert!(
+        out.diagnostics[1]
+            .message
+            .ends_with("matches no file in the repo")
+    );
+}
+
+#[test]
+fn walk_does_not_enter_pruned_directories() {
+    let f = Fixture::new("");
+    f.write(
+        "projects/api/winter-ext.toml",
+        "name = 'api'\n[lint.ignore]\npaths = ['node_modules', 'node_modules/hidden.md']\n",
+    );
+    f.write("projects/api/node_modules/hidden.md", "hidden");
+    let out = f.apply(&f.scope(LintScopeKind::Repo, &["projects/api"]), vec![]);
+    assert_eq!(out.diagnostics.len(), 2);
+    assert!(
+        out.diagnostics[0]
+            .message
+            .ends_with("suppressed no finding")
+    );
+    assert!(
+        out.diagnostics[1]
+            .message
+            .ends_with("matches no file in the repo")
+    );
+}
+
+#[test]
+fn walk_reaches_deep_directories() {
+    let f = Fixture::new("");
+    let nested = format!("{}/leaf.md", vec!["d"; 700].join("/"));
+    f.write(
+        "projects/api/winter-ext.toml",
+        format!("name = 'api'\n[lint.ignore]\npaths = '{nested}'\n"),
+    );
+    f.write(&format!("projects/api/{nested}"), "leaf");
     let out = f.apply(&f.scope(LintScopeKind::Repo, &["projects/api"]), vec![]);
     assert_eq!(out.diagnostics.len(), 1);
     assert!(
