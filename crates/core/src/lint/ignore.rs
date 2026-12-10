@@ -812,6 +812,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deep_walk_uses_bounded_stack() {
+        struct DeepTree;
+        impl ReadFiles for DeepTree {
+            fn read(&self, _: &Path) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn is_file(&self, _: &Path) -> bool {
+                false
+            }
+            fn exists(&self, _: &Path) -> bool {
+                true
+            }
+            fn missing(&self, _: &Path) -> bool {
+                false
+            }
+            fn is_dir(&self, _: &Path) -> bool {
+                true
+            }
+            fn entries(&self, path: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+                Ok(if path.components().count() < 2_000 {
+                    vec!["d".into()]
+                } else {
+                    vec![]
+                })
+            }
+            fn read_link(&self, _: &Path) -> std::io::Result<Option<PathBuf>> {
+                Ok(None)
+            }
+            fn is_executable(&self, _: &Path) -> bool {
+                false
+            }
+        }
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(|| {
+                let mut found = Vec::new();
+                walk_entries(&DeepTree, Path::new("/"), &mut found);
+                assert_eq!(found.len(), 1_999);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn rule_labels_describe_the_declaration() {
         let mut rule = IgnoreRule {
             repo: "api".into(),
