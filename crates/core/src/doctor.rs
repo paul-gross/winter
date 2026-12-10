@@ -656,6 +656,7 @@ mod tests {
     #[test]
     fn an_unparsable_state_file_fails_the_port_and_band_rows_and_the_later_steps_still_follow() {
         let files = workspace(&format!("{STANDALONE}[env.dormant.vars]\nA = \"1\"\n"))
+            .with("/ws/tools/.git", b"gitdir: x")
             .with("/ws/.winter/state.toml", b"not [valid");
 
         let outcome = run_with(&files, Scripted::default(), None);
@@ -666,6 +667,7 @@ mod tests {
                 GIT,
                 CONFIG,
                 TOOLS,
+                ("core", "envs", CheckStatus::Fail),
                 ("port", "port config invariant", CheckStatus::Pass),
                 ("port", "registry drift", CheckStatus::Fail),
                 ("env-vars", "env bands", CheckStatus::Fail),
