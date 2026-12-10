@@ -35,6 +35,7 @@ mod fan_out;
 mod files;
 mod fingerprint;
 mod git;
+mod graph;
 mod groups;
 mod harness;
 mod history;
@@ -146,6 +147,7 @@ pub use git::{
     set_config, set_push_default_upstream, stash_pop, stash_push, stashed, toplevel, tree, verify,
     worktree_add, worktree_add_new, worktree_list, worktree_remove,
 };
+pub use graph::{Graph, ModuleNode, build as build_graph, inspect as inspect_graph};
 pub use harness::copies::{CopyStatus, OnDisk};
 pub use harness::drift::{
     AgentDrift, AgentIssue, DriftError, SkillDrift, SkillIssue, SkillScope, agent_drift,
