@@ -4,7 +4,7 @@
 //! Reads only through the file port it is handed, and returns findings: no check here fails, writes, or
 //! prints.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -102,14 +102,15 @@ pub fn extractability(
         pending: Vec::new(),
     };
     let mut collected: Vec<PathBuf> = Vec::new();
+    let mut taken: HashSet<PathBuf> = HashSet::new();
     for path in paths {
         if files.is_file(path) {
-            if path.extension().is_some_and(|ext| ext == "md") && !collected.contains(path) {
+            if path.extension().is_some_and(|ext| ext == "md") && taken.insert(path.clone()) {
                 collected.push(path.clone());
             }
         } else {
             for found in walk(files, path) {
-                if !collected.contains(&found) {
+                if taken.insert(found.clone()) {
                     collected.push(found);
                 }
             }
