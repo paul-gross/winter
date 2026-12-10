@@ -312,7 +312,16 @@ fn scripts_see_the_hosts_executable_and_the_scopes_paths_whatever_a_rule_covers(
             .replace(&covered.root.display().to_string(), ""),
         paths.replace(&f.root.display().to_string(), "")
     );
-    assert_eq!(plain.last(), ruled.last());
+    assert_eq!(plain.last().map(String::as_str), Some("finished 5/0/0/0/0"));
+    assert_eq!(
+        ruled.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "started env: alpha",
+            "finding core/lint-ignore Warn",
+            "finished 5/1/0/1/0"
+        ],
+        "a rule that matches nothing is reported stale and changes nothing else"
+    );
 }
 
 #[test]
