@@ -27,7 +27,7 @@ fn locations_follow_configuration_without_creating_anything() {
             "l/scores",
         ),
         ("[space]\nroot = \"~/art\"\n", "", "@home/art/scores"),
-        ("[space.kinds]\nscores = \"/abs/s\"\n", "", "@/abs/s"),
+        ("@absolute", "", "@absolute"),
         ("[space.kinds]\nscores = \"./a//b/\"\n", "", ".winter/a/b"),
         ("[space.kinds]\nscores = \"~//x\"\n", "", "@home/x"),
         ("[space.kinds]\nscores = \"../out\"\n", "", ".winter/../out"),
@@ -39,14 +39,21 @@ fn locations_follow_configuration_without_creating_anything() {
     ];
     for (shared, local, expected) in cases {
         let tree = TempTree::new().expect("tree");
+        let absolute = tree.root().join("abs/s");
+        let absolute_config = format!("[space.kinds]\nscores = \"{}\"\n", absolute.display());
+        let shared = if shared == "@absolute" {
+            absolute_config.as_str()
+        } else {
+            shared
+        };
         WorkspaceBuilder::new(&tree)
             .config(shared)
             .local_config(local)
             .build()
             .expect("workspace");
         let home = tree.root().join("home");
-        let expected = if expected == "@/abs/s" {
-            PathBuf::from("/abs/s")
+        let expected = if expected == "@absolute" {
+            absolute
         } else if let Some(tail) = expected.strip_prefix("@home/") {
             home.join(tail)
         } else {
