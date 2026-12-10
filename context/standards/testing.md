@@ -53,6 +53,8 @@ Choose the lowest tier that can make the claim:
   deadline.
   A component test of a command that dispatches hooks, such as `ws destroy <env>`, may write hook scripts the same way,
   inside its own tree, and run them through that command; a script that ends on its own needs no contained fixture.
+  A component test of `lint::run`, or of the `lint` command, may write lint scripts the same way, with the same
+  condition.
 - A direct component test of the lint runners calls `run_workspace_lint` and `run_extension_lint` through the facade,
   without wiring a command to them, under the real-script rules of hook dispatch above, contained fixture included. A
   fake `RunPrograms` whose `run` fails stands in for a script that cannot be started.
