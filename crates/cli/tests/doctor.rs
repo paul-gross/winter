@@ -38,7 +38,7 @@ fn a_failing_manifest_exits_1_with_the_footer_on_stderr_in_human_mode_only() {
     assert_eq!(human.exit, Exit::Code(1), "{human:?}");
     assert!(text(&human.stdout).contains("[tools]"));
     assert!(text(&human.stderr).ends_with(
-        "✗ 1 fail / 1 warn / 15 total
+        "✗ 1 fail / 1 warn / 17 total
 "
     ));
     assert_eq!(json.exit, Exit::Code(1), "{json:?}");
@@ -86,4 +86,32 @@ fn outside_any_workspace_exits_1_with_nothing_on_stdout() {
         assert_eq!(text(&observed.stdout), "", "{args:?}");
         assert!(!text(&observed.stderr).is_empty(), "{args:?}");
     }
+}
+
+#[test]
+fn the_port_and_env_band_rows_follow_the_core_rows_and_come_before_the_services_row() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let tree = TempTree::new().expect("an isolated tree");
+    WorkspaceBuilder::new(&tree)
+        .config("[env.dormant.vars]\nA = \"1\"\n")
+        .build()
+        .expect("a workspace");
+    let odd = OsString::from_vec(b"bad\xff".to_vec());
+    let worktree = tree.workspace_dir().join(&odd).join("api");
+    std::fs::create_dir_all(&worktree).expect("a worktree directory");
+    std::fs::write(worktree.join(".git"), "gitdir: x").expect("a .git file");
+
+    let observed = doctor(&tree, &["--json"]);
+
+    let out = text(&observed.stdout);
+    let at = |needle: &str| {
+        out.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in {out}"))
+    };
+    assert!(out.contains("\"name\":\"registry: bad\u{fffd}\""), "{out}");
+    assert!(at("port config invariant") < at("registry: bad"));
+    assert!(at("registry: bad") < at("env band: dormant"));
+    assert!(at("env band: dormant") < at("\"providers\""));
 }
