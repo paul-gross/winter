@@ -91,6 +91,7 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
                 Some("skill discoverability: opencode"),
                 Some("pass")
             ),
+            (
                 Some("agents"),
                 Some("agent copies: claude-code"),
                 Some("pass")

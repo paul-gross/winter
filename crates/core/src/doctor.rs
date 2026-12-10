@@ -754,7 +754,7 @@ mod tests {
 
         let outcome = run_with(&files, Scripted::default(), None);
 
-        let results = outcome.results();
+        let results = outcome.results_before_agents();
         assert_eq!(results.len(), 8);
         assert_eq!(results[0], ("services", "providers", CheckStatus::Warn));
         assert_eq!(results[6].1, "skill discoverability: opencode");
