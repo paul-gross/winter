@@ -95,9 +95,9 @@ pub(crate) fn run(
         Ok(())
     };
     pass(workspace::core(ports, &workspace, &registry))?;
-    pass(checks::run_workspace_probe(ports, &workspace))?;
     pass(envs::port(ports.files, &workspace, &registry, &dirs))?;
     pass(envs::env_bands(&workspace, &registry, &dirs))?;
+    pass(checks::run_workspace_probe(ports, &workspace))?;
     pass(checks::run_extension_probes(ports, &workspace, &set))?;
     pass(borrowed::providers(&dispatch, diagnostics))?;
     pass(provision::provision(
@@ -433,9 +433,9 @@ mod tests {
                 GIT,
                 CONFIG,
                 TOOLS,
-                ("project", "doctor", CheckStatus::Fail),
                 ("port", "port config invariant", CheckStatus::Pass),
                 ("port", "registry drift", CheckStatus::Pass),
+                ("project", "doctor", CheckStatus::Fail),
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -482,10 +482,10 @@ mod tests {
             [
                 GIT,
                 CONFIG,
-                ("project", "alpha", CheckStatus::Pass),
-                ("project", "beta", CheckStatus::Warn),
                 ("port", "port config invariant", CheckStatus::Pass),
                 ("port", "registry drift", CheckStatus::Pass),
+                ("project", "alpha", CheckStatus::Pass),
+                ("project", "beta", CheckStatus::Warn),
                 ("services", "providers", CheckStatus::Warn),
                 (
                     "skills",
@@ -537,10 +537,10 @@ mod tests {
                 GIT,
                 CONFIG,
                 TOOLS,
-                ("project", "alpha", CheckStatus::Pass),
-                ("project", "beta", CheckStatus::Warn),
                 ("port", "port config invariant", CheckStatus::Pass),
                 ("port", "registry drift", CheckStatus::Pass),
+                ("project", "alpha", CheckStatus::Pass),
+                ("project", "beta", CheckStatus::Warn),
                 ("services", "providers", CheckStatus::Warn),
                 (
                     "skills",
@@ -643,10 +643,10 @@ mod tests {
                 CONFIG,
                 ("core", "extension symlinks", CheckStatus::Fail),
                 ("core", "AGENTS.md shim", CheckStatus::Fail),
-                ("project", "alpha", CheckStatus::Pass),
-                ("project", "beta", CheckStatus::Warn),
                 ("port", "port config invariant", CheckStatus::Pass),
                 ("port", "registry drift", CheckStatus::Pass),
+                ("project", "alpha", CheckStatus::Pass),
+                ("project", "beta", CheckStatus::Warn),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );

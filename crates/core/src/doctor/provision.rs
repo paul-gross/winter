@@ -144,29 +144,29 @@ fn entry_faults(
     }
 
     if let Some(value) = entry.get("project") {
-        match scope {
-            Some(scope) if scope != HandlerScope::Environment => {
-                faults.push(ProvisionEntryError::ProjectNotAllowed {
+        if let Some(scope) = scope
+            && scope != HandlerScope::Environment
+        {
+            faults.push(ProvisionEntryError::ProjectNotAllowed {
+                key: key_owned(),
+                index,
+                scope: scope.to_string(),
+            });
+        }
+        match value.as_str().filter(|project| !project.is_empty()) {
+            None => faults.push(ProvisionEntryError::ProjectType {
+                key: key_owned(),
+                index,
+            }),
+            Some(project) if !declared.contains(project) => {
+                faults.push(ProvisionEntryError::ProjectUnknown {
                     key: key_owned(),
                     index,
-                    scope: scope.to_string(),
+                    project: project.to_owned(),
+                    declared: declared.iter().map(|&name| name.to_owned()).collect(),
                 });
             }
-            _ => match value.as_str().filter(|project| !project.is_empty()) {
-                None => faults.push(ProvisionEntryError::ProjectType {
-                    key: key_owned(),
-                    index,
-                }),
-                Some(project) if !declared.contains(project) => {
-                    faults.push(ProvisionEntryError::ProjectUnknown {
-                        key: key_owned(),
-                        index,
-                        project: project.to_owned(),
-                        declared: declared.iter().map(|&name| name.to_owned()).collect(),
-                    });
-                }
-                Some(_) => {}
-            },
+            Some(_) => {}
         }
     }
 
@@ -399,7 +399,8 @@ mod tests {
              {{ scope = \"workspace\", apply = \"a\", project = \"web\" }},\
              {{ scope = \"feature-environment\", apply = \"a\", project = \"docs\" }},\
              {{ scope = \"feature-environment\", apply = \"a\", project = 1 }},\
-             {{ scope = \"feature-environment\", apply = \"a\", project = \"api\" }}]\n"
+             {{ scope = \"feature-environment\", apply = \"a\", project = \"api\" }},\
+             {{ scope = \"workspace\", apply = \"a\", project = \"ghost\" }}]\n"
         ));
         assert_eq!(
             found,
@@ -418,6 +419,17 @@ mod tests {
                 E::ProjectType {
                     key: key("data"),
                     index: 2
+                },
+                E::ProjectNotAllowed {
+                    key: key("data"),
+                    index: 4,
+                    scope: key("workspace")
+                },
+                E::ProjectUnknown {
+                    key: key("data"),
+                    index: 4,
+                    project: key("ghost"),
+                    declared: vec![key("api"), key("web")]
                 },
             ]
         );

@@ -1764,6 +1764,12 @@ Keep evidence in a sibling `evidence/` directory. Set `OTEL_SDK_DISABLED=true` f
    directory gives an `extension symlinks` `fail` naming its path. A `CLAUDE.md` alone gives an `AGENTS.md shim` `fail`
    `CLAUDE.md exists but AGENTS.md is missing`. In the human form every `[core]` group row comes before the other
    groups. A `find` listing taken after these runs, less the files the steps created, equals the one before them.
+   Then add `doctor = "probe.sh"` to the workspace configuration, with a `#!/bin/sh` probe printing one `pass` and one
+   `fail` JSON line, and `[env.ghost.vars]` `X = "1"` so an `env-vars` row appears. `doctor --json` gives the sources in
+   the order `core`, `port`, `env-vars`, `project`, then `services`; human `doctor` prints `[project]` after `[port]` and
+   `[env-vars]` and exits 1. Add a `[[provision.dependency]]` with `scope = "workspace"`, `apply = "true"`, and
+   `project = "ghost"`: `doctor --json` gives two `provision` fails for that entry, the scope fault and then the
+   undeclared project.
 
 **Success.** Each exit and stream is as stated, a second `find` listing after steps 1 to 3 equals the first (no lock or
 state file), the evidence is kept, and nothing runs against a real workspace or the checkout.
