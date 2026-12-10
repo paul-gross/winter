@@ -393,3 +393,58 @@ fn a_removed_worktree_fails_as_missing() {
 
     assert_eq!((status.as_str(), message.as_str()), ("fail", "web missing"));
 }
+
+const ORDER_CONFIG: &str = "env_aliases = [\"alpha\"]\n\n\
+    [env.ghost.vars]\nA = \"1\"\n\n\
+    [[project_repository]]\nname = \"api\"\n\n\
+    [[standalone_repository]]\nname = \"kit\"\n\n\
+    [[standalone_repository]]\nname = \"tools\"\n\n\
+    [[provision.dependency]]\nscope = \"workspace\"\napply = \"true\"\n";
+
+#[test]
+fn the_sources_come_in_run_order_with_each_sources_rows_together() {
+    let tree = TempTree::new().expect("tree");
+    let root = WorkspaceBuilder::new(&tree)
+        .config(ORDER_CONFIG)
+        .state("[env_index]\nalpha = 1\n")
+        .seeded_project("api", &["alpha"])
+        .file("kit/.git", b"gitdir: x\n")
+        .file("kit/winter-ext.toml", b"prefix = \"kit\"\n")
+        .file(
+            "kit/agents/helper.md",
+            b"---\nname: helper\ndescription: helper\n---\nBody\n",
+        )
+        .file("tools/.git", b"gitdir: x\n")
+        .file("tools/winter-ext.toml", b"hooks = 1\n")
+        .build()
+        .expect("a workspace")
+        .root;
+
+    let ended = doctor(&root, &["--json"]);
+
+    let events = ended.events(1, "doctor --json");
+    let mut sources: Vec<&str> = Vec::new();
+    for event in events.iter().filter(|e| e["type"] == "probe_result") {
+        let source = event["source"].as_str().expect("source");
+        assert!(
+            !sources.contains(&source) || sources.last() == Some(&source),
+            "{source} resumes after another source: {sources:?}"
+        );
+        if sources.last() != Some(&source) {
+            sources.push(source);
+        }
+    }
+    assert_eq!(
+        sources,
+        [
+            "core",
+            "port",
+            "env-vars",
+            "tools",
+            "services",
+            "provision",
+            "skills",
+            "agents"
+        ]
+    );
+}
