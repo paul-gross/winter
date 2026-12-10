@@ -1,0 +1,18 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/hk.git
+d remotes/plain.git
+d ws
+d ws/.git
+d ws/.winter
+f - a5404c5d93426d705dfe06f91917e06b196d5067 ws/.winter/config.toml
+d ws/hk
+d ws/hk/.git
+f - 6545f48ea193098a77787175b1c2492e2fb5fa5c ws/hk/index.md
+f - f518aa173ffc15db061565fe25879e2be2a62697 ws/hk/winter-ext.toml
+d ws/plain
+d ws/plain/.git
+f - 963cd624e30eb7885118cdfa2edeb8438730c988 ws/plain/index.md
+f - b7cbbd5db1cf4bbff82844143e03d7cb017887a5 ws/plain/winter-ext.toml

@@ -1,0 +1,18 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/alpha.git
+d remotes/beta.git
+d ws
+d ws/.git
+d ws/.winter
+f - f921f1df372ccfe8489ce4c25b5bee4e51698d7d ws/.winter/config.toml
+d ws/alpha
+d ws/alpha/.git
+f - 70d5f0928cad9506db7a1ef2ec9d1772f8956cda ws/alpha/index.md
+f - d1ee827bfddde4482e85816c93f2e41b6ce11c25 ws/alpha/winter-ext.toml
+d ws/beta
+d ws/beta/.git
+f - 342f8c18a9f447ce65894c9cd00505364073cab4 ws/beta/index.md
+f - b7cbbd5db1cf4bbff82844143e03d7cb017887a5 ws/beta/winter-ext.toml

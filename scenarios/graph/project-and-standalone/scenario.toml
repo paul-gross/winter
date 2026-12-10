@@ -1,0 +1,26 @@
+summary = "A repository declared as both a project and a standalone appears once."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"x\"]\n", "index.md" = "# kit\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "projects/kit"
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]

@@ -1,0 +1,149 @@
+repository
+    remotes/hk.git
+    kind: bare
+head
+    de518a343ed440d0a04f0d949aec1f46eafb661d
+    refs/heads/main
+refs
+    refs/heads/main de518a343ed440d0a04f0d949aec1f46eafb661d  
+worktrees
+    worktree <ROOT>/remotes/hk.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    de518a343ed440d0a04f0d949aec1f46eafb661d  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial hk
+
+repository
+    remotes/plain.git
+    kind: bare
+head
+    d3f48718036bc8333ae6e3089d4120955d76ab38
+    refs/heads/main
+refs
+    refs/heads/main d3f48718036bc8333ae6e3089d4120955d76ab38  
+worktrees
+    worktree <ROOT>/remotes/plain.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    d3f48718036bc8333ae6e3089d4120955d76ab38  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial plain
+
+repository
+    ws
+    kind: main
+dot-git
+    directory
+head
+    467cf2377841b10ea47a5e4e65856ae6008a8a91
+    refs/heads/main
+refs
+    refs/heads/main 467cf2377841b10ea47a5e4e65856ae6008a8a91  
+worktrees
+    worktree <ROOT>/ws
+    HEAD 467cf2377841b10ea47a5e4e65856ae6008a8a91
+    branch refs/heads/main
+    
+status
+    # branch.oid 467cf2377841b10ea47a5e4e65856ae6008a8a91
+    # branch.head main
+stash
+config
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    467cf2377841b10ea47a5e4e65856ae6008a8a91  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Workspace root
+
+repository
+    ws/hk
+    kind: main
+dot-git
+    directory
+head
+    de518a343ed440d0a04f0d949aec1f46eafb661d
+    refs/heads/main
+refs
+    refs/heads/main de518a343ed440d0a04f0d949aec1f46eafb661d refs/remotes/origin/main 
+    refs/remotes/origin/HEAD de518a343ed440d0a04f0d949aec1f46eafb661d  refs/remotes/origin/main
+    refs/remotes/origin/main de518a343ed440d0a04f0d949aec1f46eafb661d  
+worktrees
+    worktree <ROOT>/ws/hk
+    HEAD de518a343ed440d0a04f0d949aec1f46eafb661d
+    branch refs/heads/main
+    
+status
+    # branch.oid de518a343ed440d0a04f0d949aec1f46eafb661d
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/hk.git
+in-progress
+exclude
+log
+    refs/heads/main
+    de518a343ed440d0a04f0d949aec1f46eafb661d  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial hk
+
+repository
+    ws/plain
+    kind: main
+dot-git
+    directory
+head
+    d3f48718036bc8333ae6e3089d4120955d76ab38
+    refs/heads/main
+refs
+    refs/heads/main d3f48718036bc8333ae6e3089d4120955d76ab38 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD d3f48718036bc8333ae6e3089d4120955d76ab38  refs/remotes/origin/main
+    refs/remotes/origin/main d3f48718036bc8333ae6e3089d4120955d76ab38  
+worktrees
+    worktree <ROOT>/ws/plain
+    HEAD d3f48718036bc8333ae6e3089d4120955d76ab38
+    branch refs/heads/main
+    
+status
+    # branch.oid d3f48718036bc8333ae6e3089d4120955d76ab38
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/plain.git
+in-progress
+exclude
+log
+    refs/heads/main
+    d3f48718036bc8333ae6e3089d4120955d76ab38  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial plain

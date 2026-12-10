@@ -1,0 +1,33 @@
+summary = "A standalone declared with extension = false is not a module."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"fixture\"\nrequires = [\"x\"]\n", "index.md" = "# kit\n" }
+
+[[fixture.remote]]
+name = "tools"
+
+[[fixture.remote.commit]]
+message = "Initial tools"
+files = { "winter-ext.toml" = "description = \"fixture\"\n", "index.md" = "# tools\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[fixture.checkout]]
+remote = "tools"
+path = "tools"
+
+[[step]]
+args = ["graph", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["graph"]
