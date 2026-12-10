@@ -1,0 +1,7 @@
+summary = "A kind ending in a line break is accepted by the reference, which prints its directory with exit 0; the binary refuses it with exit 1."
+
+[[step]]
+args = ["space", "scores\n"]
+
+[deviation]
+decision = "decision:agent-ready-operation/artifact-space/kind-line-break"

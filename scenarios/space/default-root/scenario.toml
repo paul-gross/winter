@@ -1,0 +1,4 @@
+summary = "With no [space], a kind lands in the .winter directory: exit 0, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]

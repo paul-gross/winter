@@ -1,0 +1,5 @@
+[space]
+root = "out"
+
+[space.kinds]
+scores = "s"

@@ -1,0 +1,4 @@
+summary = "A relative root and a relative kind place the kind under the workspace: exit 0, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]

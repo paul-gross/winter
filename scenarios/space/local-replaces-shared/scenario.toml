@@ -1,0 +1,4 @@
+summary = "A local [space] replaces the shared one whole, kinds included: exit 0, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]

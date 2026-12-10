@@ -1,0 +1,4 @@
+summary = "A configuration that does not load is refused when a valid kind is asked for: exit 1, and the tree is unchanged."
+
+[[step]]
+args = ["space", "scores"]
