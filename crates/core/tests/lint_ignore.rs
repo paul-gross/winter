@@ -106,10 +106,20 @@ fn repository_rules_match_by_check_and_path_and_keep_fileless_findings() {
     );
     assert_eq!(out.ignored.len(), 1);
     assert_eq!(
+        out.ignored[0].0,
+        finding("file-size", Some("projects/api/big/x.md"))
+    );
+    assert_eq!(
         out.ignored[0].1.label(),
         "api [lint.ignore.checks] file-size = \"big/*.md\""
     );
-    assert_eq!(out.kept.len(), 2);
+    assert_eq!(
+        out.kept,
+        vec![
+            finding("extractability", Some("projects/api/big/x.md")),
+            finding("file-size", Some("projects/api/big/sub/x.md")),
+        ]
+    );
     assert!(out.diagnostics.is_empty());
 }
 
