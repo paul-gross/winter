@@ -37,7 +37,9 @@ Choose the lowest tier that can make the claim:
 
 - A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
   wiring a command to it, and a direct component test of the doctor probe runners calls `run_workspace_probe` and
-  `run_extension_probes` directly. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
+  `run_extension_probes` directly, and `crates/core/tests/skill_drift.rs` calls `skill_drift` directly to assert on the
+  typed `SkillDrift` and `DriftError` values, which doctor's rows only render. It may run real scripts written with
+  `TempTree::executable` inside its own `TempTree`,
   through `OsPrograms` with a snapshot of `PinnedEnv::variables` and test stdin closed (`OsPrograms::new` with
   `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
   `/bin/sh` and base utilities on the pinned `PATH`.

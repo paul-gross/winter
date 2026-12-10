@@ -96,6 +96,7 @@ pub(crate) fn run(
     };
     pass(checks::run_workspace_probe(ports, &workspace))?;
     pass(checks::run_extension_probes(ports, &workspace, &set))?;
+    pass(borrowed::skills(ports.files, &workspace, &set))?;
     pass(borrowed::providers(&dispatch, diagnostics))?;
     pass(provision::provision(
         &workspace.config.provision,
@@ -355,17 +356,43 @@ mod tests {
             outcome.results_before_agents(),
             [
                 ("tools", "manifest", CheckStatus::Fail),
+                (
+                    "skills",
+                    "workspace skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: codex",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                ("skills", "skill discoverability: codex", CheckStatus::Pass),
+                (
+                    "skills",
+                    "skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
         assert_eq!(
-            outcome.events[2].as_ref().unwrap().message,
+            outcome.events[8].as_ref().unwrap().message,
             "no service provider is active"
         );
         assert_eq!(
             outcome.answer.unwrap(),
             Summary {
-                total: 6,
+                total: 12,
                 fails: 1,
                 warns: 1
             }
@@ -385,6 +412,32 @@ mod tests {
             [
                 ("project", "doctor", CheckStatus::Fail),
                 ("tools", "manifest", CheckStatus::Fail),
+                (
+                    "skills",
+                    "workspace skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: codex",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                ("skills", "skill discoverability: codex", CheckStatus::Pass),
+                (
+                    "skills",
+                    "skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
@@ -404,6 +457,32 @@ mod tests {
             [
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
+                (
+                    "skills",
+                    "workspace skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: codex",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                ("skills", "skill discoverability: codex", CheckStatus::Pass),
+                (
+                    "skills",
+                    "skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
@@ -428,6 +507,21 @@ mod tests {
             [
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
+                (
+                    "skills",
+                    "workspace skill discoverability: claude-code",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: codex",
+                    CheckStatus::Pass
+                ),
+                (
+                    "skills",
+                    "workspace skill discoverability: opencode",
+                    CheckStatus::Pass
+                ),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
@@ -624,5 +718,22 @@ mod tests {
         let summary = outcome.answer.expect("a summary");
         assert!(summary.fails >= 1);
         assert_eq!(summary.total, total);
+    }
+
+    #[test]
+    fn an_unreadable_skill_gives_its_skill_source_warn_after_the_drift_rows_and_before_the_providers()
+     {
+        let files = workspace("")
+            .with("/ws/skills/a/SKILL.md", &[0xff, 0xfe])
+            .with("/ws/.opencode/skill/ws-a/SKILL.md", b"x");
+
+        let outcome = run_with(&files, Scripted::default(), None);
+
+        let results = outcome.results();
+        assert_eq!(results.len(), 8);
+        assert_eq!(results[5].1, "skill discoverability: opencode");
+        assert_eq!(results[6].0, "skills");
+        assert!(results[6].1.starts_with("skill source: "), "{results:?}");
+        assert_eq!(results[7], ("services", "providers", CheckStatus::Warn));
     }
 }
