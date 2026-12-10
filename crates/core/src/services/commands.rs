@@ -2,7 +2,6 @@
 //! refusal and failed cell as a diagnostic on stderr, and the status and catalog documents on stdout. The
 //! diagnostics `service restart` and `service logs` write too are rendered here.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -14,9 +13,9 @@ use super::dispatch::{
 };
 use super::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
 use super::provider::{
-    Backend, DeclaredScope, Health, ProviderFailure, ServiceStatus, State, StatusDocument, Target,
+    Backend, Health, ProviderFailure, ServiceStatus, State, StatusDocument, Target,
 };
-use super::{ProviderIndex, ReadDeclared, active, declared_index};
+use super::{ProviderIndex, ReadDeclared, active, catalog, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
 use crate::scope_env::WORKSPACE_SCOPE;
@@ -308,27 +307,6 @@ pub fn service_catalog(
     };
     let written = output::document(out, &document);
     ended(diagnostics, written)
-}
-
-/// The scope-qualified names of what `index` holds as declared.
-fn catalog(index: &ProviderIndex<'_>) -> Vec<String> {
-    let mut workspace = BTreeSet::new();
-    let mut env = BTreeSet::new();
-    let declared = index
-        .entries
-        .iter()
-        .filter_map(|entry| entry.declared.as_ref()?.as_ref().ok())
-        .flatten();
-    for service in declared {
-        match service.scope {
-            DeclaredScope::Workspace => workspace.insert(&service.name),
-            DeclaredScope::Env => env.insert(&service.name),
-        };
-    }
-    let workspace = workspace.iter().map(|name| format!("workspace/{name}"));
-    workspace
-        .chain(env.iter().map(|name| format!("*/{name}")))
-        .collect()
 }
 
 /// How an entry ends on the write of its result: success, a closed stdout, or the diagnostic of a failed write.

@@ -12,10 +12,222 @@ use toml::{Table, Value};
 
 use crate::checks::{CheckStatus, LintFinding, lines, strip};
 use crate::config_file;
+use crate::diagnostics::{self, Diagnostics, Record};
 use crate::files::ReadFiles;
+use crate::logging::Level;
+use crate::services::dispatch::DispatchPorts;
+use crate::services::provider::Backend;
+use crate::services::{self, ReadDeclared};
+use crate::termination::repr;
+use crate::workspace_files::provider_configs;
 
 /// The source of every finding of the built-in checks.
 pub const CORE: &str = "core";
+
+/// Validate scope-qualified references in the workspace's own configuration against active providers.
+pub fn required_services(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Vec<LintFinding> {
+    const FILE: &str = ".winter/config.toml";
+    let Ok(Some(bytes)) = ports.files.read(&ports.workspace.root.join(FILE)) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let all = lines(&text);
+    let mut refs = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let s = all[i]
+            .trim_start_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        if let Some(rest) = s.strip_prefix("required_services") {
+            let rest = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+            });
+            if let Some(value) = rest.strip_prefix('=') {
+                let mut value = value.to_string();
+                let line = i64::try_from(i + 1).unwrap_or(i64::MAX);
+                while value.contains('[') && !value.contains(']') && i + 1 < all.len() {
+                    i += 1;
+                    value.push(' ');
+                    value.push_str(all[i]);
+                }
+                for quote in ['"', '\''] {
+                    let mut parts = value.split(quote);
+                    while parts.next().is_some() {
+                        let Some(reference) = parts.next() else { break };
+                        refs.push((reference.to_owned(), line));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let mut warning = None;
+    let catalog = match services::active(ports) {
+        Ok(active) if !active.is_empty() => {
+            let mut sink = std::io::sink();
+            let mut quiet = Diagnostics {
+                err: &mut sink,
+                log: diagnostics.log,
+            };
+            let index = services::declared_index(ports, &mut quiet, &active, ReadDeclared::Always);
+            for entry in &index.entries {
+                if let Some(Err(error)) = &entry.declared {
+                    let message = format!(
+                        "catalog: {} service provider — {error}",
+                        entry.provider.backend().name()
+                    );
+                    diagnostics::record(
+                        diagnostics.err,
+                        diagnostics.log,
+                        &Record {
+                            level: Level::Debug,
+                            origin: "lint",
+                            message: &message,
+                            only_when_switched: false,
+                        },
+                    );
+                }
+            }
+            Some(services::catalog(&index))
+        }
+        Ok(_) => {
+            let paths = Backend::ALL.map(|backend| {
+                provider_configs(&ports.workspace.root, backend.name())[0]
+                    .display()
+                    .to_string()
+            });
+            warning = Some((
+                "required_services references cannot be validated: no service provider is active"
+                    .to_owned(),
+                format!(
+                    "Activate a service provider by creating its configuration file ({}), or remove the required_services declarations.",
+                    paths.join(", ")
+                ),
+            ));
+            None
+        }
+        Err(error) => {
+            warning = Some((format!("required_services references cannot be validated: {error}"),
+                "Move the provider's configuration directory to the current layout, or remove the required_services declarations.".to_owned()));
+            None
+        }
+    };
+    let mut findings = Vec::new();
+    for (reference, line) in refs {
+        let valid = reference
+            .split_once('/')
+            .filter(|(scope, name)| !scope.is_empty() && !name.is_empty());
+        let (message, remediation) = if let Some((scope, name)) = valid {
+            let Some(catalog) = &catalog else { continue };
+            let target = format!(
+                "{}/{name}",
+                if scope == "workspace" {
+                    "workspace"
+                } else {
+                    "*"
+                }
+            );
+            if catalog.contains(&target) {
+                continue;
+            }
+            let kind = if scope == "workspace" {
+                "workspace-scoped".to_owned()
+            } else {
+                format!("env-scoped (scope={})", repr(scope))
+            };
+            let declared_scope = if scope == "workspace" {
+                "workspace"
+            } else {
+                "project"
+            };
+            let mut message = format!(
+                "{FILE}: unknown {kind} service {} in 'project'. No provider declares a service named {} with scope '{}'.",
+                repr(&reference),
+                repr(name),
+                declared_scope
+            );
+            let mut scored: Vec<_> = catalog
+                .iter()
+                .map(|candidate| {
+                    let other = candidate.split_once('/').map(|(_, n)| n).unwrap_or("");
+                    (candidate, similarity(name, other))
+                })
+                .filter(|(_, score)| *score >= 0.1)
+                .collect();
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let near: Vec<_> = scored
+                .iter()
+                .take(3)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            if !near.is_empty() {
+                message.push_str(&format!(" Did you mean: {}?", near.join(", ")));
+            }
+            let names = if catalog.is_empty() {
+                "(none)".to_owned()
+            } else {
+                catalog.join(", ")
+            };
+            (
+                message,
+                format!("Check the service name for typos. Available services: {names}"),
+            )
+        } else {
+            (format!("{FILE}: required_services entry {} in 'project' is not a valid scope-qualified name. Expected format: 'workspace/<service>' or '<env>/<service>'.", repr(&reference)),
+             "Use 'workspace/<service>' for workspace-scoped services or '<env>/<service>' for env-scoped services.".to_owned())
+        };
+        findings.push(LintFinding {
+            source: CORE.into(),
+            check: "required-services".into(),
+            status: CheckStatus::Fail,
+            message,
+            file: Some(FILE.into()),
+            line: Some(line),
+            remediation: Some(remediation),
+        });
+    }
+    if let Some((message, remediation)) = warning {
+        findings.push(LintFinding {
+            source: CORE.into(),
+            check: "required-services".into(),
+            status: CheckStatus::Warn,
+            message,
+            file: Some(FILE.into()),
+            line: None,
+            remediation: Some(remediation),
+        });
+    }
+    findings
+}
+
+fn similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    if a.contains(b) || b.contains(a) {
+        return 0.8;
+    }
+    let bigrams = |s: &str| {
+        let chars: Vec<_> = s.chars().collect();
+        chars
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .collect::<HashSet<_>>()
+    };
+    let a = bigrams(a);
+    let b = bigrams(b);
+    let union = a.union(&b).count();
+    if union == 0 {
+        0.0
+    } else {
+        a.intersection(&b).count() as f64 / union as f64
+    }
+}
 
 /// The directories the Markdown walk does not enter.
 pub(crate) const PRUNE: [&str; 6] = [

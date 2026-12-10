@@ -15,7 +15,7 @@ pub(crate) mod route;
 pub(crate) mod testing;
 pub(crate) mod tmux;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{self, Diagnostics};
@@ -23,13 +23,37 @@ use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
 use docker::Docker;
 use process_compose::ProcessCompose;
-use provider::{Backend, CheckStatus, Declared, DoctorCheck, ProviderFailure, ServiceProvider};
+use provider::{
+    Backend, CheckStatus, Declared, DeclaredScope, DoctorCheck, ProviderFailure, ServiceProvider,
+};
 use tmux::Tmux;
 
 /// The providers of one command, with what each declares.
 pub struct ProviderIndex<'p> {
     /// The active providers, in provider order; none when no provider is active.
     pub entries: Vec<IndexEntry<'p>>,
+}
+
+/// The scope-qualified names of what `index` holds as declared.
+pub(crate) fn catalog(index: &ProviderIndex<'_>) -> Vec<String> {
+    let mut workspace = BTreeSet::new();
+    let mut env = BTreeSet::new();
+    let declared = index
+        .entries
+        .iter()
+        .filter_map(|entry| entry.declared.as_ref()?.as_ref().ok())
+        .flatten();
+    for service in declared {
+        match service.scope {
+            DeclaredScope::Workspace => workspace.insert(&service.name),
+            DeclaredScope::Env => env.insert(&service.name),
+        };
+    }
+    workspace
+        .iter()
+        .map(|name| format!("workspace/{name}"))
+        .chain(env.iter().map(|name| format!("*/{name}")))
+        .collect()
 }
 
 /// One active provider of a [`ProviderIndex`].
