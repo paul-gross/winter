@@ -1,0 +1,26 @@
+summary = "Changed scope with neither upstream nor origin main considers only dirty files."
+
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "old.md" = "rename\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[fixture.git]]
+cwd = "projects/api"
+args = ["checkout", "-b", "feature"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["mv", "old.md", "committed.md"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["commit", "-m", "Unpushed rename"]
+[[fixture.git]]
+cwd = "projects/api"
+args = ["update-ref", "-d", "refs/remotes/origin/main"]
+[[step]]
+args = ["lint", "--changed", "--json"]
+cwd = "projects/api"
+stdout = "json-lines"

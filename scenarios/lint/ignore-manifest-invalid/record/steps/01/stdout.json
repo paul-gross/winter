@@ -1,0 +1,4 @@
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"manifest","file":null,"line":null,"message":"reading winter-ext.toml — reading <ROOT>/ws/projects/api/winter-ext.toml — Expected ']' at the end of a table declaration (at line 1, column 9)","remediation":null,"source":"api","status":"fail","type":"finding"}
+{"check":"lint-ignore","file":"projects/api/winter-ext.toml","line":null,"message":"cannot read winter-ext.toml — reading <ROOT>/ws/projects/api/winter-ext.toml — Expected ']' at the end of a table declaration (at line 1, column 9)","remediation":"Fix the ignore declaration — as written it suppresses nothing.","source":"core","status":"fail","type":"finding"}
+{"contributors":4,"fails":2,"ignored":0,"total":2,"type":"finished","warns":0}

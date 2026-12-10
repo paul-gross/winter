@@ -1,0 +1,7 @@
+main_branch = "main"
+env_aliases = ["alpha"]
+[[project_repository]]
+name = "api"
+[core_checks.file_size]
+injected_bytes = 10
+reference_bytes = 20

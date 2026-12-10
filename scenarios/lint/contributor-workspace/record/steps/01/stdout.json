@@ -1,0 +1,4 @@
+{"label":"env: alpha","paths":["<ROOT>/ws/alpha/api"],"scope":"env","type":"started"}
+{"check":"sample","file":null,"line":null,"message":"workspace finding","remediation":null,"source":"project","status":"warn","type":"finding"}
+{"check":"lint","file":null,"line":null,"message":"lint check exited with code 3","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"contributors":4,"fails":1,"ignored":0,"total":2,"type":"finished","warns":1}

@@ -1,0 +1,33 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/winter-b.git
+d remotes/winter-c.git
+d ws
+d ws/.winter
+f - cdce0294d34da6c5a22de6630eb17a7c38c646c6 ws/.winter/config.toml
+d ws/alpha
+d ws/alpha/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
+d ws/alpha/api/core
+f - 5ba0f15b450c0ac204c0c59f33b484acb6d00e47 ws/alpha/api/core/guide.md
+f - 6c23795dfecb5ef6d19fc7175f89f9688d610dbb ws/alpha/api/core/winter-ext.toml
+f - 1b5b12ecd6dac76927f503188610ad177df64c75 ws/alpha/api/guide.md
+f - 3f136da6163daf5b2b00c309c5dbaa1412b1f255 ws/alpha/api/winter-ext.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+d ws/projects/api/core
+f - 5ba0f15b450c0ac204c0c59f33b484acb6d00e47 ws/projects/api/core/guide.md
+f - 6c23795dfecb5ef6d19fc7175f89f9688d610dbb ws/projects/api/core/winter-ext.toml
+f - 1b5b12ecd6dac76927f503188610ad177df64c75 ws/projects/api/guide.md
+f - 3f136da6163daf5b2b00c309c5dbaa1412b1f255 ws/projects/api/winter-ext.toml
+d ws/winter-b
+d ws/winter-b/.git
+f - 1ca4f7c39f620f453d8deb8cee32e93e00c71a3e ws/winter-b/index.md
+f - b3cba210fa127bf41182589e5cd05d3e0941d0c8 ws/winter-b/winter-ext.toml
+d ws/winter-c
+d ws/winter-c/.git
+f - f451417a25c3c6d00254dcde8420dfda78609126 ws/winter-c/winter-ext.toml

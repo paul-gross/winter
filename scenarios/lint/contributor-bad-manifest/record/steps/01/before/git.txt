@@ -1,0 +1,160 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    0cd22db77e0b502b7d4a947d6684988444283949
+    refs/heads/main
+refs
+    refs/heads/main 0cd22db77e0b502b7d4a947d6684988444283949  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    0cd22db77e0b502b7d4a947d6684988444283949  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+
+repository
+    remotes/kit.git
+    kind: bare
+head
+    7c958b189be498b51efdb4cd1539b17452511604
+    refs/heads/main
+refs
+    refs/heads/main 7c958b189be498b51efdb4cd1539b17452511604  
+worktrees
+    worktree <ROOT>/remotes/kit.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    7c958b189be498b51efdb4cd1539b17452511604  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial fixture
+
+repository
+    ws/alpha/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+head
+    0cd22db77e0b502b7d4a947d6684988444283949
+    refs/heads/alpha
+refs
+    refs/heads/alpha 0cd22db77e0b502b7d4a947d6684988444283949  
+    refs/heads/main 0cd22db77e0b502b7d4a947d6684988444283949 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 0cd22db77e0b502b7d4a947d6684988444283949  refs/remotes/origin/main
+    refs/remotes/origin/main 0cd22db77e0b502b7d4a947d6684988444283949  
+status
+    # branch.oid 0cd22db77e0b502b7d4a947d6684988444283949
+    # branch.head alpha
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    0cd22db77e0b502b7d4a947d6684988444283949  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+    refs/heads/main
+    0cd22db77e0b502b7d4a947d6684988444283949  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+
+repository
+    ws/kit
+    kind: main
+dot-git
+    directory
+head
+    7c958b189be498b51efdb4cd1539b17452511604
+    refs/heads/main
+refs
+    refs/heads/main 7c958b189be498b51efdb4cd1539b17452511604 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 7c958b189be498b51efdb4cd1539b17452511604  refs/remotes/origin/main
+    refs/remotes/origin/main 7c958b189be498b51efdb4cd1539b17452511604  
+worktrees
+    worktree <ROOT>/ws/kit
+    HEAD 7c958b189be498b51efdb4cd1539b17452511604
+    branch refs/heads/main
+    
+status
+    # branch.oid 7c958b189be498b51efdb4cd1539b17452511604
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/kit.git
+in-progress
+exclude
+log
+    refs/heads/main
+    7c958b189be498b51efdb4cd1539b17452511604  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial fixture
+
+repository
+    ws/projects/api
+    kind: main
+dot-git
+    directory
+head
+    0cd22db77e0b502b7d4a947d6684988444283949
+    refs/heads/main
+refs
+    refs/heads/alpha 0cd22db77e0b502b7d4a947d6684988444283949  
+    refs/heads/main 0cd22db77e0b502b7d4a947d6684988444283949 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 0cd22db77e0b502b7d4a947d6684988444283949  refs/remotes/origin/main
+    refs/remotes/origin/main 0cd22db77e0b502b7d4a947d6684988444283949  
+worktrees
+    worktree <ROOT>/ws/projects/api
+    HEAD 0cd22db77e0b502b7d4a947d6684988444283949
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/alpha/api
+    HEAD 0cd22db77e0b502b7d4a947d6684988444283949
+    branch refs/heads/alpha
+    
+status
+    # branch.oid 0cd22db77e0b502b7d4a947d6684988444283949
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    0cd22db77e0b502b7d4a947d6684988444283949  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+    refs/heads/main
+    0cd22db77e0b502b7d4a947d6684988444283949  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture

@@ -1,0 +1,3 @@
+{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
+{"source": "core", "check": "lint-ignore", "status": "warn", "message": "unusable glob in api [lint.ignore] paths = \"[z-a]\" \u2014 bad character range z-a at position 5", "file": "projects/api/winter-ext.toml", "line": null, "remediation": "Fix the ignore declaration \u2014 as written it suppresses nothing.", "type": "finding"}
+{"type": "finished", "contributors": 3, "total": 1, "fails": 0, "warns": 1, "ignored": 0}

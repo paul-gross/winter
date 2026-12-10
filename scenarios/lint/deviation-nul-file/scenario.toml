@@ -1,0 +1,22 @@
+summary = "A finding with a NUL in its file is retained when ignore rules exist."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "# API\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+
+[deviation]
+decision = "decision:reference-crashes"

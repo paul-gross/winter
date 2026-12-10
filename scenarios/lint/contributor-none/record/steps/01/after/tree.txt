@@ -1,0 +1,21 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/api.git
+d remotes/kit.git
+d ws
+d ws/.winter
+f - bcfbc6f8ea1b587968ed963b25c0a2adcb366e26 ws/.winter/config.toml
+d ws/alpha
+d ws/alpha/api
+f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
+f - aec9e69a65cd8666337eee7145788804fa4017a1 ws/alpha/api/README.md
+d ws/kit
+d ws/kit/.git
+f x 794f8be07bf232976ed79d0e82997f4c4b5d70d8 ws/kit/check.sh
+f - 547337b67c09d262c9062b71b26116f5fec6c1e6 ws/kit/winter-ext.toml
+d ws/projects
+d ws/projects/api
+d ws/projects/api/.git
+f - aec9e69a65cd8666337eee7145788804fa4017a1 ws/projects/api/README.md

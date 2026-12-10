@@ -1,0 +1,2 @@
+{"type": "started", "scope": "changed", "label": "changed (api)", "paths": ["<ROOT>/ws/projects/api/final.md", "<ROOT>/ws/projects/api/staged.md", "<ROOT>/ws/projects/api/unstaged.md", "<ROOT>/ws/projects/api/new-dir", "<ROOT>/ws/projects/api/untracked.md", "<ROOT>/ws/projects/api/committed.md"]}
+{"type": "finished", "contributors": 3, "total": 0, "fails": 0, "warns": 0, "ignored": 0}

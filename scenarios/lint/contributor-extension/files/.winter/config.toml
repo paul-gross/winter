@@ -1,0 +1,6 @@
+main_branch = "main"
+env_aliases = ["alpha"]
+[[project_repository]]
+name = "api"
+[[standalone_repository]]
+name = "kit"

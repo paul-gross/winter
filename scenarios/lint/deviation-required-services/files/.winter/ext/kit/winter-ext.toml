@@ -1,0 +1,2 @@
+prefix = 'kit'
+required_services = ['invalid']

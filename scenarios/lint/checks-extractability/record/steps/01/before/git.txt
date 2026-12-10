@@ -1,0 +1,220 @@
+repository
+    remotes/api.git
+    kind: bare
+head
+    35207e2a21b6339dcf82dc68f610692295b09dc4
+    refs/heads/main
+refs
+    refs/heads/main 35207e2a21b6339dcf82dc68f610692295b09dc4  
+worktrees
+    worktree <ROOT>/remotes/api.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+
+repository
+    remotes/winter-b.git
+    kind: bare
+head
+    a23a1bce603743550c029d6df5b704e5d1f9a41c
+    refs/heads/main
+refs
+    refs/heads/main a23a1bce603743550c029d6df5b704e5d1f9a41c  
+worktrees
+    worktree <ROOT>/remotes/winter-b.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    a23a1bce603743550c029d6df5b704e5d1f9a41c  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial fixture
+
+repository
+    remotes/winter-c.git
+    kind: bare
+head
+    13161663ca853dfb621ebca11374b973a021f068
+    refs/heads/main
+refs
+    refs/heads/main 13161663ca853dfb621ebca11374b973a021f068  
+worktrees
+    worktree <ROOT>/remotes/winter-c.git
+    bare
+    
+config
+    core.bare=true
+    core.filemode=true
+    core.repositoryformatversion=0
+in-progress
+exclude
+log
+    refs/heads/main
+    13161663ca853dfb621ebca11374b973a021f068  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial fixture
+
+repository
+    ws/alpha/api
+    kind: worktree
+dot-git
+    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+head
+    35207e2a21b6339dcf82dc68f610692295b09dc4
+    refs/heads/alpha
+refs
+    refs/heads/alpha 35207e2a21b6339dcf82dc68f610692295b09dc4  
+    refs/heads/main 35207e2a21b6339dcf82dc68f610692295b09dc4 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4  refs/remotes/origin/main
+    refs/remotes/origin/main 35207e2a21b6339dcf82dc68f610692295b09dc4  
+status
+    # branch.oid 35207e2a21b6339dcf82dc68f610692295b09dc4
+    # branch.head alpha
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+    refs/heads/main
+    35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+
+repository
+    ws/projects/api
+    kind: main
+dot-git
+    directory
+head
+    35207e2a21b6339dcf82dc68f610692295b09dc4
+    refs/heads/main
+refs
+    refs/heads/alpha 35207e2a21b6339dcf82dc68f610692295b09dc4  
+    refs/heads/main 35207e2a21b6339dcf82dc68f610692295b09dc4 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4  refs/remotes/origin/main
+    refs/remotes/origin/main 35207e2a21b6339dcf82dc68f610692295b09dc4  
+worktrees
+    worktree <ROOT>/ws/projects/api
+    HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4
+    branch refs/heads/main
+    
+    worktree <ROOT>/ws/alpha/api
+    HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4
+    branch refs/heads/alpha
+    
+status
+    # branch.oid 35207e2a21b6339dcf82dc68f610692295b09dc4
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/api.git
+in-progress
+exclude
+log
+    refs/heads/alpha
+    35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+    refs/heads/main
+    35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
+
+repository
+    ws/winter-b
+    kind: main
+dot-git
+    directory
+head
+    a23a1bce603743550c029d6df5b704e5d1f9a41c
+    refs/heads/main
+refs
+    refs/heads/main a23a1bce603743550c029d6df5b704e5d1f9a41c refs/remotes/origin/main 
+    refs/remotes/origin/HEAD a23a1bce603743550c029d6df5b704e5d1f9a41c  refs/remotes/origin/main
+    refs/remotes/origin/main a23a1bce603743550c029d6df5b704e5d1f9a41c  
+worktrees
+    worktree <ROOT>/ws/winter-b
+    HEAD a23a1bce603743550c029d6df5b704e5d1f9a41c
+    branch refs/heads/main
+    
+status
+    # branch.oid a23a1bce603743550c029d6df5b704e5d1f9a41c
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/winter-b.git
+in-progress
+exclude
+log
+    refs/heads/main
+    a23a1bce603743550c029d6df5b704e5d1f9a41c  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial fixture
+
+repository
+    ws/winter-c
+    kind: main
+dot-git
+    directory
+head
+    13161663ca853dfb621ebca11374b973a021f068
+    refs/heads/main
+refs
+    refs/heads/main 13161663ca853dfb621ebca11374b973a021f068 refs/remotes/origin/main 
+    refs/remotes/origin/HEAD 13161663ca853dfb621ebca11374b973a021f068  refs/remotes/origin/main
+    refs/remotes/origin/main 13161663ca853dfb621ebca11374b973a021f068  
+worktrees
+    worktree <ROOT>/ws/winter-c
+    HEAD 13161663ca853dfb621ebca11374b973a021f068
+    branch refs/heads/main
+    
+status
+    # branch.oid 13161663ca853dfb621ebca11374b973a021f068
+    # branch.head main
+    # branch.upstream origin/main
+    # branch.ab +0 -0
+stash
+config
+    branch.main.merge=refs/heads/main
+    branch.main.remote=origin
+    core.bare=false
+    core.filemode=true
+    core.logallrefupdates=true
+    core.repositoryformatversion=0
+    remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
+    remote.origin.url=https://fixture.invalid/winter-c.git
+in-progress
+exclude
+log
+    refs/heads/main
+    13161663ca853dfb621ebca11374b973a021f068  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial fixture

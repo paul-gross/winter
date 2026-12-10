@@ -1,0 +1,7 @@
+main_branch = "main"
+[lint]
+scripts = "lint.sh"
+[lint.ignore]
+paths = ["projects/api/shared.md"]
+[[project_repository]]
+name = "api"

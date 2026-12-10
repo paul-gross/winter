@@ -1,0 +1,45 @@
+summary = "Invalid, ambiguous, and incompatible scope requests are refused before JSON events."
+
+[[fixture.remote]]
+name = "alpha"
+[[fixture.remote.commit]]
+message = "Initial alpha"
+files = { "README.md" = "alpha\n" }
+[[fixture.checkout]]
+remote = "alpha"
+path = "projects/alpha"
+[[fixture.worktree]]
+checkout = "projects/alpha"
+path = "alpha/alpha"
+branch = "alpha"
+start = "main"
+[[fixture.remote]]
+name = "tools"
+[[fixture.remote.commit]]
+message = "Initial tools"
+files = { "winter-ext.toml" = "prefix = \"tools\"\n" }
+[[fixture.checkout]]
+remote = "tools"
+path = "tools"
+
+[[step]]
+args = ["lint", "alpha/alpha", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "alpha", "--all", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "unknown", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "tools", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "workspace", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "--changed", "--json"]
+stdout = "json-lines"

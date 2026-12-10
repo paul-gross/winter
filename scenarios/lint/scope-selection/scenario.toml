@@ -1,0 +1,68 @@
+summary = "Default, explicit, and glob selections resolve distinct project and environment scopes."
+
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "beta/api"
+branch = "beta"
+start = "main"
+
+[[fixture.remote]]
+name = "app"
+[[fixture.remote.commit]]
+message = "Initial app"
+files = { "README.md" = "app\n" }
+[[fixture.checkout]]
+remote = "app"
+path = "projects/app"
+[[fixture.worktree]]
+checkout = "projects/app"
+path = "alpha/app"
+branch = "alpha"
+start = "main"
+[[fixture.worktree]]
+checkout = "projects/app"
+path = "beta/app"
+branch = "beta"
+start = "main"
+
+[[step]]
+args = ["lint", "--json"]
+cwd = "alpha"
+stdout = "json-lines"
+[[step]]
+args = ["lint", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "--json"]
+env = { WINTER_INVOCATION_CWD = "alpha" }
+stdout = "json-lines"
+[[step]]
+args = ["lint", "--all", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "beta", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "beta", "app", "alpha", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "a*", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "unmatched*"]

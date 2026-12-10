@@ -1,0 +1,7 @@
+main_branch = "main"
+[lint.ignore]
+paths = ["missing.md", "projects/api/present.md", "projects/web/outside.md"]
+[[project_repository]]
+name = "api"
+[[project_repository]]
+name = "web"

@@ -1,0 +1,23 @@
+summary = "Workspace paths, repos, and per-repository rules suppress findings and expose their labels when requested."
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "api"
+files = { "winter-ext.toml" = "name = 'api'\n", "one.md" = "one\n", "two.md" = "two\n" }
+[[fixture.remote]]
+name = "web"
+[[fixture.remote.commit]]
+message = "web"
+files = { "winter-ext.toml" = "name = 'web'\n", "file.md" = "web\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+[[step]]
+args = ["lint", "api", "web", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "web", "--json", "--show-ignored"]
+stdout = "json-lines"

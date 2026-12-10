@@ -1,0 +1,4 @@
+{"type": "started", "scope": "env", "label": "env: alpha", "paths": ["<ROOT>/ws/alpha/api"]}
+{"source": "project", "check": "sample", "status": "warn", "message": "workspace finding", "file": null, "line": null, "remediation": null, "type": "finding"}
+{"source": "project", "check": "lint", "status": "fail", "message": "lint check exited with code 3", "file": null, "line": null, "remediation": null, "type": "finding"}
+{"type": "finished", "contributors": 4, "total": 2, "fails": 1, "warns": 1, "ignored": 0}

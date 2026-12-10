@@ -1,0 +1,3 @@
+{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
+{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/shared.md", "line": null, "remediation": null, "type": "finding"}
+{"type": "finished", "contributors": 4, "total": 1, "fails": 1, "warns": 0, "ignored": 1}

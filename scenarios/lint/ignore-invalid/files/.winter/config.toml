@@ -1,0 +1,8 @@
+main_branch = "main"
+[lint.ignore]
+unknown = true
+repos = ["missing"]
+checks = 42
+paths = ""
+[[project_repository]]
+name = "api"

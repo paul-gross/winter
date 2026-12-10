@@ -1,0 +1,33 @@
+summary = "An extension manifest declaring provides is refused before its lint script runs."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "# API\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "prefix = 'kit'\nlint = ['check.sh']\n[provides]\n" }
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[deviation]
+decision = "decision:agent-ready-operation/extension-declarations/manifest-policy"

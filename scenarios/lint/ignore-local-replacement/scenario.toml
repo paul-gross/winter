@@ -1,0 +1,15 @@
+summary = "The local lint table replaces the shared table, including its ignore rules."
+[[fixture.remote]]
+name = "api"
+[[fixture.remote.commit]]
+message = "api"
+files = { "winter-ext.toml" = "name = 'api'\n", "shared.md" = "shared\n", "local.md" = "local\n" }
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+[[step]]
+args = ["lint", "api", "--json"]
+stdout = "json-lines"
+[[step]]
+args = ["lint", "api", "--json", "--show-ignored"]
+stdout = "json-lines"

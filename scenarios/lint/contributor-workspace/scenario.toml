@@ -1,0 +1,22 @@
+summary = "Workspace script emits findings and exits non-zero."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial fixture"
+files = { "README.md" = "api\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["lint", "alpha", "--json"]
+stdout = "json-lines"
