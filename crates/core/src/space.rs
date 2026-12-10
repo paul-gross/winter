@@ -56,6 +56,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn kind_grammar_accepts_ascii_names_and_refuses_boundaries() {
+        for kind in ["A", "Z", "a", "z", "0", "9", "A0.z_9-X", "1-._"] {
+            assert!(check_kind(kind).is_ok(), "{kind:?}");
+        }
+        for kind in ["", ".x", "_x", "-x", "/x", "x/", "x ", "x\n", "é", "xé"] {
+            assert!(check_kind(kind).is_err(), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn lexical_removes_redundancy_without_collapsing_parent() {
         for (input, expected) in [
             ("/ws/./a//b/", "/ws/a/b"),
