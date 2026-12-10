@@ -37,7 +37,7 @@ Choose the lowest tier that can make the claim:
 
 - A direct component test of extension lifecycle-hook dispatch calls `dispatch_hooks` through the facade, without
   wiring a command to it, and a direct component test of the doctor probe runners calls `run_workspace_probe` and
-  `run_extension_probes` the same way. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
+  `run_extension_probes` directly. It may run real scripts written with `TempTree::executable` inside its own `TempTree`,
   through `OsPrograms` with a snapshot of `PinnedEnv::variables` and test stdin closed (`OsPrograms::new` with
   `false`). Scripts, working directories, and all files they reach stay inside that tree; scripts may use only
   `/bin/sh` and base utilities on the pinned `PATH`.
@@ -72,10 +72,12 @@ Choose the lowest tier that can make the claim:
   process observations and cleanup under the [OS-host/program-port exception](#os-hostprogram-port-exception), not
   arbitrary host inspection.
 - A component test also calls an entry re-exported from `lib.rs`, against the git fixtures, for an entry that no command
-  of the library reaches yet or that another epic's command calls. Two component tests call an entry a command does
-  reach: the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception), and
+  of the library reaches yet or that another epic's command calls. Three component tests call an entry a command does
+  reach: the follow cleanup test of the [OS-host/program-port exception](#os-hostprogram-port-exception),
   `crates/core/tests/provision_leg.rs`, which calls `run_leg` because its span assertions need a recording tracer that
-  `InProcess` takes no part of.
+  `InProcess` takes no part of, and `crates/core/tests/doctor_probes.rs`, which calls `run_workspace_probe` and
+  `run_extension_probes`, reached through `run`, to run real scripts under the bounded fixture this section grants
+  them.
 - A component test runs the library in process and asserts on the returned `Termination` and on what was written. The
   run is built through the scaffold `crates/core/tests/support/in_process.rs`, a module the test file declares by
   `#[path]`. `InProcess` takes the arguments, the working directory, the environment, and stdin, calls the library's
