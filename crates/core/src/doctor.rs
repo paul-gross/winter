@@ -64,7 +64,7 @@ pub(crate) fn run(
     sink(DoctorEvent::Started).map_err(DoctorEnd::Ended)?;
     let set = extensions::resolve(ports.files, &workspace);
     let registry: envs::Registry = state_registry::read_in_order(ports.files, &workspace.root);
-    let _dirs = envs::env_dirs(ports.files, &workspace.root);
+    let dirs = envs::env_dirs(ports.files, &workspace.root);
 
     let providers = services::builtin();
     let dispatch = DispatchPorts {
@@ -96,6 +96,8 @@ pub(crate) fn run(
     };
     pass(workspace::core(ports, &workspace, &registry))?;
     pass(checks::run_workspace_probe(ports, &workspace))?;
+    pass(envs::port(ports.files, &workspace, &registry, &dirs))?;
+    pass(envs::env_bands(&workspace, &registry, &dirs))?;
     pass(checks::run_extension_probes(ports, &workspace, &set))?;
     pass(borrowed::providers(&dispatch, diagnostics))?;
     pass(provision::provision(
@@ -371,6 +373,8 @@ mod tests {
                 GIT,
                 CONFIG,
                 TOOLS,
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -402,13 +406,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            outcome.events[5].as_ref().unwrap().message,
+            outcome.events[7].as_ref().unwrap().message,
             "no service provider is active"
         );
         assert_eq!(
             outcome.answer.unwrap(),
             Summary {
-                total: 15,
+                total: 17,
                 fails: 1,
                 warns: 1
             }
@@ -430,6 +434,8 @@ mod tests {
                 CONFIG,
                 TOOLS,
                 ("project", "doctor", CheckStatus::Fail),
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -478,6 +484,8 @@ mod tests {
                 CONFIG,
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("services", "providers", CheckStatus::Warn),
                 (
                     "skills",
@@ -531,6 +539,8 @@ mod tests {
                 TOOLS,
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("services", "providers", CheckStatus::Warn),
                 (
                     "skills",
@@ -570,6 +580,8 @@ mod tests {
                 GIT,
                 CONFIG,
                 TOOLS,
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("tools", "manifest", CheckStatus::Fail),
                 ("services", "providers", CheckStatus::Warn),
                 (
@@ -625,7 +637,7 @@ mod tests {
         let outcome = run_with(&files, programs, None);
 
         assert_eq!(
-            outcome.results_before_agents()[..7],
+            outcome.results_before_agents()[..9],
             [
                 GIT,
                 CONFIG,
@@ -633,9 +645,34 @@ mod tests {
                 ("core", "AGENTS.md shim", CheckStatus::Fail),
                 ("project", "alpha", CheckStatus::Pass),
                 ("project", "beta", CheckStatus::Warn),
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Pass),
                 ("services", "providers", CheckStatus::Warn),
             ]
         );
+        assert_eq!(outcome.writes, 0);
+    }
+
+    #[test]
+    fn an_unparsable_state_file_fails_the_port_and_band_rows_and_the_later_steps_still_follow() {
+        let files = workspace(&format!("{STANDALONE}[env.dormant.vars]\nA = \"1\"\n"))
+            .with("/ws/.winter/state.toml", b"not [valid");
+
+        let outcome = run_with(&files, Scripted::default(), None);
+
+        assert_eq!(
+            outcome.results_before_agents(),
+            [
+                GIT,
+                CONFIG,
+                TOOLS,
+                ("port", "port config invariant", CheckStatus::Pass),
+                ("port", "registry drift", CheckStatus::Fail),
+                ("env-vars", "env bands", CheckStatus::Fail),
+                ("services", "providers", CheckStatus::Warn),
+            ]
+        );
+        assert!(outcome.results().iter().any(|r| r.0 == "agents"));
         assert_eq!(outcome.writes, 0);
     }
 

@@ -63,6 +63,8 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
             (Some("core"), Some("git binary"), Some("pass")),
             (Some("core"), Some(".winter/config.toml"), Some("pass")),
             (Some("core"), Some("standalone repo: tools"), Some("pass")),
+            (Some("port"), Some("port config invariant"), Some("pass")),
+            (Some("port"), Some("registry drift"), Some("pass")),
             (Some("tools"), Some("manifest"), Some("fail")),
             (Some("services"), Some("providers"), Some("warn")),
             (
@@ -122,10 +124,10 @@ fn the_json_events_run_from_started_to_finished_and_the_run_is_reported() {
     assert!(results[4]["remediation"].is_string());
     let finished = events.last().unwrap();
     assert_eq!(finished["type"], "finished");
-    assert_eq!(finished["total"], 15);
+    assert_eq!(finished["total"], 17);
     assert_eq!(finished["fails"], 1);
     assert_eq!(finished["warns"], 1);
-    assert_eq!(events.len(), 17);
+    assert_eq!(events.len(), 19);
 }
 
 #[test]
@@ -154,7 +156,7 @@ fn the_human_report_groups_the_results_and_closes_on_stderr() {
         "a warn's remediation reaches --json alone"
     );
     assert!(
-        ended.stderr.ends_with("✗ 1 fail / 1 warn / 15 total\n"),
+        ended.stderr.ends_with("✗ 1 fail / 1 warn / 17 total\n"),
         "{}",
         ended.stderr
     );
@@ -170,7 +172,7 @@ fn a_run_with_no_failure_ends_in_success_in_both_forms() {
 
     human.assert_success("doctor");
     assert!(
-        human.stdout.ends_with("\n! 1 warn / 14 total\n"),
+        human.stdout.ends_with("\n! 1 warn / 16 total\n"),
         "{}",
         human.stdout
     );
