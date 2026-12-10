@@ -39,6 +39,7 @@ fn expand(value: &str, homes: &Homes) -> Option<PathBuf> {
     } else {
         (homes.user)(name)?
     };
+    let tail = tail.trim_start_matches('/');
     Some(if tail.is_empty() {
         home
     } else {
@@ -112,6 +113,21 @@ mod tests {
 
         assert_eq!(lone, PathBuf::from("/home/me"));
         assert_eq!(path, PathBuf::from("/home/me/x"));
+    }
+
+    #[test]
+    fn leading_slashes_of_the_tail_drop_before_it_joins_the_home() {
+        let own = dir(&space("~//art", &[]), &homes(), "scores");
+        let named = dir(
+            &space(".winter", &[("scores", "~bob//x")]),
+            &homes(),
+            "scores",
+        );
+        let bare = dir(&space(".winter", &[("scores", "~//")]), &homes(), "scores");
+
+        assert_eq!(own, PathBuf::from("/home/me/art/scores"));
+        assert_eq!(named, PathBuf::from("/home/bob/x"));
+        assert_eq!(bare, PathBuf::from("/home/me"));
     }
 
     #[test]

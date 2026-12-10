@@ -268,6 +268,15 @@ mod tests {
     }
 
     fn run_with(config: &str, manifest: Option<&str>, extension: &Extension) -> Outcome {
+        run_with_homes(config, manifest, extension, &homes())
+    }
+
+    fn run_with_homes(
+        config: &str,
+        manifest: Option<&str>,
+        extension: &Extension,
+        homes: &Homes,
+    ) -> Outcome {
         let mut files = MemoryFiles::default().with("/ws/.winter/config.toml", config.as_bytes());
         if let Some(text) = manifest {
             files = files.with("/src/kit/winter-ext.toml", text.as_bytes());
@@ -281,7 +290,7 @@ mod tests {
             tracer: &NoTrace,
         };
         let mut errors = Vec::new();
-        let (lines, holds) = extra(&ports, &workspace, &homes(), extension, &mut |event| {
+        let (lines, holds) = extra(&ports, &workspace, homes, extension, &mut |event| {
             match event {
                 InitEvent::RepoError { repo, error } => errors.push((repo, error)),
                 other => panic!("unexpected event: {other:?}"),
@@ -428,6 +437,29 @@ mod tests {
         );
         assert_eq!(out.lines, globs_of("kit"));
         assert!(out.holds && out.errors.is_empty());
+    }
+
+    #[test]
+    fn a_tilde_root_with_repeated_slashes_gives_the_same_rule_as_one_slash() {
+        let at_root = Homes {
+            own: Some(PathBuf::from("/ws")),
+            user,
+        };
+        for written in ["~/art", "~//art"] {
+            let config = format!("{}[space]\nroot = \"{written}\"\n", adopt("all"));
+            let out = run_with_homes(
+                &config,
+                Some("[excludes]\nspace_kinds = [\"k\"]\n"),
+                &extension(Membership::Adopted, Some("kit")),
+                &at_root,
+            );
+            assert_eq!(
+                out.lines.last().map(String::as_str),
+                Some("/art/k/"),
+                "{written}"
+            );
+            assert!(out.holds && out.errors.is_empty());
+        }
     }
 
     #[test]
