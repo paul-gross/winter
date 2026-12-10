@@ -36,8 +36,10 @@ fn a_failing_manifest_exits_1_with_the_footer_on_stderr_in_human_mode_only() {
 
     assert_eq!(human.exit, Exit::Code(1), "{human:?}");
     assert!(text(&human.stdout).contains("[tools]"));
-    assert!(text(&human.stderr).ends_with("✗ 1 fail / 1 warn / 12 total
-"));
+    assert!(text(&human.stderr).ends_with(
+        "✗ 1 fail / 1 warn / 12 total
+"
+    ));
     assert_eq!(json.exit, Exit::Code(1), "{json:?}");
     assert_eq!(text(&json.stderr), "");
     assert!(text(&json.stdout).starts_with("{\"type\":\"started\"}\n"));
