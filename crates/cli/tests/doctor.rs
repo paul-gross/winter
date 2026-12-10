@@ -21,6 +21,7 @@ fn text(bytes: &[u8]) -> &str {
 fn extension(tree: &TempTree, manifest: &[u8]) {
     WorkspaceBuilder::new(tree)
         .config("[[standalone_repository]]\nname = \"tools\"\n")
+        .file("tools/.git", b"gitdir: x\n")
         .file("tools/winter-ext.toml", manifest)
         .build()
         .expect("a workspace");
@@ -37,7 +38,7 @@ fn a_failing_manifest_exits_1_with_the_footer_on_stderr_in_human_mode_only() {
     assert_eq!(human.exit, Exit::Code(1), "{human:?}");
     assert!(text(&human.stdout).contains("[tools]"));
     assert!(text(&human.stderr).ends_with(
-        "✗ 1 fail / 1 warn / 12 total
+        "✗ 1 fail / 1 warn / 15 total
 "
     ));
     assert_eq!(json.exit, Exit::Code(1), "{json:?}");
