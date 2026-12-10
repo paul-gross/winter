@@ -1,5 +1,6 @@
 //! The entry of `winter lint`. Its children are `pub(crate)` submodules no command file names.
 
+pub(crate) mod ignore;
 pub(crate) mod scopes;
 
 use crate::termination::{ConfigError, InternalError, LintScopeError, SelectionError};

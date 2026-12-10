@@ -168,6 +168,7 @@ pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use hooks::{Phase as HookPhase, Scope as HookScope, dispatch as dispatch_hooks};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
 pub use lint::LintError;
+pub use lint::ignore::{GlobError, PathGlob, compile as compile_glob};
 pub use lint::scopes::{
     Request as LintRequest, Resolution as LintResolution, Resolved, invocation_cwd, report_env,
     resolve as resolve_lint_scopes,

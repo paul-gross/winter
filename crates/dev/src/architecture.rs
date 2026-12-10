@@ -84,7 +84,7 @@ const COMMAND_FILES: &str = "crates/core/src/commands/";
 /// mapping of that call's outcome; these are the names of what such a call stands on.
 ///
 /// A deny-list: the change that adds a module only a domain entry may call adds its name here.
-const COMMAND_FILE_NAMES: [&str; 48] = [
+const COMMAND_FILE_NAMES: [&str; 49] = [
     // The file port.
     "ReadFiles",
     "WriteFiles",
@@ -127,6 +127,7 @@ const COMMAND_FILE_NAMES: [&str; 48] = [
     "provision::services",
     "provision::preview",
     "provision::teardown",
+    "lint::ignore",
     "lint::scopes",
     "hooks::",
     "scripts::",
@@ -1577,6 +1578,7 @@ mod tests {
                 "provision::services",
                 "provision::preview",
                 "provision::teardown",
+                "lint::ignore",
                 "lint::scopes",
                 "hooks::",
                 "scripts::",
