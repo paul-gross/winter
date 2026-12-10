@@ -1,0 +1,21 @@
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+
+[[provision.dependency]]
+scope = "workspace"
+apply = "true"
+
+[[provision.resource]]
+scope = "feature-environment"
+apply = ["make", "up"]
+destroy = "make down"
+project = "api"
+name = "db"
+
+[[provision.data]]
+scope = "feature-environment"
+apply = "seed"
+reset = "reseed"
+clean = "wipe"
+name = "seed"

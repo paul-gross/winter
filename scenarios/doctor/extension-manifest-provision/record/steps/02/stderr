@@ -1,0 +1,3 @@
+skipping kit in capability registry — reading winter-ext.toml — Invalid scope 'bogus' in provision.dependency[0] in 'kit'. Must be one of: 'workspace', 'feature-environment', 'feature-worktree'.
+
+✗ 2 fail / 1 warn / 22 total

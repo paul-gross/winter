@@ -1,0 +1,54 @@
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/.venv/bin/winter", line 10, in <module>
+    sys.exit(cli())
+             ~~~^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 431, in cli
+    exit_code = _cli_group.main(standalone_mode=False, obj=CliContext(container_source))
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1406, in main
+    rv = self.invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/cli.py", line 223, in invoke
+    result = super().invoke(ctx)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1873, in invoke
+    return _process_result(sub_ctx.command.invoke(sub_ctx))
+                           ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 1269, in invoke
+    return ctx.invoke(self.callback, **ctx.params)
+           ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/core.py", line 824, in invoke
+    return callback(*args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/.venv/lib/python3.14/site-packages/click/decorators.py", line 34, in new_func
+    return f(get_current_context(), *args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/command.py", line 21, in doctor_command
+    handler.run(DoctorParams(output_json=output_json))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/handler.py", line 30, in run
+    summary = self._doctor_service.run(reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/doctor_service.py", line 95, in run
+    for result in self._skill_probe_svc.run(extension_repos):
+                  ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 72, in run
+    results.extend(self._probe_vendor(vendor, standalone_repos))
+                   ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 202, in _probe_vendor
+    issue = self._check_entry(vendor, name, actual_path, expected[name])
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 320, in _check_entry
+    return self._check_copy(vendor, name, actual_path, source_dir)
+           ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/doctor/skill_probe_service.py", line 349, in _check_copy
+    src_hash = strategy.content_hash(source_dir, skill_name=name)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_skill_install.py", line 236, in content_hash
+    return self._hash_tree(root, skill_name=skill_name)
+           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_skill_install.py", line 286, in _hash_tree
+    self._collect_files(root, Path("."), files, skill_name=skill_name)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_skill_install.py", line 312, in _collect_files
+    text = self._fs.read_text(entry)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/local_filesystem.py", line 41, in read_text
+    return path.read_text()
+           ~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py", line 788, in read_text
+    return f.read()
+           ~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte

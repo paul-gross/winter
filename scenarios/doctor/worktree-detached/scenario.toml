@@ -1,0 +1,58 @@
+summary = "A detached worktree fails the env row as on HEAD, while the env's other worktree stays consistent."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "web"
+
+[[fixture.remote.commit]]
+message = "Initial web"
+files = { "README.md" = "web fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "web"
+path = "projects/web"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[fixture.worktree]]
+checkout = "projects/web"
+path = "alpha/web"
+branch = "alpha"
+start = "main"
+[[fixture.git]]
+cwd = "alpha/web"
+args = ["checkout", "--detach"]
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]
+
+[compare]
+message_text = ["/message"]
+
+[deviation]
+decision = [
+  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
+  "decision:running-environments/service-orchestration/doctor-provider-sources",
+]
+

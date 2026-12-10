@@ -1,0 +1,11 @@
+[[project_repository]]
+name = "api"
+url = "https://fixture.invalid/api.git"
+
+[[standalone_repository]]
+name = "kit"
+url = "https://fixture.invalid/kit.git"
+
+[[provision.dependency]]
+scope = ["workspace"]
+apply = "true"

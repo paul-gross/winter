@@ -1,0 +1,1 @@
+error: reading <ROOT>/ws/.winter/config.toml — Expected ']]' at the end of an array declaration (at line 1, column 21)

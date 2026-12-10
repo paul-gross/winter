@@ -1,0 +1,48 @@
+summary = "An extension manifest whose agents_dir is not a string is an agent source failure where the reference ends in a traceback."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.remote]]
+name = "kit"
+
+[[fixture.remote.commit]]
+message = "Initial kit"
+files = { "winter-ext.toml" = "description = \"Kit fixture\"\nprefix = \"kit\"\nagents_dir = 5\n", "index.md" = "# Kit\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[fixture.checkout]]
+remote = "kit"
+path = "kit"
+
+[[fixture.worktree]]
+checkout = "projects/api"
+path = "alpha/api"
+branch = "alpha"
+start = "main"
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]
+
+[compare]
+message_text = ["/message"]
+
+[deviation]
+decision = [
+  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
+  "decision:running-environments/service-orchestration/doctor-provider-sources",
+]

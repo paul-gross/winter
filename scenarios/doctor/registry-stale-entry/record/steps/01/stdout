@@ -1,0 +1,22 @@
+{"type": "started"}
+{"type": "probe_result", "source": "core", "name": "git binary", "status": "pass", "message": "git 2.56", "remediation": null}
+{"type": "probe_result", "source": "core", "name": "python version", "status": "pass", "message": "python 3.14", "remediation": null}
+{"type": "probe_result", "source": "core", "name": ".winter/config.toml", "status": "pass", "message": "parses", "remediation": null}
+{"type": "probe_result", "source": "core", "name": "project repo: api", "status": "pass", "message": "<ROOT>/ws/projects/api", "remediation": null}
+{"type": "probe_result", "source": "core", "name": "standalone repo: kit", "status": "pass", "message": "<ROOT>/ws/kit", "remediation": null}
+{"type": "probe_result", "source": "core", "name": "env: alpha", "status": "pass", "message": "1 worktrees consistent", "remediation": null}
+{"type": "probe_result", "source": "core", "name": "AGENTS.md shim", "status": "pass", "message": "CLAUDE.md is the @AGENTS.md shim", "remediation": null}
+{"type": "probe_result", "source": "port", "name": "port config invariant", "status": "pass", "message": "envs_per_workspace=48 >= len(env_aliases)+2=12", "remediation": null}
+{"type": "probe_result", "source": "port", "name": "registry: ghost", "status": "warn", "message": "registry entry (index=3) has no env directory (<ROOT>/ws/ghost) \u2014 stale entry", "remediation": "Run `winter ws destroy ghost` to remove the stale registry entry, or re-run `winter ws init ghost` to recreate the env."}
+{"type": "probe_result", "source": "skills", "name": "workspace skill discoverability: claude-code", "status": "pass", "message": "0 workspace skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "skills", "name": "workspace skill discoverability: codex", "status": "pass", "message": "0 workspace skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "skills", "name": "workspace skill discoverability: opencode", "status": "pass", "message": "0 workspace skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "skills", "name": "skill discoverability: claude-code", "status": "pass", "message": "0 skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "skills", "name": "skill discoverability: codex", "status": "pass", "message": "0 skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "skills", "name": "skill discoverability: opencode", "status": "pass", "message": "0 skill(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "agents", "name": "agent copies: claude-code", "status": "pass", "message": "0 agent(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "agents", "name": "agent copies: codex", "status": "pass", "message": "0 agent(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "agents", "name": "agent copies: opencode", "status": "pass", "message": "0 agent(s) in sync", "remediation": null}
+{"type": "probe_result", "source": "agents", "name": "agent names: uniqueness", "status": "pass", "message": "all canonical agent names are unique across extensions", "remediation": null}
+{"type": "probe_result", "source": "capabilities", "name": "slot: service", "status": "warn", "message": "no provider installed", "remediation": null}
+{"type": "finished", "total": 20, "fails": 0, "warns": 2}

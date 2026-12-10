@@ -1,0 +1,20 @@
+summary = "A declared project whose directory holds no .git fails its project row as not a git repository."
+
+[fixture]
+workspace_git = true
+
+[[step]]
+args = ["doctor", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["doctor"]
+
+[compare]
+message_text = ["/message"]
+
+[deviation]
+decision = [
+  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
+  "decision:running-environments/service-orchestration/doctor-provider-sources",
+]

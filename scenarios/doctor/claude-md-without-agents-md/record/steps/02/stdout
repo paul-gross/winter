@@ -1,0 +1,29 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ python version — python 3.14
+  ✓ .winter/config.toml — parses
+  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✗ AGENTS.md shim — CLAUDE.md exists but AGENTS.md is missing
+      → Create AGENTS.md with the canonical body and reduce CLAUDE.md to a single `@AGENTS.md` import.
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 0 registered, 0 on disk — consistent
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ✓ skill discoverability: claude-code — 0 skill(s) in sync
+  ✓ skill discoverability: codex — 0 skill(s) in sync
+  ✓ skill discoverability: opencode — 0 skill(s) in sync
+
+[agents]
+  ✓ agent copies: claude-code — 0 agent(s) in sync
+  ✓ agent copies: codex — 0 agent(s) in sync
+  ✓ agent copies: opencode — 0 agent(s) in sync
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+[capabilities]
+  ! slot: service — no provider installed

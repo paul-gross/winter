@@ -1,0 +1,35 @@
+{"type":"started"}
+{"message":"git 2.56","name":"git binary","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"parses","name":".winter/config.toml","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/projects/api","name":"project repo: api","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"1 worktrees consistent","name":"env: alpha","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"CLAUDE.md is the @AGENTS.md shim","name":"AGENTS.md shim","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"envs_per_workspace=48 >= len(env_aliases)+2=12","name":"port config invariant","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"1 registered, 1 on disk — consistent","name":"registry drift","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"no service provider is active","name":"providers","remediation":"to activate a provider, create its configuration: <ROOT>/ws/.winter/config/service-docker/config.toml, <ROOT>/ws/.winter/config/service-process-compose/config.toml, <ROOT>/ws/.winter/config/service-tmux/config.toml","source":"services","status":"warn","type":"probe_result"}
+{"message":"'project' is not allowed on provision.dependency[0] in 'project' with scope 'workspace'. 'project' may only be declared on 'feature-environment' handlers.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.dependency[0] in 'project'.project 'ghost' is not a declared [[project_repository]]. Declared repos: 'api'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"Unknown key(s) 'colour' in provision.dependency[1] in 'project'. Allowed keys: 'apply', 'clean', 'destroy', 'name', 'project', 'required_services', 'reset', 'scope'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"Invalid scope 'bogus' in provision.dependency[1] in 'project'. Must be one of: 'feature-environment', 'feature-worktree', 'workspace'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.dependency[1] in 'project' field 'apply' must be a non-empty string (got empty string).","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.dependency[1] in 'project' field 'destroy' must be a non-empty list (got empty list).","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.dependency[2] in 'project' is missing required field 'scope'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.dependency[2] in 'project' field 'apply'[1] must be a non-empty string (got 'int').","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"'required_services' is not allowed on provision.dependency[2] in 'project'. 'required_services' may only be declared on 'resource' or 'data' handlers.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.resource[0] in 'project'.project 'ghost' is not a declared [[project_repository]]. Declared repos: 'api'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.resource[1] in 'project'.project must be a non-empty string.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.resource[1] in 'project'.name 'db' duplicates another provision entry's name within scope 'feature-environment'. 'name' must be unique within its scope grouping.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.data[0] in 'project' field 'apply' must be a string or list of strings (got 'int').","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"provision.data[0] in 'project'.name must be a non-empty string.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"Unknown provision sub-target 'extra' in 'project'. Must be one of: 'dependency', 'resource', 'data'.","name":"provision manifest: project","remediation":null,"source":"provision","status":"fail","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: claude-code","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: codex","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: opencode","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"all canonical agent names are unique across extensions","name":"agent names: uniqueness","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"fails":15,"total":33,"type":"finished","warns":1}

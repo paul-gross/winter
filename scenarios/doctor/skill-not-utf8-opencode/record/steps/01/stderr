@@ -1,0 +1,38 @@
+unexpected error reconciling repo kit: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+Traceback (most recent call last):
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 323, in _run_per_repo
+    ok = fut.result()
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/concurrent/futures/_base.py", line 447, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 160, in <lambda>
+    success = self._run_per_repo(repos, lambda r: self._reconcile_standalone(r, reporter), reporter)
+                                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 453, in _reconcile_standalone
+    return self._project_extension(repo, reporter)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/init_service.py", line 471, in _project_extension
+    ok = self._extension_symlink_svc.process(repo, reporter)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_symlink_service.py", line 76, in process
+    self._validate_frontmatter(repo, skills_root, reporter, strict=mode == AdoptExtensions.winter)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_symlink_service.py", line 175, in _validate_frontmatter
+    offenders = SkillFrontmatterGuard(self._fs).collect_offenders(skills_root)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/modules/workspace/extension_skill_install.py", line 432, in collect_offenders
+    text = self._fs.read_text(skill_md)
+  File "<REFERENCE>/tools/winter-cli/src/winter_cli/core/internal/local_filesystem.py", line 41, in read_text
+    return path.read_text()
+           ~~~~~~~~~~~~~~^^
+  File "/home/pgross/.local/share/uv/python/cpython-3.14.10-linux-x86_64-gnu/lib/python3.14/pathlib/__init__.py", line 788, in read_text
+    return f.read()
+           ~~~~~~^^
+  File "<frozen codecs>", line 325, in decode
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+[kit] ERROR: unexpected error (UnicodeDecodeError): 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte
+✗ standalone/ failed

@@ -1,0 +1,19 @@
+{"type":"started"}
+{"message":"git 2.56","name":"git binary","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"parses","name":".winter/config.toml","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"<ROOT>/ws/projects/api","name":"project repo: api","remediation":null,"source":"core","status":"pass","type":"probe_result"}
+{"message":"CLAUDE.md is not the @AGENTS.md shim (body has drifted back or shim points elsewhere)","name":"AGENTS.md shim","remediation":"Reduce CLAUDE.md to a single `@AGENTS.md` import and move its body into AGENTS.md.","source":"core","status":"fail","type":"probe_result"}
+{"message":"envs_per_workspace=48 >= len(env_aliases)+2=12","name":"port config invariant","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"0 registered, 0 on disk — consistent","name":"registry drift","remediation":null,"source":"port","status":"pass","type":"probe_result"}
+{"message":"no service provider is active","name":"providers","remediation":"to activate a provider, create its configuration: <ROOT>/ws/.winter/config/service-docker/config.toml, <ROOT>/ws/.winter/config/service-process-compose/config.toml, <ROOT>/ws/.winter/config/service-tmux/config.toml","source":"services","status":"warn","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 skill(s) in sync","name":"skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: claude-code","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: codex","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"0 agent(s) in sync","name":"agent copies: opencode","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"message":"all canonical agent names are unique across extensions","name":"agent names: uniqueness","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
+{"fails":1,"total":17,"type":"finished","warns":1}

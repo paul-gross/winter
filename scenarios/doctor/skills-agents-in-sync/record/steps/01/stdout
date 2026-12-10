@@ -1,0 +1,10 @@
+→ projects/
+[winter] workspace excludes updated: /projects/
+[winter] workspace excludes updated: /.winter/logs/
+✓ projects/ done
+→ standalone/
+[kit] cloned to <ROOT>/ws/kit
+[kit] extension installed: prefix=kit skills=1
+[winter-extensions] workspace excludes updated: kit
+[winter-extensions] AGENTS.winter.md updated: kit
+✓ standalone/ done

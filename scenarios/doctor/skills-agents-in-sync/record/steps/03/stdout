@@ -1,0 +1,30 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ python version — python 3.14
+  ✓ .winter/config.toml — parses
+  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ extension symlinks — no orphaned symlinks
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 0 registered, 0 on disk — consistent
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ✓ skill discoverability: claude-code — 1 skill(s) in sync
+  ✓ skill discoverability: codex — 1 skill(s) in sync
+  ✓ skill discoverability: opencode — 1 skill(s) in sync
+
+[agents]
+  ✓ agent copies: claude-code — 2 agent(s) in sync
+  ✓ agent copies: codex — 2 agent(s) in sync
+  ✓ agent copies: opencode — 2 agent(s) in sync
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+[capabilities]
+  ! slot: service — no provider installed
+
+! 1 warn / 18 total

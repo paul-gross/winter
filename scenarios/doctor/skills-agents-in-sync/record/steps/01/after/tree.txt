@@ -1,0 +1,40 @@
+f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
+d home
+d home/.config
+d remotes
+d remotes/kit.git
+d ws
+d ws/.claude
+d ws/.claude/agents
+f - ff2f00f0c71488a7b7740b9ec4abb65c8029370f ws/.claude/agents/kit-rev.md
+f - 2836d60e09c7dadf2d91f9a130b3318ac803bca4 ws/.claude/agents/kit-scout.md
+d ws/.claude/skills
+l ws/.claude/skills/kit-alpha -> ../../kit/skills/alpha
+d ws/.codex
+d ws/.codex/agents
+f - 463bb7e950af84cfb32cc2d72b685e9a2d418189 ws/.codex/agents/kit-rev.toml
+f - 227dffeed055d7572cd71e6ac8d02e6cd51ab93a ws/.codex/agents/kit-scout.toml
+d ws/.codex/skills
+l ws/.codex/skills/kit-alpha -> ../../kit/skills/alpha
+d ws/.git
+d ws/.opencode
+d ws/.opencode/agent
+f - 5d8aacb499d84a6b09aa806883bfa8c806e4bd94 ws/.opencode/agent/kit-rev.md
+f - ad19dc170fbc968fcf778db131fef0f1c8ee3962 ws/.opencode/agent/kit-scout.md
+d ws/.opencode/skill
+d ws/.opencode/skill/kit-alpha
+f - 1a11507b56a5a429d9d875d69e94b439eb9d187c ws/.opencode/skill/kit-alpha/SKILL.md
+d ws/.winter
+f - 3fc45a9b4e507d2a999fce216c4a78f2c1022482 ws/.winter/config.toml
+f - db6f4aca635a8e805934f93f9dc159902a5c7241 ws/AGENTS.winter.md
+d ws/kit
+d ws/kit/.git
+d ws/kit/agents
+f - ff2f00f0c71488a7b7740b9ec4abb65c8029370f ws/kit/agents/rev.md
+f - 2836d60e09c7dadf2d91f9a130b3318ac803bca4 ws/kit/agents/scout.md
+f - 610e49ee971e580db3dc71618eb6061aed0cdc63 ws/kit/index.md
+d ws/kit/skills
+d ws/kit/skills/alpha
+f - ce7356cbf64d91ccb89b633ed9587e974b284f0d ws/kit/skills/alpha/SKILL.md
+f - ac5b2f003cef84a9498307e58cba760539281488 ws/kit/winter-ext.toml
+d ws/projects
