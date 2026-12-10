@@ -345,7 +345,7 @@ fn lines(text: &str) -> Vec<&str> {
 }
 
 /// `text` without the white space at its ends: Rust's white space and the four information separators.
-fn strip(text: &str) -> &str {
+pub(crate) fn strip(text: &str) -> &str {
     text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 

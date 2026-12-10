@@ -210,6 +210,24 @@ pub enum SelectionError {
     StagedWithBranch,
 }
 
+/// A scope selection of `winter lint` that is refused.
+#[derive(Debug, thiserror::Error)]
+pub enum LintScopeError {
+    /// Two or more of `"a scope name"`, `"--all"`, and `"--changed"`, in that order.
+    #[error("{} are mutually exclusive", .given.join(", "))]
+    Exclusive { given: Vec<&'static str> },
+    #[error("`{name}` matches both a repo and an env — rename one to disambiguate")]
+    Ambiguous { name: String },
+    /// A standalone repository's name, and the workspace's, included.
+    #[error(
+        "unknown scope `{name}` — expected a project-repo name, an env name, --all, or --changed"
+    )]
+    Unknown { name: String },
+    /// `cwd` is the invocation directory as given.
+    #[error("--changed must run inside a git repository (cwd: {})", .cwd.display())]
+    NotInRepository { cwd: PathBuf },
+}
+
 /// Why a name cannot address a feature environment.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvNameError {

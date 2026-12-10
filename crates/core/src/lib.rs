@@ -45,6 +45,7 @@ mod hooks;
 mod index_lookup;
 mod init_events;
 mod integration;
+mod lint;
 mod load_select;
 mod locations;
 mod log_writer;
@@ -167,6 +168,11 @@ pub use history::reset::ResetError;
 pub use history::{Branch, active_branch, commit, has_ref, safety_ref, unpushed};
 pub use hooks::{Phase as HookPhase, Scope as HookScope, dispatch as dispatch_hooks};
 pub use integration::{AutostashStep, Fallback, Integrated, integrate};
+pub use lint::LintError;
+pub use lint::scopes::{
+    Request as LintRequest, Resolution as LintResolution, Resolved, invocation_cwd, report_env,
+    resolve as resolve_lint_scopes,
+};
 pub use logging::{Level, Log};
 pub use managed_block::{Markers, Position, Shape, blocks, replace_or_insert, shape, strip};
 pub use merge::MergeOptionError;
@@ -317,7 +323,7 @@ pub use targets::{
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
     ConfigError, ConfigFileName, ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault,
-    FileCause, GitOperation, HookError, InternalError, MergedTable, ModelTierFault,
+    FileCause, GitOperation, HookError, InternalError, LintScopeError, MergedTable, ModelTierFault,
     NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, ProvisionCause, ProvisionCommandError,
     ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
     ReservedLocation, SelectionError, StatusCollectionError, StrictPhase, Termination, TokenFault,
