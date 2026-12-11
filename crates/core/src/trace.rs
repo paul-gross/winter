@@ -156,6 +156,18 @@ pub trait CommandTracer: Sync {
     fn child_context(&self) -> Option<(String, Option<String>)> {
         None
     }
+
+    /// The command span becomes the session span: ended spans are exported in the background until the end of
+    /// the invocation. Called once, by `dashboard::run`, before the terminal opens. The default does nothing.
+    fn session_started(&self) {}
+
+    /// Opens a root span `name`: a new trace with no parent, a link to the session span, and the attribute
+    /// `winter.command` set to `winter dashboard`. It ends when the handle drops. `None` when the session is
+    /// unsampled or tracing is off; the default body answers `None`.
+    fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
+        let _ = name;
+        None
+    }
 }
 
 /// Lays the trace `context` a child process continues over `env`, the variables a call lays after it takes out
@@ -198,6 +210,63 @@ pub trait OperationSpan {
     fn child_context(&self) -> Option<(String, Option<String>)> {
         None
     }
+}
+
+/// A root span, and the tracer its work runs under: through [`RootSpan::tracer`], `operation` opens a child of
+/// this root and `child_context` answers this root's context, so the git and child-process spans of the work
+/// nest under it.
+#[allow(
+    dead_code,
+    reason = "the dashboard's seams land before `dashboard::run` calls them"
+)]
+pub trait RootSpan: OperationSpan {
+    /// The tracer the work of this root runs under.
+    fn tracer(&self) -> &dyn CommandTracer;
+}
+
+/// The root a worker runs under: `tracer.root(name)`, else an [`UnrecordedRoot`] over `tracer`.
+#[allow(
+    dead_code,
+    reason = "the dashboard's seams land before `dashboard::run` calls them"
+)]
+pub(crate) fn open_root<'t>(
+    tracer: &'t dyn CommandTracer,
+    name: &'static str,
+) -> Box<dyn RootSpan + 't> {
+    tracer
+        .root(name)
+        .unwrap_or_else(|| Box::new(UnrecordedRoot(tracer)))
+}
+
+/// A root that records nothing; its `tracer()` is the tracer it was opened over.
+#[allow(
+    dead_code,
+    reason = "the dashboard's seams land before `dashboard::run` calls them"
+)]
+struct UnrecordedRoot<'t>(&'t dyn CommandTracer);
+
+impl OperationSpan for UnrecordedRoot<'_> {
+    fn failed(&mut self, _: &'static str) {}
+}
+
+impl RootSpan for UnrecordedRoot<'_> {
+    fn tracer(&self) -> &dyn CommandTracer {
+        self.0
+    }
+}
+
+/// The names of the dashboard's root spans.
+#[allow(
+    dead_code,
+    reason = "the dashboard's seams land before `dashboard::run` calls them"
+)]
+pub(crate) mod roots {
+    pub const REFRESH_WORKSPACE: &str = "dashboard refresh workspace";
+    pub const REFRESH_WORKTREE: &str = "dashboard refresh worktree";
+    pub const REFRESH_STANDALONE: &str = "dashboard refresh standalone";
+    pub const LOAD_REPO_DETAIL: &str = "dashboard load repo detail";
+    pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
+    pub const WS_INIT: &str = "dashboard ws init";
 }
 
 /// The operation span of a tracer that records nothing.
@@ -970,6 +1039,46 @@ mod tests {
             tracer.set_command_attribute("winter.env", "replacement");
             assert_eq!(tracer.child_context(), None);
         }
+    }
+
+    #[test]
+    fn a_root_over_no_trace_runs_its_work_under_that_tracer() {
+        let root = open_root(&NoTrace, roots::REFRESH_WORKSPACE);
+        let mut operation = root.tracer().operation("operation", &[]);
+        operation.set_attribute("winter.exit_code", "0");
+        assert_eq!(operation.child_context(), None);
+        assert_eq!(root.tracer().child_context(), None);
+        NoTrace.session_started();
+        assert!(NoTrace.root(roots::WS_INIT).is_none());
+    }
+
+    #[test]
+    fn a_tracer_that_answers_a_root_gives_that_span() {
+        struct Recording;
+        impl OperationSpan for Recording {
+            fn failed(&mut self, _: &'static str) {}
+            fn child_context(&self) -> Option<(String, Option<String>)> {
+                Some(("recorded-root".to_owned(), None))
+            }
+        }
+        impl RootSpan for Recording {
+            fn tracer(&self) -> &dyn CommandTracer {
+                &NoTrace
+            }
+        }
+        struct Tracer;
+        impl CommandTracer for Tracer {
+            fn command_started(&self, _: &[String], _: TraceLog) {}
+            fn root(&self, _: &'static str) -> Option<Box<dyn RootSpan + '_>> {
+                Some(Box::new(Recording))
+            }
+        }
+
+        let root = open_root(&Tracer, roots::LOAD_REPO_DETAIL);
+        assert_eq!(
+            root.child_context(),
+            Some(("recorded-root".to_owned(), None))
+        );
     }
 
     #[test]
