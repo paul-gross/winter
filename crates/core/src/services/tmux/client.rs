@@ -533,17 +533,28 @@ impl<'a> TmuxClient<'a> {
         match timeout {
             Some(limit) if is_timeout_ending(&call, &finished) => Err(fail(format!(
                 "tmux {} gave no answer within {} s",
-                words
-                    .iter()
-                    .take(3)
-                    .map(|word| word.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                described(words),
                 limit.as_secs()
             ))),
             _ => Ok(finished),
         }
     }
+}
+
+/// The call as a message names it: the global options of `words` and its subcommand, without the arguments.
+fn described(words: &[&OsStr]) -> String {
+    let mut named = Vec::new();
+    let mut words = words.iter().map(|word| word.to_string_lossy());
+    while let Some(word) = words.next() {
+        let option = word == "-L";
+        named.push(word);
+        if option {
+            named.extend(words.next());
+        } else {
+            break;
+        }
+    }
+    named.join(" ")
 }
 
 fn fail(message: String) -> ProviderFailure {
