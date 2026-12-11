@@ -1,0 +1,782 @@
+//! The dashboard's scoped workers: what a screen starts, what its worker sends back, and the rules that keep a
+//! stale or closed screen from being updated.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, ScopedJoinHandle};
+
+use super::{Screen, Session};
+use crate::diagnostics::Diagnostics;
+use crate::files::ReadFiles;
+use crate::logging::Log;
+use crate::process::ProcessEnv;
+use crate::programs::RunPrograms;
+use crate::services::host::ProviderHost;
+use crate::termination::panic_text;
+use crate::trace::{CommandTracer, open_root};
+
+/// Screen id 0, `SESSION`, is no screen's: work started under it belongs to the session.
+pub(crate) const SESSION: u64 = 0;
+
+/// The most workers of one screen and kind alive at once: the latest and one cancelled one draining.
+const ALIVE: usize = 2;
+
+/// The screen instance and generation a piece of work belongs to. Each screen instance draws a fresh id when it is
+/// built; each start of a kind of work on it takes the next generation of that kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Ticket {
+    pub screen: u64,
+    pub kind: WorkKind,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WorkKind {
+    Refresh,
+    Detail,
+    Matrix,
+    Init,
+}
+
+/// A finished piece of work: its ticket, what it produced, and what its worker's diagnostics wrote.
+pub(crate) struct Done {
+    pub ticket: Ticket,
+    pub outcome: Outcome,
+    pub diagnostics: Vec<u8>,
+}
+
+/// One variant per result; each leaf that starts work adds its own.
+pub(crate) enum Outcome {
+    /// A worker with nothing to report beyond its diagnostics. The variant keeps the type inhabited, so the worker's
+    /// path from task to `Done` is reachable code before a leaf adds a real result.
+    Nothing,
+    #[cfg(test)]
+    Test(u32),
+}
+
+impl Outcome {
+    /// What a `Done` that `accepts` drops still leaves in the session: nothing.
+    pub(crate) fn dropped(self, _session: &mut Session<'_>) {
+        match self {
+            Outcome::Nothing => {}
+            #[cfg(test)]
+            Outcome::Test(_) => {}
+        }
+    }
+}
+
+/// The ports every worker reaches: those of the invocation's `Context`, which are `Sync`, and the session's tracer.
+#[derive(Clone, Copy)]
+pub(crate) struct SharedPorts<'env> {
+    pub files: &'env dyn ReadFiles,
+    pub programs: &'env dyn RunPrograms,
+    pub tracer: &'env dyn CommandTracer,
+    pub host: &'env dyn ProviderHost,
+    /// The invocation's cwd, where every load discovers the workspace root.
+    pub start: &'env Path,
+    pub env: &'env ProcessEnv,
+    pub log: Log,
+}
+
+/// The ports a worker reaches. Its `Diagnostics`, handed beside them, is over a buffer of its own with `log`.
+pub(crate) struct WorkerPorts<'p> {
+    pub files: &'p dyn ReadFiles,
+    pub programs: &'p dyn RunPrograms,
+    /// The tracer of the worker's root span.
+    pub tracer: &'p dyn CommandTracer,
+    pub host: &'p dyn ProviderHost,
+    /// Whether the dashboard is quitting, or a newer start superseded this worker.
+    pub cancelled: &'p dyn Fn() -> bool,
+    pub start: &'p Path,
+    pub env: &'p ProcessEnv,
+    pub log: Log,
+}
+
+type Key = (u64, WorkKind);
+
+/// A start held until a draining worker of its screen and kind is joined.
+type Held<'scope, 'env> = Box<dyn FnOnce(&mut Work<'scope, 'env>) + 'scope>;
+
+/// The scoped workers of the dashboard, on the loop's thread.
+pub(crate) struct Work<'scope, 'env> {
+    scope: &'scope thread::Scope<'scope, 'env>,
+    done: mpsc::Sender<Done>,
+    /// Set at quit.
+    stop: &'env AtomicBool,
+    ports: SharedPorts<'env>,
+    /// A start waiting for a drain, by screen and kind.
+    pending: HashMap<Key, Held<'scope, 'env>>,
+    /// The newest generation of each screen and kind, and its cancel flag.
+    latest: HashMap<Key, (u64, Arc<AtomicBool>)>,
+    /// Tickets whose worker has finished its task and is about to send the `Done`; each worker marks its own, and
+    /// the join clears them.
+    sent: Arc<Mutex<HashSet<Ticket>>>,
+    /// Every worker not yet joined, superseded ones included.
+    workers: Vec<(Ticket, ScopedJoinHandle<'scope, ()>)>,
+}
+
+impl<'scope, 'env> Work<'scope, 'env> {
+    pub(crate) fn new(
+        scope: &'scope thread::Scope<'scope, 'env>,
+        done: mpsc::Sender<Done>,
+        stop: &'env AtomicBool,
+        ports: SharedPorts<'env>,
+    ) -> Self {
+        Self {
+            scope,
+            done,
+            stop,
+            ports,
+            pending: HashMap::new(),
+            latest: HashMap::new(),
+            sent: Arc::default(),
+            workers: Vec::new(),
+        }
+    }
+
+    /// Starts `task` on a scoped thread with the next generation of (`screen`, `kind`), records it as the latest,
+    /// and sets the cancel flag of the generation it supersedes. On that thread: the root span `root`, the
+    /// `WorkerPorts` over its tracer, the task, the root ended, the ticket marked sent, then the `Done` sent.
+    ///
+    /// With two workers of (`screen`, `kind`) alive the start is held instead, replacing any start held before it,
+    /// and runs when [`Work::join`] joins a worker of that kind.
+    pub(crate) fn start(
+        &mut self,
+        screen: u64,
+        kind: WorkKind,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) {
+        let key = (screen, kind);
+        let (generation, cancel) = self.supersede(key);
+        let ticket = Ticket {
+            screen,
+            kind,
+            generation,
+        };
+        if self.alive(key) >= ALIVE {
+            self.pending.insert(
+                key,
+                Box::new(move |work| work.launch(ticket, cancel, root, task)),
+            );
+        } else {
+            self.launch(ticket, cancel, root, task);
+        }
+    }
+
+    /// Whether the latest work of (`screen`, `kind`) has not yet sent its `Done`.
+    pub(crate) fn running(&self, screen: u64, kind: WorkKind) -> bool {
+        let key = (screen, kind);
+        if self.pending.contains_key(&key) {
+            return true;
+        }
+        let Some((generation, _)) = self.latest.get(&key) else {
+            return false;
+        };
+        let ticket = Ticket {
+            screen,
+            kind,
+            generation: *generation,
+        };
+        let sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        self.workers.iter().any(|(held, _)| *held == ticket) && !sent.contains(&ticket)
+    }
+
+    /// True when `ticket` is still the latest of its screen and kind, and its screen is on `stack` or is `SESSION`.
+    pub(crate) fn accepts(&self, ticket: &Ticket, stack: &[Box<dyn Screen>]) -> bool {
+        let latest = self
+            .latest
+            .get(&(ticket.screen, ticket.kind))
+            .is_some_and(|(generation, _)| *generation == ticket.generation);
+        latest
+            && (ticket.screen == SESSION || stack.iter().any(|screen| screen.id() == ticket.screen))
+    }
+
+    /// Joins every worker whose thread has finished, superseded ones included, then runs each held start whose
+    /// screen and kind is below its bound. Answers the text of each panic found, in the order the workers started.
+    /// It reaps panics and never catches them.
+    pub(crate) fn join(&mut self) -> Vec<String> {
+        let (finished, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.workers)
+            .into_iter()
+            .partition(|(_, handle)| handle.is_finished());
+        self.workers = running;
+        let mut panics = Vec::new();
+        for (ticket, handle) in finished {
+            if let Err(payload) = handle.join() {
+                panics.push(panic_text(payload.as_ref()).to_owned());
+            }
+            self.sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&ticket);
+        }
+        let ready: Vec<Key> = self
+            .pending
+            .keys()
+            .copied()
+            .filter(|key| self.alive(*key) < ALIVE)
+            .collect();
+        for key in ready {
+            if let Some(start) = self.pending.remove(&key) {
+                start(self);
+            }
+        }
+        panics
+    }
+
+    /// Takes the next generation of `key`, cancelling the one it supersedes.
+    fn supersede(&mut self, key: Key) -> (u64, Arc<AtomicBool>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let generation = match self.latest.insert(key, (0, Arc::clone(&cancel))) {
+            Some((previous, flag)) => {
+                flag.store(true, Ordering::SeqCst);
+                previous + 1
+            }
+            None => 1,
+        };
+        self.latest.insert(key, (generation, Arc::clone(&cancel)));
+        (generation, cancel)
+    }
+
+    /// The workers of `key` not yet joined.
+    fn alive(&self, key: Key) -> usize {
+        self.workers
+            .iter()
+            .filter(|(ticket, _)| (ticket.screen, ticket.kind) == key)
+            .count()
+    }
+
+    fn launch(
+        &mut self,
+        ticket: Ticket,
+        cancel: Arc<AtomicBool>,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) {
+        let run = Run {
+            shared: self.ports,
+            stop: self.stop,
+            cancel,
+            ticket,
+            root,
+            sent: Arc::clone(&self.sent),
+            done: self.done.clone(),
+        };
+        let handle = self.scope.spawn(move || run.run(task));
+        self.workers.push((ticket, handle));
+    }
+}
+
+/// What a worker thread holds besides its task.
+struct Run<'env> {
+    shared: SharedPorts<'env>,
+    stop: &'env AtomicBool,
+    cancel: Arc<AtomicBool>,
+    ticket: Ticket,
+    root: &'static str,
+    sent: Arc<Mutex<HashSet<Ticket>>>,
+    done: mpsc::Sender<Done>,
+}
+
+impl Run<'_> {
+    /// The body of a worker thread: the root span, the task over its ports, the root ended, the ticket marked
+    /// sent, then the `Done` sent.
+    fn run(self, task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome) {
+        let shared = self.shared;
+        let span = open_root(shared.tracer, self.root);
+        let mut diagnostics = Vec::new();
+        let outcome = {
+            let cancelled =
+                || self.stop.load(Ordering::SeqCst) || self.cancel.load(Ordering::SeqCst);
+            let ports = WorkerPorts {
+                files: shared.files,
+                programs: shared.programs,
+                tracer: span.tracer(),
+                host: shared.host,
+                cancelled: &cancelled,
+                start: shared.start,
+                env: shared.env,
+                log: shared.log,
+            };
+            let mut writer = Diagnostics {
+                err: &mut diagnostics,
+                log: shared.log,
+            };
+            task(&ports, &mut writer)
+        };
+        drop(span);
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(self.ticket);
+        // A closed receiver is a dashboard that has quit: nothing is left to tell.
+        let _ = self.done.send(Done {
+            ticket: self.ticket,
+            outcome,
+            diagnostics,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+
+    use ratatui_core::terminal::Frame;
+
+    use super::*;
+    use crate::dashboard::keys::ActionId;
+    use crate::dashboard::terminal::Key;
+    use crate::dashboard::{ScreenKind, Transition};
+    use crate::files::MemoryFiles;
+    use crate::logging::Level;
+    use crate::programs::{Call, Finished};
+    use crate::services::host::MemoryHost;
+    use crate::trace::{NoTrace, OperationSpan, RootSpan, TraceLog, roots};
+
+    struct TestScreen(u64);
+
+    impl Screen for TestScreen {
+        fn id(&self) -> u64 {
+            self.0
+        }
+        fn kind(&self) -> ScreenKind {
+            ScreenKind::Workspace
+        }
+        fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
+        fn on_action(
+            &mut self,
+            _: ActionId,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Transition {
+            Transition::Stay
+        }
+        fn on_key(
+            &mut self,
+            _: Key,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Option<Transition> {
+            None
+        }
+        fn takes(&self, _: Key) -> bool {
+            false
+        }
+        fn handles(&self, _: ActionId) -> bool {
+            false
+        }
+        fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+            Transition::Stay
+        }
+        fn on_tick(
+            &mut self,
+            _: Duration,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Transition {
+            Transition::Stay
+        }
+        fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+            Vec::new()
+        }
+    }
+
+    use std::time::Duration;
+
+    struct NoPrograms;
+
+    impl RunPrograms for NoPrograms {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            Err(io::Error::other("no programs"))
+        }
+    }
+
+    struct Fixture<T: CommandTracer> {
+        files: MemoryFiles,
+        programs: NoPrograms,
+        host: MemoryHost,
+        env: ProcessEnv,
+        tracer: T,
+    }
+
+    impl<T: CommandTracer> Fixture<T> {
+        fn over(tracer: T) -> Self {
+            Self {
+                files: MemoryFiles::default(),
+                programs: NoPrograms,
+                host: MemoryHost::default(),
+                env: ProcessEnv::from_vars([]),
+                tracer,
+            }
+        }
+
+        fn shared(&self) -> SharedPorts<'_> {
+            SharedPorts {
+                files: &self.files,
+                programs: &self.programs,
+                tracer: &self.tracer,
+                host: &self.host,
+                start: Path::new("/ws"),
+                env: &self.env,
+                log: Log {
+                    threshold: Level::Warning,
+                    switched: false,
+                },
+            }
+        }
+    }
+
+    type Gate = mpsc::Sender<()>;
+
+    /// A task that waits for its gate (or the gate's drop), then answers `Test(n * 10 + 1)` when it was cancelled
+    /// by then, `Test(n * 10)` otherwise.
+    fn gated(
+        n: u32,
+    ) -> (
+        Gate,
+        impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + use<>,
+    ) {
+        let (open, wait) = mpsc::channel::<()>();
+        (open, move |ports, _| {
+            let _ = wait.recv();
+            Outcome::Test(n * 10 + u32::from((ports.cancelled)()))
+        })
+    }
+
+    fn value(done: &Done) -> u32 {
+        match done.outcome {
+            Outcome::Test(n) => n,
+            Outcome::Nothing => 0,
+        }
+    }
+
+    fn stack_of(ids: &[u64]) -> Vec<Box<dyn Screen>> {
+        ids.iter()
+            .map(|id| Box::new(TestScreen(*id)) as Box<dyn Screen>)
+            .collect()
+    }
+
+    /// Joins until nothing is left to join, yielding while a finished thread is not yet seen as finished.
+    fn join_all(work: &mut Work<'_, '_>) -> Vec<String> {
+        let mut panics = Vec::new();
+        while !work.workers.is_empty() {
+            panics.extend(work.join());
+            thread::yield_now();
+        }
+        panics
+    }
+
+    fn ticket(screen: u64, kind: WorkKind, generation: u64) -> Ticket {
+        Ticket {
+            screen,
+            kind,
+            generation,
+        }
+    }
+
+    #[test]
+    fn a_newer_start_cancels_the_older_and_accepts_drops_the_older_done() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let stack = stack_of(&[7]);
+            let (first_gate, first) = gated(1);
+            let (second_gate, second) = gated(2);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, first);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, second);
+            first_gate.send(()).expect("the first task waits");
+            second_gate.send(()).expect("the second task waits");
+            let mut dones: Vec<Done> = (0..2).map(|_| done.recv().expect("a done")).collect();
+            dones.sort_by_key(|done| done.ticket.generation);
+            assert_eq!(value(&dones[0]), 11, "the first saw its cancel flag set");
+            assert_eq!(value(&dones[1]), 20, "the second was never cancelled");
+            assert!(!work.accepts(&dones[0].ticket, &stack));
+            assert!(work.accepts(&dones[1].ticket, &stack));
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn accepts_refuses_a_screen_off_the_stack_and_takes_the_session() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let stack = stack_of(&[3, 7]);
+            for (screen, kind) in [
+                (9, WorkKind::Refresh),
+                (SESSION, WorkKind::Init),
+                (7, WorkKind::Detail),
+            ] {
+                let (gate, task) = gated(0);
+                work.start(screen, kind, roots::WS_INIT, task);
+                gate.send(()).expect("the task waits");
+            }
+            let tickets: Vec<Ticket> = (0..3)
+                .map(|_| done.recv().expect("a done").ticket)
+                .collect();
+            for ticket in tickets {
+                assert_eq!(
+                    work.accepts(&ticket, &stack),
+                    ticket.screen != 9,
+                    "{ticket:?}"
+                );
+            }
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn running_holds_from_the_start_until_the_latest_done_is_sent() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            assert!(!work.running(7, WorkKind::Refresh));
+            let (gate, task) = gated(0);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, task);
+            assert!(work.running(7, WorkKind::Refresh));
+            assert!(!work.running(7, WorkKind::Detail));
+            assert!(!work.running(8, WorkKind::Refresh));
+            gate.send(()).expect("the task waits");
+            done.recv().expect("a done");
+            assert!(!work.running(7, WorkKind::Refresh));
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_third_start_is_held_a_fourth_replaces_it_and_the_join_runs_it() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let stack = stack_of(&[7]);
+            let (ran, ran_ids) = mpsc::channel::<u32>();
+            let key = (7, WorkKind::Refresh);
+            let (first_gate, first) = gated(1);
+            let (second_gate, second) = gated(2);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, first);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, second);
+            assert_eq!(work.workers.len(), 2);
+
+            for id in [3, 4] {
+                let ran = ran.clone();
+                work.start(
+                    7,
+                    WorkKind::Refresh,
+                    roots::REFRESH_WORKSPACE,
+                    move |_, _| {
+                        ran.send(id).expect("the test listens");
+                        Outcome::Test(id)
+                    },
+                );
+                assert_eq!(work.workers.len(), 2, "no third worker starts");
+                assert_eq!(work.pending.len(), 1, "one start is held");
+                assert!(work.running(7, WorkKind::Refresh));
+            }
+            assert_eq!(work.latest[&key].0, 4);
+            assert!(!work.accepts(&ticket(7, WorkKind::Refresh, 3), &stack));
+            assert!(work.accepts(&ticket(7, WorkKind::Refresh, 4), &stack));
+            assert!(ran_ids.try_recv().is_err(), "the held start has not run");
+
+            first_gate.send(()).expect("the first task waits");
+            let drained = done.recv().expect("the draining done");
+            assert_eq!(drained.ticket.generation, 1);
+            while !work.pending.is_empty() {
+                assert!(work.join().is_empty());
+                thread::yield_now();
+            }
+            assert_eq!(work.workers.len(), 2, "the second and the held start");
+            assert_eq!(ran_ids.recv().expect("the fourth ran"), 4);
+
+            second_gate.send(()).expect("the second task waits");
+            let mut finished: Vec<u32> = (0..2)
+                .map(|_| value(&done.recv().expect("a done")))
+                .collect();
+            finished.sort_unstable();
+            assert_eq!(finished, [4, 21], "the second saw the cancel of the third");
+            assert!(ran_ids.try_recv().is_err(), "the replaced start never ran");
+            assert!(join_all(&mut work).is_empty());
+            assert!(!work.running(7, WorkKind::Refresh));
+        });
+    }
+
+    #[test]
+    fn a_panic_is_found_at_the_join_with_its_text_superseded_or_not() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let (first_gate, first) = {
+                let (open, wait) = mpsc::channel::<()>();
+                (
+                    open,
+                    move |_: &WorkerPorts<'_>, _: &mut Diagnostics<'_>| -> Outcome {
+                        let _ = wait.recv();
+                        panic!("the superseded one broke")
+                    },
+                )
+            };
+            let (second_gate, second) = {
+                let (open, wait) = mpsc::channel::<()>();
+                (
+                    open,
+                    move |_: &WorkerPorts<'_>, _: &mut Diagnostics<'_>| -> Outcome {
+                        let _ = wait.recv();
+                        panic!("{} broke", "the latest one")
+                    },
+                )
+            };
+            let (calm_gate, calm) = gated(5);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, first);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, second);
+            work.start(8, WorkKind::Refresh, roots::REFRESH_WORKSPACE, calm);
+            first_gate.send(()).expect("the first task waits");
+            second_gate.send(()).expect("the second task waits");
+            calm_gate.send(()).expect("the calm task waits");
+            let mut panics = join_all(&mut work);
+            panics.sort();
+            assert_eq!(panics, ["the latest one broke", "the superseded one broke"]);
+            assert_eq!(value(&done.recv().expect("the calm done")), 50);
+            assert!(done.try_recv().is_err(), "a panicking task sends no done");
+            assert!(!work.running(7, WorkKind::Refresh));
+        });
+    }
+
+    #[test]
+    fn stop_turns_every_workers_cancelled_true() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let (first_gate, first) = gated(1);
+            let (second_gate, second) = gated(2);
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, first);
+            work.start(8, WorkKind::Detail, roots::LOAD_REPO_DETAIL, second);
+            stop.store(true, Ordering::SeqCst);
+            first_gate.send(()).expect("the first task waits");
+            second_gate.send(()).expect("the second task waits");
+            let mut finished: Vec<u32> = (0..2)
+                .map(|_| value(&done.recv().expect("a done")))
+                .collect();
+            finished.sort_unstable();
+            assert_eq!(finished, [11, 21]);
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_worker_writes_its_diagnostics_into_the_done() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            work.start(
+                7,
+                WorkKind::Refresh,
+                roots::REFRESH_WORKSPACE,
+                |_, diagnostics| {
+                    diagnostics.err.write_all(b"noted\n").expect("a buffer");
+                    Outcome::Nothing
+                },
+            );
+            assert_eq!(done.recv().expect("a done").diagnostics, b"noted\n");
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    /// A tracer that records, with the thread each happened on, the root it opened, what the task did through the
+    /// root's tracer, and the root's end.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+
+    impl Recorder {
+        fn note(&self, what: &str) {
+            let line = format!("{what} on {:?}", thread::current().id());
+            self.0.lock().expect("the events").push(line);
+        }
+    }
+
+    struct RecordedRoot<'r>(&'r Recorder);
+
+    impl OperationSpan for RecordedRoot<'_> {
+        fn failed(&mut self, _: &'static str) {}
+    }
+
+    impl RootSpan for RecordedRoot<'_> {
+        fn tracer(&self) -> &dyn CommandTracer {
+            self.0
+        }
+    }
+
+    impl Drop for RecordedRoot<'_> {
+        fn drop(&mut self) {
+            self.0.note("ended");
+        }
+    }
+
+    impl CommandTracer for Recorder {
+        fn command_started(&self, _: &[String], _: TraceLog) {}
+
+        fn set_command_attribute(&self, key: &'static str, value: &str) {
+            self.note(&format!("attribute {key}={value}"));
+        }
+
+        fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
+            self.note(&format!("opened {name}"));
+            Some(Box::new(RecordedRoot(self)))
+        }
+    }
+
+    #[test]
+    fn the_task_runs_under_the_root_opened_on_the_workers_thread_and_ended_before_the_done() {
+        let fixture = Fixture::over(Recorder::default());
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            work.start(
+                7,
+                WorkKind::Refresh,
+                roots::REFRESH_WORKSPACE,
+                |ports, _| {
+                    ports.tracer.set_command_attribute("key", "value");
+                    Outcome::Nothing
+                },
+            );
+            done.recv().expect("a done");
+            let events = fixture.tracer.0.lock().expect("the events").clone();
+            let ours = format!("{:?}", thread::current().id());
+            let worker = events[0]
+                .rsplit_once(" on ")
+                .expect("a thread")
+                .1
+                .to_owned();
+            assert_ne!(worker, ours, "the root opened on the worker's thread");
+            assert_eq!(
+                events,
+                [
+                    format!("opened {} on {worker}", roots::REFRESH_WORKSPACE),
+                    format!("attribute key=value on {worker}"),
+                    format!("ended on {worker}"),
+                ],
+                "the root ended before the done arrived"
+            );
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+}

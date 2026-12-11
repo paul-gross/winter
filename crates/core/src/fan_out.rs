@@ -12,7 +12,7 @@ use std::thread;
 
 use crate::diagnostics::Diagnostics;
 use crate::logging::Log;
-use crate::termination::{InternalError, Termination};
+use crate::termination::{InternalError, Termination, panic_text};
 
 /// The groups in flight of a run of remote tasks.
 pub const REMOTE_TASKS: usize = 4;
@@ -210,13 +210,8 @@ impl<R> Drop for Lines<'_, R> {
 
 /// The internal failure of a worker that panicked with `payload`.
 fn panic_ending(payload: &(dyn Any + Send)) -> Termination {
-    let message = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("a worker panicked");
     Termination::Internal(Box::new(InternalError::Panic {
-        message: message.to_owned(),
+        message: panic_text(payload).to_owned(),
         backtrace: Backtrace::disabled(),
     }))
 }
