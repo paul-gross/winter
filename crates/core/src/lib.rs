@@ -4,6 +4,7 @@
 //! names a process stream, the process environment, or a process exit; the binary binds those and maps the
 //! returned [`Termination`] to an exit code.
 
+mod agent_cells;
 mod agent_models;
 mod agents_md;
 mod arguments;

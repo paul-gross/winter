@@ -1,17 +1,16 @@
 //! Read-only model and effort inspection.
 
-use std::collections::BTreeMap;
-
 use clap::{Arg, ArgAction, ArgMatches};
 use serde_json::{Value, json};
 
 use crate::Vendor;
-use crate::agent_models::matrix::{self, AgentEntry, Matrix};
+use crate::agent_cells::{self, CellStyle, Row, Segment};
+use crate::agent_models::matrix::{self, Matrix};
 use crate::agent_models::resolve::{AgentResolution, EffortLayer};
 use crate::agent_models::tiers::{ModelLayer, SourcedValue};
 use crate::context::Context;
 use crate::diagnostics::Diagnostics;
-use crate::harness::copies::{CopyStatus, OnDisk};
+use crate::harness::copies::CopyStatus;
 use crate::output;
 use crate::registry::Registration;
 use crate::termination::{ConfigFileName, Termination};
@@ -23,7 +22,6 @@ pub(crate) const REGISTRATION: Registration = Registration::Command {
 };
 
 const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Opencode];
-const DEFAULT_TIER_ORDER: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 
 fn args(command: clap::Command) -> clap::Command {
     command
@@ -45,20 +43,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
         Ok(matrix) => matrix,
         Err(error) => return Termination::Config(Box::new(error)),
     };
-    let disk = OnDisk {
-        files: cx.files,
-        root: matrix.root.clone(),
-    };
-    let states: Vec<_> = matrix
-        .agents
-        .iter()
-        .map(|entry| {
-            entry
-                .native
-                .as_ref()
-                .map(|native| disk.status(&entry.prefix, native))
-        })
-        .collect();
+    let states = agent_cells::on_disk(cx.files, &matrix);
     if matches.get_flag("json") {
         output::document(cx.out, &document(&matrix, &states))
     } else {
@@ -75,14 +60,6 @@ fn harness(vendor: Vendor) -> &'static str {
         Vendor::Claude => "claude",
         Vendor::Codex => "codex",
         Vendor::Opencode => "opencode",
-    }
-}
-
-fn column(vendor: Vendor) -> usize {
-    match vendor {
-        Vendor::Claude => 0,
-        Vendor::Codex => 1,
-        Vendor::Opencode => 2,
     }
 }
 
@@ -217,8 +194,6 @@ struct Cell {
     styled: String,
 }
 
-type AgentCells<'a> = [Option<(&'a AgentEntry, Option<CopyStatus>)>; 3];
-
 impl Cell {
     fn new(text: &str) -> Self {
         Self {
@@ -237,46 +212,21 @@ impl Cell {
     }
 }
 
-fn style(layer: ModelLayer) -> &'static str {
-    match layer {
-        ModelLayer::CodeDefault => "2",
-        ModelLayer::TierOverride => "36",
-        ModelLayer::HarnessBlock => "37",
-        ModelLayer::AgentOverride => "32",
+fn code(style: CellStyle) -> &'static str {
+    match style {
+        CellStyle::Dim => "2",
+        CellStyle::Cyan => "36",
+        CellStyle::White => "37",
+        CellStyle::Green => "32",
+        CellStyle::Yellow => "33",
+        CellStyle::Red => "31",
     }
 }
 
-fn marker(text: &str, terminal: bool) -> Cell {
+fn render(segments: &[Segment], terminal: bool) -> Cell {
     let mut cell = Cell::default();
-    cell.push(text, "33", terminal);
-    cell
-}
-
-fn agent_cell(entry: &AgentEntry, state: Option<CopyStatus>, terminal: bool) -> Cell {
-    let mut cell = Cell::default();
-    match &entry.resolution {
-        Err(_) => cell.push("error", "31", terminal),
-        Ok(value) => {
-            cell.push(
-                &value.model.effective,
-                style(value.model.effective_layer),
-                terminal,
-            );
-            if let Some(effort) = &value.effort.effective {
-                cell.push("·", "33", terminal);
-                let style = match value.effort.effective_layer {
-                    EffortLayer::HarnessBlock => "37",
-                    EffortLayer::AgentOverride => "32",
-                    EffortLayer::Inherited => "2",
-                };
-                cell.push(effort, style, terminal);
-            }
-            match state {
-                Some(CopyStatus::Stale) => cell.push("  [stale]", "33", terminal),
-                Some(CopyStatus::Missing) => cell.push("  [missing]", "33", terminal),
-                _ => {}
-            }
-        }
+    for segment in segments {
+        cell.push(&segment.text, code(segment.style), terminal);
     }
     cell
 }
@@ -317,90 +267,42 @@ fn header(first: &[&str]) -> Vec<Cell> {
         .collect()
 }
 
+fn grid(first: &[&str], rows: &[Row], middle: bool, terminal: bool) -> Vec<Vec<Cell>> {
+    let mut grid = vec![header(first)];
+    for row in rows {
+        let mut cells = vec![Cell::new(&row.first)];
+        if middle {
+            cells.push(Cell::new(&row.middle));
+        }
+        cells.extend(row.harnesses.iter().map(|cell| render(cell, terminal)));
+        grid.push(cells);
+    }
+    grid
+}
+
 fn text(matrix: &Matrix, states: &[Option<CopyStatus>], terminal: bool) -> String {
-    let mut defaults = vec![header(&["tier"])];
-    for label in DEFAULT_TIER_ORDER {
-        let mut row = vec![Cell::new(label)];
-        for vendor in VENDORS {
-            let mut cell = Cell::default();
-            if let Some(id) = matrix
-                .tiers
-                .iter()
-                .find(|entry| entry.label == label && entry.vendor == vendor)
-                .and_then(|entry| entry.cell.as_ref())
-                .and_then(|cell| cell.code_default.as_deref())
-            {
-                cell.push(id, "2", terminal);
-            }
-            row.push(cell);
-        }
-        defaults.push(row);
-    }
-    let mut tiers: BTreeMap<&str, [Option<&crate::agent_models::tiers::TierCell>; 3]> =
-        BTreeMap::new();
-    for entry in &matrix.tiers {
-        let index = column(entry.vendor);
-        tiers.entry(&entry.label).or_default()[index] = entry.cell.as_ref();
-    }
-    let mut overrides = vec![header(&["tier"])];
-    for (label, cells) in tiers {
-        let mut row = vec![Cell::new(label)];
-        for cell in cells {
-            row.push(match cell {
-                None => marker("-", terminal),
-                Some(value) => {
-                    let mut cell = Cell::default();
-                    cell.push(&value.effective, style(value.effective_layer), terminal);
-                    if let Some(value) = &value.tier_override {
-                        cell.push(&format!("  ({})", source(value.source)), "33", terminal);
-                    }
-                    cell
-                }
-            });
-        }
-        overrides.push(row);
-    }
-    let mut agents: BTreeMap<(&str, &str), AgentCells<'_>> = BTreeMap::new();
-    for (entry, state) in matrix.agents.iter().zip(states) {
-        let index = column(entry.vendor);
-        agents.entry((&entry.extension, &entry.agent)).or_default()[index] = Some((entry, *state));
-    }
-    let effective = if agents.is_empty() {
+    let tables = agent_cells::tables(matrix, states);
+    let effective = if tables.effective.is_empty() {
         "(no installed agents)\n".to_owned()
     } else {
-        let mut rows = vec![header(&["agent", "extension"])];
-        for ((extension, agent), cells) in agents {
-            let mut row = vec![Cell::new(agent), Cell::new(extension)];
-            row.extend(cells.map(|cell| {
-                cell.map_or_else(
-                    || marker("-", terminal),
-                    |(e, state)| agent_cell(e, state, terminal),
-                )
-            }));
-            rows.push(row);
-        }
-        table(&rows)
+        table(&grid(
+            &["agent", "extension"],
+            &tables.effective,
+            true,
+            terminal,
+        ))
     };
     let mut legend = Cell::default();
-    for (i, (label, style)) in [
-        ("Code Default", "2"),
-        ("Global Override", "36"),
-        ("Agent Definition", "37"),
-        ("Agent Override", "32"),
-        ("Inherited", "2"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, (label, style)) in agent_cells::LEGEND.into_iter().enumerate() {
         if i != 0 {
             legend.push("  ", "0", false);
         }
-        legend.push(label, style, terminal);
+        legend.push(label, code(style), terminal);
     }
     format!(
         "Code defaults\n{}\nGlobal overrides\n{}\nEffective matrix\n{}\nLegend\n{}\n",
-        table(&defaults),
-        table(&overrides),
+        table(&grid(&["tier"], &tables.code_defaults, false, terminal)),
+        table(&grid(&["tier"], &tables.global_overrides, false, terminal)),
         effective,
         legend.styled
     )
@@ -465,7 +367,7 @@ mod tests {
         );
         let rendered = text(&matrix, false);
         let (defaults, rest) = rendered.split_once("Global overrides\n").unwrap();
-        let positions: Vec<_> = DEFAULT_TIER_ORDER
+        let positions: Vec<_> = ["fable", "opus", "sonnet", "haiku"]
             .iter()
             .map(|label| defaults.find(label).unwrap())
             .collect();
