@@ -935,9 +935,7 @@ mod tests {
         );
         assert_eq!(targets(&seen), ["alpha/api"]);
         assert_eq!(seen.failures[0].repository.as_deref(), Some("api"));
-        assert!(
-            matches!(&seen.failures[0].cause, Cause::Repo(error) if format!("{error}").contains("broken") || !format!("{error}").is_empty())
-        );
+        assert!(matches!(seen.failures[0].cause, Cause::Repo(_)));
     }
 
     #[test]
