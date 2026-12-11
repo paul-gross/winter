@@ -18,6 +18,8 @@ pub(crate) struct Candidate {
     /// `Ok(true)` when one of its entries is a directory named as a loaded project entry, symbolic links followed;
     /// the failure of listing a directory that exists and cannot be listed.
     pub listed: Result<bool, InternalError>,
+    /// The position among the candidates before the sort by index: aliases, then the registry.
+    order: usize,
 }
 
 /// The candidates of `config` whose `<root>/<name>` is a directory, by ascending index; none is dropped for a
@@ -48,7 +50,7 @@ pub(crate) fn candidates(
     let recorded: BTreeMap<String, i64> = registry.iter().cloned().collect();
     let slots = env_index::saturating_u32(config.ports.envs_per_workspace);
     let mut found = Vec::new();
-    for name in names {
+    for (order, name) in names.enumerate() {
         let directory = root.join(name);
         if !files.is_dir(&directory) {
             continue;
@@ -66,6 +68,7 @@ pub(crate) fn candidates(
             name: name.clone(),
             index,
             listed,
+            order,
         });
     }
     found.sort_by_key(|candidate| candidate.index);
@@ -84,26 +87,19 @@ pub(crate) fn present(
     config: &WorkspaceConfig,
     registry: &[(String, i64)],
 ) -> Result<Vec<String>, InternalError> {
-    let mut all = candidates(files, root, config, registry);
+    let all = candidates(files, root, config, registry);
     // The failure is the first in candidate order, which the sort by index may have changed.
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    for name in config
-        .ports
-        .env_aliases
+    if let Some(position) = all
         .iter()
-        .chain(registry.iter().map(|(name, _)| name))
+        .filter(|candidate| candidate.listed.is_err())
+        .min_by_key(|candidate| candidate.order)
+        .map(|candidate| candidate.order)
     {
-        if seen.insert(name.as_str()) {
-            order.push(name.as_str());
-        }
-    }
-    let first_failure = order.iter().find_map(|name| {
-        all.iter()
-            .position(|candidate| candidate.name == *name && candidate.listed.is_err())
-    });
-    if let Some(position) = first_failure {
-        return Err(all.swap_remove(position).listed.expect_err("a failure"));
+        let failed = all
+            .into_iter()
+            .find(|candidate| candidate.order == position)
+            .expect("the failed candidate");
+        return Err(failed.listed.expect_err("a failure"));
     }
     Ok(all
         .into_iter()
@@ -203,30 +199,34 @@ mod tests {
     }
 
     #[test]
-    fn candidates_answer_each_directory_listed_with_whether_it_holds_a_project() {
+    fn candidates_answer_each_directory_by_ascending_index_with_whether_it_holds_a_project() {
         let files = MemoryFiles::default()
             .dir("/ws/alpha/api")
             .dir("/ws/beta/other")
             .dir("/ws/mine/api")
+            .dir("/ws/skipped/api")
             .failing_dir("/ws/gone", ErrorKind::PermissionDenied);
 
         let listed = candidates(
             &files,
             Path::new("/ws"),
             &config(),
-            &registry(&[("mine", 0), ("gone", 7)]),
+            &registry(&[("gone", 7), ("mine", 0)]),
         );
 
         let answers: Vec<(&str, i64, Option<bool>)> = listed
             .iter()
             .map(|c| (c.name.as_str(), c.index, c.listed.as_ref().ok().copied()))
             .collect();
-        assert_eq!(answers.len(), 4, "{answers:?}");
-        assert_eq!(answers[0].0, "mine");
-        assert_eq!(answers[0].2, Some(true));
-        assert!(answers.contains(&("alpha", answers[1].1, Some(true))));
-        assert!(answers.iter().any(|a| a.0 == "beta" && a.2 == Some(false)));
-        assert!(answers.iter().any(|a| a.0 == "gone" && a.2.is_none()));
+        assert_eq!(
+            answers,
+            [
+                ("mine", 0, Some(true)),
+                ("alpha", 1, Some(true)),
+                ("beta", 2, Some(false)),
+                ("gone", 7, None),
+            ]
+        );
     }
 
     #[test]
