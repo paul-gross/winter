@@ -215,10 +215,6 @@ pub trait OperationSpan {
 /// A root span, and the tracer its work runs under: through [`RootSpan::tracer`], `operation` opens a child of
 /// this root and `child_context` answers this root's context, so the git and child-process spans of the work
 /// nest under it.
-#[allow(
-    dead_code,
-    reason = "the dashboard's seams land before `dashboard::run` calls them"
-)]
 pub trait RootSpan: OperationSpan {
     /// The tracer the work of this root runs under.
     fn tracer(&self) -> &dyn CommandTracer;
