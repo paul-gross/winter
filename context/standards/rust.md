@@ -136,7 +136,7 @@ module is exercised through named facade re-exports and carries no module-wide d
 
 The `dashboard` module carries one module-wide `#![allow(dead_code, reason = "…")]`, an inner attribute of
 `dashboard.rs`: the terminal port and the seams that follow it land before `dashboard::run` calls them. The allowance
-goes when the `dashboard` command calls `dashboard::run`. The root-span items of `trace.rs` — `RootSpan`, `open_root`,
+goes when the `dashboard` command calls `dashboard::run`. The root-span items of `trace.rs` — `open_root`,
 `UnrecordedRoot`, and `roots` — carry the same allowance on each item until the dashboard's screens call them.
 
 Beyond the items and the module above, no other item of the library carries a lint attribute for code that nothing
