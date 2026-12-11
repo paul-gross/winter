@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::context::Context;
+use crate::dashboard::terminal::OpenTerminal;
 use crate::diagnostics::{self, Record};
 use crate::files::{OsFiles, OsLogFiles, OsProviderHost};
 use crate::logging::Level;
@@ -88,6 +89,8 @@ pub struct Invocation<'a> {
     pub tracer: &'a dyn CommandTracer,
     /// The host's HTTP adapter, borrowed by the invocation's provider host.
     pub http: &'a dyn HttpGet,
+    /// The host's terminal adapter, which a command opens when it draws full screen.
+    pub terminal: &'a dyn OpenTerminal,
     /// The home directories a leading `~` names, which the binary built once.
     pub homes: Homes,
 }
@@ -202,6 +205,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         interrupts,
         tracer,
         http,
+        terminal,
         homes,
     } = invocation;
 
@@ -259,6 +263,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 programs: &programs,
                 host: &host,
                 tracer,
+                terminal,
                 invoked: &invoked,
                 root: &options,
                 log,
@@ -303,6 +308,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             interrupts: &interrupts,
             tracer: &crate::trace::NoTrace,
             http: &crate::services::host::RefusingHttp,
+            terminal: &crate::dashboard::terminal::NoTerminal,
             homes: Homes {
                 own: None,
                 user: |_| None,
@@ -618,6 +624,7 @@ mod tests {
                 interrupts: &Interrupts::new(),
                 tracer: &crate::trace::NoTrace,
                 http: &http,
+                terminal: &crate::dashboard::terminal::NoTerminal,
                 homes: Homes {
                     own: None,
                     user: |_| None,
@@ -641,6 +648,68 @@ mod tests {
             })
             .collect();
         assert_eq!(*http.calls.lock().expect("calls"), expected);
+    }
+
+    #[test]
+    fn dispatched_commands_reach_the_invocations_terminal_port() {
+        use crate::dashboard::terminal::{OpenError, OpenTerminal, Terminal};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        struct Opener {
+            opened: AtomicUsize,
+        }
+        impl OpenTerminal for Opener {
+            fn open(&self) -> Result<Box<dyn Terminal + '_>, OpenError> {
+                self.opened.fetch_add(1, Ordering::SeqCst);
+                Err(OpenError::NoTerminal)
+            }
+        }
+        fn open_run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
+            assert!(matches!(cx.terminal.open(), Err(OpenError::NoTerminal)));
+            Termination::Success
+        }
+        static OPEN: Registration = Registration::Command {
+            args: show_args,
+            run: open_run,
+            hidden: false,
+        };
+        let entries = [Entry {
+            path: &["open"],
+            file: "crates/core/src/commands/open.rs",
+            registration: &OPEN,
+        }];
+        let opener = Opener::default();
+        let termination = run_with(
+            &entries,
+            Invocation {
+                args: vec!["open".into()],
+                cwd: Ok(PathBuf::from("/")),
+                env: ProcessEnv::from_vars([]),
+                identity: Identity {
+                    program: "winter-workspace",
+                    version: "0.1.0",
+                },
+                executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
+                stdin: &mut &b""[..],
+                inherit_stdin: false,
+                stdout: &mut Vec::new(),
+                stderr: &mut Vec::new(),
+                stdout_is_terminal: false,
+                stderr_is_terminal: false,
+                has_controlling_terminal: false,
+                interrupts: &Interrupts::new(),
+                tracer: &crate::trace::NoTrace,
+                http: &crate::services::host::RefusingHttp,
+                terminal: &opener,
+                homes: Homes {
+                    own: None,
+                    user: |_| None,
+                },
+            },
+        );
+        assert!(matches!(termination, Termination::Success));
+        assert_eq!(opener.opened.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -681,6 +750,7 @@ mod tests {
                 interrupts: &Interrupts::new(),
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
+                terminal: &crate::dashboard::terminal::NoTerminal,
                 homes: Homes {
                     own: None,
                     user: |_| None,
@@ -725,6 +795,7 @@ mod tests {
                     interrupts: &interrupts,
                     tracer: &crate::trace::NoTrace,
                     http: &crate::services::host::RefusingHttp,
+                    terminal: &crate::dashboard::terminal::NoTerminal,
                     homes: Homes {
                         own: None,
                         user: |_| None,

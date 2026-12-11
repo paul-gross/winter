@@ -18,6 +18,7 @@ mod config_merge;
 mod config_model;
 mod confirm;
 mod context;
+mod dashboard;
 mod diagnostics;
 mod diff;
 #[cfg(test)]
@@ -122,6 +123,9 @@ pub use config_model::{
     EnvCommand, EnvFormat, EnvValue, EnvVar, FileSizeLimits, GitIdentity, Keybindings, LoadMode,
     Nested, Ports, ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository,
     Vendor, VendorModel, Workspace, WorkspaceConfig, space_dir,
+};
+pub use dashboard::terminal::{
+    Key, KeyCode, Modifiers, OpenError, OpenTerminal, Terminal, TerminalEvent,
 };
 pub use diagnostics::Diagnostics;
 pub use env_create::worktree::{
