@@ -1,6 +1,6 @@
 //! The tmux service provider.
 
-mod client;
+pub(crate) mod client;
 pub(crate) mod declarations;
 mod doctor;
 mod launch;

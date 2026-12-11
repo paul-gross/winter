@@ -137,10 +137,6 @@ fn configuration_of(files: &dyn ReadFiles, root: &Path, backend: Backend) -> Con
 
 /// Whether `backend` has a configuration file under the current directory name in the workspace at `root`: the
 /// test [`active`] applies to each backend.
-#[allow(
-    dead_code,
-    reason = "the dashboard's overview calls it when its collection lands"
-)]
 pub(crate) fn configured(files: &dyn ReadFiles, root: &Path, backend: Backend) -> bool {
     matches!(
         configuration_of(files, root, backend),
