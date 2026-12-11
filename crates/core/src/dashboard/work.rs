@@ -325,6 +325,7 @@ impl Run<'_> {
 mod tests {
     use std::io;
     use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     use ratatui_core::terminal::Frame;
 
@@ -385,8 +386,6 @@ mod tests {
             Vec::new()
         }
     }
-
-    use std::time::Duration;
 
     struct NoPrograms;
 

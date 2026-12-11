@@ -253,21 +253,22 @@ to the mechanical OS host. Direct OS-host component tests that observe a live ch
 ignores them. `ReadFiles`, `WriteFiles`, `RunPrograms`, and `CommandTracer` are `Sync`, so their references may be
 shared with scoped workers. An operation span is created and dropped locally on its worker and need not be `Send`; the
 command span stays open until those operations end. Tracer state locks cover neither an operation handle's lifetime nor
-exporter work. These bounds grant no permission to start a thread. `bootstrap.rs`, for reconciliation, `fan_out.rs`, `dashboard/work.rs`, and
-`services/` may start scoped workers, and every worker must be joined before the call that started it returns, on
-failure as on success. The service workers use `std::thread::scope`: status has at most eight cells active, logs follow
-has one worker per routed provider, and a provider may have follow readers inside its own module. `ServiceProvider`,
-`ProviderHost`, and `LogSink` are `Sync`, as are the shared `ReadFiles`, `RunPrograms`, `Interrupts`, and `ProcessEnv`.
-For worker-local diagnostics and their replay, follow [rust.md](../standards/rust.md#output-and-environment-access).
-Service test scaffolding likewise gives each caller worker buffered `Diagnostics` for replay on the calling thread.
-Reconciliation has at most four repositories active at once. Its workers send events and completion messages over a
-bounded channel, which backpressures producers when full; the calling thread alone delivers events to the sink in
-arrival order, preserving each repository's event order. A sink error stops admission and further output and disconnects
-the receiver before joining, releasing blocked event and completion senders. Active workers finish and are joined before
-the original ending is returned. The reconciliation of an environment runs its worktrees on this same scheduler, which
-`bootstrap.rs` lends to `env_create.rs`, under the same bound and sink rules. No library worker may outlive its caller;
-Only the binary's `trace-export` and `http-client-init` threads may outlive their callers, under the caps and ownership
-rules described above. Reconciliation does not defer SIGINT.
+exporter work. These bounds grant no permission to start a thread. `bootstrap.rs`, for reconciliation, `fan_out.rs`,
+`dashboard/work.rs`, and `services/` may start scoped workers, and every worker must be joined before the call that
+started it returns, on failure as on success. The service workers use `std::thread::scope`: status has at most eight
+cells active, logs follow has one worker per routed provider, and a provider may have follow readers inside its own
+module. `ServiceProvider`, `ProviderHost`, and `LogSink` are `Sync`, as are the shared `ReadFiles`, `RunPrograms`,
+`Interrupts`, and `ProcessEnv`. For worker-local diagnostics and their replay, follow
+[rust.md](../standards/rust.md#output-and-environment-access). Service test scaffolding likewise gives each caller
+worker buffered `Diagnostics` for replay on the calling thread. Reconciliation has at most four repositories active at
+once. Its workers send events and completion messages over a bounded channel, which backpressures producers when full;
+the calling thread alone delivers events to the sink in arrival order, preserving each repository's event order. A sink
+error stops admission and further output and disconnects the receiver before joining, releasing blocked event and
+completion senders. Active workers finish and are joined before the original ending is returned. The reconciliation of
+an environment runs its worktrees on this same scheduler, which `bootstrap.rs` lends to `env_create.rs`, under the same
+bound and sink rules. No library worker may outlive its caller; Only the binary's `trace-export` and `http-client-init`
+threads may outlive their callers, under the caps and ownership rules described above. Reconciliation does not defer
+SIGINT.
 
 The program port runs git, `/bin/sh -c`, the `winter` CLI of a nested workspace, which is looked up in the `PATH` its
 child receives, or an argument vector, whose first argument names the program. A call chooses the process group of its
