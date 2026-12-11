@@ -873,6 +873,7 @@ mod tests {
             tracer,
             http: &crate::RefusingHttp,
             terminal: &crate::NoTerminal,
+            local_offset: time::UtcOffset::UTC,
             homes: Homes {
                 own: None,
                 user: |_| None,

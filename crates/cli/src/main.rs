@@ -93,6 +93,9 @@ fn main() -> ExitCode {
         // interrupt handler, which may run at any instant, reads no variable.
         trace::hide_generic_exporter_variables(&env);
     }
+    // The local offset is read here, while the process has one thread: `time` errs once another runs, and the
+    // tracer below starts one.
+    let local_offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     let tracer = trace::Tracer::new(trace_settings);
 
     let code = conclude(
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
                 http: &http::Http,
                 terminal: &terminal::TtyTerminal,
                 homes,
+                local_offset,
             })
         },
         || io::stdout().flush(),
