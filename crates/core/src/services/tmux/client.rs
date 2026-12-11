@@ -4,13 +4,17 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::declarations::Declarations;
 use super::{HEIGHT, MARK_SCOPE, MARK_WORKSPACE, SOCKET, WIDTH};
+use crate::files::ReadFiles;
 use crate::process::ProcessEnv;
 use crate::programs::{
     Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin, find_program,
+    is_timeout_ending,
 };
+use crate::services::host::ProviderHost;
 use crate::services::provider::{Invocation, ProviderFailure};
 
 /// The socket of the default server of the user, which no action of this provider reaches.
@@ -81,12 +85,21 @@ pub fn session_name(
     call: &Invocation<'_, '_>,
     scope: &str,
 ) -> Result<SessionName, ProviderFailure> {
+    session_name_for(declarations, call.service_prefix, scope)
+}
+
+/// [`session_name`] over a service prefix instead of an invocation.
+pub fn session_name_for(
+    declarations: &Declarations,
+    service_prefix: &str,
+    scope: &str,
+) -> Result<SessionName, ProviderFailure> {
     let declared = declarations
         .session_prefix
         .as_deref()
         .filter(|prefix| !prefix.is_empty());
     let prefix = declared
-        .or(Some(call.service_prefix).filter(|prefix| !prefix.is_empty()))
+        .or(Some(service_prefix).filter(|prefix| !prefix.is_empty()))
         .ok_or_else(|| {
             fail(format!(
                 "{scope}: no session prefix: neither `session_prefix` of the tmux declarations nor the \
@@ -164,21 +177,39 @@ impl<'a> TmuxClient<'a> {
     /// The client of the invocation, with the tmux of the snapshot's `PATH` found. Fails, before any program
     /// starts, when there is none.
     pub fn new(call: &Invocation<'a, '_>) -> Result<Self, ProviderFailure> {
-        let path = call.snapshot.get("PATH");
-        let tmux = find_program("tmux", path, call.root, &|candidate| {
-            call.host.is_executable(candidate)
+        Self::observer(
+            call.programs,
+            call.host,
+            call.files,
+            call.root,
+            call.snapshot,
+        )
+    }
+
+    /// A client for observation alone, which holds no invocation; [`TmuxClient::new`] is this over the
+    /// invocation's parts. Fails, before any program starts, when there is no tmux on the `PATH` of `snapshot`.
+    pub fn observer(
+        programs: &'a dyn RunPrograms,
+        host: &dyn ProviderHost,
+        files: &dyn ReadFiles,
+        root: &'a Path,
+        snapshot: &ProcessEnv,
+    ) -> Result<Self, ProviderFailure> {
+        let path = snapshot.get("PATH");
+        let tmux = find_program("tmux", path, root, &|candidate| {
+            host.is_executable(candidate)
         })
         .ok_or_else(|| {
             fail(
                 "tmux not found on PATH: install tmux, which the tmux provider requires".to_owned(),
             )
         })?;
-        let (env, remove) = server_environment(call.snapshot, call.root);
+        let (env, remove) = server_environment(snapshot, root);
         Ok(Self {
-            programs: call.programs,
+            programs,
             tmux,
-            cwd: call.root,
-            root: call.files.resolve(call.root).to_string_lossy().into_owned(),
+            cwd: root,
+            root: files.resolve(root).to_string_lossy().into_owned(),
             env,
             remove,
         })
@@ -224,9 +255,37 @@ impl<'a> TmuxClient<'a> {
         self.sessions_on(None)
     }
 
+    /// Whether the session `name` exists: `tmux -L winter has-session -t =<name>:`, killed after `timeout`. A
+    /// session that is not there, or no server, is `false`; any other ending, a timeout included, is a failure.
+    pub fn has_session(
+        &self,
+        name: &SessionName,
+        timeout: Duration,
+    ) -> Result<bool, ProviderFailure> {
+        let target = name.target();
+        let finished = self.run_words_timed(
+            &[
+                OsStr::new("has-session"),
+                OsStr::new("-t"),
+                OsStr::new(&target),
+            ],
+            Some(timeout),
+        )?;
+        let stderr_text = String::from_utf8_lossy(&finished.stderr);
+        match finished.exit {
+            Exit::Code(0) => Ok(true),
+            Exit::Code(1)
+                if no_server(&stderr_text) || stderr_text.contains("can't find session") =>
+            {
+                Ok(false)
+            }
+            _ => Err(self.failed(name, "has-session", &finished)),
+        }
+    }
+
     /// What `tmux -V` answers.
     pub(super) fn version(&self) -> Result<Finished, ProviderFailure> {
-        self.run_args(&[OsStr::new("-V")])
+        self.run_args(&[OsStr::new("-V")], None)
     }
 
     /// The `NAME=VALUE` lines of the global environment of the shared server; `None` when there is no server.
@@ -419,20 +478,34 @@ impl<'a> TmuxClient<'a> {
             .chain(words.iter().copied())
             .map(OsStr::new)
             .collect();
-        self.run_args(&words)
+        self.run_args(&words, None)
     }
 
     /// One call: `<tmux> -L winter <words>`, with the server environment.
     fn run_words(&self, words: &[&OsStr]) -> Result<Finished, ProviderFailure> {
+        self.run_words_timed(words, None)
+    }
+
+    /// [`Self::run_words`], killed after `timeout` when there is one.
+    fn run_words_timed(
+        &self,
+        words: &[&OsStr],
+        timeout: Option<Duration>,
+    ) -> Result<Finished, ProviderFailure> {
         let args: Vec<&OsStr> = [OsStr::new("-L"), OsStr::new(SOCKET)]
             .into_iter()
             .chain(words.iter().copied())
             .collect();
-        self.run_args(&args)
+        self.run_args(&args, timeout)
     }
 
-    /// One call: `<tmux> <words>`, with the server environment.
-    fn run_args(&self, words: &[&OsStr]) -> Result<Finished, ProviderFailure> {
+    /// One call: `<tmux> <words>`, with the server environment, killed after `timeout` when there is one. The
+    /// ending the port gives a call that timed out is a failure.
+    fn run_args(
+        &self,
+        words: &[&OsStr],
+        timeout: Option<Duration>,
+    ) -> Result<Finished, ProviderFailure> {
         let args: Vec<&OsStr> = std::iter::once(self.tmux.as_os_str())
             .chain(words.iter().copied())
             .collect();
@@ -442,19 +515,34 @@ impl<'a> TmuxClient<'a> {
             .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
             .collect();
         let remove: Vec<&OsStr> = self.remove.iter().map(OsString::as_os_str).collect();
-        self.programs
-            .run(&Call {
-                program: Program::Argv,
-                args: &args,
-                cwd: self.cwd,
-                timeout: None,
-                env: &env,
-                remove: &remove,
-                stdin: Stdin::Null,
-                group: Group::Inherit,
-                interrupts: None,
-            })
-            .map_err(|error| fail(format!("tmux could not be run: {error}")))
+        let call = Call {
+            program: Program::Argv,
+            args: &args,
+            cwd: self.cwd,
+            timeout,
+            env: &env,
+            remove: &remove,
+            stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
+        };
+        let finished = self
+            .programs
+            .run(&call)
+            .map_err(|error| fail(format!("tmux could not be run: {error}")))?;
+        match timeout {
+            Some(limit) if is_timeout_ending(&call, &finished) => Err(fail(format!(
+                "tmux {} gave no answer within {} s",
+                words
+                    .iter()
+                    .take(3)
+                    .map(|word| word.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                limit.as_secs()
+            ))),
+            _ => Ok(finished),
+        }
     }
 }
 
@@ -1086,5 +1174,115 @@ mod tests {
         );
         assert!(failure.message.contains("install"), "{}", failure.message);
         assert!(programs.started().is_empty());
+    }
+
+    #[test]
+    fn has_session_asks_for_the_exact_target_with_the_timeout_and_answers_by_exit() {
+        let timeout = std::time::Duration::from_secs(5);
+        let (answers, started) = run(
+            [
+                ok(""),
+                failing(1, "can't find session: winter-a"),
+                failing(1, "no server running on /tmp/tmux-1/winter"),
+            ],
+            |client| {
+                (0..3)
+                    .map(|_| client.has_session(&named("winter-a"), timeout))
+                    .collect::<Vec<_>>()
+            },
+        );
+
+        let answers: Vec<bool> = answers.into_iter().map(|a| a.expect("answer")).collect();
+        assert_eq!(answers, [true, false, false]);
+        assert_eq!(
+            started[0].args,
+            [TMUX, "-L", "winter", "has-session", "-t", "=winter-a:"]
+        );
+        assert!(started.iter().all(|call| call.timeout == Some(timeout)));
+    }
+
+    #[test]
+    fn has_session_fails_on_any_other_ending_naming_the_call_and_its_stderr() {
+        let (answer, _) = run([failing(2, "protocol version mismatch")], |client| {
+            client.has_session(&named("winter-a"), std::time::Duration::from_secs(5))
+        });
+
+        let failure = answer.expect_err("a failure");
+        assert!(failure.message.contains("has-session"), "{failure:?}");
+        assert!(failure.message.contains("protocol version mismatch"));
+    }
+
+    #[test]
+    fn has_session_that_times_out_says_it_gave_no_answer() {
+        let timeout = std::time::Duration::from_secs(3);
+        let line = format!(
+            "Timeout: the command \"{TMUX} -L winter has-session -t =winter-a:\" did not complete in 3 secs."
+        );
+        let timed_out = Finished {
+            exit: Exit::Signal(9),
+            stdout: Vec::new(),
+            stderr: line.into_bytes(),
+        };
+
+        let (answer, _) = run([timed_out], |client| {
+            client.has_session(&named("winter-a"), timeout)
+        });
+
+        assert_eq!(
+            answer.expect_err("a timeout").message,
+            "tmux -L winter has-session gave no answer within 3 s"
+        );
+    }
+
+    #[test]
+    fn every_other_call_still_has_no_timeout() {
+        let (_, started) = run([], |client| {
+            client.sessions().expect("sessions");
+            client.version().expect("version");
+        });
+
+        assert!(started.iter().all(|call| call.timeout.is_none()));
+    }
+
+    #[test]
+    fn an_observer_is_built_from_the_parts_and_fails_without_tmux_as_new_does() {
+        let programs = Recording::default();
+        let files = MemoryFiles::default();
+        let snapshot = snapshot(&[("PATH", "/usr/bin")]);
+
+        let found = TmuxClient::observer(&programs, &host(), &files, Path::new("/ws"), &snapshot);
+        let missing = TmuxClient::observer(
+            &programs,
+            &MemoryHost::default(),
+            &files,
+            Path::new("/ws"),
+            &snapshot,
+        );
+
+        assert!(found.is_ok());
+        assert!(
+            missing
+                .err()
+                .expect("no tmux")
+                .message
+                .contains("tmux not found on PATH")
+        );
+    }
+
+    #[test]
+    fn session_name_for_applies_the_same_rule_over_a_service_prefix() {
+        let named = |declared, service| session_name_for(&declaring(declared), service, "alpha");
+
+        assert_eq!(
+            named(Some("mine"), "acme").expect("name").as_str(),
+            "mine-alpha"
+        );
+        assert_eq!(named(None, "acme").expect("name").as_str(), "acme-alpha");
+        assert!(
+            named(None, "")
+                .expect_err("none")
+                .message
+                .contains("session_prefix")
+        );
     }
 }

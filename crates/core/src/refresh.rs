@@ -32,12 +32,14 @@ use crate::pins::outcome::{PinResult, rendered};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
 use crate::process::ProcessEnv;
+use crate::programs::RunPrograms;
 use crate::state_registry;
 use crate::targets::{self, Missing, Pattern, SelectError, Selected};
 use crate::termination::{
     ConfigError, EnvNameError, GitOperation, InternalError, RepoError, RepoMessage, SelectionError,
     Termination,
 };
+use crate::trace::CommandTracer;
 use crate::workspace_files::{PROJECTS_DIR, location};
 
 /// The module a record of a refresh names as its origin.
@@ -92,7 +94,17 @@ pub fn tracking_operand(
     repo: &str,
     path: &Path,
 ) -> Result<Option<String>, GitFailure> {
-    git::tracking(ports.programs, ports.tracer, repo, path)
+    tracking_operand_with(ports.programs, ports.tracer, repo, path)
+}
+
+/// [`tracking_operand`] over the programs and the tracer alone, for a caller that holds no [`Ports`].
+pub(crate) fn tracking_operand_with(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+) -> Result<Option<String>, GitFailure> {
+    git::tracking(programs, tracer, repo, path)
 }
 
 /// The refresh of one project through its source checkout.

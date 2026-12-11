@@ -287,7 +287,7 @@ fn targets_missing<'a>(
 
 /// Why the checkout at `path` cannot be acted on, if it cannot. No directory above `path` is searched for a
 /// repository.
-fn absence(files: &dyn ReadFiles, path: &Path) -> Option<Missing> {
+pub(crate) fn absence(files: &dyn ReadFiles, path: &Path) -> Option<Missing> {
     if !files.exists(path) {
         Some(Missing::Absent)
     } else if !locations::is_repository(files, path) {

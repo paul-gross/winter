@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::diagnostics::{self, Diagnostics};
+use crate::files::ReadFiles;
 use crate::workspace_files::provider_configs;
 use dispatch::{DispatchError, DispatchPorts};
 use docker::Docker;
@@ -120,14 +121,31 @@ enum Configuration {
 }
 
 fn configuration(ports: &DispatchPorts<'_>, backend: Backend) -> Configuration {
-    let [current, old] = provider_configs(&ports.workspace.root, backend.name());
-    if ports.files.exists(&current) {
+    configuration_of(ports.files, &ports.workspace.root, backend)
+}
+
+fn configuration_of(files: &dyn ReadFiles, root: &Path, backend: Backend) -> Configuration {
+    let [current, old] = provider_configs(root, backend.name());
+    if files.exists(&current) {
         Configuration::Current(current)
-    } else if ports.files.exists(&old) {
+    } else if files.exists(&old) {
         Configuration::Removed { old, new: current }
     } else {
         Configuration::Absent
     }
+}
+
+/// Whether `backend` has a configuration file under the current directory name in the workspace at `root`: the
+/// test [`active`] applies to each backend.
+#[allow(
+    dead_code,
+    reason = "the dashboard's overview calls it when its collection lands"
+)]
+pub(crate) fn configured(files: &dyn ReadFiles, root: &Path, backend: Backend) -> bool {
+    matches!(
+        configuration_of(files, root, backend),
+        Configuration::Current(_)
+    )
 }
 
 /// The provider of `ports` for `backend`; a configured backend is active only where there is one.
@@ -961,5 +979,24 @@ mod tests {
             collided(&fixture, |index| index.entries[1].declared = None),
             None
         );
+    }
+
+    #[test]
+    fn configured_is_true_exactly_where_configuration_is_current() {
+        let files = MemoryFiles::default().with(DOCKER, b"").with(OLD_TMUX, b"");
+        let root = Path::new("/ws");
+
+        assert!(configured(&files, root, Docker));
+        assert!(!configured(&files, root, Tmux), "removed layout");
+        assert!(!configured(&files, root, ProcessCompose), "absent");
+        for backend in Backend::ALL {
+            assert_eq!(
+                configured(&files, root, backend),
+                matches!(
+                    configuration_of(&files, root, backend),
+                    Configuration::Current(_)
+                )
+            );
+        }
     }
 }

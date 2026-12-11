@@ -40,6 +40,7 @@ use crate::targets::{self, Pattern, Selection};
 use crate::termination::{
     ConfigError, GitOperation, InternalError, RepoError, StatusCollectionError, Termination,
 };
+use crate::trace::CommandTracer;
 use crate::workspace_files::{PROJECTS_DIR, location};
 
 /// The module a record of the snapshot names as its origin.
@@ -120,20 +121,37 @@ pub fn probe(
     main_branch: &str,
     pinned: bool,
 ) -> Result<Probed, GitFailure> {
-    in_status_span(ports, repo, || {
-        read(ports.programs, repo, path, main_branch, pinned)
+    probe_with(
+        ports.programs,
+        ports.tracer,
+        repo,
+        path,
+        main_branch,
+        pinned,
+    )
+}
+
+/// [`probe`] over the programs and the tracer alone, for a caller that holds no [`Ports`].
+pub(crate) fn probe_with(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    repo: &str,
+    path: &Path,
+    main_branch: &str,
+    pinned: bool,
+) -> Result<Probed, GitFailure> {
+    in_status_span(tracer, repo, || {
+        read(programs, repo, path, main_branch, pinned)
     })
 }
 
 /// Runs `calls` under one `git status` operation span of the repository `repo`, marked failed on a repo error.
 fn in_status_span<T>(
-    ports: &Ports<'_>,
+    tracer: &dyn CommandTracer,
     repo: &str,
     calls: impl FnOnce() -> Result<T, GitFailure>,
 ) -> Result<T, GitFailure> {
-    let mut span = ports
-        .tracer
-        .operation(STATUS_SPAN, &[(REPO_ATTRIBUTE, repo)]);
+    let mut span = tracer.operation(STATUS_SPAN, &[(REPO_ATTRIBUTE, repo)]);
     let answer = calls();
     if matches!(answer, Err(GitFailure::Repo(_))) {
         span.failed(REPO_ERROR_TYPE);
@@ -1025,11 +1043,26 @@ fn environment(
 
 /// The branch of `origin` that the first of `worktrees` to follow one follows, the pinned ones aside.
 fn feature_branch(worktrees: &[Probed]) -> Option<String> {
-    worktrees
-        .iter()
-        .filter(|worktree| !worktree.row.pinned)
-        .find_map(|worktree| worktree.row.upstream.as_deref()?.strip_prefix("origin/"))
-        .map(str::to_owned)
+    followed(&worktrees.iter().collect::<Vec<_>>())
+        .first()
+        .map(|branch| (*branch).to_owned())
+}
+
+/// The distinct branches of `origin` that the unpinned `worktrees` follow, in order of first appearance.
+pub(crate) fn followed<'a>(worktrees: &[&'a Probed]) -> Vec<&'a str> {
+    let mut branches: Vec<&str> = Vec::new();
+    for worktree in worktrees.iter().filter(|worktree| !worktree.row.pinned) {
+        if let Some(branch) = worktree
+            .row
+            .upstream
+            .as_deref()
+            .and_then(|upstream| upstream.strip_prefix("origin/"))
+            && !branches.contains(&branch)
+        {
+            branches.push(branch);
+        }
+    }
+    branches
 }
 
 /// The rows of the source checkouts of `declared` that have work or drift, in order, then one for each
@@ -1077,7 +1110,7 @@ fn source_checkout(
     if !locations::is_repository(ports.files, path) {
         return Ok(CheckoutRow::zeros(repo));
     }
-    let (status, (behind, ahead)) = in_status_span(ports, repo, || {
+    let (status, (behind, ahead)) = in_status_span(ports.tracer, repo, || {
         let status = locations::status(ports.programs, path, repo)?;
         let counts = against_main(ports.programs, repo, path, main_branch, status.unborn)?;
         Ok((status, counts))
@@ -1097,13 +1130,7 @@ fn source_checkout(
 /// The state of the standalone `name` at `path`, ahead of and behind what its branch tracks.
 fn standalone(ports: &Ports<'_>, name: &str, path: &Path) -> Result<CheckoutRow, GitFailure> {
     let (programs, tracer) = (ports.programs, ports.tracer);
-    let branch = git::symbolic_head(programs, tracer, name, path, GitOperation::Tracking)?
-        .map(|branch| branch.to_string_lossy().into_owned());
-    let dirty = in_status_span(ports, name, || Ok(locations::dirty(programs, path, name)?))?;
-    let (ahead, behind) = match refresh::tracking_operand(ports, name, path)? {
-        Some(operand) => git::ahead_and_behind(programs, tracer, name, path, &operand)?,
-        None => (0, 0),
-    };
+    let (branch, dirty, ahead, behind) = tracked(programs, tracer, name, path)?;
     let work = git::local_work(programs, tracer, name, path)?;
     Ok(CheckoutRow {
         repo: name.to_owned(),
@@ -1114,6 +1141,24 @@ fn standalone(ports: &Ports<'_>, name: &str, path: &Path) -> Result<CheckoutRow,
         local_only_commits: work.commits,
         stashes: work.stashes,
     })
+}
+
+/// The branch, the changed paths, and the commits ahead of and behind what the branch tracks, of the checkout
+/// `name` at `path`, in that order; 0 and 0 when nothing is tracked.
+pub(crate) fn tracked(
+    programs: &dyn RunPrograms,
+    tracer: &dyn CommandTracer,
+    name: &str,
+    path: &Path,
+) -> Result<(Option<String>, u64, u64, u64), GitFailure> {
+    let branch = git::symbolic_head(programs, tracer, name, path, GitOperation::Tracking)?
+        .map(|branch| branch.to_string_lossy().into_owned());
+    let dirty = in_status_span(tracer, name, || Ok(locations::dirty(programs, path, name)?))?;
+    let (ahead, behind) = match refresh::tracking_operand_with(programs, tracer, name, path)? {
+        Some(operand) => git::ahead_and_behind(programs, tracer, name, path, &operand)?,
+        None => (0, 0),
+    };
+    Ok((branch, dirty, ahead, behind))
 }
 
 /// Warns that the standalone `name` has no row, and why.
@@ -1132,7 +1177,11 @@ fn warn_unread(diagnostics: &mut Diagnostics<'_>, name: &str, error: &RepoError)
 
 /// The layout `configured` comes to in a workspace of `envs` environments present and `projects` project
 /// entries.
-fn resolved_layout(configured: DashboardLayout, envs: usize, projects: usize) -> DashboardLayout {
+pub(crate) fn resolved_layout(
+    configured: DashboardLayout,
+    envs: usize,
+    projects: usize,
+) -> DashboardLayout {
     match configured {
         DashboardLayout::Auto if envs == 0 => DashboardLayout::ReposAsRows,
         DashboardLayout::Auto if projects == 1 => DashboardLayout::List,
@@ -1759,5 +1808,99 @@ mod tests {
 
         assert_eq!(feature_branch(&worktrees).as_deref(), Some("feature/one"));
         assert_eq!(feature_branch(&worktrees[..4]), None);
+    }
+
+    #[test]
+    fn followed_lists_the_distinct_origin_branches_of_unpinned_worktrees_in_order_of_first_appearance()
+     {
+        let worktrees = [
+            worktree("pinned", Some("origin/held"), true),
+            worktree("local", Some("main"), false),
+            worktree("api", Some("origin/two"), false),
+            worktree("web", Some("origin/one"), false),
+            worktree("cli", Some("origin/two"), false),
+        ];
+        let refs: Vec<&Probed> = worktrees.iter().collect();
+
+        assert_eq!(followed(&refs), ["two", "one"]);
+        assert_eq!(feature_branch(&worktrees).as_deref(), Some("two"));
+        assert!(followed(&refs[..2]).is_empty());
+    }
+
+    /// A git that answers a repository on `topic`, tracking `origin/topic`, three commits ahead of it and one
+    /// behind, with two changed paths and two commits ahead of `origin/main`.
+    struct Tracked;
+
+    impl RunPrograms for Tracked {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let args: Vec<String> = call
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let out: &[u8] = match args[0].as_str() {
+                "symbolic-ref" => b"refs/heads/topic\n",
+                "config" if args.last().is_some_and(|key| key.ends_with(".remote")) => b"origin\n",
+                "config" => b"refs/heads/topic\n",
+                "status" if args.iter().any(|arg| arg == "--porcelain=v2") => {
+                    b"# branch.oid abc\0# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +3 -1\0"
+                }
+                "status" => b" M a.txt\n M b.txt\n",
+                "rev-list" if args.iter().any(|arg| arg == "^origin/topic") => b"3\n",
+                "rev-list" if args.iter().any(|arg| arg == "^HEAD") => b"1\n",
+                "rev-list" if args.iter().any(|arg| arg == "--left-right") => b"0\t2\n",
+                "rev-list" => b"0\n",
+                "log" => b"subject\n",
+                _ => b"",
+            };
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: out.to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn probe_with_answers_what_probe_answers() {
+        let files = MemoryFiles::default();
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &Tracked,
+            tracer: &NoTrace,
+        };
+        let path = Path::new("/ws/alpha/api");
+
+        let through_ports = probe(&ports, "api", path, "main", false).expect("a probe");
+        let without = probe_with(&Tracked, &NoTrace, "api", path, "main", false).expect("a probe");
+
+        assert_eq!(without, through_ports);
+        assert_eq!(without.row.branch.as_deref(), Some("topic"));
+        assert_eq!(without.row.upstream.as_deref(), Some("origin/topic"));
+        assert_eq!(without.row.tracking_ahead, 3);
+        assert_eq!(without.row.tracking_behind, 1);
+    }
+
+    #[test]
+    fn tracked_answers_the_branch_dirt_and_counts_standalone_puts_in_its_row() {
+        let files = MemoryFiles::default();
+        let ports = Ports {
+            files: &files,
+            writer: &OsFiles,
+            programs: &Tracked,
+            tracer: &NoTrace,
+        };
+        let path = Path::new("/ws/lib");
+
+        let (branch, dirty, ahead, behind) =
+            tracked(&Tracked, &NoTrace, "lib", path).expect("the tracked state");
+        let row = standalone(&ports, "lib", path).expect("a row");
+
+        assert_eq!(branch.as_deref(), Some("topic"));
+        assert_eq!((ahead, behind), (3, 1));
+        assert_eq!(row.branch, branch);
+        assert_eq!(row.dirty, dirty);
+        assert_eq!((row.ahead_origin, row.behind_origin), (ahead, behind));
     }
 }

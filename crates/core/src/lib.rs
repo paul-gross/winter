@@ -316,7 +316,7 @@ pub use services::tmux::{
     preflight as tmux_preflight, runtime_environment as tmux_runtime_environment,
     scope_environment as tmux_scope_environment, select_patterns as tmux_select_patterns,
     select_target as tmux_select_target, session_name as tmux_session_name,
-    terminate as tmux_terminate,
+    session_name_for as tmux_session_name_for, terminate as tmux_terminate,
 };
 pub use services::{
     IndexEntry, ProviderIndex, ReadDeclared, SourcedCheck, active, declared_index, doctor_checks,

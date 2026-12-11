@@ -57,6 +57,19 @@ pub(crate) enum ListError {
     Internal(#[from] InternalError),
 }
 
+/// The singleton repositories `root` holds without declaring them, in listing order: `product` when
+/// `<root>/product` is a directory, then `harness` when `<root>/context/harness/.git` exists.
+pub(crate) fn implicit(files: &dyn ReadFiles, root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut found = Vec::new();
+    if files.is_dir(&root.join(PRODUCT_DIR)) {
+        found.push(("product", location(root, Path::new(PRODUCT_DIR))));
+    }
+    if files.exists(&root.join(HARNESS_DIR).join(".git")) {
+        found.push(("harness", location(root, Path::new(HARNESS_DIR))));
+    }
+    found
+}
+
 /// The repositories of the workspace of `start`, and its root.
 ///
 /// The workspace is loaded first. Then come the implicit repositories: `product` when `<root>/product` is a
@@ -79,19 +92,10 @@ pub(crate) fn list(
     let root = workspace.root;
     let config = workspace.config;
 
-    let mut listed = Vec::new();
-    if files.is_dir(&root.join(PRODUCT_DIR)) {
-        listed.push(Listed::Singleton {
-            name: "product",
-            path: location(&root, Path::new(PRODUCT_DIR)),
-        });
-    }
-    if files.exists(&root.join(HARNESS_DIR).join(".git")) {
-        listed.push(Listed::Singleton {
-            name: "harness",
-            path: location(&root, Path::new(HARNESS_DIR)),
-        });
-    }
+    let mut listed: Vec<Listed> = implicit(files, &root)
+        .into_iter()
+        .map(|(name, path)| Listed::Singleton { name, path })
+        .collect();
 
     if let Some(line) =
         drift::notice_line(&drift::detect(files, &root, &config.project_repositories)?)
@@ -2181,5 +2185,28 @@ path = \"vendor\"
                 Some("project_repository = []\n")
             );
         }
+    }
+
+    #[test]
+    fn implicit_repositories_are_product_for_a_directory_and_harness_for_a_git_entry() {
+        let root = Path::new("/ws");
+        let neither = MemoryFiles::default();
+        let both = MemoryFiles::default()
+            .dir("/ws/product")
+            .with("/ws/context/harness/.git", b"");
+        let harness = MemoryFiles::default().with("/ws/context/harness/.git", b"");
+
+        assert!(implicit(&neither, root).is_empty());
+        assert_eq!(
+            implicit(&both, root),
+            [
+                ("product", PathBuf::from("/ws/product")),
+                ("harness", PathBuf::from("/ws/context/harness"))
+            ]
+        );
+        assert_eq!(
+            implicit(&harness, root),
+            [("harness", PathBuf::from("/ws/context/harness"))]
+        );
     }
 }
