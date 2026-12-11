@@ -23,6 +23,7 @@ fancy-regex = "0.17"
 yaml-rust2 = { version = "0.13", default-features = false }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 ratatui-core = "0.1"
+ratatui-widgets = { version = "0.3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
