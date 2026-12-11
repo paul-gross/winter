@@ -872,6 +872,7 @@ mod tests {
             interrupts: &interrupts,
             tracer,
             http: &crate::RefusingHttp,
+            terminal: &crate::NoTerminal,
             homes: Homes {
                 own: None,
                 user: |_| None,

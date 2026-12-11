@@ -33,6 +33,7 @@ use winter_workspace_core::{
 
 mod http;
 mod interrupt;
+mod terminal;
 mod trace;
 
 // The tracer's in-memory invocations never make HTTP requests.
@@ -50,6 +51,20 @@ impl winter_workspace_core::HttpGet for RefusingHttp {
         Err(winter_workspace_core::HttpError::Connect(
             "HTTP is not configured".into(),
         ))
+    }
+}
+
+// The tracer's in-memory invocations open no terminal.
+#[cfg(test)]
+struct NoTerminal;
+
+#[cfg(test)]
+impl winter_workspace_core::OpenTerminal for NoTerminal {
+    fn open(
+        &self,
+    ) -> Result<Box<dyn winter_workspace_core::Terminal + '_>, winter_workspace_core::OpenError>
+    {
+        Err(winter_workspace_core::OpenError::NoTerminal)
     }
 }
 
@@ -104,6 +119,7 @@ fn main() -> ExitCode {
                 interrupts: &interrupt::INTERRUPTS,
                 tracer: &tracer,
                 http: &http::Http,
+                terminal: &terminal::TtyTerminal,
                 homes,
             })
         },

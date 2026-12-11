@@ -3,6 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 
+use crate::dashboard::terminal::OpenTerminal;
 use crate::files::{LogFiles, ReadFiles, ScratchFiles, WriteFiles};
 use crate::logging::Log;
 use crate::process::{Homes, Identity, Interrupts, ProcessEnv};
@@ -34,6 +35,7 @@ pub(crate) struct Context<'a> {
     pub programs: &'a dyn RunPrograms,
     pub host: &'a dyn ProviderHost,
     pub tracer: &'a dyn CommandTracer,
+    pub terminal: &'a dyn OpenTerminal,
     pub invoked: &'a Invoked,
     pub root: &'a RootOptions,
     pub log: Log,

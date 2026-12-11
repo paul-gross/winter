@@ -16,6 +16,18 @@ use winter_workspace_core::{
 };
 use winter_workspace_test_support::{PinnedEnv, TempTree};
 
+/// No in-process invocation opens a terminal.
+pub struct NoTerminal;
+
+impl winter_workspace_core::OpenTerminal for NoTerminal {
+    fn open(
+        &self,
+    ) -> Result<Box<dyn winter_workspace_core::Terminal + '_>, winter_workspace_core::OpenError>
+    {
+        Err(winter_workspace_core::OpenError::NoTerminal)
+    }
+}
+
 /// No in-process invocation makes a network request unless it supplies a scripted port.
 pub struct RefusingHttp;
 
@@ -182,6 +194,7 @@ impl InProcess {
             interrupts: &self.interrupts,
             tracer: &tracer,
             http: &RefusingHttp,
+            terminal: &NoTerminal,
             homes: self.homes,
         });
         Ended {
