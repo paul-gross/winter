@@ -5,10 +5,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ratatui_core::layout::{Constraint, Layout, Rect};
+use ratatui_core::style::{Modifier, Style};
+use ratatui_core::terminal::Frame;
+use ratatui_core::text::{Line, Span};
+use ratatui_widgets::paragraph::Paragraph;
+use ratatui_widgets::table::{Cell, Row, Table, TableState};
 use time::OffsetDateTime;
 
+use crate::dashboard::keys::ActionId;
+use crate::dashboard::terminal::{Key, KeyCode, Modifiers};
 use crate::dashboard::text::safe;
-use crate::dashboard::{Notice, Session, Severity};
+use crate::dashboard::work::{Done, Work};
+use crate::dashboard::{Notice, Screen, ScreenKind, Session, Severity, Transition};
 use crate::services::provider::ProviderFailure;
 use crate::termination::{ConfigError, InternalError, RepoError};
 
@@ -185,6 +194,309 @@ fn record_entry(session: &mut Session<'_>, failure: Failure) -> Option<String> {
         Some(message)
     } else {
         None
+    }
+}
+
+/// The text of the empty detail.
+const EMPTY: &str = "No errors captured in this session.";
+/// The table's column headings.
+const HEADINGS: [&str; 5] = ["Time", "Where", "git", "Exit", "Message"];
+/// The table's visible rows before the first draw measures them.
+const FIRST_PAGE: usize = 10;
+
+/// The history screen: a copy of the session's entries, newest first, with a row cursor and the detail of the
+/// selected row.
+pub(crate) struct HistoryScreen {
+    id: u64,
+    /// The copy taken when the screen was built and on r and c, newest first.
+    rows: Vec<Entry>,
+    cursor: usize,
+    /// Cells the table is scrolled left.
+    scroll: usize,
+    /// The table's visible rows, as the last draw measured them.
+    page: usize,
+}
+
+impl HistoryScreen {
+    pub(crate) fn new(id: u64, session: &Session<'_>) -> Self {
+        let mut screen = Self {
+            id,
+            rows: Vec::new(),
+            cursor: 0,
+            scroll: 0,
+            page: FIRST_PAGE,
+        };
+        screen.copy(session);
+        screen
+    }
+
+    fn copy(&mut self, session: &Session<'_>) {
+        self.rows = session.history.entries().iter().rev().cloned().collect();
+        self.cursor = 0;
+    }
+
+    fn move_to(&mut self, row: usize) {
+        self.cursor = row.min(self.rows.len().saturating_sub(1));
+    }
+
+    fn cells(entry: &Entry) -> [String; 5] {
+        let git = match &entry.subcommand {
+            Some(subcommand) => {
+                let mut parts = vec![subcommand.as_str()];
+                parts.extend(entry.args.iter().map(String::as_str));
+                one_line(&parts.join(" "))
+            }
+            None => "—".to_owned(),
+        };
+        [
+            clock(&entry.time),
+            one_line(&entry.location),
+            git,
+            entry.exit.map_or_else(|| "—".to_owned(), |e| e.to_string()),
+            one_line(&entry.message),
+        ]
+    }
+
+    /// The table's rows as drawn: each column padded to its widest cell, the row scrolled left by `scroll`.
+    fn table_lines(&self) -> Vec<String> {
+        self.lines_from(self.scroll)
+    }
+
+    /// The widest table row, in cells: the farthest the table scrolls left.
+    fn table_width(&self) -> usize {
+        self.lines_from(0)
+            .iter()
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn lines_from(&self, scroll: usize) -> Vec<String> {
+        let mut grid: Vec<[String; 5]> = vec![HEADINGS.map(str::to_owned)];
+        grid.extend(self.rows.iter().map(Self::cells));
+        let widths: Vec<usize> = (0..5)
+            .map(|c| grid.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))
+            .collect();
+        grid.iter()
+            .map(|row| {
+                let joined: Vec<String> = row
+                    .iter()
+                    .zip(&widths)
+                    .map(|(cell, w)| format!("{cell:<w$}"))
+                    .collect();
+                joined.join("  ").chars().skip(scroll).collect()
+            })
+            .collect()
+    }
+
+    fn detail(&self) -> Vec<Line<'static>> {
+        let Some(entry) = self.rows.get(self.cursor) else {
+            return vec![Line::from(Span::styled(
+                EMPTY,
+                Style::default().add_modifier(Modifier::DIM),
+            ))];
+        };
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let mut lines = Vec::new();
+        for line in safe(&entry.message).split('\n') {
+            lines.push(Line::from(Span::styled(line.to_owned(), bold)));
+        }
+        lines.push(Line::from(format!("when:   {}", iso(&entry.time))));
+        lines.push(Line::from(format!("where:  {}", safe(&entry.location))));
+        if let Some(repository) = &entry.repository {
+            lines.push(Line::from(format!("repo:   {}", safe(repository))));
+        }
+        if let Some(subcommand) = &entry.subcommand {
+            let mut parts: Vec<&str> = entry.program.as_deref().into_iter().collect();
+            parts.push(subcommand);
+            parts.extend(entry.args.iter().map(String::as_str));
+            lines.push(Line::from(format!("cmd:    $ {}", safe(&parts.join(" ")))));
+        }
+        if let Some(cwd) = &entry.cwd {
+            lines.push(Line::from(format!(
+                "cwd:    {}",
+                safe(&cwd.display().to_string())
+            )));
+        }
+        if let Some(exit) = entry.exit {
+            lines.push(Line::from(format!("exit:   {exit}")));
+        }
+        if let Some(stderr) = &entry.stderr {
+            lines.push(Line::from(Span::styled("stderr:", bold)));
+            for line in safe(stderr.trim()).split('\n') {
+                lines.push(Line::from(line.to_owned()));
+            }
+        }
+        lines
+    }
+}
+
+/// The first line of `text`, sanitized.
+fn one_line(text: &str) -> String {
+    safe(text).split('\n').next().unwrap_or_default().to_owned()
+}
+
+fn clock(time: &OffsetDateTime) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        time.hour(),
+        time.minute(),
+        time.second()
+    )
+}
+
+fn iso(time: &OffsetDateTime) -> String {
+    format!(
+        "{:04}-{:02}-{:02}T{}",
+        time.year(),
+        u8::from(time.month()),
+        time.day(),
+        clock(time)
+    )
+}
+
+fn plain(code: KeyCode) -> Key {
+    Key {
+        code,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn ctrl(code: KeyCode) -> Key {
+    Key {
+        code,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+/// The keys `on_key` takes: the one list `takes` answers from.
+fn taken(key: Key) -> bool {
+    [
+        plain(KeyCode::Char('q')),
+        plain(KeyCode::Char('c')),
+        plain(KeyCode::Char('r')),
+        plain(KeyCode::Up),
+        plain(KeyCode::Down),
+        plain(KeyCode::PageUp),
+        plain(KeyCode::PageDown),
+        ctrl(KeyCode::Home),
+        ctrl(KeyCode::End),
+        plain(KeyCode::Left),
+        plain(KeyCode::Right),
+        plain(KeyCode::Home),
+        plain(KeyCode::End),
+        plain(KeyCode::Tab),
+        plain(KeyCode::BackTab),
+        plain(KeyCode::Enter),
+    ]
+    .contains(&key)
+}
+
+impl Screen for HistoryScreen {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::History
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
+        let [header, table, detail] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Percentage(50),
+            Constraint::Fill(1),
+        ])
+        .areas::<3>(frame.area());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                safe(&session.title).into_owned(),
+                Style::default().add_modifier(Modifier::BOLD),
+            ))),
+            header,
+        );
+        self.page = usize::from(table.height).saturating_sub(1).max(1);
+        let lines = self.table_lines();
+        let top = self.cursor.saturating_sub(self.page - 1);
+        let mut rows = lines.into_iter();
+        let heading = Row::new([Cell::from(rows.next().unwrap_or_default())])
+            .style(Style::default().add_modifier(Modifier::BOLD));
+        let body: Vec<Row<'_>> = rows.map(|l| Row::new([Cell::from(l)])).collect();
+        let widget = Table::new(body, [Constraint::Fill(1)])
+            .header(heading)
+            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        let mut state = TableState::default().with_offset(top);
+        if !self.rows.is_empty() {
+            state.select(Some(self.cursor));
+        }
+        frame.render_stateful_widget(widget, table, &mut state);
+        let area: Rect = detail;
+        frame.render_widget(Paragraph::new(self.detail()), area);
+    }
+
+    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+
+    fn on_key(
+        &mut self,
+        key: Key,
+        session: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Option<Transition> {
+        if !taken(key) {
+            return None;
+        }
+        let last = self.rows.len().saturating_sub(1);
+        match (key.modifiers.ctrl, key.code) {
+            (false, KeyCode::Char('q')) => return Some(Transition::Pop),
+            (false, KeyCode::Char('c')) => {
+                session.history.clear();
+                self.copy(session);
+            }
+            (false, KeyCode::Char('r')) => self.copy(session),
+            (false, KeyCode::Up) => self.move_to(self.cursor.saturating_sub(1)),
+            (false, KeyCode::Down) => self.move_to(self.cursor + 1),
+            (false, KeyCode::PageUp) => self.move_to(self.cursor.saturating_sub(self.page)),
+            (false, KeyCode::PageDown) => self.move_to(self.cursor + self.page),
+            (true, KeyCode::Home) => self.move_to(0),
+            (true, KeyCode::End) => self.move_to(last),
+            (false, KeyCode::Left) => self.scroll = self.scroll.saturating_sub(1),
+            (false, KeyCode::Right) => self.scroll = (self.scroll + 1).min(self.table_width()),
+            (false, KeyCode::Home) => self.scroll = 0,
+            (false, KeyCode::End) => {
+                self.scroll = self.table_width();
+            }
+            _ => {}
+        }
+        Some(Transition::Stay)
+    }
+
+    fn takes(&self, key: Key) -> bool {
+        taken(key)
+    }
+
+    fn handles(&self, _: ActionId) -> bool {
+        false
+    }
+
+    fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+
+    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        vec![
+            (plain(KeyCode::Char('q')), "q".to_owned(), "Back"),
+            (plain(KeyCode::Char('c')), "c".to_owned(), "Clear"),
+            (plain(KeyCode::Char('r')), "r".to_owned(), "Refresh"),
+        ]
     }
 }
 
@@ -422,5 +734,333 @@ mod tests {
             "git error"
         );
         assert_eq!(Cause::Other(String::new()).title(), "git error");
+    }
+    use std::io;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::terminal::Terminal;
+
+    use crate::dashboard::work::SharedPorts;
+    use crate::logging::{Level, Log};
+    use crate::process::ProcessEnv;
+    use crate::programs::{Call, Finished, RunPrograms};
+    use crate::trace::NoTrace;
+
+    struct NoPrograms;
+
+    impl RunPrograms for NoPrograms {
+        fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+            Err(io::Error::other("no programs"))
+        }
+    }
+
+    /// Runs `body` with a `Work` over a `MemoryFiles`, no programs, and `host`.
+    fn with_work<R>(host: &MemoryHost, body: impl FnOnce(&mut Work<'_, '_>) -> R) -> R {
+        let files = MemoryFiles::default();
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let (sender, _done) = mpsc::channel();
+            let mut work = Work::new(
+                scope,
+                sender,
+                &stop,
+                SharedPorts {
+                    files: &files,
+                    programs: &NoPrograms,
+                    tracer: &NoTrace,
+                    host,
+                    start: Path::new("/ws"),
+                    env: &env,
+                    log: Log {
+                        threshold: Level::Warning,
+                        switched: false,
+                    },
+                },
+            );
+            body(&mut work)
+        })
+    }
+
+    fn drawn(screen: &mut HistoryScreen, session: &Session<'_>) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("a terminal");
+        terminal
+            .draw(|frame| screen.render(frame, session))
+            .expect("a draw");
+        let buffer = terminal.backend().buffer();
+        (0..24)
+            .map(|y| {
+                (0..120)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    fn press(
+        screen: &mut HistoryScreen,
+        session: &mut Session<'_>,
+        host: &MemoryHost,
+        key: Key,
+    ) -> Option<Transition> {
+        with_work(host, |work| screen.on_key(key, session, work))
+    }
+
+    fn three_failures<'h>(host: &'h MemoryHost) -> Session<'h> {
+        let mut session = a_session(host, UtcOffset::UTC);
+        record(&mut session, repo(&["origin", "main"]));
+        host.sleep(Duration::from_secs(1));
+        record(&mut session, other("plain one"));
+        host.sleep(Duration::from_secs(1));
+        let config = Cause::Config(Box::new(ConfigError::RootNotFound {
+            start: PathBuf::from("/x"),
+        }));
+        record(&mut session, failure(config));
+        session
+    }
+
+    fn find<'a>(lines: &'a [String], needle: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no row with {needle:?} in {lines:#?}"))
+    }
+
+    #[test]
+    fn the_table_lists_failures_newest_first() {
+        let host = MemoryHost::default();
+        let session = three_failures(&host);
+        let mut screen = HistoryScreen::new(5, &session);
+        let lines = drawn(&mut screen, &session);
+        assert_eq!(lines[0], "Winter Dashboard");
+        assert!(lines[1].starts_with("Time"), "{}", lines[1]);
+        assert!(lines[2].starts_with("00:00:02"), "{}", lines[2]);
+        assert!(lines[2].contains("no workspace found"), "{}", lines[2]);
+        assert!(lines[3].starts_with("00:00:01"), "{}", lines[3]);
+        assert!(lines[4].starts_with("00:00:00"), "{}", lines[4]);
+        let git = find(&lines, "00:00:00");
+        assert!(git.contains("fetch origin main"), "{git}");
+        assert!(git.contains("128"), "{git}");
+        assert!(git.contains("no `url` declared"), "{git}");
+        let none = find(&lines, "00:00:01");
+        assert_eq!(none.matches('—').count(), 2, "{none}");
+    }
+
+    #[test]
+    fn the_detail_of_a_repo_failure_lists_its_fields() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        let mut failing = call(&["origin", "main"]);
+        failing.stderr = Some("\n fatal: first\nsecond \n\n".to_owned());
+        record(&mut session, failure(Cause::Repo(Box::new(failing))));
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        let from = lines
+            .iter()
+            .position(|l| l.starts_with("no `url`"))
+            .expect("the message row");
+        let detail: Vec<&str> = lines[from..].iter().map(String::as_str).collect();
+        assert_eq!(
+            detail[..8],
+            [
+                "no `url` declared in config; cannot clone",
+                "when:   1970-01-01T00:00:00",
+                "where:  WorkspaceScreen.refresh(alpha/api)",
+                "repo:   alpha/api",
+                "cmd:    $ git fetch origin main",
+                "cwd:    /ws/api",
+                "exit:   128",
+                "stderr:",
+            ]
+        );
+        assert_eq!(detail[8..10], ["fatal: first", "second"]);
+        assert_eq!(detail[10], "");
+    }
+
+    #[test]
+    fn the_detail_of_a_config_failure_has_when_and_where_alone() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        let config = Cause::Config(Box::new(ConfigError::RootNotFound {
+            start: PathBuf::from("/x"),
+        }));
+        let mut entry = failure(config);
+        entry.repository = None;
+        record(&mut session, entry);
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        let from = lines
+            .iter()
+            .position(|l| l.starts_with("when:"))
+            .expect("when");
+        assert!(lines[from + 1].starts_with("where:"));
+        assert_eq!(lines[from + 2], "");
+    }
+
+    #[test]
+    fn a_message_of_several_lines_is_one_table_row_and_several_detail_rows() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        record(&mut session, other("top\nbottom"));
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        assert!(find(&lines, "00:00:00").ends_with("top"));
+        assert!(lines.iter().any(|l| l == "bottom"));
+    }
+
+    #[test]
+    fn an_empty_history_draws_no_row_and_the_dim_empty_text() {
+        let host = MemoryHost::default();
+        let session = a_session(&host, UtcOffset::UTC);
+        let mut screen = HistoryScreen::new(1, &session);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).expect("a terminal");
+        terminal
+            .draw(|frame| screen.render(frame, &session))
+            .expect("a draw");
+        let buffer = terminal.backend().buffer();
+        let lines = drawn(&mut screen, &session);
+        assert_eq!(lines[2], "");
+        let y = lines.iter().position(|l| l == EMPTY).expect("empty text");
+        assert!(buffer[(0, y as u16)].modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn a_failure_shows_only_after_r_and_c_clears_the_history() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        let mut screen = HistoryScreen::new(1, &session);
+        capture(&mut session, other("late"));
+        assert!(drawn(&mut screen, &session).iter().any(|l| l == EMPTY));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Char('r')));
+        let lines = drawn(&mut screen, &session);
+        assert!(lines.iter().any(|l| l.contains("late")));
+        assert!(!lines.iter().any(|l| l == EMPTY));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Char('c')));
+        assert!(drawn(&mut screen, &session).iter().any(|l| l == EMPTY));
+        assert!(session.history.entries().is_empty());
+        // The stamps went too: the same failure notifies again at once.
+        let before = session.notices.open(Duration::ZERO).count();
+        capture(&mut session, other("late"));
+        assert_eq!(session.notices.open(Duration::ZERO).count(), before + 1);
+    }
+
+    #[test]
+    fn the_cursor_moves_and_the_detail_follows() {
+        let host = MemoryHost::default();
+        let mut session = three_failures(&host);
+        let mut screen = HistoryScreen::new(1, &session);
+        let detail_of = |screen: &mut HistoryScreen, session: &Session<'_>| {
+            find(&drawn(screen, session), "when:").to_owned()
+        };
+        assert!(detail_of(&mut screen, &session).ends_with("00:00:02"));
+        for (key, time) in [
+            (plain(KeyCode::Down), "00:00:01"),
+            (plain(KeyCode::Down), "00:00:00"),
+            (plain(KeyCode::Down), "00:00:00"),
+            (plain(KeyCode::Up), "00:00:01"),
+            (ctrl(KeyCode::Home), "00:00:02"),
+            (ctrl(KeyCode::End), "00:00:00"),
+            (plain(KeyCode::PageUp), "00:00:02"),
+            (plain(KeyCode::PageDown), "00:00:00"),
+        ] {
+            assert_eq!(
+                press(&mut screen, &mut session, &host, key).map(|t| matches!(t, Transition::Stay)),
+                Some(true)
+            );
+            assert!(detail_of(&mut screen, &session).ends_with(time), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn left_right_home_and_end_scroll_the_table_alone() {
+        let host = MemoryHost::default();
+        let mut session = three_failures(&host);
+        let mut screen = HistoryScreen::new(1, &session);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Right));
+        let lines = drawn(&mut screen, &session);
+        assert!(lines[1].starts_with("ime"), "{}", lines[1]);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Left));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Left));
+        assert!(drawn(&mut screen, &session)[1].starts_with("Time"));
+        press(&mut screen, &mut session, &host, plain(KeyCode::End));
+        let lines = drawn(&mut screen, &session);
+        assert!(!lines[1].contains("Time"));
+        assert!(find(&lines, "when:").ends_with("00:00:02"));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Home));
+        assert!(drawn(&mut screen, &session)[1].starts_with("Time"));
+    }
+
+    #[test]
+    fn q_pops_and_the_rest_of_the_keys_are_taken_or_refused_together() {
+        let host = MemoryHost::default();
+        let mut session = three_failures(&host);
+        let mut screen = HistoryScreen::new(1, &session);
+        assert!(matches!(
+            press(&mut screen, &mut session, &host, plain(KeyCode::Char('q'))),
+            Some(Transition::Pop)
+        ));
+        for code in [KeyCode::Tab, KeyCode::BackTab, KeyCode::Enter] {
+            assert!(matches!(
+                press(&mut screen, &mut session, &host, plain(code)),
+                Some(Transition::Stay)
+            ));
+            assert_eq!(screen.cursor, 0);
+        }
+        let x = plain(KeyCode::Char('x'));
+        assert!(press(&mut screen, &mut session, &host, x).is_none());
+        assert!(!screen.takes(x));
+        for key in [
+            plain(KeyCode::Char('q')),
+            plain(KeyCode::Char('c')),
+            plain(KeyCode::Char('r')),
+            plain(KeyCode::Up),
+            plain(KeyCode::Down),
+            plain(KeyCode::PageUp),
+            plain(KeyCode::PageDown),
+            ctrl(KeyCode::Home),
+            ctrl(KeyCode::End),
+            plain(KeyCode::Left),
+            plain(KeyCode::Right),
+            plain(KeyCode::Home),
+            plain(KeyCode::End),
+            plain(KeyCode::Tab),
+            plain(KeyCode::BackTab),
+            plain(KeyCode::Enter),
+        ] {
+            assert!(screen.takes(key), "{key:?}");
+            assert!(press(&mut screen, &mut session, &host, key).is_some());
+        }
+        assert!(!screen.takes(ctrl(KeyCode::Char('q'))));
+        assert!(!screen.handles(ActionId("workspace.refresh")));
+        let footer: Vec<_> = screen
+            .own_footer()
+            .into_iter()
+            .map(|(_, t, l)| (t, l))
+            .collect();
+        assert_eq!(
+            footer,
+            [
+                ("q".to_owned(), "Back"),
+                ("c".to_owned(), "Clear"),
+                ("r".to_owned(), "Refresh")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_holding_escape_is_drawn_with_a_caret() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        record(&mut session, other("bad \u{1b}[31m"));
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        assert!(find(&lines, "00:00:00").ends_with("bad ^[[31m"));
+        assert!(lines.iter().any(|l| l == "bad ^[[31m"));
+        assert!(!lines.iter().any(|l| l.contains('\u{1b}')));
     }
 }
