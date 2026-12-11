@@ -15,8 +15,8 @@ use crate::config_model::Workspace;
 use crate::services::host::ProviderHost;
 
 use history::History;
-use keys::ActionId;
-use terminal::Key;
+use keys::{ActionId, Native};
+use terminal::{Key, KeyCode, Modifiers};
 use work::{Done, Work};
 
 pub(crate) mod history;
@@ -77,6 +77,36 @@ pub(crate) trait Screen {
     /// The screen's own fixed keys for the footer, as (key, key text, label), in footer order; the keymap's natives
     /// follow them.
     fn own_footer(&self) -> Vec<(Key, String, &'static str)>;
+}
+
+/// The footer of `screen`: its own keys, then each native whose key no own key repeats, that the screen does not
+/// take, whose action the screen handles, and that is not Ctrl+C or Ctrl+Q; as (key text, label).
+pub(crate) fn footer(screen: &dyn Screen, natives: &[Native]) -> Vec<(String, &'static str)> {
+    let own = screen.own_footer();
+    let quits = |key: Key| {
+        key.modifiers
+            == Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            }
+            && matches!(key.code, KeyCode::Char('c' | 'q'))
+    };
+    let mut entries: Vec<(String, &'static str)> = own
+        .iter()
+        .map(|(_, text, label)| (text.clone(), *label))
+        .collect();
+    entries.extend(
+        natives
+            .iter()
+            .filter(|n| {
+                !own.iter().any(|(key, _, _)| *key == n.key)
+                    && !screen.takes(n.key)
+                    && screen.handles(n.action)
+                    && !quits(n.key)
+            })
+            .map(|n| (n.text.clone(), n.label)),
+    );
+    entries
 }
 
 /// Which screen a [`Screen`] is, for the keymap's per-screen bindings.
@@ -171,6 +201,7 @@ impl<'h> Clock<'h> {
 
 #[cfg(test)]
 mod tests {
+    use super::keys::{DefaultKeys, KeyDispatch};
     use super::*;
     use crate::services::host::MemoryHost;
 
@@ -219,5 +250,122 @@ mod tests {
         assert_eq!(local, host.now());
         assert_eq!(local.offset(), offset);
         assert_eq!((local.hour(), local.minute(), local.second()), (5, 31, 30));
+    }
+
+    struct FooterScreen {
+        own: Vec<(Key, String, &'static str)>,
+        taken: Vec<Key>,
+        unhandled: Vec<&'static str>,
+    }
+
+    impl Screen for FooterScreen {
+        fn id(&self) -> u64 {
+            1
+        }
+        fn kind(&self) -> ScreenKind {
+            ScreenKind::Workspace
+        }
+        fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
+        fn on_action(
+            &mut self,
+            _: ActionId,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Transition {
+            Transition::Stay
+        }
+        fn on_key(
+            &mut self,
+            _: Key,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Option<Transition> {
+            None
+        }
+        fn takes(&self, key: Key) -> bool {
+            self.taken.contains(&key)
+        }
+        fn handles(&self, action: ActionId) -> bool {
+            !self.unhandled.contains(&action.0)
+        }
+        fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+            Transition::Stay
+        }
+        fn on_tick(
+            &mut self,
+            _: Duration,
+            _: &mut Session<'_>,
+            _: &mut Work<'_, '_>,
+        ) -> Transition {
+            Transition::Stay
+        }
+        fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+            self.own.clone()
+        }
+    }
+
+    fn key(c: char) -> Key {
+        Key {
+            code: KeyCode::Char(c),
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    fn screen() -> FooterScreen {
+        FooterScreen {
+            own: Vec::new(),
+            taken: Vec::new(),
+            unhandled: Vec::new(),
+        }
+    }
+
+    fn texts(screen: &FooterScreen, kind: ScreenKind) -> Vec<String> {
+        footer(screen, &DefaultKeys.natives(kind))
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect()
+    }
+
+    #[test]
+    fn the_default_footer_shows_each_screens_natives() {
+        let s = screen();
+        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "M", "q"]);
+        assert_eq!(texts(&s, ScreenKind::Worktree), ["r", "L", "q"]);
+        assert_eq!(texts(&s, ScreenKind::Standalone), ["r", "L", "q"]);
+    }
+
+    #[test]
+    fn a_taken_key_an_own_key_or_an_unhandled_action_hides_its_native() {
+        let mut s = screen();
+        s.taken = vec![key('r')];
+        assert_eq!(texts(&s, ScreenKind::Workspace), ["L", "t", "M", "q"]);
+        let mut s = screen();
+        s.own = vec![(key('r'), "r".to_owned(), "Own")];
+        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "M", "q"]);
+        assert_eq!(
+            footer(&s, &DefaultKeys.natives(ScreenKind::Workspace))[0].1,
+            "Own"
+        );
+        let mut s = screen();
+        s.unhandled = vec!["workspace.open_agent_matrix"];
+        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "q"]);
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_q_never_show() {
+        let ctrl = |c| Key {
+            code: KeyCode::Char(c),
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        };
+        let natives = [ctrl('c'), ctrl('q'), key('q')].map(|k| Native {
+            action: ActionId("x"),
+            key: k,
+            text: "t".to_owned(),
+            label: "l",
+        });
+        assert_eq!(footer(&screen(), &natives).len(), 1);
     }
 }
