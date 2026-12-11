@@ -8,16 +8,94 @@
 
 use std::time::Duration;
 
+use ratatui_core::terminal::Frame;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::config_model::Workspace;
 use crate::services::host::ProviderHost;
 
 use history::History;
+use keys::ActionId;
+use terminal::Key;
+use work::{Done, Work};
 
 pub(crate) mod history;
+pub(crate) mod keys;
 pub(crate) mod terminal;
 pub(crate) mod text;
+pub(crate) mod work;
+
+/// What every screen of the dashboard implements.
+pub(crate) trait Screen {
+    /// The instance id drawn when the screen was built (`Work`, `Ticket`); never `SESSION`.
+    fn id(&self) -> u64;
+
+    fn kind(&self) -> ScreenKind;
+
+    fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>);
+
+    fn on_action(
+        &mut self,
+        action: ActionId,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition;
+
+    /// A key no binding consumed: the screen's own keys (its navigation and fixed keys). `None` when the screen
+    /// does not take it, so the dispatch's native binding of that key, if any, runs instead.
+    fn on_key(
+        &mut self,
+        key: Key,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Option<Transition>;
+
+    /// Whether `on_key` takes `key` in the screen's present focus, without taking it: the footer hides a native
+    /// whose key the screen takes.
+    fn takes(&self, key: Key) -> bool;
+
+    /// Whether `on_action` does something with `action` on this screen; the footer shows no native of an action it
+    /// does not handle, so an action whose screen or work has not landed yet is neither run nor shown.
+    fn handles(&self, action: ActionId) -> bool;
+
+    /// A finished piece of work this screen started; stale generations never arrive here.
+    fn on_done(
+        &mut self,
+        done: Done,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition;
+
+    /// Called once per loop turn with the session clock, for polls, countdowns, and spinners.
+    fn on_tick(
+        &mut self,
+        now: Duration,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition;
+
+    /// The screen's own fixed keys for the footer, as (key, key text, label), in footer order; the keymap's natives
+    /// follow them.
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)>;
+}
+
+/// Which screen a [`Screen`] is, for the keymap's per-screen bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ScreenKind {
+    Workspace,
+    Worktree,
+    Standalone,
+    History,
+    Agents,
+}
+
+/// What a screen asks the loop to do with the stack after it handled an action, key, completion, or tick.
+pub(crate) enum Transition {
+    Stay,
+    Push(Box<dyn Screen>),
+    Pop,
+    Quit,
+}
 
 /// What every screen shares for the session.
 pub(crate) struct Session<'h> {

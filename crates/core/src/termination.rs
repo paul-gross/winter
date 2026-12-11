@@ -1,5 +1,6 @@
 //! How an invocation ends, and the errors an ending carries.
 
+use std::any::Any;
 use std::backtrace::Backtrace;
 use std::error::Error;
 use std::fmt;
@@ -288,6 +289,15 @@ pub enum ReservedLocation {
     /// `path` is the location of the standalone, whose first component the name would be.
     #[error("the standalone repository {name} is at {path}")]
     Standalone { name: String, path: String },
+}
+
+/// The text of a panic's `payload`: the message of a `&str` or `String` payload, else "a worker panicked".
+pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a worker panicked")
 }
 
 /// A float as Python's `repr` renders it: the shortest round-trip digits, an exponent written `e+20` or `e-05`.
@@ -4097,6 +4107,13 @@ mod tests {
             assert_eq!(error.to_string(), text);
             assert_eq!(ConfigError::ProvisionEntry(error).to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_panics_text_is_its_message_whatever_the_payload_string_type() {
+        assert_eq!(panic_text(&"static message"), "static message");
+        assert_eq!(panic_text(&String::from("owned message")), "owned message");
+        assert_eq!(panic_text(&42_u32), "a worker panicked");
     }
 
     #[test]
