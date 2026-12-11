@@ -93,6 +93,8 @@ pub struct Invocation<'a> {
     pub terminal: &'a dyn OpenTerminal,
     /// The home directories a leading `~` names, which the binary built once.
     pub homes: Homes,
+    /// The local UTC offset the binary read while the process had one thread; UTC where it could not.
+    pub local_offset: time::UtcOffset,
 }
 
 /// Whether a command has taken the interrupt over, and whether an interrupt arrived.
@@ -207,6 +209,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         http,
         terminal,
         homes,
+        local_offset,
     } = invocation;
 
     let Parsed { stage, outcome } = parse::parse(entries, &identity, &args);
@@ -269,6 +272,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 log,
                 interrupts,
                 homes: &homes,
+                local_offset,
             };
             run(&matches, &mut cx)
         }
@@ -309,6 +313,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             tracer: &crate::trace::NoTrace,
             http: &crate::services::host::RefusingHttp,
             terminal: &crate::dashboard::terminal::NoTerminal,
+            local_offset: time::UtcOffset::UTC,
             homes: Homes {
                 own: None,
                 user: |_| None,
@@ -625,6 +630,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &http,
                 terminal: &crate::dashboard::terminal::NoTerminal,
+                local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
                     user: |_| None,
@@ -702,6 +708,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
                 terminal: &opener,
+                local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
                     user: |_| None,
@@ -751,6 +758,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
                 terminal: &crate::dashboard::terminal::NoTerminal,
+                local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
                     user: |_| None,
@@ -796,6 +804,7 @@ mod tests {
                     tracer: &crate::trace::NoTrace,
                     http: &crate::services::host::RefusingHttp,
                     terminal: &crate::dashboard::terminal::NoTerminal,
+                    local_offset: time::UtcOffset::UTC,
                     homes: Homes {
                         own: None,
                         user: |_| None,

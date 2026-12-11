@@ -14,7 +14,7 @@ use crate::trace::CommandTracer;
 
 /// The working directory, environment, identity, and stream handles of one invocation, its file, scratch-file,
 /// log-file, and program ports, the tracer, the node being run, the root option values, what is logged, the
-/// interrupt state of the process, and the home directories a leading `~` names.
+/// interrupt state of the process, the home directories a leading `~` names, and the local UTC offset.
 #[allow(
     dead_code,
     reason = "the command contract: a field stays whether or not a present command reads it"
@@ -41,6 +41,8 @@ pub(crate) struct Context<'a> {
     pub log: Log,
     pub interrupts: &'a Interrupts,
     pub homes: &'a Homes,
+    /// The local UTC offset the binary read at start, which the dashboard's clock applies.
+    pub local_offset: time::UtcOffset,
 }
 
 /// The node being run, as the user typed it. For an alias the path holds the alias name.

@@ -195,6 +195,7 @@ impl InProcess {
             tracer: &tracer,
             http: &RefusingHttp,
             terminal: &NoTerminal,
+            local_offset: time::UtcOffset::UTC,
             homes: self.homes,
         });
         Ended {
