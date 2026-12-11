@@ -27,7 +27,9 @@ use super::provider::{
 };
 use crate::scope_env::LaunchEnvironment;
 
-pub use client::{Ownership, Pane, SessionName, SessionRow, TmuxClient, session_name};
+pub use client::{
+    Ownership, Pane, SessionName, SessionRow, TmuxClient, session_name, session_name_for,
+};
 pub use processes::{
     OsProcessTable, ProcessError, ProcessTable, Terminated, TerminationFailure, base_environment,
     terminate,
