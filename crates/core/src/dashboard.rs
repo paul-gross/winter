@@ -19,6 +19,7 @@ use keys::{ActionId, Native};
 use terminal::{Key, KeyCode, Modifiers};
 use work::{Done, Work};
 
+pub(crate) mod collect;
 pub(crate) mod history;
 pub(crate) mod keys;
 pub(crate) mod terminal;

@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
+use super::collect::{Overview, RefreshFailure};
 use super::{Screen, Session};
 use crate::diagnostics::Diagnostics;
 use crate::files::ReadFiles;
@@ -53,6 +54,8 @@ pub(crate) enum Outcome {
     /// A worker with nothing to report beyond its diagnostics. The variant keeps the type inhabited, so the worker's
     /// path from task to `Done` is reachable code before a leaf adds a real result.
     Nothing,
+    /// One refresh of the workspace overview.
+    Overview(Result<Overview, RefreshFailure>),
     #[cfg(test)]
     Test(u32),
 }
@@ -61,7 +64,7 @@ impl Outcome {
     /// What a `Done` that `accepts` drops still leaves in the session: nothing.
     pub(crate) fn dropped(self, _session: &mut Session<'_>) {
         match self {
-            Outcome::Nothing => {}
+            Outcome::Nothing | Outcome::Overview(_) => {}
             #[cfg(test)]
             Outcome::Test(_) => {}
         }
@@ -89,7 +92,7 @@ pub(crate) struct WorkerPorts<'p> {
     pub tracer: &'p dyn CommandTracer,
     pub host: &'p dyn ProviderHost,
     /// Whether the dashboard is quitting, or a newer start superseded this worker.
-    pub cancelled: &'p dyn Fn() -> bool,
+    pub cancelled: &'p (dyn Fn() -> bool + Sync),
     pub start: &'p Path,
     pub env: &'p ProcessEnv,
     pub log: Log,
@@ -450,7 +453,7 @@ mod tests {
     fn value(done: &Done) -> u32 {
         match done.outcome {
             Outcome::Test(n) => n,
-            Outcome::Nothing => 0,
+            Outcome::Nothing | Outcome::Overview(_) => 0,
         }
     }
 
