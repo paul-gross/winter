@@ -369,6 +369,47 @@ mod tests {
     }
 
     #[test]
+    fn complete_sequence_prefix_resolves_on_completion_timeout_or_break() {
+        let mut map = Keymap::build(&config(&[
+            ("workspace.open_log", "ab"),
+            ("workspace.cycle_layout", "abc"),
+        ]))
+        .unwrap();
+        let screen = ScreenKind::Workspace;
+        let (a, b, c, r) = (keys("a")[0], keys("b")[0], keys("c")[0], keys("r")[0]);
+        let ms = Duration::from_millis;
+        for start in [0, 2000, 4000] {
+            assert!(map.feed(screen, a, ms(start)).is_empty());
+            assert!(map.feed(screen, b, ms(start + 100)).is_empty());
+            assert_eq!(map.deadline(), Some(ms(start + 1100)));
+            match start {
+                0 => assert_eq!(
+                    map.feed(screen, c, ms(200)),
+                    [Fed::Action(ActionId("workspace.cycle_layout"))]
+                ),
+                2000 => {
+                    assert!(map.fire_due(screen, ms(3099)).is_empty());
+                    assert_eq!(
+                        map.fire_due(screen, ms(3100)),
+                        [ActionId("workspace.open_log")]
+                    );
+                }
+                _ => assert_eq!(
+                    map.feed(screen, r, ms(4200)),
+                    [
+                        Fed::Action(ActionId("workspace.open_log")),
+                        Fed::Key {
+                            key: r,
+                            native: Some(ActionId("workspace.refresh"))
+                        }
+                    ]
+                ),
+            }
+            assert_eq!(map.deadline(), None);
+        }
+    }
+
+    #[test]
     fn incomplete_and_cross_screen_holds_are_dropped() {
         let mut map = Keymap::build(&config(&[
             ("workspace.refresh", "abc"),
@@ -419,6 +460,15 @@ mod tests {
         ]))
         .unwrap();
         let now = Duration::ZERO;
+        assert_eq!(
+            map.natives(ScreenKind::Workspace)[0],
+            Native {
+                action: ActionId("workspace.refresh"),
+                key: keys("<S-tab>")[0],
+                text: "shift+tab".into(),
+                label: "Refresh",
+            }
+        );
         map.feed(ScreenKind::Workspace, keys("g")[0], now);
         assert_eq!(
             map.native(ScreenKind::Worktree, keys("q")[0]),
