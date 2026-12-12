@@ -2,21 +2,34 @@
 //! changed paths, and commit graph, and the drawing of it.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
-use ratatui_core::layout::{Constraint, Layout, Rect};
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span};
+use ratatui_core::widgets::StatefulWidget;
 use ratatui_widgets::paragraph::Paragraph;
+use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
-use super::collect::cause;
-use super::history::Cause;
+use super::collect::{
+    EnvState, Environment, Read, TargetFailure, TmuxSetup, TmuxState, cause, environment,
+};
+use super::history::{Cause, Failure, HistoryScreen, capture};
+use super::keys::ActionId;
+use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
-use super::work::WorkerPorts;
+use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
+use super::workspace::{Poll, branch_label, cell, env_title, refresh_status};
+use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
+use crate::config_model::Workspace;
 use crate::git::{self, GitFailure};
 use crate::locations;
-use crate::status::against_main;
+use crate::status::{Probed, against_main};
 use crate::targets;
+use crate::trace::roots;
 
 /// The changed paths the detail lists before it counts the rest.
 pub(crate) const MODIFIED_SHOWN: usize = 15;
@@ -309,6 +322,550 @@ pub(crate) fn draw(
         .collect();
     frame.render_widget(Paragraph::new(shown), graph_area);
 }
+
+/// The gap between the worktree table's columns.
+const COLUMN_GAP: usize = 2;
+const HEADINGS: [&str; 3] = ["Repo", "Branch", "Status"];
+
+/// Which pane the movement keys of the worktree detail move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    Table,
+    Graph,
+}
+
+/// The detail of one environment: its worktrees as a table, and the detail of the one under the cursor.
+///
+/// Every read uses `launch` and `tmux`: the screen never reloads the configuration or the tmux declarations.
+pub(crate) struct WorktreeDetail {
+    id: u64,
+    env: String,
+    launch: Arc<Workspace>,
+    tmux: Option<TmuxSetup>,
+    /// One per launch project entry, in project order.
+    rows: Vec<(String, Read<Probed>)>,
+    /// `None` before the first accepted refresh.
+    header: Option<Environment>,
+    /// The repository the detail is of.
+    focused: Option<String>,
+    cursor: usize,
+    pane: Pane,
+    detail: Option<RepoDetail>,
+    /// The first graph line shown, kept across loads and clamped to the graph.
+    scroll: usize,
+    poll: Poll,
+    /// What the last draw measured: the table's columns scrolled off to the left, its width and visible rows, the
+    /// first row shown, and the graph's height.
+    table_scroll: usize,
+    table_view: usize,
+    table_page: usize,
+    table_offset: usize,
+    graph_page: usize,
+}
+
+fn plain_key(code: KeyCode) -> Key {
+    Key {
+        code,
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn ctrl_key(code: KeyCode) -> Key {
+    Key {
+        code,
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+/// The keys `on_key` takes in `pane`: the one list `takes` answers from.
+fn taken(pane: Pane, key: Key) -> bool {
+    let both = [plain_key(KeyCode::Tab), plain_key(KeyCode::BackTab)];
+    let vertical = [
+        plain_key(KeyCode::Up),
+        plain_key(KeyCode::Down),
+        plain_key(KeyCode::PageUp),
+        plain_key(KeyCode::PageDown),
+        plain_key(KeyCode::Home),
+        plain_key(KeyCode::End),
+    ];
+    let sideways = [plain_key(KeyCode::Left), plain_key(KeyCode::Right)];
+    both.contains(&key)
+        || vertical.contains(&key)
+        || sideways.contains(&key)
+        || match pane {
+            Pane::Table => [
+                ctrl_key(KeyCode::Home),
+                ctrl_key(KeyCode::End),
+                plain_key(KeyCode::Enter),
+            ]
+            .contains(&key),
+            Pane::Graph => [ctrl_key(KeyCode::PageUp), ctrl_key(KeyCode::PageDown)].contains(&key),
+        }
+}
+
+impl WorktreeDetail {
+    pub(crate) fn new(
+        id: u64,
+        env: &str,
+        repo: &str,
+        launch: Arc<Workspace>,
+        tmux: Option<TmuxSetup>,
+    ) -> Self {
+        Self {
+            id,
+            env: env.to_owned(),
+            launch,
+            tmux,
+            rows: Vec::new(),
+            header: None,
+            focused: Some(repo.to_owned()),
+            cursor: 0,
+            pane: Pane::Table,
+            detail: None,
+            scroll: 0,
+            poll: Poll::new(),
+            table_scroll: 0,
+            table_view: 0,
+            table_page: 1,
+            table_offset: 0,
+            graph_page: 1,
+        }
+    }
+
+    /// Starts a refresh, superseding one that runs.
+    fn start_refresh(&mut self, work: &mut Work<'_, '_>, now: Duration) {
+        let launch = Arc::clone(&self.launch);
+        let tmux = self.tmux.clone();
+        let env = self.env.clone();
+        work.start(
+            self.id,
+            WorkKind::Refresh,
+            roots::REFRESH_WORKTREE,
+            move |ports, _| {
+                let (state, tmux, failures) = environment(ports, &launch, &env, tmux.as_ref());
+                Outcome::Environment(state, tmux, failures)
+            },
+        );
+        self.poll.started(now);
+    }
+
+    /// Starts the detail load of the focused repository, superseding one that runs.
+    fn load_detail(&mut self, work: &mut Work<'_, '_>) {
+        let Some(repo) = self.focused.clone() else {
+            return;
+        };
+        let path = self.launch.root.join(&self.env).join(&repo);
+        let main_branch = self
+            .launch
+            .config
+            .project_repositories
+            .iter()
+            .find(|entry| entry.common.name == repo)
+            .map(|entry| entry.common.main_branch.clone())
+            .unwrap_or_default();
+        work.start(
+            self.id,
+            WorkKind::Detail,
+            roots::LOAD_REPO_DETAIL,
+            move |ports, _| {
+                let read = read_detail(ports, &repo, &path, &main_branch, GraphFrom::BeyondMain);
+                Outcome::RepoDetail { repo, read }
+            },
+        );
+    }
+
+    fn refreshed(
+        &mut self,
+        (state, tmux, failures): (EnvState, Option<TmuxState>, Vec<TargetFailure>),
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) {
+        for failure in failures {
+            capture(
+                session,
+                Failure {
+                    location: format!(
+                        "WorktreeDetailScreen({}).refresh({})",
+                        self.env, failure.target
+                    ),
+                    repository: failure.repository,
+                    title: failure.cause.title(),
+                    cause: failure.cause,
+                },
+            );
+        }
+        let load = match &state {
+            EnvState::Read { cells, .. } => self.read_rows(cells),
+            EnvState::Unreadable => false,
+        };
+        self.header = Some(Environment {
+            name: self.env.clone(),
+            state,
+            tmux,
+        });
+        self.poll.finished(session.clock.monotonic());
+        if load {
+            self.load_detail(work);
+        }
+    }
+
+    /// Takes the rows of `cells`; whether a detail load follows.
+    fn read_rows(&mut self, cells: &[Read<Probed>]) -> bool {
+        let rows: Vec<(String, Read<Probed>)> = self
+            .launch
+            .config
+            .project_repositories
+            .iter()
+            .map(|entry| entry.common.name.clone())
+            .zip(cells.iter().cloned())
+            .collect();
+        let changed = rows
+            .iter()
+            .map(|(name, _)| name)
+            .ne(self.rows.iter().map(|(name, _)| name));
+        self.rows = rows;
+        let named = self
+            .focused
+            .as_ref()
+            .filter(|focused| self.rows.iter().any(|(name, _)| name == *focused))
+            .cloned();
+        self.focused = named.or_else(|| self.rows.first().map(|(name, _)| name.clone()));
+        if changed && let Some(focused) = &self.focused {
+            self.cursor = self
+                .rows
+                .iter()
+                .position(|(name, _)| name == focused)
+                .unwrap_or(0);
+        }
+        self.focused.is_some()
+    }
+
+    /// Moves the cursor to row `to`, clamped; a move to another row loads that row's detail.
+    fn move_to(&mut self, to: usize, work: &mut Work<'_, '_>) {
+        let Some(last) = self.rows.len().checked_sub(1) else {
+            return;
+        };
+        let to = to.min(last);
+        if to == self.cursor {
+            return;
+        }
+        self.cursor = to;
+        self.focused = Some(self.rows[to].0.clone());
+        self.load_detail(work);
+    }
+
+    fn scroll_table_to(&mut self, to: usize) {
+        self.table_scroll = to.min(self.max_table_scroll());
+    }
+
+    fn scroll_graph_to(&mut self, to: usize) {
+        self.scroll = to.min(self.max_graph_scroll());
+    }
+
+    fn table_width(&self) -> usize {
+        self.widths().iter().map(|w| usize::from(*w)).sum::<usize>() + COLUMN_GAP * 2
+    }
+
+    fn max_table_scroll(&self) -> usize {
+        self.table_width().saturating_sub(self.table_view)
+    }
+
+    fn max_graph_scroll(&self) -> usize {
+        self.detail
+            .as_ref()
+            .map_or(0, |detail| detail.graph.len())
+            .saturating_sub(self.graph_page)
+    }
+
+    fn texts(repo: &str, read: &Read<Probed>) -> [Line<'static>; 3] {
+        let branch = match read {
+            Read::Ok(probed) => Line::from(
+                probed
+                    .row
+                    .branch
+                    .as_deref()
+                    .map_or_else(|| "—".to_owned(), one_line),
+            ),
+            Read::Absent => Line::from("—"),
+            Read::Unreadable => Line::from(Span::styled("?", Style::new().fg(Color::Magenta))),
+        };
+        [Line::from(one_line(repo)), branch, cell(read)]
+    }
+
+    fn widths(&self) -> [u16; 3] {
+        let mut widths = HEADINGS.map(|heading| heading.chars().count());
+        for (repo, read) in &self.rows {
+            for (width, line) in widths.iter_mut().zip(Self::texts(repo, read)) {
+                *width = (*width).max(line.width());
+            }
+        }
+        widths.map(|width| u16::try_from(width).unwrap_or(u16::MAX))
+    }
+
+    /// Draws the table at `area`: the whole table into a buffer of its own width, then the part from the scroll on
+    /// into the frame.
+    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        self.table_page = usize::from(area.height).saturating_sub(1).max(1);
+        self.table_view = usize::from(area.width);
+        self.table_scroll = self.table_scroll.min(self.max_table_scroll());
+        if self.cursor < self.table_offset {
+            self.table_offset = self.cursor;
+        } else if self.cursor >= self.table_offset + self.table_page {
+            self.table_offset = self.cursor + 1 - self.table_page;
+        }
+        let widths = self.widths();
+        let heading =
+            Row::new(HEADINGS.map(Cell::from)).style(Style::new().add_modifier(Modifier::BOLD));
+        let body: Vec<Row<'static>> = self
+            .rows
+            .iter()
+            .map(|(repo, read)| Row::new(Self::texts(repo, read).map(Cell::from)))
+            .collect();
+        let widget = Table::new(body, widths.map(Constraint::Length))
+            .header(heading)
+            .column_spacing(COLUMN_GAP as u16)
+            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        let mut state = TableState::default().with_offset(self.table_offset);
+        if !self.rows.is_empty() {
+            state.select(Some(self.cursor));
+        }
+        let whole = Rect::new(
+            0,
+            0,
+            u16::try_from(self.table_width()).unwrap_or(u16::MAX),
+            area.height,
+        );
+        let mut buffer = Buffer::empty(whole);
+        StatefulWidget::render(widget, whole, &mut buffer, &mut state);
+        let target = frame.buffer_mut();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let Ok(from) = u16::try_from(usize::from(x) + self.table_scroll) else {
+                    break;
+                };
+                if from >= whole.width {
+                    break;
+                }
+                let mut shown = buffer[(from, y)].clone();
+                // A wide glyph cut by the left edge leaves its trailing half: blank it.
+                if x == 0 && self.table_scroll > 0 && shown.symbol().is_empty() {
+                    shown.set_symbol(" ");
+                }
+                target[(area.x + x, area.y + y)] = shown;
+            }
+        }
+    }
+
+    /// The title bar's left side: empty before the first refresh ends.
+    fn title(&self) -> Line<'static> {
+        let Some(header) = &self.header else {
+            return Line::default();
+        };
+        let label = match &header.state {
+            EnvState::Unreadable => branch_label(None),
+            EnvState::Read { following, .. } if following.branch.is_none() => {
+                "disconnected".to_owned()
+            }
+            EnvState::Read { following, .. } => branch_label(Some(following)),
+        };
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                env_title(header, true),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::raw(label),
+        ])
+    }
+}
+
+impl Screen for WorktreeDetail {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::Worktree
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
+        let [header, bar, table, detail] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Percentage(50),
+            Constraint::Fill(1),
+        ])
+        .areas::<4>(frame.area());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                safe(&session.title).into_owned(),
+                Style::new().add_modifier(Modifier::BOLD),
+            ))),
+            header,
+        );
+        frame.render_widget(Paragraph::new(self.title()), bar);
+        frame.render_widget(
+            Paragraph::new(refresh_status(&self.poll, session.clock.monotonic()))
+                .alignment(Alignment::Right),
+            bar,
+        );
+        self.draw_table(frame, table);
+        let info_height = self.detail.as_ref().map_or(0, |detail| info(detail).len());
+        self.graph_page = usize::from(detail.height)
+            .saturating_sub(info_height)
+            .max(1);
+        draw(frame, detail, self.detail.as_ref(), &mut self.scroll);
+    }
+
+    fn on_action(
+        &mut self,
+        action: ActionId,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        match action.0 {
+            "worktree.refresh" => self.start_refresh(work, session.clock.monotonic()),
+            "worktree.open_log" => {
+                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
+            }
+            "worktree.back" => return Transition::Pop,
+            "worktree.cursor_down" => self.move_to(self.cursor + 1, work),
+            "worktree.cursor_up" => self.move_to(self.cursor.saturating_sub(1), work),
+            "worktree.cursor_left" => self.scroll_table_to(self.table_scroll.saturating_sub(1)),
+            "worktree.cursor_right" => self.scroll_table_to(self.table_scroll + 1),
+            _ => {}
+        }
+        Transition::Stay
+    }
+
+    fn on_key(
+        &mut self,
+        key: Key,
+        _: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Option<Transition> {
+        if !taken(self.pane, key) {
+            return None;
+        }
+        let ctrl = key.modifiers.ctrl;
+        match (self.pane, ctrl, key.code) {
+            (_, false, KeyCode::Tab | KeyCode::BackTab) => {
+                self.pane = match self.pane {
+                    Pane::Table => Pane::Graph,
+                    Pane::Graph => Pane::Table,
+                };
+            }
+            (Pane::Table, false, KeyCode::Up) => {
+                self.move_to(self.cursor.saturating_sub(1), work);
+            }
+            (Pane::Table, false, KeyCode::Down) => self.move_to(self.cursor + 1, work),
+            (Pane::Table, false, KeyCode::PageUp) => {
+                self.move_to(self.cursor.saturating_sub(self.table_page), work);
+            }
+            (Pane::Table, false, KeyCode::PageDown) => {
+                self.move_to(self.cursor + self.table_page, work);
+            }
+            (Pane::Table, true, KeyCode::Home) => self.move_to(0, work),
+            (Pane::Table, true, KeyCode::End) => {
+                self.move_to(self.rows.len().saturating_sub(1), work);
+            }
+            (Pane::Table, false, KeyCode::Left) => {
+                self.scroll_table_to(self.table_scroll.saturating_sub(1));
+            }
+            (Pane::Table, false, KeyCode::Right) => self.scroll_table_to(self.table_scroll + 1),
+            (Pane::Table, false, KeyCode::Home) => self.scroll_table_to(0),
+            (Pane::Table, false, KeyCode::End) => self.scroll_table_to(usize::MAX),
+            (Pane::Graph, false, KeyCode::Up) => {
+                self.scroll_graph_to(self.scroll.saturating_sub(1));
+            }
+            (Pane::Graph, false, KeyCode::Down) => self.scroll_graph_to(self.scroll + 1),
+            (Pane::Graph, false, KeyCode::PageUp) => {
+                self.scroll_graph_to(self.scroll.saturating_sub(self.graph_page));
+            }
+            (Pane::Graph, false, KeyCode::PageDown) => {
+                self.scroll_graph_to(self.scroll + self.graph_page);
+            }
+            (Pane::Graph, false, KeyCode::Home) => self.scroll_graph_to(0),
+            (Pane::Graph, false, KeyCode::End) => self.scroll_graph_to(usize::MAX),
+            _ => {}
+        }
+        Some(Transition::Stay)
+    }
+
+    fn takes(&self, key: Key) -> bool {
+        taken(self.pane, key)
+    }
+
+    fn handles(&self, action: ActionId) -> bool {
+        [
+            "worktree.refresh",
+            "worktree.open_log",
+            "worktree.back",
+            "worktree.cursor_down",
+            "worktree.cursor_up",
+            "worktree.cursor_left",
+            "worktree.cursor_right",
+        ]
+        .contains(&action.0)
+    }
+
+    fn on_done(
+        &mut self,
+        done: Done,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        match done.outcome {
+            Outcome::Environment(state, tmux, failures) => {
+                self.refreshed((state, tmux, failures), session, work);
+            }
+            Outcome::RepoDetail {
+                read: Ok(detail), ..
+            } => self.detail = Some(detail),
+            Outcome::RepoDetail {
+                repo,
+                read: Err(cause),
+            } => capture(
+                session,
+                Failure {
+                    location: format!(
+                        "WorktreeDetailScreen({}).load_repo_detail({repo})",
+                        self.env
+                    ),
+                    repository: Some(repo),
+                    cause,
+                    title: "git error",
+                },
+            ),
+            other => other.dropped(session),
+        }
+        Transition::Stay
+    }
+
+    fn on_tick(
+        &mut self,
+        now: Duration,
+        _: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        let running = work.running(self.id, WorkKind::Refresh);
+        if self.poll.due(now, running) {
+            self.start_refresh(work, now);
+        }
+        Transition::Stay
+    }
+
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod worktree_tests;
 
 #[cfg(test)]
 mod tests {

@@ -26,9 +26,50 @@ const ORANGE: Color = Color::Indexed(208);
 /// When the refresh status last changed, as durations on the dashboard's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Poll {
+    /// Whether the first tick has come: it starts a refresh at once and anchors the schedule.
+    pub begun: bool,
     pub next: Duration,
     pub running_since: Option<Duration>,
     pub finished_at: Duration,
+}
+
+impl Poll {
+    /// A poll whose first tick has not come.
+    pub(crate) fn new() -> Self {
+        Self {
+            begun: false,
+            next: Duration::ZERO,
+            running_since: None,
+            finished_at: Duration::ZERO,
+        }
+    }
+
+    /// Whether the tick at `now` starts a refresh, and the schedule moved past it when it does: the first tick
+    /// always, then every [`POLL`] from that tick, never while a refresh of the screen runs (`running`).
+    pub(crate) fn due(&mut self, now: Duration, running: bool) -> bool {
+        if !self.begun {
+            self.begun = true;
+            self.next = now + POLL;
+            return true;
+        }
+        if running || now < self.next {
+            return false;
+        }
+        let missed = (now - self.next).as_nanos() / POLL.as_nanos() + 1;
+        self.next += POLL * u32::try_from(missed).unwrap_or(u32::MAX);
+        true
+    }
+
+    /// A refresh started at `now`, by the schedule or by a key.
+    pub(crate) fn started(&mut self, now: Duration) {
+        self.running_since = Some(now);
+    }
+
+    /// The refresh ended at `now`.
+    pub(crate) fn finished(&mut self, now: Duration) {
+        self.running_since = None;
+        self.finished_at = now;
+    }
 }
 
 fn dim() -> Style {
@@ -428,6 +469,7 @@ mod tests {
     #[test]
     fn a_running_refresh_shows_the_spinner_frame_and_refreshing() {
         let poll = Poll {
+            begun: true,
             next: Duration::ZERO,
             running_since: Some(Duration::from_secs(10)),
             finished_at: Duration::ZERO,
@@ -442,6 +484,7 @@ mod tests {
     #[test]
     fn a_finished_refresh_counts_down_to_the_next_poll() {
         let poll = Poll {
+            begun: true,
             next: Duration::ZERO,
             running_since: None,
             finished_at: Duration::from_secs(100),
@@ -451,5 +494,40 @@ mod tests {
             "18s"
         );
         assert_eq!(text(&refresh_status(&poll, Duration::from_secs(140))), "0s");
+    }
+
+    #[test]
+    fn the_first_tick_starts_a_refresh_and_the_schedule_runs_every_poll_from_it() {
+        let secs = Duration::from_secs;
+        let mut poll = Poll::new();
+        assert!(poll.due(secs(5), false), "the first tick starts");
+        assert!(!poll.due(secs(6), false));
+        assert!(!poll.due(secs(34), false));
+        assert!(poll.due(secs(35), false), "30 s after the first tick");
+        assert!(!poll.due(secs(36), false));
+        assert!(poll.due(secs(65), false), "60 s after the first tick");
+    }
+
+    #[test]
+    fn a_poll_never_starts_while_a_refresh_runs_and_the_next_tick_after_it_does() {
+        let secs = Duration::from_secs;
+        let mut poll = Poll::new();
+        assert!(poll.due(secs(0), false));
+        assert!(!poll.due(secs(30), true), "a refresh runs");
+        assert!(!poll.due(secs(31), true));
+        assert!(poll.due(secs(32), false), "due, and none runs now");
+        assert!(!poll.due(secs(33), false), "the schedule moved past it");
+        assert!(!poll.due(secs(59), false));
+        assert!(poll.due(secs(60), false), "anchored at the start");
+    }
+
+    #[test]
+    fn a_started_refresh_shows_running_and_a_finished_one_stamps_its_end() {
+        let mut poll = Poll::new();
+        poll.started(Duration::from_secs(3));
+        assert_eq!(poll.running_since, Some(Duration::from_secs(3)));
+        poll.finished(Duration::from_secs(9));
+        assert_eq!(poll.running_since, None);
+        assert_eq!(poll.finished_at, Duration::from_secs(9));
     }
 }

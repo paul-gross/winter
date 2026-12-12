@@ -1260,6 +1260,183 @@ impl WriteFiles for MemoryTree {
     }
 }
 
+/// The files of a dashboard session under test: one lock-guarded store that the test edits while the session's
+/// workers read it, with a read gate the test releases.
+///
+/// It reads and writes as the [`MemoryTree`] it wraps. [`hold`](Self::hold) makes each read of a path wait at the
+/// gate until [`release`](Self::release); reads of other paths pass. A held read waits outside the store's lock,
+/// so the test can write while it is held, and [`wait_held`](Self::wait_held) returns once a read has reached the
+/// gate, so a check made while it is held is deterministic.
+#[cfg(test)]
+pub(crate) struct SessionFiles {
+    tree: MemoryTree,
+    gate: std::sync::Mutex<GateState>,
+    changed: std::sync::Condvar,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct GateState {
+    held: Vec<PathBuf>,
+    /// The paths of the reads waiting at the gate.
+    waiting: Vec<PathBuf>,
+    /// Every path read, in order.
+    reads: Vec<PathBuf>,
+}
+
+#[cfg(test)]
+impl SessionFiles {
+    pub(crate) fn over(files: MemoryFiles) -> Self {
+        Self {
+            tree: MemoryTree::over(files),
+            gate: std::sync::Mutex::default(),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn gated(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes `content` at `path`, as a worker's next read of it sees.
+    pub(crate) fn put(&self, path: &str, content: &[u8]) {
+        self.tree
+            .replace(Path::new(path), None, content)
+            .expect("the tree takes the write");
+    }
+
+    /// Holds each read of `path` at the gate from now on.
+    pub(crate) fn hold(&self, path: &str) {
+        self.gated().held.push(PathBuf::from(path));
+    }
+
+    /// The path of every read so far, in order.
+    pub(crate) fn reads(&self) -> Vec<PathBuf> {
+        self.gated().reads.clone()
+    }
+
+    /// Lets the reads of `path` through, those waiting and those to come.
+    pub(crate) fn release(&self, path: &str) {
+        self.gated().held.retain(|held| held != Path::new(path));
+        self.changed.notify_all();
+    }
+
+    /// Waits until a read of `path` is at the gate.
+    pub(crate) fn wait_held(&self, path: &str) {
+        let mut state = self.gated();
+        while !state
+            .waiting
+            .iter()
+            .any(|waiting| waiting == Path::new(path))
+        {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+#[cfg(test)]
+impl ReadFiles for SessionFiles {
+    fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let mut state = self.gated();
+        state.reads.push(path.to_path_buf());
+        if state.held.iter().any(|held| held == path) {
+            state.waiting.push(path.to_path_buf());
+            self.changed.notify_all();
+            while state.held.iter().any(|held| held == path) {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if let Some(at) = state.waiting.iter().position(|waiting| waiting == path) {
+                state.waiting.remove(at);
+            }
+        }
+        drop(state);
+        self.tree.read(path)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.tree.is_file(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.tree.exists(path)
+    }
+
+    fn missing(&self, path: &Path) -> bool {
+        self.tree.missing(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.tree.is_dir(path)
+    }
+
+    fn is_executable(&self, path: &Path) -> bool {
+        self.tree.is_executable(path)
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<OsString>> {
+        self.tree.entries(path)
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<Option<PathBuf>> {
+        self.tree.read_link(path)
+    }
+}
+
+#[cfg(test)]
+impl WriteFiles for SessionFiles {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.tree.create_dir_all(path)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        self.tree.remove(path)
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        self.tree.remove_empty_dir(path)
+    }
+
+    fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+        self.tree.update(path, edit)
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        self.tree.symlink(target, link)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.tree.rename(from, to)
+    }
+
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.tree.rename_new(from, to)
+    }
+
+    fn exchange(&self, first: &Path, second: &Path) -> io::Result<()> {
+        self.tree.exchange(first, second)
+    }
+
+    fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.tree.copy_tree(from, to)
+    }
+
+    fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+        self.tree.replace(path, mode, content)
+    }
+
+    fn writable_mode(&self, path: &Path) -> io::Result<u32> {
+        self.tree.writable_mode(path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -1267,6 +1444,54 @@ mod tests {
     use winter_workspace_test_support::TempTree;
 
     use super::*;
+
+    #[test]
+    fn a_write_the_test_makes_is_read_by_the_next_read() {
+        let files = SessionFiles::over(MemoryFiles::default().with("/ws/a", b"one"));
+        assert_eq!(
+            files.read(Path::new("/ws/a")).expect("read"),
+            Some(b"one".to_vec())
+        );
+        files.put("/ws/a", b"two");
+        assert_eq!(
+            files.read(Path::new("/ws/a")).expect("read"),
+            Some(b"two".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_held_read_returns_once_the_test_releases_it_and_not_before() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let files = SessionFiles::over(
+            MemoryFiles::default()
+                .with("/ws/a", b"one")
+                .with("/ws/b", b"b"),
+        );
+        files.hold("/ws/a");
+        let returned = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let read = files.read(Path::new("/ws/a")).expect("read");
+                returned.store(true, Ordering::SeqCst);
+                read
+            });
+            files.wait_held("/ws/a");
+            assert!(!returned.load(Ordering::SeqCst), "held at the gate");
+            assert_eq!(
+                files.read(Path::new("/ws/b")).expect("read"),
+                Some(b"b".to_vec()),
+                "another path passes"
+            );
+            files.put("/ws/a", b"two");
+            assert!(
+                !returned.load(Ordering::SeqCst),
+                "a write does not release it"
+            );
+            files.release("/ws/a");
+            assert_eq!(reader.join().expect("joined"), Some(b"two".to_vec()));
+            assert!(returned.load(Ordering::SeqCst));
+        });
+    }
 
     #[test]
     fn a_log_file_is_created_appended_to_measured_renamed_and_removed() {

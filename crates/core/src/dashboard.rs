@@ -6,6 +6,7 @@
     reason = "the dashboard's seams land before `dashboard::run` calls them"
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ratatui_core::terminal::Frame;
@@ -17,7 +18,7 @@ use crate::services::host::ProviderHost;
 use history::History;
 use keys::{ActionId, Native};
 use terminal::{Key, KeyCode, Modifiers};
-use work::{Done, Work};
+use work::{Done, SESSION, Work};
 
 pub(crate) mod collect;
 pub(crate) mod detail;
@@ -120,6 +121,14 @@ pub(crate) enum ScreenKind {
     Standalone,
     History,
     Agents,
+}
+
+static SCREEN_IDS: AtomicU64 = AtomicU64::new(SESSION + 1);
+
+/// A fresh screen instance id: distinct from every other drawn in the process and never `SESSION`. A screen
+/// that opens another draws the other's id here, and derives none from its own.
+pub(crate) fn next_screen_id() -> u64 {
+    SCREEN_IDS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// What a screen asks the loop to do with the stack after it handled an action, key, completion, or tick.
@@ -370,5 +379,13 @@ mod tests {
             label: "l",
         });
         assert_eq!(footer(&screen(), &natives).len(), 1);
+    }
+
+    #[test]
+    fn screen_ids_are_distinct_and_never_the_sessions() {
+        let ids: Vec<u64> = (0..50).map(|_| next_screen_id()).collect();
+        let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), ids.len());
+        assert!(ids.iter().all(|id| *id != SESSION));
     }
 }
