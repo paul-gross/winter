@@ -32,6 +32,8 @@ pub(crate) mod workspace;
 #[cfg(test)]
 mod workspace_recovery_tests;
 #[cfg(test)]
+mod workspace_supersession_tests;
+#[cfg(test)]
 mod workspace_tests;
 #[cfg(test)]
 mod workspace_trace_tests;

@@ -1,5 +1,8 @@
 //! Recovery through the screen and its scoped refresh workers, over in-memory ports.
 
+#[path = "workspace_snapshot_tests.rs"]
+mod snapshot;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

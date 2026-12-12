@@ -1,0 +1,194 @@
+//! Navigation through the actual screen, worker and rendered cells.
+//!
+//! Registered as a child of `workspace_tests` to share its in-memory rig.
+
+use super::*;
+use crate::dashboard::keys::Fed;
+
+fn selected(buffer: &Buffer, text: &str) -> bool {
+    let area = buffer.area;
+    let len = text.chars().count() as u16;
+    (0..area.height).any(|y| {
+        (0..area.width.saturating_sub(len)).any(|x| {
+            let actual: String = (0..len).map(|dx| buffer[(x + dx, y)].symbol()).collect();
+            actual == text && buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+        })
+    })
+}
+
+fn dispatch(run: &mut Run<'_, '_>, key: Key) -> Option<Transition> {
+    let mut keys = DefaultKeys;
+    let events = keys.feed(ScreenKind::Workspace, key, Duration::ZERO);
+    for event in events {
+        match event {
+            Fed::Action(action) => {
+                if run.screen.handles(action) {
+                    return Some(
+                        run.screen
+                            .on_action(action, &mut run.session, &mut run.work),
+                    );
+                }
+            }
+            Fed::Key { key, native } => {
+                if let Some(result) = run.key(key) {
+                    return Some(result);
+                }
+                if let Some(action) = native.filter(|a| run.screen.handles(*a)) {
+                    return Some(
+                        run.screen
+                            .on_action(action, &mut run.session, &mut run.work),
+                    );
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn default_dispatch_jumps_and_focus_handoff_preserve_both_cursors() {
+    let rig = Rig::new("repos-as-rows");
+    rig.files.put(CONFIG, format!("env_aliases = [\"alpha\", \"beta\"]\n{PROJECTS}\n[[standalone_repository]]\nname = \"one\"\n[[standalone_repository]]\nname = \"two\"\n[tui.dashboard]\nlayout = \"repos-as-rows\"\n").as_bytes());
+    run(&rig, |run| {
+        assert!(matches!(
+            dispatch(run, ctrl(KeyCode::Char('j'))),
+            Some(Transition::Stay)
+        ));
+        run.open();
+        assert!(selected(&run.buffer(), "ws"));
+        run.key(key(KeyCode::Down));
+        assert!(selected(&run.buffer(), "one"));
+        assert!(matches!(
+            dispatch(run, ctrl(KeyCode::Char('j'))),
+            Some(Transition::Stay)
+        ));
+        run.key(key(KeyCode::Down));
+        run.key(key(KeyCode::Right));
+        assert!(selected(&run.buffer(), "·"));
+        assert!(matches!(
+            dispatch(run, ctrl(KeyCode::Char('k'))),
+            Some(Transition::Stay)
+        ));
+        assert!(selected(&run.buffer(), "one"));
+        run.key(ctrl(KeyCode::End));
+        run.key(key(KeyCode::Down));
+        run.key(key(KeyCode::Up));
+        run.key(key(KeyCode::Up));
+        assert!(selected(&run.buffer(), "two"));
+        assert!(dispatch(run, key(KeyCode::Char('M'))).is_none());
+        assert!(dispatch(run, key(KeyCode::Char('t'))).is_none());
+        assert!(matches!(
+            dispatch(run, key(KeyCode::Char('q'))),
+            Some(Transition::Quit)
+        ));
+    });
+}
+
+#[test]
+fn refresh_keeps_then_clamps_coordinates_in_both_tables() {
+    let rig = Rig::new("repos-as-rows");
+    rig.files.put(CONFIG, format!("env_aliases = [\"alpha\", \"beta\"]\n{PROJECTS}\n[[standalone_repository]]\nname = \"one\"\n[[standalone_repository]]\nname = \"two\"\n[tui.dashboard]\nlayout = \"repos-as-rows\"\n").as_bytes());
+    run(&rig, |run| {
+        run.open();
+        run.key(ctrl(KeyCode::End));
+        run.action("workspace.jump_next");
+        run.key(ctrl(KeyCode::End));
+        run.key(key(KeyCode::End));
+        run.action("workspace.refresh");
+        assert!(run.next().0);
+        assert!(selected(&run.buffer(), "·"));
+
+        rig.files.put(CONFIG, b"env_aliases = [\"alpha\"]\nmain_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n[tui.dashboard]\nlayout = \"repos-as-rows\"\n");
+        run.action("workspace.refresh");
+        assert!(run.next().0);
+        let buffer = run.buffer();
+        assert!(selected(&buffer, "·"));
+        run.key(key(KeyCode::Home));
+        assert!(selected(&run.buffer(), "api"));
+        run.action("workspace.jump_prev");
+        // The workspace root is the only remaining standalone row in this fixture.
+        assert!(selected(&run.buffer(), "ws"));
+    });
+}
+
+#[test]
+fn table_and_grid_scroll_to_selected_rows_and_columns() {
+    let rig = Rig::new("repos-as-rows");
+    let mut config = String::from("env_aliases = [\"alpha\", \"beta\"]\nmain_branch = \"main\"\n");
+    for i in 0..20 {
+        config.push_str(&format!("[[standalone_repository]]\nname = \"s{i:02}\"\n"));
+        config.push_str(&format!("[[project_repository]]\nname = \"p{i:02}\"\n"));
+    }
+    config.push_str("[tui.dashboard]\nlayout = \"repos-as-rows\"\n");
+    rig.files.put(CONFIG, config.as_bytes());
+    rig.files.put("/ws/alpha/p00/.git", b"gitdir: /elsewhere\n");
+    run(&rig, |run| {
+        run.open();
+        let mut terminal = Terminal::new(TestBackend::new(80, 35)).unwrap();
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        run.key(ctrl(KeyCode::End));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(selected(terminal.backend().buffer(), "s19"));
+        run.key(key(KeyCode::PageUp));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(!selected(terminal.backend().buffer(), "s19"));
+        run.key(key(KeyCode::End));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        let text = format!("{:?}", terminal.backend().buffer());
+        assert!(text.contains("Latest Commit"), "{text}");
+        run.key(key(KeyCode::Home));
+        run.action("workspace.jump_next");
+        run.key(ctrl(KeyCode::End));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(selected(terminal.backend().buffer(), "p19"));
+        run.key(key(KeyCode::PageUp));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(!selected(terminal.backend().buffer(), "p19"));
+    });
+}
+
+#[test]
+fn table_end_scrolls_only_when_columns_do_not_fit() {
+    let rig = Rig::new("repos-as-rows");
+    run(&rig, |run| {
+        run.open();
+        let mut wide = Terminal::new(TestBackend::new(160, 45)).unwrap();
+        wide.draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        run.key(key(KeyCode::End));
+        run.key(key(KeyCode::Right));
+        wide.draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        let header: String = (0..160)
+            .map(|x| wide.backend().buffer()[(x, 4)].symbol())
+            .collect();
+        assert!(
+            header.contains("Repositories") && header.contains("Latest Commit"),
+            "{header}"
+        );
+        let mut narrow = Terminal::new(TestBackend::new(50, 45)).unwrap();
+        narrow
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        run.key(key(KeyCode::End));
+        narrow
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        let header: String = (0..50)
+            .map(|x| narrow.backend().buffer()[(x, 4)].symbol())
+            .collect();
+        assert!(header.contains("Latest Commit"), "{header}");
+    });
+}

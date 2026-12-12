@@ -593,15 +593,27 @@ fn r_while_a_refresh_runs_starts_one_and_the_older_done_is_dropped() {
         run.tick(0);
         run.action("worktree.refresh");
         latch.open();
-        let first = run.next();
-        let second = run.next();
-        let mut seen = [first, second];
+        // The accepted refresh can start and finish its detail load before the cancelled
+        // refresh reports back. Collect by kind rather than assuming channel order.
+        let mut seen = Vec::new();
+        let mut detail_delivered = false;
+        for _ in 0..3 {
+            let done = run.next();
+            if done.1.kind == WorkKind::Refresh {
+                seen.push(done);
+            } else if done.1.kind == WorkKind::Detail {
+                detail_delivered = done.0;
+            }
+        }
         seen.sort_by_key(|(_, ticket)| ticket.generation);
         assert_eq!(
-            seen.map(|(delivered, ticket)| (delivered, ticket.generation)),
+            seen.iter()
+                .map(|(delivered, ticket)| (*delivered, ticket.generation))
+                .collect::<Vec<_>>(),
             [(false, 1), (true, 2)]
         );
-        assert_eq!(run.settle(1), 1);
+        assert!(detail_delivered);
+        run.reap();
     });
 }
 

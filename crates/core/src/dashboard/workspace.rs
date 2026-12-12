@@ -291,6 +291,7 @@ pub(crate) struct WorkspaceScreen {
     table_cursor: usize,
     grid_cursor: (usize, usize),
     table_scroll: usize,
+    table_scroll_max: usize,
     table_offset: usize,
     grid_offset: usize,
     grid_start: usize,
@@ -327,6 +328,7 @@ impl WorkspaceScreen {
             table_cursor: 0,
             grid_cursor: (0, 0),
             table_scroll: 0,
+            table_scroll_max: 0,
             table_offset: 0,
             grid_offset: 0,
             grid_start: 0,
@@ -611,6 +613,27 @@ fn legend(tmux: bool) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Measure using the same word wrapping and cell widths as the paragraph that will be drawn.
+fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
+    if width == 0 || limit == 0 {
+        return 0;
+    }
+    let height = u16::try_from(line.width().saturating_add(1))
+        .unwrap_or(u16::MAX)
+        .min(limit);
+    let area = ratatui_core::layout::Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    ratatui_core::widgets::Widget::render(
+        Paragraph::new(line.clone()).wrap(Wrap { trim: false }),
+        area,
+        &mut buffer,
+    );
+    (0..height)
+        .rev()
+        .find(|&y| (0..width).any(|x| buffer[(x, y)].symbol() != " "))
+        .map_or(1, |y| y + 1)
+}
+
 impl Screen for WorkspaceScreen {
     fn id(&self) -> u64 {
         self.id
@@ -664,14 +687,44 @@ impl Screen for WorkspaceScreen {
             layout_name(layout).to_owned()
         };
         let legend_line = legend(o.tmux.is_some());
-        let reserved = if matches!(&self.view, View::Shown { stale: Some(_), .. }) {
-            24
-        } else {
-            4
+        let stale = match &self.view {
+            View::Shown { stale: Some(t), .. } => format!(
+                "stale since {:02}:{:02}:{:02} ",
+                t.hour(),
+                t.minute(),
+                t.second()
+            ),
+            _ => String::new(),
         };
-        let legend_width = usize::from(body.width.saturating_sub(reserved).max(1));
-        let legend_height =
-            u16::try_from(legend_line.width().div_ceil(legend_width).max(1)).unwrap_or(u16::MAX);
+        let mut status_line = vec![Span::styled(
+            stale,
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )];
+        status_line.extend(workspace_refresh_status(&self.poll, session.clock.monotonic()).spans);
+        let status_line = Line::from(status_line);
+        let status_width = u16::try_from(status_line.width())
+            .unwrap_or(u16::MAX)
+            .min(body.width);
+        let legend_height = wrapped_height(
+            &legend_line,
+            body.width.saturating_sub(status_width),
+            body.height,
+        );
+        let mut service = vec![Span::styled(
+            "Services  ",
+            Style::new().add_modifier(Modifier::BOLD),
+        )];
+        if o.environments.is_empty() {
+            service.push(Span::styled("No worktrees", dim()));
+        }
+        for e in &o.environments {
+            if let Some(badge) = e.tmux {
+                service.push(Span::raw(format!("{} ", tmux_badge(badge))));
+            }
+            service.push(Span::raw(format!("{}  ", one_line(&e.name))));
+        }
+        let service = Line::from(service);
+        let services_height = wrapped_height(&service, body.width, 6).saturating_add(1);
         let table_height = (o.table.len() + 1).min(12) as u16;
         let [label1, table_area, label2, grid_area, status, services] = Layout::vertical([
             Constraint::Length(3),
@@ -679,7 +732,7 @@ impl Screen for WorkspaceScreen {
             Constraint::Length(4),
             Constraint::Min(0),
             Constraint::Length(legend_height),
-            Constraint::Length(2),
+            Constraint::Length(services_height),
         ])
         .areas(body);
         frame.render_widget(
@@ -691,10 +744,19 @@ impl Screen for WorkspaceScreen {
                 horizontal: 0,
             }),
         );
+        let table_widths = [40u16, 20, 20, 30];
+        let table_scroll_max = (0..table_widths.len())
+            .find(|&start| {
+                let suffix = &table_widths[start..];
+                suffix.iter().copied().sum::<u16>() + suffix.len().saturating_sub(1) as u16
+                    <= table_area.width
+            })
+            .unwrap_or(table_widths.len() - 1);
+        let table_scroll = self.table_scroll.min(table_scroll_max);
         let headings = Row::new(
             ["Repositories", "Branch", "Status", "Latest Commit"]
                 .into_iter()
-                .skip(self.table_scroll),
+                .skip(table_scroll),
         )
         .style(Style::new().add_modifier(Modifier::BOLD));
         let rows: Vec<_> = o
@@ -729,13 +791,13 @@ impl Screen for WorkspaceScreen {
                         Cell::from(latest),
                     ]
                     .into_iter()
-                    .skip(self.table_scroll),
+                    .skip(table_scroll),
                 )
             })
             .collect();
-        let widths = [40, 20, 20, 30]
+        let widths = table_widths
             .into_iter()
-            .skip(self.table_scroll)
+            .skip(table_scroll)
             .map(Constraint::Length)
             .collect::<Vec<_>>();
         let mut state = TableState::default().with_offset(self.table_offset);
@@ -832,24 +894,6 @@ impl Screen for WorkspaceScreen {
                 frame.buffer_mut()[(grid_area.x + x, grid_area.y + y)] = shown;
             }
         }
-        let stale = match &self.view {
-            View::Shown { stale: Some(t), .. } => format!(
-                "stale since {:02}:{:02}:{:02} ",
-                t.hour(),
-                t.minute(),
-                t.second()
-            ),
-            _ => String::new(),
-        };
-        let mut status_line = vec![Span::styled(
-            stale,
-            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )];
-        status_line.extend(workspace_refresh_status(&self.poll, session.clock.monotonic()).spans);
-        let status_line = Line::from(status_line);
-        let status_width = u16::try_from(status_line.width())
-            .unwrap_or(u16::MAX)
-            .min(status.width);
         let [legend_area, refresh_area] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(status_width)])
                 .areas(status);
@@ -863,26 +907,16 @@ impl Screen for WorkspaceScreen {
             Paragraph::new(status_line).alignment(Alignment::Right),
             refresh_area,
         );
-        let mut service = vec![Span::styled(
-            "Services  ",
-            Style::new().add_modifier(Modifier::BOLD),
-        )];
-        if o.environments.is_empty() {
-            service.push(Span::styled("No worktrees", dim()));
-        }
-        for e in &o.environments {
-            if let Some(badge) = e.tmux {
-                service.push(Span::raw(format!("{} ", tmux_badge(badge))));
-            }
-            service.push(Span::raw(format!("{}  ", one_line(&e.name))));
-        }
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from("─".repeat(usize::from(services.width))),
-                Line::from(service),
-            ]),
+                service,
+            ])
+            .wrap(Wrap { trim: false }),
             services,
         );
+        self.table_scroll = table_scroll;
+        self.table_scroll_max = table_scroll_max;
         self.table_offset = state.offset();
         self.grid_offset = grid_state.offset();
         self.grid_start = grid_start;
@@ -996,10 +1030,10 @@ impl Screen for WorkspaceScreen {
                 self.table_scroll = self.table_scroll.saturating_sub(1)
             }
             (Focus::Table, false, KeyCode::Right | KeyCode::Char('l')) => {
-                self.table_scroll = (self.table_scroll + 1).min(3)
+                self.table_scroll = (self.table_scroll + 1).min(self.table_scroll_max)
             }
             (Focus::Table, false, KeyCode::Home) => self.table_scroll = 0,
-            (Focus::Table, false, KeyCode::End) => self.table_scroll = 3,
+            (Focus::Table, false, KeyCode::End) => self.table_scroll = self.table_scroll_max,
             (Focus::Grid, false, KeyCode::Up | KeyCode::Char('k')) => {
                 if self.grid_cursor.0 == 0 {
                     self.focus = Focus::Table
