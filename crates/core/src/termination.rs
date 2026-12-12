@@ -578,6 +578,12 @@ pub struct StatusCollectionError {
 /// A variant carries the values its message names.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error("keybindings.leader {} is not a key spec: {reason}", repr(.leader))]
+    Leader {
+        leader: String,
+        #[source]
+        reason: KeySpecError,
+    },
     #[error("no workspace found: no {} at or above {}", CONFIG_FILE, .start.display())]
     RootNotFound { start: PathBuf },
     #[error("cannot load {}: {cause}", .path.display())]
@@ -2415,6 +2421,7 @@ mod tests {
     /// compile until it is named here.
     fn variant_of(error: &ConfigError) -> &'static str {
         match error {
+            ConfigError::Leader { .. } => "Leader",
             ConfigError::RootNotFound { .. } => "RootNotFound",
             ConfigError::FileRead { .. } => "FileRead",
             ConfigError::FileWrite { .. } => "FileWrite",
