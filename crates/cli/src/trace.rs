@@ -4,24 +4,29 @@
 //! settings do not turn tracing on. Beside the process boundary this is the one file of the binary that touches
 //! the process environment: [`hide_generic_exporter_variables`] removes variables from it.
 //!
-//! It is also the one file of the binary that starts a thread: [`Tracer::finish`] ends and exports an open
-//! span on the thread `trace-export`, and waits for that thread no longer than [`EXPORT_CAP`]. A thread that
-//! has not answered by then is left to itself and ends with the process, so nothing here or in `main` may wait
-//! for it afterwards, by a join or by dropping something that thread owns.
+//! It is also the one file of the binary that starts a thread. [`Tracer::finish`] ends and exports an open
+//! span on the thread `trace-export`. A session ([`CommandTracer::session_started`]) has the thread
+//! `trace-flush` instead, which sends the ended spans every [`FLUSH_INTERVAL`] and, on `finish`, ends and
+//! exports the command span itself. `finish` waits for either thread no longer than [`EXPORT_CAP`]. A thread
+//! that has not answered by then is left to itself and ends with the process, so nothing here or in `main` may
+//! wait for it afterwards, by a join or by dropping something that thread owns.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::pin::pin;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::{Poll, Wake, Waker};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, SystemTime};
 
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::{
-    Span as _, SpanId, SpanKind, Status, TraceContextExt as _, Tracer as _, TracerProvider as _,
+    Link, Span as _, SpanId, SpanKind, Status, TraceContextExt as _, Tracer as _,
+    TracerProvider as _,
 };
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_otlp::{Protocol, RetryPolicy, WithExportConfig, WithHttpConfig};
@@ -29,15 +34,16 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{
-    Sampler, SdkTracerProvider, Span, SpanData, SpanExporter, SpanLimits,
+    Sampler, SdkTracer, SdkTracerProvider, Span, SpanData, SpanExporter, SpanLimits,
 };
 use winter_workspace_core::{
-    CommandTracer, OperationSpan, ProcessEnv, TraceConfig, TraceLog, TraceSettings, span_name,
+    CommandTracer, OperationSpan, ProcessEnv, RootSpan, TraceConfig, TraceLog, TraceSettings,
+    span_name,
 };
 
-/// The longest [`Tracer::finish`] waits for the export thread, from the start of that wait: the bound on what
-/// an export costs an invocation beside the start of that thread, whatever the thread is doing when it runs
-/// out.
+/// The longest [`Tracer::finish`] waits for the thread that sends the last spans, from the start of that wait:
+/// the bound on what an export costs an invocation beside the start of that thread, whatever the thread is
+/// doing when it runs out.
 const EXPORT_CAP: Duration = Duration::from_millis(100);
 
 /// The timeout the exporter is given. It ends an ordinary slow export with the exporter's own cause, and it is
@@ -46,6 +52,12 @@ const EXPORT_TIMEOUT: Duration = EXPORT_CAP;
 
 /// The name of the thread that ends and exports the span.
 const EXPORT_THREAD: &str = "trace-export";
+
+/// The name of the thread that sends the ended spans of a session.
+const FLUSH_THREAD: &str = "trace-flush";
+
+/// The wait of `trace-flush` between two of its requests.
+const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The cause of the record about an export thread that had not answered when [`EXPORT_CAP`] ran out.
 const CAP_EXPIRED: &str = "the export exceeded its time of 100 ms";
@@ -97,10 +109,17 @@ enum State<E> {
     Open {
         provider: SdkTracerProvider,
         span: Box<Span>,
+        /// The name of the command span.
+        name: String,
         log: TraceLog,
         kept: Kept,
+        /// What the provider's exporter and its ended spans are held in. Weak: a strong handle here would
+        /// let the exporter drop on the thread that ends the invocation.
+        outbox: Weak<Outbox<E>>,
         /// The names of the configured headers the export goes out without, for their records.
         skipped_headers: Vec<String>,
+        /// The thread of the session, once one is started.
+        session: Option<Session>,
     },
 }
 
@@ -132,11 +151,16 @@ impl<E: SpanExporter + 'static> Tracer<E> {
     /// configured header that is not sent, in their order, and then at most one about the export.
     ///
     /// An open span gains the attribute `error.type` and an error status with an empty message when
-    /// `error_type` names one, and the instant of its end is read, both on this thread. The span and the
-    /// provider then go to the export thread, which [`export_within_the_cap`] starts and waits for no longer
-    /// than [`EXPORT_CAP`]; an export that failed, or that had not ended by then, is reported through the log of
-    /// the invocation. A tracer that is unavailable reports that, when a command was announced, and names no
-    /// header: nothing was to be sent. Anything else does nothing, and starts no thread.
+    /// `error_type` names one, and the instant of its end is read, both on this thread.
+    ///
+    /// Without a session, the span and the provider then go to the export thread, which
+    /// [`export_within_the_cap`] starts and waits for no longer than [`EXPORT_CAP`]; an export that failed, or
+    /// that had not ended by then, is reported through the log of the invocation. With a session they go to
+    /// `trace-flush`, as [`Session::finish`] says: an export that had not ended by then is a debug record of
+    /// its own.
+    ///
+    /// A tracer that is unavailable reports that, when a command was announced, and names no header: nothing
+    /// was to be sent. Anything else does nothing, and starts no thread.
     pub(crate) fn finish(&self, error_type: Option<&'static str>, stderr: &mut dyn Write) {
         let state = std::mem::replace(
             &mut *self.state.lock().unwrap_or_else(PoisonError::into_inner),
@@ -154,6 +178,8 @@ impl<E: SpanExporter + 'static> Tracer<E> {
                 log,
                 kept,
                 skipped_headers,
+                session,
+                ..
             } => {
                 if let Some(error_type) = error_type {
                     span.set_attribute(KeyValue::new(ERROR_TYPE_ATTRIBUTE, error_type));
@@ -163,18 +189,25 @@ impl<E: SpanExporter + 'static> Tracer<E> {
                 for name in &skipped_headers {
                     log.header_skipped(stderr, name);
                 }
-                if let Err(cause) = export_within_the_cap(Exported { span, provider }, ended, kept)
-                {
-                    log.export_failed(stderr, &cause);
+                let exported = Exported { span, provider };
+                let sent = match session {
+                    Some(session) => session.finish(exported, ended, kept),
+                    None => Sent::Answered(export_within_the_cap(exported, ended, kept)),
+                };
+                match sent {
+                    Sent::Answered(Ok(())) => {}
+                    Sent::Answered(Err(cause)) => log.export_failed(stderr, &cause),
+                    Sent::Dropped => log.final_spans_dropped(stderr),
                 }
             }
         }
     }
 }
 
-/// What the export thread owns outright: the open span, and the provider with its exporter and the HTTP client
-/// of that exporter. Dropping the span would end and export it, and dropping the provider waits for the helper
-/// thread of the client, so neither is ever dropped on the thread that ends the invocation.
+/// What the thread that sends the last spans owns outright: the open span, and the provider with its exporter
+/// and the HTTP client of that exporter. Dropping the span would end and export it, and dropping the provider
+/// waits for the helper thread of the client, so neither is ever dropped on the thread that ends the
+/// invocation.
 struct Exported {
     span: Box<Span>,
     provider: SdkTracerProvider,
@@ -229,7 +262,212 @@ fn export_within_the_cap(exported: Exported, ended: SystemTime, kept: Kept) -> R
     }
 }
 
-/// The body of the export thread, up to its answer: takes what `slot` holds, ends the span at `ended`, which
+/// How the last export of an invocation went.
+enum Sent {
+    /// The exporter answered, or the export could not be made; the error is the cause of the record.
+    Answered(Result<(), String>),
+    /// The session's last spans were not sent within [`EXPORT_CAP`], and are dropped.
+    Dropped,
+}
+
+/// The calling side of the thread `trace-flush`.
+struct Session {
+    /// Signals the end of the session, with the instant the command span ends at.
+    signal: Sender<SystemTime>,
+    /// Answers the last export. It disconnects without an answer when the thread ended without making it.
+    answered: Receiver<Result<(), String>>,
+    handoff: Arc<Handoff>,
+    thread: JoinHandle<()>,
+}
+
+/// What the two sides of a session share for its end.
+#[derive(Default)]
+struct Handoff {
+    /// The command span and the provider, from `finish` to the thread that ends them.
+    exported: Mutex<Option<Exported>>,
+    /// Set when `finish` stops waiting: a last batch the exporter has not been handed by then is never sent.
+    abandoned: Mutex<bool>,
+}
+
+impl Session {
+    /// Starts `trace-flush` over the exporter and the queue of `outbox`. `None` when the thread cannot be
+    /// started: the spans are then held for the one export of [`Tracer::finish`], and nothing is reported.
+    fn start<E: SpanExporter + 'static>(outbox: Weak<Outbox<E>>, kept: Kept) -> Option<Self> {
+        let handoff = Arc::new(Handoff::default());
+        let (signal, signalled) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name(FLUSH_THREAD.to_owned())
+            .spawn({
+                let handoff = Arc::clone(&handoff);
+                move || {
+                    // The answer is the last thing this thread does: `flush` has dropped what it held, and
+                    // the thread that reads the answer joins this one.
+                    if let Some(result) = flush(outbox, &signalled, handoff, kept) {
+                        let _ = answer.send(result);
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            signal,
+            answered,
+            handoff,
+            thread,
+        })
+    }
+
+    /// Hands `exported` to `trace-flush`, which ends the command span at `ended` and sends it with every span
+    /// not yet sent, and waits for the answer for [`EXPORT_CAP`] at most, from the signal. A thread that ended
+    /// after a panicked flush answers nothing: the export then goes out as one without a session does.
+    fn finish(self, exported: Exported, ended: SystemTime, kept: Kept) -> Sent {
+        let Self {
+            signal,
+            answered,
+            handoff,
+            thread,
+        } = self;
+        *handoff
+            .exported
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(exported);
+        // A thread that is gone takes no signal, and the wait below says so.
+        let _ = signal.send(ended);
+        match answered.recv_timeout(EXPORT_CAP) {
+            Ok(result) => {
+                let _ = thread.join();
+                Sent::Answered(result)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                *handoff
+                    .abandoned
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = true;
+                // The thread takes what was handed to it when it gets there. Should it end before that, this
+                // handle keeps the span and the provider from dropping here.
+                std::mem::forget(handoff);
+                drop(thread);
+                Sent::Dropped
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = thread.join();
+                match take(&handoff.exported) {
+                    Some(exported) => Sent::Answered(export_within_the_cap(exported, ended, kept)),
+                    None => {
+                        Sent::Answered(Err("the flush thread ended without an answer".to_owned()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The body of `trace-flush`, up to its answer. It takes the exporter out of `outbox`, so that every span that
+/// ends from then on is only queued, and sends the queue every [`FLUSH_INTERVAL`] until `signalled`. A flush
+/// that fails drops its batch and writes nothing.
+///
+/// On the signal it gives the exporter back and ends and exports the command span as [`end_and_export`] does,
+/// and the answer is that of the last export. After the wait for it was abandoned it sends nothing, and drops
+/// the span, the provider, and the exporter.
+///
+/// The thread is armed for its life, so a panic on it writes nothing. A panic of a flush ends the thread
+/// without an answer: the batch is lost, and the exporter goes back to `outbox` for the export of `finish`.
+fn flush<E: SpanExporter + 'static>(
+    outbox: Weak<Outbox<E>>,
+    signalled: &Receiver<SystemTime>,
+    handoff: Arc<Handoff>,
+    kept: Kept,
+) -> Option<Result<(), String>> {
+    let thread = thread::current().id();
+    crate::arm(thread);
+    let outbox = outbox.upgrade();
+    let exporter = outbox.as_deref().and_then(|outbox| take(&outbox.exporter));
+    let signal = panic::catch_unwind(AssertUnwindSafe(|| {
+        let (outbox, exporter) = (outbox.as_deref()?, exporter.as_deref()?);
+        loop {
+            match signalled.recv_timeout(FLUSH_INTERVAL) {
+                Ok(ended) => return Some(ended),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {
+                    let batch = std::mem::take(
+                        &mut *outbox.held.lock().unwrap_or_else(PoisonError::into_inner),
+                    );
+                    if !batch.is_empty() {
+                        let _ = block_on(exporter.export(batch));
+                    }
+                }
+            }
+        }
+    }));
+    let _ = crate::disarm(thread);
+    let abandoned = handoff
+        .abandoned
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let give_back = || {
+        if let Some(outbox) = outbox.as_deref() {
+            *outbox
+                .exporter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = exporter.clone();
+        }
+    };
+    match signal {
+        Ok(Some(ended)) if !*abandoned => {
+            give_back();
+            drop(abandoned);
+            drop((outbox, exporter));
+            Some(end_and_export(&handoff.exported, ended, &kept))
+        }
+        Ok(Some(_)) => {
+            // The exporter is not given back, so the command span is queued when it ends and nothing sends it.
+            discard(take(&handoff.exported));
+            None
+        }
+        Ok(None) => None,
+        Err(_) => {
+            if !*abandoned {
+                give_back();
+            }
+            None
+        }
+    }
+}
+
+/// Ends and drops what `exported` holds, on a thread that may wait for it, with the slot of the panic hook
+/// armed as [`end_and_export`] has it.
+fn discard(exported: Option<Exported>) {
+    let thread = thread::current().id();
+    crate::arm(thread);
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        if let Some(Exported { span, provider }) = exported {
+            drop(span);
+            let _ = provider.shutdown();
+        }
+    }));
+    let _ = crate::disarm(thread);
+}
+
+/// Polls `future` on this thread to its end, parking while it is pending.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
+
+/// The body of the export thread, up to its answer, and the last part of that of `trace-flush`: takes what `slot` holds, ends the span at `ended`, which
 /// has the processor hand a recorded span to the exporter on this thread, reads the result of that export from
 /// `kept`, shuts the provider down, and drops the span and the provider, the exporter and its HTTP client with
 /// them. A span the sampler did not record is handed to no exporter, and the answer is `Ok` as for an export
@@ -291,16 +529,61 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
         let Some((tracer, parent)) = self.operation_parent() else {
             return Box::new(NotRecorded);
         };
+        Box::new(Operation::open(&tracer, &parent, name, attributes))
+    }
+
+    /// Starts `trace-flush` when the command span is open and recording, and has no session yet.
+    fn session_started(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let State::Open {
+            span,
+            outbox,
+            kept,
+            session,
+            ..
+        } = &mut *state
+            && span.is_recording()
+            && session.is_none()
+        {
+            *session = Session::start(Weak::clone(outbox), Arc::clone(kept));
+        }
+    }
+
+    /// Opens a span with no parent, a link to the command span, and `winter.command` set to the command span's
+    /// name, when that span is open and recording. It is sampled as the command span was: the sampler follows a
+    /// parent, and a root has none.
+    fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
+        let (tracer, link, command) = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let State::Open {
+                provider,
+                span,
+                name,
+                ..
+            } = &*state
+            else {
+                return None;
+            };
+            if !span.is_recording() {
+                return None;
+            }
+            (
+                provider.tracer(SCOPE),
+                Link::with_context(span.span_context().clone()),
+                name.clone(),
+            )
+        };
         let span = tracer
             .span_builder(name)
             .with_kind(SpanKind::Internal)
-            .with_attributes(
-                attributes
-                    .iter()
-                    .map(|(key, value)| KeyValue::new(*key, (*value).to_owned())),
-            )
-            .start_with_context(&tracer, &parent);
-        Box::new(Operation { span })
+            .with_links(vec![link])
+            .with_attributes([KeyValue::new(COMMAND_ATTRIBUTE, command)])
+            .start_with_context(&tracer, &Context::new());
+        let context = Context::new().with_remote_span_context(span.span_context().clone());
+        Some(Box::new(Root {
+            operation: Operation { span },
+            under: Under { tracer, context },
+        }))
     }
 
     /// The context of the command span as [`injected`] gives it, when that span is open and recording.
@@ -353,7 +636,7 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
 impl<E: SpanExporter + 'static> Tracer<E> {
     /// The tracer and the context an operation span starts under, which is that of the command span, when
     /// that span is open and recording.
-    fn operation_parent(&self) -> Option<(opentelemetry_sdk::trace::SdkTracer, Context)> {
+    fn operation_parent(&self) -> Option<(SdkTracer, Context)> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let State::Open { provider, span, .. } = &*state else {
             return None;
@@ -373,10 +656,88 @@ impl OperationSpan for NotRecorded {
     fn failed(&mut self, _: &'static str) {}
 }
 
-/// An operation span of the binary's tracer: a child of the command span, ended when it drops. The span
-/// reaches the exporter, which holds it until the command span's export.
+/// An operation span of the binary's tracer: a child of the command span or of a root, ended when it drops.
+/// The span reaches the exporter, which holds it until the command span's export, or until the next flush of a
+/// session.
 struct Operation {
     span: Span,
+}
+
+impl Operation {
+    /// Opens the span `name` under the span of `parent`.
+    fn open(
+        tracer: &SdkTracer,
+        parent: &Context,
+        name: &'static str,
+        attributes: &[(&'static str, &str)],
+    ) -> Self {
+        let span = tracer
+            .span_builder(name)
+            .with_kind(SpanKind::Internal)
+            .with_attributes(
+                attributes
+                    .iter()
+                    .map(|(key, value)| KeyValue::new(*key, (*value).to_owned())),
+            )
+            .start_with_context(tracer, parent);
+        Self { span }
+    }
+}
+
+/// A root span of the binary's tracer, and the tracer its work runs under.
+struct Root {
+    operation: Operation,
+    under: Under,
+}
+
+impl OperationSpan for Root {
+    fn failed(&mut self, error_type: &'static str) {
+        self.operation.failed(error_type);
+    }
+
+    fn set_attribute(&mut self, key: &'static str, value: &str) {
+        self.operation.set_attribute(key, value);
+    }
+
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        self.operation.child_context()
+    }
+}
+
+impl RootSpan for Root {
+    fn tracer(&self) -> &dyn CommandTracer {
+        &self.under
+    }
+}
+
+/// The tracer under a root: an operation is a child of the root, and a child process continues the root's
+/// trace.
+struct Under {
+    tracer: SdkTracer,
+    /// The context of the root.
+    context: Context,
+}
+
+impl CommandTracer for Under {
+    /// A root is opened once a command runs, so none is announced here.
+    fn command_started(&self, _: &[String], _: TraceLog) {}
+
+    fn operation(
+        &self,
+        name: &'static str,
+        attributes: &[(&'static str, &str)],
+    ) -> Box<dyn OperationSpan + '_> {
+        Box::new(Operation::open(
+            &self.tracer,
+            &self.context,
+            name,
+            attributes,
+        ))
+    }
+
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        injected(&self.context)
+    }
 }
 
 impl OperationSpan for Operation {
@@ -418,12 +779,16 @@ fn open<E: SpanExporter + 'static>(
                 .map(|(key, value)| KeyValue::new(key.clone(), value.clone())),
         )
         .build();
+    let outbox = Arc::new(Outbox {
+        exporter: Mutex::new(Some(Arc::new(exporter))),
+        held: Mutex::default(),
+    });
+    let held_in = Arc::downgrade(&outbox);
     let provider = SdkTracerProvider::builder()
         .with_simple_exporter(Keeping {
-            exporter,
+            outbox,
             kept: Arc::clone(&kept),
             command: Arc::clone(&command),
-            held: Mutex::default(),
         })
         .with_sampler(Sampler::ParentBased(Box::new(Sampler::AlwaysOn)))
         .with_span_limits(SpanLimits {
@@ -440,7 +805,7 @@ fn open<E: SpanExporter + 'static>(
     let mut builder = tracer
         .span_builder(name.clone())
         .with_kind(SpanKind::Internal)
-        .with_attributes([KeyValue::new(COMMAND_ATTRIBUTE, name)]);
+        .with_attributes([KeyValue::new(COMMAND_ATTRIBUTE, name.clone())]);
     if let Some(launched) = config.launch_time_unix_nano {
         builder = builder.with_start_time(SystemTime::UNIX_EPOCH + Duration::from_nanos(launched));
     }
@@ -449,9 +814,12 @@ fn open<E: SpanExporter + 'static>(
     State::Open {
         provider,
         span: Box::new(span),
+        name,
         log,
         kept,
+        outbox: held_in,
         skipped_headers: config.skipped_headers.clone(),
+        session: None,
     }
 }
 
@@ -516,19 +884,37 @@ fn exporter_key(name: &str) -> String {
     }
 }
 
-/// An exporter that keeps what `exporter` answers to an export, for the export thread to read once the span has
-/// ended: the processor that calls it reports that answer to no one.
+/// The exporter of a provider and the spans it has not been handed yet.
+#[derive(Debug)]
+struct Outbox<E> {
+    /// `None` while `trace-flush` has it.
+    exporter: Mutex<Option<Arc<E>>>,
+    /// The ended spans not yet exported: the session's queue, once there is one.
+    held: Mutex<Vec<SpanData>>,
+}
+
+/// The exporter the provider is given: it keeps what the exporter of its outbox answers to the command span's
+/// export, for the export thread to read once the span has ended: the processor that calls it reports that
+/// answer to no one.
 ///
-/// It also holds the operation spans, which end before the command span, until the command span's export, and
-/// sends them in it: the invocation makes one export.
+/// It holds the other ended spans until the command span's export, and sends them in it: an invocation without a
+/// session makes one export. While `trace-flush` has the exporter it only queues.
 #[derive(Debug)]
 struct Keeping<E> {
-    exporter: E,
+    outbox: Arc<Outbox<E>>,
     kept: Kept,
     /// The id of the command span, once it is started.
     command: Arc<Mutex<Option<SpanId>>>,
-    /// The ended spans of the operations, not yet exported.
-    held: Mutex<Vec<SpanData>>,
+}
+
+impl<E> Keeping<E> {
+    fn exporter(&self) -> Option<Arc<E>> {
+        self.outbox
+            .exporter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl<E: SpanExporter> SpanExporter for Keeping<E> {
@@ -537,24 +923,27 @@ impl<E: SpanExporter> SpanExporter for Keeping<E> {
         let ends_command = batch
             .iter()
             .any(|span| Some(span.span_context.span_id()) == command);
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let batch = if ends_command {
+        let exporter = self.exporter().filter(|_| ends_command);
+        let mut held = self
+            .outbox
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let export = if let Some(exporter) = exporter {
             let mut all = std::mem::take(&mut *held);
             all.extend(batch);
-            all
+            Some((exporter, all))
         } else {
             held.extend(batch);
-            Vec::new()
+            None
         };
         drop(held);
-        let keeps = ends_command;
-        let export = keeps.then(|| self.exporter.export(batch));
         let kept = Arc::clone(&self.kept);
         async move {
-            let Some(export) = export else {
+            let Some((exporter, batch)) = export else {
                 return Ok(());
             };
-            let result = export.await;
+            let result = exporter.export(batch).await;
             let answer = match &result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(error.to_string()),
@@ -565,15 +954,25 @@ impl<E: SpanExporter> SpanExporter for Keeping<E> {
     }
 
     fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
-        self.exporter.shutdown_with_timeout(timeout)
+        self.exporter()
+            .map_or(Ok(()), |exporter| exporter.shutdown_with_timeout(timeout))
     }
 
     fn force_flush(&self) -> OTelSdkResult {
-        self.exporter.force_flush()
+        self.exporter()
+            .map_or(Ok(()), |exporter| exporter.force_flush())
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        self.exporter.set_resource(resource);
+        let mut exporter = self
+            .outbox
+            .exporter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // The provider gives the resource while it is built, when nothing else holds the exporter.
+        if let Some(exporter) = exporter.as_mut().and_then(Arc::get_mut) {
+            exporter.set_resource(resource);
+        }
     }
 }
 
@@ -609,6 +1008,7 @@ fn is_generic_exporter(name: &OsStr) -> bool {
 mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::thread::ThreadId;
@@ -630,7 +1030,34 @@ mod tests {
         exported_on: Arc<Mutex<Vec<ThreadId>>>,
         /// The thread the exporter was dropped on, once it was.
         dropped_on: Arc<Mutex<Option<ThreadId>>>,
+        /// Each call of the export, with the name of its thread and its batch.
+        batches: Arc<(Mutex<Vec<Batch>>, Condvar)>,
+        /// The name of the thread the exporter was dropped on, once it was.
+        dropped_by: Arc<(Mutex<Option<String>>, Condvar)>,
     }
+
+    /// One call of the export.
+    #[derive(Debug, Clone)]
+    struct Batch {
+        thread: String,
+        spans: Vec<SpanData>,
+    }
+
+    impl Batch {
+        /// The names of the spans, sorted.
+        fn names(&self) -> Vec<&str> {
+            let mut names: Vec<_> = self.spans.iter().map(|span| &*span.name).collect();
+            names.sort_unstable();
+            names
+        }
+    }
+
+    fn thread_name() -> String {
+        thread::current().name().unwrap_or_default().to_owned()
+    }
+
+    /// The longest a test waits for what `trace-flush` does after one interval.
+    const FLUSHED: Duration = Duration::from_secs(8);
 
     impl Handed {
         fn spans(&self) -> Vec<SpanData> {
@@ -667,6 +1094,34 @@ mod tests {
         fn dropped_on(&self) -> Option<ThreadId> {
             *self.dropped_on.lock().expect("the thread of the drop")
         }
+
+        fn batches(&self) -> Vec<Batch> {
+            self.batches.0.lock().expect("the batches").clone()
+        }
+
+        /// Waits up to `limit` for the `count`th call of the export, and answers whether it came.
+        fn called(&self, count: usize, limit: Duration) -> bool {
+            let (batches, changed) = &*self.batches;
+            let (_held, waited) = changed
+                .wait_timeout_while(batches.lock().expect("the batches"), limit, |batches| {
+                    batches.len() < count
+                })
+                .expect("the batches");
+            !waited.timed_out()
+        }
+
+        /// The name of the thread the exporter is dropped on, waiting for the drop.
+        fn dropped_by(&self) -> String {
+            let (dropped, changed) = &*self.dropped_by;
+            let (name, _) = changed
+                .wait_timeout_while(
+                    dropped.lock().expect("the name of the drop"),
+                    FLUSHED,
+                    |name| name.is_none(),
+                )
+                .expect("the name of the drop");
+            name.clone().expect("the exporter is dropped")
+        }
     }
 
     /// An exporter that opens no socket: it records what it is handed and on which thread, and then does what
@@ -684,6 +1139,10 @@ mod tests {
         Fails,
         Panics,
         Blocks(Blocked),
+        /// Fails the first call and succeeds at every later one.
+        FailsFirst,
+        /// Panics in the first call and succeeds at every later one.
+        PanicsFirst,
     }
 
     /// How long an export that blocks stays inside its export when the test does not release it. A `finish`
@@ -710,17 +1169,34 @@ mod tests {
 
     impl SpanExporter for Recorder {
         fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
+            let handed = batch.clone();
             self.handed.spans.lock().expect("the spans").extend(batch);
             self.handed
                 .exported_on
                 .lock()
                 .expect("the threads")
                 .push(thread::current().id());
+            let (batches, changed) = &*self.handed.batches;
+            let calls = {
+                let mut batches = batches.lock().expect("the batches");
+                batches.push(Batch {
+                    thread: thread_name(),
+                    spans: handed,
+                });
+                batches.len()
+            };
+            changed.notify_all();
+            let away = || {
+                Err(OTelSdkError::InternalFailure(
+                    "the collector is away".to_owned(),
+                ))
+            };
             let answer = match &self.then {
                 Then::Succeeds => Ok(()),
-                Then::Fails => Err(OTelSdkError::InternalFailure(
-                    "the collector is away".to_owned(),
-                )),
+                Then::Fails => away(),
+                Then::FailsFirst if calls == 1 => away(),
+                Then::PanicsFirst if calls == 1 => panic!("the exporter gave up"),
+                Then::FailsFirst | Then::PanicsFirst => Ok(()),
                 Then::Panics => panic!("the exporter gave up"),
                 Then::Blocks(blocked) => {
                     let _ = blocked.entered.lock().expect("the sender").send(());
@@ -748,6 +1224,9 @@ mod tests {
                 .dropped_on
                 .lock()
                 .expect("the thread of the drop") = Some(thread::current().id());
+            let (dropped, changed) = &*self.handed.dropped_by;
+            *dropped.lock().expect("the name of the drop") = Some(thread_name());
+            changed.notify_all();
         }
     }
 
@@ -764,6 +1243,8 @@ mod tests {
         Fails,
         Panics,
         Blocks(Blocked),
+        FailsFirst,
+        PanicsFirst,
         CannotBeBuilt,
         BuildPanics,
     }
@@ -781,6 +1262,8 @@ mod tests {
                     Exporter::Fails => Then::Fails,
                     Exporter::Panics => Then::Panics,
                     Exporter::Blocks(blocked) => Then::Blocks(blocked),
+                    Exporter::FailsFirst => Then::FailsFirst,
+                    Exporter::PanicsFirst => Then::PanicsFirst,
                     Exporter::CannotBeBuilt => {
                         return Err("the endpoint is no address".to_owned());
                     }
@@ -1526,6 +2009,269 @@ mod tests {
             );
             assert_eq!(finished(&probe.tracer, None), "", "{logging:?}");
         }
+    }
+
+    /// Announces the command `dashboard` to `tracer`: a usage error of that command, which opens nothing.
+    fn announce_dashboard(tracer: &dyn CommandTracer, logging: Logging) {
+        run_library(tracer, logging, &["dashboard", "--bogus"]);
+    }
+
+    /// A tracer with the command span of `dashboard` open and its session started.
+    fn session(exporter: Exporter, logging: Logging) -> Probe {
+        let probe = probe(TraceSettings::On(on()), exporter);
+        announce_dashboard(&probe.tracer, logging);
+        probe.tracer.session_started();
+        probe
+    }
+
+    /// Opens the root `name` and ends it.
+    fn root(probe: &Probe, name: &'static str) {
+        drop(probe.tracer.root(name).expect("a root"));
+    }
+
+    fn has_session<E: SpanExporter>(tracer: &Tracer<E>) -> bool {
+        matches!(
+            *tracer.state.lock().expect("the state"),
+            State::Open {
+                session: Some(_),
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn only_a_recording_command_span_has_a_session_and_roots() {
+        let unsampled = TraceConfig {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00".to_owned()),
+            ..on()
+        };
+        for (settings, recording) in [
+            (TraceSettings::Off, false),
+            (TraceSettings::Unavailable("unavailable".to_owned()), false),
+            (TraceSettings::On(unsampled), false),
+            (TraceSettings::On(on()), true),
+        ] {
+            let probe = probe(settings.clone(), Exporter::Records);
+            announce_dashboard(&probe.tracer, Logging::Unswitched);
+
+            probe.tracer.session_started();
+
+            assert_eq!(has_session(&probe.tracer), recording, "{settings:?}");
+            assert_eq!(
+                probe.tracer.root("dashboard refresh workspace").is_some(),
+                recording,
+                "{settings:?}"
+            );
+            finished(&probe.tracer, None);
+        }
+    }
+
+    #[test]
+    fn a_root_starts_a_trace_linked_to_the_session_span_and_parents_its_own_work() {
+        let probe = session(Exporter::Records, Logging::Unswitched);
+        let contexts = {
+            let root = probe
+                .tracer
+                .root("dashboard refresh workspace")
+                .expect("a root");
+            drop(root.tracer().operation("git status", &[]));
+            (root.child_context(), root.tracer().child_context())
+        };
+
+        finished(&probe.tracer, None);
+
+        let spans = probe.handed.spans();
+        let find = |name: &str| {
+            spans
+                .iter()
+                .find(|span| span.name == name)
+                .expect("a span")
+                .clone()
+        };
+        let command = find("winter dashboard");
+        let root = find("dashboard refresh workspace");
+        let operation = find("git status");
+        assert_eq!(root.parent_span_id, SpanId::INVALID);
+        assert_ne!(
+            root.span_context.trace_id(),
+            command.span_context.trace_id()
+        );
+        let links: Vec<_> = root.links.iter().map(|link| &link.span_context).collect();
+        assert_eq!(links, [&command.span_context]);
+        assert_eq!(
+            attributes(&root),
+            pairs(&[("winter.command", "winter dashboard")])
+        );
+        assert_eq!(operation.parent_span_id, root.span_context.span_id());
+        assert_eq!(
+            operation.span_context.trace_id(),
+            root.span_context.trace_id()
+        );
+        let context = Some((
+            format!(
+                "00-{}-{}-01",
+                root.span_context.trace_id(),
+                root.span_context.span_id()
+            ),
+            None,
+        ));
+        assert_eq!(contexts, (context.clone(), context));
+    }
+
+    #[test]
+    fn ended_roots_are_sent_in_one_request_on_trace_flush_and_an_empty_queue_sends_none() {
+        let probe = session(Exporter::Records, Logging::Unswitched);
+
+        root(&probe, "first");
+        root(&probe, "second");
+
+        assert!(probe.handed.called(1, FLUSHED), "the flush");
+        // A whole interval with nothing ended: the one wait of these tests that runs out.
+        assert!(
+            !probe
+                .handed
+                .called(2, FLUSH_INTERVAL + Duration::from_millis(500)),
+            "{:?}",
+            probe.handed.batches()
+        );
+        let batches = probe.handed.batches();
+        assert_eq!(batches[0].thread, FLUSH_THREAD);
+        assert_eq!(batches[0].names(), ["first", "second"]);
+        finished(&probe.tracer, None);
+        assert_eq!(probe.handed.batches()[1].names(), ["winter dashboard"]);
+    }
+
+    #[test]
+    fn a_flush_that_fails_is_never_sent_again_and_writes_nothing() {
+        let probe = session(Exporter::FailsFirst, Logging::Debug);
+
+        root(&probe, "lost");
+        assert!(probe.handed.called(1, FLUSHED), "the flush that fails");
+        root(&probe, "next");
+        assert!(probe.handed.called(2, FLUSHED), "the next flush");
+        root(&probe, "last");
+        let written = finished(&probe.tracer, None);
+
+        assert_eq!(written, "");
+        let batches = probe.handed.batches();
+        let names: Vec<_> = batches.iter().map(Batch::names).collect();
+        assert_eq!(
+            names,
+            [vec!["lost"], vec!["next"], vec!["last", "winter dashboard"]]
+        );
+    }
+
+    #[test]
+    fn finish_sends_one_last_batch_on_trace_flush_and_the_exporter_drops_there() {
+        let probe = session(Exporter::Records, Logging::Debug);
+        root(&probe, "unflushed");
+
+        let written = finished(&probe.tracer, None);
+        // Read at once: `finish` is back, and nothing here waits for the other thread.
+        let batches = probe.handed.batches();
+        let dropped_on = probe.handed.dropped_on();
+
+        assert_eq!(written, "");
+        assert_eq!(batches.len(), 1, "{batches:?}");
+        assert_eq!(batches[0].thread, FLUSH_THREAD);
+        assert_eq!(batches[0].names(), ["unflushed", "winter dashboard"]);
+        assert_eq!(dropped_on, Some(probe.handed.exported_on()));
+        assert_ne!(dropped_on, Some(thread::current().id()));
+    }
+
+    #[test]
+    fn a_flush_that_does_not_return_leaves_the_last_batch_unsent_as_one_debug_record() {
+        let (blocked, blocking) = blocking();
+        let probe = session(Exporter::Blocks(blocked), Logging::Debug);
+        root(&probe, "in flight");
+        blocking
+            .entered
+            .recv_timeout(FLUSHED)
+            .expect("the flush is entered");
+        root(&probe, "queued");
+
+        let written = finished(&probe.tracer, None);
+        let left = blocking.left.load(Ordering::SeqCst);
+
+        assert!(!left, "`finish` returned only after the export");
+        assert_eq!(
+            written,
+            "DEBUG trace: the session's last spans were not sent: \
+             the export exceeded its time of 100 ms\n"
+        );
+        assert_eq!(probe.handed.dropped_on(), None);
+        let _ = blocking.release.send(());
+        assert_eq!(probe.handed.dropped_by(), FLUSH_THREAD);
+        assert_eq!(
+            probe.handed.batches().len(),
+            1,
+            "the batch dropped at the cap is never sent"
+        );
+    }
+
+    #[test]
+    fn a_last_batch_that_does_not_return_is_left_behind() {
+        for (logging, record) in [
+            (Logging::Unswitched, ""),
+            (Logging::Error, ""),
+            (
+                Logging::Debug,
+                "DEBUG trace: the session's last spans were not sent: \
+                 the export exceeded its time of 100 ms\n",
+            ),
+        ] {
+            let (blocked, blocking) = blocking();
+            let probe = session(Exporter::Blocks(blocked), logging);
+
+            let written = finished(&probe.tracer, None);
+            let left = blocking.left.load(Ordering::SeqCst);
+
+            assert!(
+                !left,
+                "{logging:?}: `finish` returned only after the export"
+            );
+            assert_eq!(written, record, "{logging:?}");
+            let _ = blocking.release.send(());
+            assert_eq!(probe.handed.dropped_by(), FLUSH_THREAD, "{logging:?}");
+        }
+    }
+
+    #[test]
+    fn after_a_flush_that_panics_the_last_batch_goes_out_on_trace_export() {
+        crate::tests::install();
+        let probe = session(Exporter::PanicsFirst, Logging::Debug);
+        root(&probe, "lost");
+        assert!(probe.handed.called(1, FLUSHED), "the flush that panics");
+
+        let written = finished(&probe.tracer, None);
+
+        assert_eq!(written, "");
+        let batches = probe.handed.batches();
+        assert_eq!(batches.len(), 2, "{batches:?}");
+        assert_eq!(batches[1].thread, EXPORT_THREAD);
+        assert_eq!(batches[1].names(), ["winter dashboard"]);
+        assert_eq!(probe.handed.dropped_by(), EXPORT_THREAD);
+        let flushed_on = probe.handed.exported_on.lock().expect("the threads")[0];
+        assert!(!crate::tests::was_forwarded(flushed_on));
+        assert!(
+            crate::slots().iter().all(|(armed, _)| *armed != flushed_on),
+            "the slot of the flush thread is emptied"
+        );
+    }
+
+    #[test]
+    fn a_last_batch_that_panics_is_a_failed_export() {
+        crate::tests::install();
+        let probe = session(Exporter::Panics, Logging::Debug);
+
+        let written = finished(&probe.tracer, None);
+
+        assert!(
+            written.starts_with("ERROR trace: the command span was not exported: panicked at "),
+            "{written}"
+        );
+        assert!(written.ends_with(": the exporter gave up\n"), "{written}");
+        assert_eq!(probe.handed.batches()[0].thread, FLUSH_THREAD);
     }
 
     #[test]

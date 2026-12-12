@@ -281,8 +281,8 @@ and it is off unless the environment switches it on.
   reads the same variable, so a shell set up for that tool switches tracing on for this binary as well.
 - **The kill switch.** `OTEL_SDK_DISABLED=true` turns tracing off, whatever the endpoint variable holds.
 - **Ignored.** The generic `OTEL_EXPORTER_OTLP_*` variables neither switch tracing on nor change the request.
-- **Where it goes.** The span is sent in one `POST` request to the value of the endpoint variable followed by
-  `/v1/traces`, at the end of each invocation that names a command or a group, its `--help` and its usage errors
+- **Where it goes.** The span is sent in one `POST` request (`dashboard` sends several, as below) to the value of the
+  endpoint variable followed by `/v1/traces`, at the end of each invocation that names a command or a group, its `--help` and its usage errors
   included. `--version`, the root help, and a command line that names neither a command nor a group send nothing.
   Nothing is sent either when `TRACEPARENT` says its caller did not sample the trace, or when the exporter cannot be set
   up, as on a machine whose certificate store holds no certificate.
@@ -311,6 +311,12 @@ and it is off unless the environment switches it on.
 - **Proxies.** The HTTP client reads the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`, in
   capitals or in lower case. When one names a proxy for the endpoint, the export goes through that proxy, and a user
   name and a password in the address of the proxy are sent to the proxy.
+- **The dashboard.** `dashboard` also sends spans while it runs, not only when it ends.
+  - Each refresh or load is a trace of its own, linked to the command span, with `winter.command` `winter dashboard`.
+  - The spans that have ended are sent about every 5 s, in one request for each such flush and none when nothing ended.
+  - A failed export during the session is never reported.
+  - When it quits, the last request holds the command span and whatever was not yet sent, and the bound below is still
+    100 ms. A last request that is not sent in that time is named only by a log record under a logging switch.
 - **The bound.** The end of a command waits for the export for 100 ms at most.
 - **A failed export.** It changes neither stdout nor the exit code. It is reported only as a log record on stderr, and
   only under a logging switch: `-v`, or a valid `WINTER_LOG_LEVEL` at `ERROR` or below.

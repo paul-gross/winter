@@ -285,8 +285,9 @@ struct Panicked {
 
 /// One slot per armed thread, keyed by the thread's id. A slot is empty until that thread panics.
 ///
-/// A thread is armed while [`conclude`] runs its `run` or its `finish` on it, and the thread `trace.rs` starts
-/// for the export arms itself for as long as it ends, exports, and drops the span and the provider. The panic
+/// A thread is armed while [`conclude`] runs its `run` or its `finish` on it. The threads `trace.rs` starts arm
+/// themselves: `trace-export` for as long as it ends, exports, and drops the span and the provider, and
+/// `trace-flush` for its life. The panic
 /// hook stores a panic only in the slot of the thread that panics, so two threads that panic at once each keep
 /// their own.
 static SLOTS: Mutex<Vec<(ThreadId, Option<Panicked>)>> = Mutex::new(Vec::new());

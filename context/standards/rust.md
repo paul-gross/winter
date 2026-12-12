@@ -85,11 +85,13 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   their own.
 - No `unwrap`, `expect`, or `panic!` is applied to a value that comes from the user, a file, or a child process.
 - A panic ends the invocation as the internal failure: the hook and `conclude` in `crates/cli/src/main.rs` turn it into
-  `Termination::Internal(InternalError::Panic { .. })`, with its error line on stderr and exit code 1. Three panics of
+  `Termination::Internal(InternalError::Panic { .. })`, with its error line on stderr and exit code 1. Four panics of
   the binary's tracer are the exception, because tracing never changes how an invocation ends: one raised while
   `crates/cli/src/trace.rs` builds the exporter and opens the span is caught there and leaves tracing unavailable; one
-  raised on the export thread, which ends and exports the span, is caught on that thread and is a failed export; and one
-  raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. No library code
+  raised on the export thread, which ends and exports the span, is caught on that thread and is a failed export, as is one
+  raised while `trace-flush` sends a session's last batch; one raised in an earlier flush of a session is caught on
+  `trace-flush`, writes nothing, and ends that thread; and one raised on the thread that calls the tracer to end the span
+  is caught by `conclude` and dropped. No library code
   outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
   failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
   debug assertions. The hook also implements the `HoldPanics` port of `crates/core/src/process.rs`, for a command that

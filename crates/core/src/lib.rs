@@ -343,8 +343,8 @@ pub use termination::{
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
-    CommandTracer, NoTrace, OperationSpan, TraceConfig, TraceLog, TraceSettings, settings,
-    span_name,
+    CommandTracer, NoTrace, OperationSpan, RootSpan, TraceConfig, TraceLog, TraceSettings,
+    settings, span_name,
 };
 pub use workspace_exclude::{
     BlockChange, Eligible, Extra, Finalized, Located, finalize, locate, locate_for_write,

@@ -1,5 +1,5 @@
 //! The pure part of tracing: the settings of the command span, read from the environment snapshot, the span's
-//! name, the port `run` announces a command to, and the three log records about tracing.
+//! name, the port `run` announces a command to, and the four log records about tracing.
 //!
 //! Nothing here reads a clock, opens a socket, or names a tracing crate: the instant is an argument, the
 //! environment is the snapshot, and the host's tracer is behind the port.
@@ -291,6 +291,16 @@ impl TraceLog {
             err,
             Level::Error,
             &format!("the command span was not exported: {cause}"),
+        );
+    }
+
+    /// Reports to `err` that a session's last spans were not sent in the time `finish` waits for them, and are
+    /// dropped: a debug record, written only when `-v` or a valid `WINTER_LOG_LEVEL` switched the record format.
+    pub fn final_spans_dropped(self, err: &mut dyn Write) {
+        self.report(
+            err,
+            Level::Debug,
+            "the session's last spans were not sent: the export exceeded its time of 100 ms",
         );
     }
 
