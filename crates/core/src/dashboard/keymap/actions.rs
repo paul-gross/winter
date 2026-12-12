@@ -116,24 +116,33 @@ mod tests {
         let section = section
             .split_once("\n## ")
             .map_or(section, |(body, _)| body);
-        for action in ACTIONS {
-            let screen = match action.screen {
-                Workspace => "Workspace",
-                Worktree => "Environment",
-                Standalone => "Repository",
-                Agents => "Agent view",
-                crate::dashboard::ScreenKind::History => unreachable!("no action is bound there"),
-            };
-            let row = format!(
-                "| `{}` | {screen} | `{}` | {} |",
-                action.id.0,
-                action.default,
-                action.footer.unwrap_or("none")
-            );
-            assert!(
-                section.lines().any(|line| line == row),
-                "the topic lacks {row}"
-            );
-        }
+        // Cells are trimmed, so that a formatter may pad the columns. The header and its separator are no action.
+        let rows: Vec<Vec<&str>> = section
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .skip(2)
+            .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+            .collect();
+        let expected: Vec<Vec<String>> = ACTIONS
+            .iter()
+            .map(|action| {
+                let screen = match action.screen {
+                    Workspace => "Workspace",
+                    Worktree => "Environment",
+                    Standalone => "Repository",
+                    Agents => "Agent view",
+                    crate::dashboard::ScreenKind::History => {
+                        unreachable!("no action is bound there")
+                    }
+                };
+                vec![
+                    format!("`{}`", action.id.0),
+                    screen.to_owned(),
+                    format!("`{}`", action.default),
+                    action.footer.unwrap_or("none").to_owned(),
+                ]
+            })
+            .collect();
+        assert_eq!(rows, expected);
     }
 }
