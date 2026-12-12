@@ -31,6 +31,22 @@ fn selected_grid_cell(buffer: &Buffer, row: &str, column: &str) -> bool {
     buffer[(x, y)].modifier.contains(Modifier::REVERSED)
 }
 
+fn selected_list_row(buffer: &Buffer, project: &str, occurrence: usize) -> bool {
+    let rows: Vec<_> = (0..buffer.area.height)
+        .filter(|&y| {
+            let line: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            line.contains(project)
+        })
+        .collect();
+    rows.get(occurrence).is_some_and(|&y| {
+        (0..buffer.area.width).any(|x| {
+            buffer[(x, y)].symbol() == "·" && buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+        })
+    })
+}
+
 fn dispatch(run: &mut Run<'_, '_>, key: Key) -> Option<Transition> {
     let mut keys = DefaultKeys;
     let events = keys.feed(ScreenKind::Workspace, key, Duration::ZERO);
@@ -91,11 +107,89 @@ fn default_dispatch_jumps_and_focus_handoff_preserve_both_cursors() {
         run.key(key(KeyCode::Up));
         assert!(selected(&run.buffer(), "two"));
         assert!(dispatch(run, key(KeyCode::Char('M'))).is_none());
-        assert!(dispatch(run, key(KeyCode::Char('t'))).is_none());
+        assert!(matches!(
+            dispatch(run, key(KeyCode::Char('t'))),
+            Some(Transition::Stay)
+        ));
         assert!(matches!(
             dispatch(run, key(KeyCode::Char('q'))),
             Some(Transition::Quit)
         ));
+    });
+}
+
+#[test]
+fn cycle_preserves_selection_and_configuration() {
+    use crate::files::ReadFiles;
+    let rig = Rig::new("auto");
+    run(&rig, |run| {
+        run.open();
+        let config = rig.files.read(Path::new(CONFIG)).unwrap();
+        let state = rig.files.read(Path::new(STATE)).unwrap();
+        run.action("workspace.jump_next");
+        // Auto resolves to rows in this fixture.
+        run.key(key(KeyCode::Down));
+        run.key(key(KeyCode::Right));
+        run.key(key(KeyCode::Right));
+        assert!(selected_grid_cell(&run.buffer(), "web", "Beta"));
+        for (label, row, column) in [
+            ("repos-as-columns", "Beta", "web"),
+            ("repos-as-rows", "web", "Beta"),
+        ] {
+            assert!(matches!(
+                dispatch(run, key(KeyCode::Char('t'))),
+                Some(Transition::Stay)
+            ));
+            assert!(run.draw().contains(label));
+            assert!(selected_grid_cell(&run.buffer(), row, column));
+        }
+        dispatch(run, key(KeyCode::Char('t')));
+        let buffer = run.buffer();
+        assert!(run.draw().contains("Feature Repositories — list"));
+        assert!(selected_list_row(&buffer, "web", 1));
+        dispatch(run, key(KeyCode::Char('t')));
+        assert!(run.draw().contains("auto→"));
+        assert!(selected_grid_cell(&run.buffer(), "web", "Beta"));
+        assert_eq!(rig.files.read(Path::new(CONFIG)).unwrap(), config);
+        assert_eq!(rig.files.read(Path::new(STATE)).unwrap(), state);
+        assert_eq!(
+            rig.session().launch.config.dashboard_layout,
+            crate::config_model::DashboardLayout::Auto
+        );
+    });
+}
+
+#[test]
+fn cycle_from_labels_and_during_loading() {
+    for (layout, row, column) in [
+        ("repos-as-columns", "api", "Beta"),
+        ("repos-as-rows", "web", "Git status"),
+    ] {
+        let rig = Rig::new(layout);
+        run(&rig, |run| {
+            run.open();
+            run.action("workspace.jump_next");
+            run.key(key(KeyCode::Down));
+            dispatch(run, key(KeyCode::Char('t')));
+            let buffer = run.buffer();
+            if layout == "repos-as-rows" {
+                assert!(selected_list_row(&buffer, row, 0));
+            } else {
+                assert!(selected_grid_cell(&buffer, row, column));
+            }
+        });
+    }
+    let rig = Rig::new("auto");
+    run(&rig, |run| {
+        assert!(matches!(
+            dispatch(run, key(KeyCode::Char('t'))),
+            Some(Transition::Stay)
+        ));
+        run.open();
+        assert!(
+            run.draw()
+                .contains("Feature Repositories — repos-as-columns")
+        );
     });
 }
 

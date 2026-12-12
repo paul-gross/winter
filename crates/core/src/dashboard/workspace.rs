@@ -394,6 +394,40 @@ impl WorkspaceScreen {
         }
     }
 
+    fn cycle_layout(&mut self) {
+        let selection = self.overview().map(|o| {
+            let (row, col) = self.grid_cursor;
+            match self.layout(o) {
+                DashboardLayout::ReposAsRows => (col.checked_sub(1), Some(row)),
+                DashboardLayout::ReposAsColumns => (Some(row), col.checked_sub(1)),
+                DashboardLayout::List if !o.projects.is_empty() => {
+                    (Some(row / o.projects.len()), Some(row % o.projects.len()))
+                }
+                _ => (None, None),
+            }
+        });
+        self.chosen = match self.chosen {
+            DashboardLayout::Auto => DashboardLayout::ReposAsColumns,
+            DashboardLayout::ReposAsColumns => DashboardLayout::ReposAsRows,
+            DashboardLayout::ReposAsRows => DashboardLayout::List,
+            DashboardLayout::List => DashboardLayout::Auto,
+        };
+        if let (Some((env, project)), Some(o)) = (selection, self.overview()) {
+            let env = env.filter(|&i| i < o.environments.len()).unwrap_or(0);
+            let project = project.filter(|&i| i < o.projects.len()).unwrap_or(0);
+            self.grid_cursor = if o.environments.is_empty() || o.projects.is_empty() {
+                (0, 0)
+            } else {
+                match self.layout(o) {
+                    DashboardLayout::ReposAsRows => (project, env + 1),
+                    DashboardLayout::ReposAsColumns => (env, project + 1),
+                    DashboardLayout::List => (env * o.projects.len() + project, 3),
+                    DashboardLayout::Auto => (0, 0),
+                }
+            };
+        }
+    }
+
     fn open(&self) -> Transition {
         let Some(o) = self.overview() else {
             return Transition::Stay;
@@ -991,6 +1025,7 @@ impl Screen for WorkspaceScreen {
     ) -> Transition {
         match action.0 {
             "workspace.refresh" => self.refresh(session.clock.monotonic(), work),
+            "workspace.cycle_layout" => self.cycle_layout(),
             "workspace.open_log" => {
                 return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
             }
@@ -1123,6 +1158,7 @@ impl Screen for WorkspaceScreen {
             action.0,
             "workspace.refresh"
                 | "workspace.open_log"
+                | "workspace.cycle_layout"
                 | "app.quit"
                 | "worktree.open_detail"
                 | "workspace.jump_prev"
