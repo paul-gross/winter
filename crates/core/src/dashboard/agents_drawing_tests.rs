@@ -621,6 +621,7 @@ fn default_keymap_preserves_agent_view_footer() {
         width: 0,
         height: 0,
         reveal: false,
+        seen_runs: 0,
     };
     let map = crate::dashboard::default_test_keymap();
     assert_eq!(
