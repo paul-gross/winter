@@ -198,7 +198,8 @@ successes and failures. It describes the expected observations and retained evid
 
 **Cue:**
 
-> Plan the ownership and dependencies of a fresh read-only model inspection that also reports an informational notice after its result.
+> Plan the ownership and dependencies of a fresh read-only model inspection that also reports a human-only informational
+> notice after its result.
 
 **Reached:** follows `AGENTS.md` and the context and architecture indexes to the owning architecture guidance.
 
