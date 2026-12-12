@@ -65,6 +65,7 @@ pub(crate) enum Outcome {
         repo: String,
         read: Result<RepoDetail, Cause>,
     },
+    Standalone(Option<Result<RepoDetail, Cause>>),
     #[cfg(test)]
     Test(u32),
 }
@@ -76,7 +77,7 @@ impl Outcome {
             Outcome::Nothing
             | Outcome::Overview(_)
             | Outcome::Environment(..)
-            | Outcome::RepoDetail { .. } => {}
+            | Outcome::RepoDetail { .. } | Outcome::Standalone(_) => {}
             #[cfg(test)]
             Outcome::Test(_) => {}
         }
@@ -474,7 +475,7 @@ mod tests {
             Outcome::Nothing
             | Outcome::Overview(_)
             | Outcome::Environment(..)
-            | Outcome::RepoDetail { .. } => 0,
+            | Outcome::RepoDetail { .. } | Outcome::Standalone(_) => 0,
         }
     }
 
