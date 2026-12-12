@@ -160,6 +160,49 @@ fn table_and_grid_scroll_to_selected_rows_and_columns() {
 }
 
 #[test]
+fn grid_scrolls_to_an_offscreen_column_and_back_to_the_label() {
+    let rig = Rig::new("repos-as-columns");
+    rig.files.put(
+        CONFIG,
+        format!(
+            "env_aliases = [\"alpha\", \"beta\"]\n{PROJECTS}\n[tui.dashboard]\nlayout = \"repos-as-columns\"\n"
+        )
+        .as_bytes(),
+    );
+    run(&rig, |run| {
+        run.open();
+        let mut terminal = Terminal::new(TestBackend::new(45, 45)).unwrap();
+        run.action("workspace.jump_next");
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        assert!(selected(terminal.backend().buffer(), "Alpha"));
+        let initial = format!("{:?}", terminal.backend().buffer());
+        assert!(!initial.contains("docs"), "{initial}");
+
+        run.key(key(KeyCode::End));
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        let right = terminal.backend().buffer();
+        let text = format!("{right:?}");
+        assert!(text.contains("docs"), "{text}");
+        assert!(selected(right, "·"), "{text}");
+        assert!(!text.contains("Environment"), "{text}");
+
+        run.key(key(KeyCode::Home));
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        let left = terminal.backend().buffer();
+        let text = format!("{left:?}");
+        assert!(text.contains("Environment"), "{text}");
+        assert!(selected(left, "Alpha"), "{text}");
+        assert!(!text.contains("docs"), "{text}");
+    });
+}
+
+#[test]
 fn table_end_scrolls_only_when_columns_do_not_fit() {
     let rig = Rig::new("repos-as-rows");
     run(&rig, |run| {
