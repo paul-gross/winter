@@ -48,7 +48,8 @@ Every failure of the session, newest first, with the detail of the selected one.
 - `q`: go back. `c`: clear the history. `r`: read it again.
 - Arrows, PageUp, PageDown, Home, End, Ctrl+Home, and Ctrl+End: move and scroll.
 
-A new failure is also shown for a few seconds at the bottom right.
+An active screen's new failure may also be shown for a few seconds at the bottom right. A matrix load failure discarded
+after its screen closes or a newer request supersedes it is recorded in history without a notice.
 
 ## Layouts
 
