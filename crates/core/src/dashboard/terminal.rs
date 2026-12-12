@@ -88,6 +88,11 @@ impl<'t> PortBackend<'t> {
     pub(crate) fn new(terminal: &'t mut dyn Terminal) -> Self {
         Self { terminal }
     }
+
+    /// The port's [`Terminal::next_event`], for a caller whose ratatui terminal holds the port.
+    pub(crate) fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
+        self.terminal.next_event(timeout)
+    }
 }
 
 fn unsupported(what: &str) -> io::Error {
@@ -113,8 +118,11 @@ impl Backend for PortBackend<'_> {
         self.terminal.set_cursor_visible(false)
     }
 
+    /// A refusal is dropped. ratatui shows the cursor only as its terminal is dropped here, the port shows it again
+    /// when it is itself dropped, and ratatui prints a refusal to the process's stderr.
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.terminal.set_cursor_visible(true)
+        let _ = self.terminal.set_cursor_visible(true);
+        Ok(())
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
@@ -351,6 +359,39 @@ mod tests {
             backend.clear_region(ClearType::All).expect("clear all");
         }
         assert_eq!(port.clears, 1);
+    }
+
+    /// A port that refuses every call.
+    struct Refusing;
+
+    impl Terminal for Refusing {
+        fn size(&self) -> io::Result<Size> {
+            Err(io::Error::other("refused"))
+        }
+        fn draw(&mut self, _: &[(u16, u16, Cell)]) -> io::Result<()> {
+            Err(io::Error::other("refused"))
+        }
+        fn clear(&mut self) -> io::Result<()> {
+            Err(io::Error::other("refused"))
+        }
+        fn set_cursor_visible(&mut self, _: bool) -> io::Result<()> {
+            Err(io::Error::other("refused"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("refused"))
+        }
+        fn next_event(&mut self, _: Duration) -> io::Result<Option<TerminalEvent>> {
+            Err(io::Error::other("refused"))
+        }
+    }
+
+    #[test]
+    fn a_refusal_to_show_the_cursor_is_dropped_and_one_to_hide_it_is_not() {
+        let mut port = Refusing;
+        let mut backend = PortBackend::new(&mut port);
+
+        assert!(backend.show_cursor().is_ok());
+        assert!(backend.hide_cursor().is_err());
     }
 
     #[test]

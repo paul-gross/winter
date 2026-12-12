@@ -693,7 +693,7 @@ fn legend(tmux: bool) -> Line<'static> {
 }
 
 /// Measure using the same word wrapping and cell widths as the paragraph that will be drawn.
-fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
+pub(crate) fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
     if width == 0 || limit == 0 {
         return 0;
     }

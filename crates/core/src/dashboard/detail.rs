@@ -53,14 +53,9 @@ pub(crate) enum TableTarget {
     Root,
     Implicit,
     Standalone,
-    Any,
 }
 
 impl StandaloneDetail {
-    pub(crate) fn new(name: String, launch: Arc<Workspace>) -> Self {
-        Self::for_target(name, launch, TableTarget::Any)
-    }
-
     pub(crate) fn for_target(name: String, launch: Arc<Workspace>, target: TableTarget) -> Self {
         Self {
             id: next_screen_id(),
@@ -93,7 +88,6 @@ impl StandaloneDetail {
                         TableTarget::Root => index == 0,
                         TableTarget::Implicit => index > 0 && index < standalone_start,
                         TableTarget::Standalone => index >= standalone_start,
-                        TableTarget::Any => true,
                     };
                     (matches_kind && target.0 == name).then_some(target)
                 });
@@ -144,10 +138,11 @@ impl Screen for StandaloneDetail {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, title, body] = Layout::vertical([
+        let [header, title, body, _footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(0),
+            Constraint::Length(1),
         ])
         .areas(frame.area());
         frame.render_widget(
@@ -944,13 +939,14 @@ impl Screen for WorktreeDetail {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, bar, table, detail] = Layout::vertical([
+        let [header, bar, table, detail, _footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Percentage(50),
             Constraint::Fill(1),
+            Constraint::Length(1),
         ])
-        .areas::<4>(frame.area());
+        .areas::<5>(frame.area());
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 safe(&session.title).into_owned(),
@@ -1174,9 +1170,10 @@ mod tests {
             notices: Notices::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
-        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::new(
+        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
             "product".into(),
             Arc::new(launch),
+            TableTarget::Implicit,
         ))];
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
@@ -1255,9 +1252,10 @@ mod tests {
             notices: Notices::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
-        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::new(
+        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
             "product".into(),
             Arc::new(launch),
+            TableTarget::Implicit,
         ))];
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
@@ -1343,7 +1341,8 @@ mod tests {
             notices: Notices::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
-        let mut screen = StandaloneDetail::new("product".into(), Arc::new(launch));
+        let mut screen =
+            StandaloneDetail::for_target("product".into(), Arc::new(launch), TableTarget::Implicit);
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
@@ -1362,7 +1361,7 @@ mod tests {
             );
             screen.on_tick(Duration::ZERO, &mut session, &mut work);
             screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
-            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, 13)).unwrap();
             terminal
                 .draw(|frame| screen.render(frame, &session))
                 .unwrap();
@@ -1493,7 +1492,8 @@ mod tests {
             notices: Notices::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
-        let mut screen = StandaloneDetail::new("lib".into(), Arc::new(launch));
+        let mut screen =
+            StandaloneDetail::for_target("lib".into(), Arc::new(launch), TableTarget::Standalone);
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
@@ -1594,7 +1594,13 @@ mod tests {
                 notices: Notices::default(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
-            let mut screen = StandaloneDetail::new(name.into(), Arc::new(launch.clone()));
+            let kind = match name {
+                "product" => TableTarget::Implicit,
+                "ws" => TableTarget::Root,
+                _ => TableTarget::Standalone,
+            };
+            let mut screen =
+                StandaloneDetail::for_target(name.into(), Arc::new(launch.clone()), kind);
             thread::scope(|scope| {
                 let (tx, rx) = mpsc::channel();
                 let mut work = Work::new(
@@ -1652,7 +1658,11 @@ mod tests {
                 notices: Notices::default(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
-            let mut screen = StandaloneDetail::new("product".into(), Arc::new(launch.clone()));
+            let mut screen = StandaloneDetail::for_target(
+                "product".into(),
+                Arc::new(launch.clone()),
+                TableTarget::Implicit,
+            );
             screen.detail = Some(RepoDetail::empty("old", ""));
             thread::scope(|scope| {
                 let (tx, rx) = mpsc::channel();

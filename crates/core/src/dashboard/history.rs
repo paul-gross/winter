@@ -141,6 +141,10 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
 
 /// Records `failure` as [`capture`] does, its fingerprint's last notification included, and raises no
 /// notification: for a caller that posts its own notice for every occurrence.
+#[allow(
+    dead_code,
+    reason = "epic:workspace-dashboard/agent-view records a failed `ws init` or removes it"
+)]
 pub(crate) fn record(session: &mut Session<'_>, failure: Failure) {
     record_entry(session, failure);
 }
@@ -460,12 +464,13 @@ impl Screen for HistoryScreen {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, table, detail] = Layout::vertical([
+        let [header, table, detail, _footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Percentage(50),
             Constraint::Fill(1),
+            Constraint::Length(1),
         ])
-        .areas::<3>(frame.area());
+        .areas::<4>(frame.area());
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 safe(&session.title).into_owned(),

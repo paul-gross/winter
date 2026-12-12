@@ -137,10 +137,16 @@ The `scripts` and `checks` modules carry no dead-code allowance: hook dispatch a
 every seam of `scripts` and both parsers of `checks`. The `hooks`
 module is exercised through named facade re-exports and carries no module-wide dead-code allowance.
 
-The `dashboard` module carries one module-wide `#![allow(dead_code, reason = "…")]`, an inner attribute of
-`dashboard.rs`: the terminal port and the seams that follow it land before `dashboard::run` calls them. The allowance
-goes when the `dashboard` command calls `dashboard::run`. The root-span items of `trace.rs` — `open_root`,
-`UnrecordedRoot`, and `roots` — carry the same allowance on each item until the dashboard's screens call them.
+Items of the `dashboard` module and of `trace.rs` that a later epic is the first to use carry the same attribute, each
+item its own, with a `reason` that names the epic that uses or removes it:
 
-Beyond the items and the module above, no other item of the library carries a lint attribute for code that nothing
-uses. Such code is not written until something uses it, apart from shared seams landing before parallel changes.
+| Item                                            | Ended by                                                                   |
+| ----------------------------------------------- | -------------------------------------------------------------------------- |
+| `WorkKind::Matrix` and `WorkKind::Init`         | `epic:workspace-dashboard/agent-view`                                      |
+| The roots `LOAD_AGENT_MATRIX` and `WS_INIT`     | `epic:workspace-dashboard/agent-view`                                      |
+| `history::record`                               | `epic:workspace-dashboard/agent-view`                                      |
+| `Severity::Information` and `Severity::Warning` | `epic:workspace-dashboard/agent-view` or `epic:workspace-dashboard/keymap` |
+| `Fed::Action`                                   | `epic:workspace-dashboard/keymap`                                          |
+
+Beyond the items above, no other item of the library carries a lint attribute for code that nothing uses. Such code is
+not written until something uses it, apart from shared seams landing before parallel changes.

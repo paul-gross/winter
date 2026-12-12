@@ -99,7 +99,9 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   command file names nothing of `services`. For a domain entry that reports on stderr, the file builds a `Diagnostics`
   from `cx.err` and `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
   none, except through the event sink described below;
-- the mapping of that call's typed outcome to a `Termination`;
+- the mapping of that call's typed outcome to a `Termination`. The one exception is a session that takes over the
+  terminal: `dashboard` hands the whole `Context` to `dashboard::run`, which needs its ports at once and answers the
+  `Termination` itself;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
 A domain entry that reports each step of a run as it is reached takes an event sink, a closure its command file builds

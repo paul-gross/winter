@@ -1,0 +1,1035 @@
+//! The dashboard's session, run over a context of in-memory ports and a terminal that answers a script.
+
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use ratatui_core::buffer::{Buffer, Cell};
+use ratatui_core::layout::Size;
+use time::UtcOffset;
+
+use super::keys::{DefaultKeys, Fed, KeyDispatch};
+use super::terminal::{
+    Key, KeyCode, Modifiers, OpenError, OpenTerminal, ScriptedTerminal, Terminal, TerminalEvent,
+};
+use super::work::WorkKind;
+use super::*;
+use crate::context::{Invoked, RootOptions};
+use crate::files::{MemoryFiles, OsFiles, OsLogFiles, SessionFiles};
+use crate::logging::{Level, Log};
+use crate::process::{HoldPanics, Homes, Identity, ProcessEnv};
+use crate::programs::{Call, Exit, Finished, RunPrograms};
+use crate::services::host::MemoryHost;
+use crate::termination::Usage;
+use crate::trace::{CommandTracer, TraceLog, roots};
+
+const CONFIG: &str = "main_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n";
+const SIZE: Size = Size {
+    width: 120,
+    height: 30,
+};
+const WORKSPACE: &str = "Standalone Repositories";
+const HISTORY: &str = "No errors captured in this session.";
+/// The turns a script waits for the screen or a gate before it gives up, a millisecond of parking each.
+const PATIENCE: usize = 10_000;
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What happened outside the dashboard, in order.
+#[derive(Default)]
+struct Events(Mutex<Vec<String>>);
+
+impl Events {
+    fn note(&self, event: &str) {
+        locked(&self.0).push(event.to_owned());
+    }
+
+    fn all(&self) -> Vec<String> {
+        locked(&self.0).clone()
+    }
+}
+
+/// What the git of a session does beside answering a clean checkout.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Behaviour {
+    #[default]
+    Clean,
+    /// The status of the environment's checkout fails.
+    Broken,
+    Panics,
+    /// Every call waits until the gate opens, then records that it ended.
+    Gated,
+    /// As `Gated`, then panics.
+    GatedPanic,
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        locked(&self.state).1 = true;
+        self.changed.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut state = locked(&self.state);
+        state.0 += 1;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn wait_reached(&self) {
+        let mut state = locked(&self.state);
+        while state.0 == 0 {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+struct Git<'r> {
+    behaviour: Behaviour,
+    gate: &'r Gate,
+    events: &'r Events,
+}
+
+impl RunPrograms for Git<'_> {
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        let args: Vec<_> = call
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        match self.behaviour {
+            Behaviour::Panics => panic!("boom"),
+            Behaviour::Gated | Behaviour::GatedPanic => {
+                self.gate.pass();
+                self.events.note("git ended");
+                if self.behaviour == Behaviour::GatedPanic {
+                    panic!("boom");
+                }
+            }
+            Behaviour::Clean | Behaviour::Broken => {}
+        }
+        let broken = self.behaviour == Behaviour::Broken
+            && call.cwd == Path::new("/ws/alpha/api")
+            && args.first().is_some_and(|arg| arg == "status");
+        let output = match args.first().map(String::as_str) {
+            Some("status") => {
+                "# branch.oid abc\0# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +0 -0\0"
+            }
+            Some("rev-list") if args.iter().any(|arg| arg == "--left-right") => "0\t0\n",
+            Some("rev-list") => "0\n",
+            Some("symbolic-ref") => "refs/heads/main\n",
+            Some("config") if args.iter().any(|arg| arg.ends_with(".remote")) => "origin\n",
+            Some("config") => "refs/heads/main\n",
+            Some("log") => "subject\n",
+            _ => "",
+        };
+        Ok(Finished {
+            exit: Exit::Code(if broken { 128 } else { 0 }),
+            stdout: output.as_bytes().to_vec(),
+            stderr: if broken { b"broken".to_vec() } else { vec![] },
+        })
+    }
+}
+
+/// One step of a terminal's script.
+enum Step<'r> {
+    Key(Key),
+    /// Waits, without time passing, until the screen holds the text.
+    Wait(&'static str),
+    /// Lets the dashboard's clock pass, one wait of the loop at a time.
+    Pass(Duration),
+    /// Keeps the screen for the test to read.
+    Snap,
+    Do(Box<dyn FnOnce() + Send + 'r>),
+    /// The read of the next event fails.
+    Fail,
+}
+
+/// How a terminal opens and draws.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    NoTerminal,
+    OpenFails,
+    /// The first draw fails once a git call waits at the gate.
+    DrawFails,
+}
+
+/// What the terminal of a session recorded.
+#[derive(Default)]
+struct Seen {
+    screen: String,
+    screens: Vec<String>,
+    snaps: Vec<String>,
+    timeouts: Vec<Duration>,
+    opened: bool,
+}
+
+struct Opener<'r> {
+    host: &'r MemoryHost,
+    events: &'r Events,
+    gate: &'r Gate,
+    fault: Fault,
+    script: Mutex<VecDeque<Step<'r>>>,
+    seen: Mutex<Seen>,
+}
+
+impl OpenTerminal for Opener<'_> {
+    fn open(&self) -> Result<Box<dyn Terminal + '_>, OpenError> {
+        match self.fault {
+            Fault::NoTerminal => return Err(OpenError::NoTerminal),
+            Fault::OpenFails => return Err(OpenError::Io(io::Error::other("no raw mode"))),
+            Fault::None | Fault::DrawFails => {}
+        }
+        locked(&self.seen).opened = true;
+        self.events.note("open");
+        Ok(Box::new(Scripted {
+            inner: ScriptedTerminal::new(self.host, SIZE, []),
+            opener: self,
+            passing: None,
+        }))
+    }
+}
+
+/// A [`ScriptedTerminal`] whose events wait on what the screen shows, so that a worker's result is on the screen
+/// before the key that follows it, however the threads run.
+struct Scripted<'o, 'r> {
+    inner: ScriptedTerminal<'o>,
+    opener: &'o Opener<'r>,
+    passing: Option<Duration>,
+}
+
+impl Drop for Scripted<'_, '_> {
+    fn drop(&mut self) {
+        self.opener.events.note("drop");
+        self.opener.gate.open();
+    }
+}
+
+fn text(buffer: &Buffer) -> String {
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Terminal for Scripted<'_, '_> {
+    fn size(&self) -> io::Result<Size> {
+        self.inner.size()
+    }
+
+    fn draw(&mut self, cells: &[(u16, u16, Cell)]) -> io::Result<()> {
+        if self.opener.fault == Fault::DrawFails {
+            self.opener.gate.wait_reached();
+            return Err(io::Error::other("the draw failed"));
+        }
+        self.inner.draw(cells)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.inner.clear()
+    }
+
+    fn set_cursor_visible(&mut self, visible: bool) -> io::Result<()> {
+        self.inner.set_cursor_visible(visible)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()?;
+        let screen = text(self.inner.frames.last().expect("a flushed frame"));
+        let mut seen = locked(&self.opener.seen);
+        if seen.screen != screen {
+            seen.screens.push(screen.clone());
+            seen.screen = screen;
+        }
+        Ok(())
+    }
+
+    fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
+        locked(&self.opener.seen).timeouts.push(timeout);
+        let mut script = locked(&self.opener.script);
+        for _ in 0..PATIENCE {
+            let Some(step) = script.pop_front() else {
+                return Err(io::Error::other("the script ran out"));
+            };
+            match step {
+                Step::Key(key) => return Ok(Some(TerminalEvent::Key(key))),
+                Step::Wait(wanted) => {
+                    let shown = locked(&self.opener.seen).screen.contains(wanted);
+                    if !shown {
+                        script.push_front(step);
+                        thread::park_timeout(Duration::from_millis(1));
+                        return Ok(None);
+                    }
+                }
+                Step::Pass(left) => {
+                    let left = self.passing.unwrap_or(left);
+                    if left.is_zero() {
+                        self.passing = None;
+                        continue;
+                    }
+                    let wait = left.min(timeout);
+                    self.passing = Some(left - wait);
+                    script.push_front(step);
+                    return self.inner.next_event(wait);
+                }
+                Step::Snap => {
+                    let mut seen = locked(&self.opener.seen);
+                    let screen = seen.screen.clone();
+                    seen.snaps.push(screen);
+                }
+                Step::Do(action) => action(),
+                Step::Fail => return Err(io::Error::other("the read failed")),
+            }
+        }
+        Err(io::Error::other("the script made no progress"))
+    }
+}
+
+struct Holder<'r>(&'r Events);
+
+impl HoldPanics for Holder<'_> {
+    fn hold(&self) {
+        self.0.note("hold");
+    }
+
+    fn release(&self) {
+        self.0.note("release");
+    }
+}
+
+struct Tracer<'r>(&'r Events);
+
+impl CommandTracer for Tracer<'_> {
+    fn command_started(&self, _: &[String], _: TraceLog) {}
+    fn set_command_attribute(&self, _: &'static str, _: &str) {}
+    fn session_started(&self) {
+        self.0.note("session");
+    }
+}
+
+/// A stderr handle that records when it is written.
+struct Stderr<'r> {
+    events: &'r Events,
+    written: Vec<u8>,
+}
+
+impl Write for Stderr<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !bytes.is_empty() {
+            self.events.note("stderr");
+        }
+        self.written.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The ports of one session.
+struct Rig {
+    files: SessionFiles,
+    host: MemoryHost,
+    env: ProcessEnv,
+    events: Events,
+    gate: Gate,
+    interrupts: Interrupts,
+    cwd: PathBuf,
+    source_override: Option<String>,
+    behaviour: Behaviour,
+    fault: Fault,
+}
+
+/// What a session ended with and left behind.
+struct Ran {
+    ending: Termination,
+    stdout: Vec<u8>,
+    stderr: String,
+    events: Vec<String>,
+    seen: Seen,
+}
+
+impl Ran {
+    #[track_caller]
+    fn success(&self) {
+        assert!(
+            matches!(self.ending, Termination::Success),
+            "{:?}\n{}",
+            self.ending,
+            self.seen.screen
+        );
+    }
+
+    fn message(&self) -> String {
+        self.ending.diagnostic().unwrap_or_default()
+    }
+
+    fn position(&self, event: &str) -> usize {
+        self.events
+            .iter()
+            .position(|held| held == event)
+            .unwrap_or_else(|| panic!("no {event:?} in {:?}", self.events))
+    }
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::over(
+            MemoryFiles::default()
+                .with("/ws/.winter/config.toml", CONFIG.as_bytes())
+                .with("/ws/.winter/state.toml", b"[env_index]\nalpha = 1\n")
+                .with("/ws/.git", b"gitdir: /elsewhere\n")
+                .with("/ws/projects/api/.git", b"gitdir: /elsewhere\n")
+                .with("/ws/alpha/api/.git", b"gitdir: /elsewhere\n"),
+        )
+    }
+
+    fn over(files: MemoryFiles) -> Self {
+        Self {
+            files: SessionFiles::over(files),
+            host: MemoryHost::default(),
+            env: ProcessEnv::from_vars([]),
+            events: Events::default(),
+            gate: Gate::default(),
+            interrupts: Interrupts::new(),
+            cwd: PathBuf::from("/ws"),
+            source_override: None,
+            behaviour: Behaviour::Clean,
+            fault: Fault::None,
+        }
+    }
+
+    fn run<'r>(&'r self, script: Vec<Step<'r>>) -> Ran {
+        self.run_with(script, &mut DefaultKeys, |session| {
+            Box::new(WorkspaceScreen::new(session))
+        })
+    }
+
+    fn run_with<'r>(
+        &'r self,
+        script: Vec<Step<'r>>,
+        keys: &mut dyn KeyDispatch,
+        first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
+    ) -> Ran {
+        let opener = Opener {
+            host: &self.host,
+            events: &self.events,
+            gate: &self.gate,
+            fault: self.fault,
+            script: Mutex::new(script.into()),
+            seen: Mutex::default(),
+        };
+        let git = Git {
+            behaviour: self.behaviour,
+            gate: &self.gate,
+            events: &self.events,
+        };
+        let holder = Holder(&self.events);
+        let tracer = Tracer(&self.events);
+        let identity = Identity {
+            program: "winter-workspace",
+            version: "0.1.0",
+        };
+        let invoked = Invoked {
+            path: vec!["dashboard".to_owned()],
+            usage: Usage {
+                line: String::new(),
+                help_command: String::new(),
+            },
+        };
+        let root = RootOptions {
+            source_override: self.source_override.clone(),
+        };
+        let homes = Homes {
+            own: None,
+            user: |_| None,
+        };
+        let mut stdin: &[u8] = &[];
+        let mut stdout = Vec::new();
+        let mut stderr = Stderr {
+            events: &self.events,
+            written: Vec::new(),
+        };
+        let ending = run_screens(
+            &mut Context {
+                cwd: &self.cwd,
+                env: &self.env,
+                identity: &identity,
+                stdin: &mut stdin,
+                out: &mut stdout,
+                err: &mut stderr,
+                out_is_terminal: false,
+                err_is_terminal: false,
+                files: &self.files,
+                file_writer: &self.files,
+                scratch: &OsFiles,
+                log_files: &OsLogFiles,
+                programs: &git,
+                host: &self.host,
+                tracer: &tracer,
+                terminal: &opener,
+                panics: &holder,
+                invoked: &invoked,
+                root: &root,
+                log: Log {
+                    threshold: Level::Warning,
+                    switched: false,
+                },
+                interrupts: &self.interrupts,
+                homes: &homes,
+                local_offset: UtcOffset::UTC,
+            },
+            keys,
+            first,
+        );
+        Ran {
+            ending,
+            stdout,
+            stderr: String::from_utf8(stderr.written).expect("UTF-8 on stderr"),
+            events: self.events.all(),
+            seen: opener.seen.into_inner().expect("the record"),
+        }
+    }
+}
+
+fn key(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        modifiers: Modifiers::default(),
+    }
+}
+
+fn ctrl(c: char) -> Key {
+    Key {
+        code: KeyCode::Char(c),
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    }
+}
+
+fn press<'r>(c: char) -> Step<'r> {
+    Step::Key(key(c))
+}
+
+fn last_row(screen: &str) -> &str {
+    screen.lines().last().unwrap_or_default().trim_end()
+}
+
+#[test]
+fn a_configuration_that_does_not_load_ends_as_its_error_before_the_terminal_opens() {
+    for (files, cwd) in [
+        (
+            MemoryFiles::default().with("/ws/.winter/config.toml", b"main_branch = [\n"),
+            "/ws",
+        ),
+        (MemoryFiles::default(), "/nowhere"),
+    ] {
+        let mut rig = Rig::over(files);
+        rig.cwd = PathBuf::from(cwd);
+
+        let ran = rig.run(Vec::new());
+
+        assert!(matches!(ran.ending, Termination::Config(_)), "{cwd}");
+        assert_eq!(ran.ending.exit_code(), 1, "{cwd}");
+        assert!(!ran.seen.opened, "{cwd}");
+        assert_eq!(ran.events, ["session", "release"], "{cwd}");
+        assert!(ran.stdout.is_empty() && ran.stderr.is_empty(), "{cwd}");
+        assert!(!rig.interrupts.is_deferred(), "{cwd}");
+    }
+}
+
+#[test]
+fn a_terminal_that_does_not_open_ends_as_a_dashboard_error() {
+    for (fault, message) in [
+        (Fault::NoTerminal, "error: the dashboard needs a terminal"),
+        (Fault::OpenFails, "error: terminal: no raw mode"),
+    ] {
+        let mut rig = Rig::new();
+        rig.fault = fault;
+
+        let ran = rig.run(Vec::new());
+
+        assert_eq!(ran.message(), message);
+        assert_eq!(ran.ending.exit_code(), 1, "{message}");
+        assert_eq!(ran.events, ["session", "hold", "release"], "{message}");
+    }
+}
+
+#[test]
+fn an_interrupt_pending_when_the_terminal_does_not_open_takes_the_place_of_that_ending() {
+    let mut rig = Rig::new();
+    rig.fault = Fault::NoTerminal;
+    rig.interrupts.note();
+
+    let ran = rig.run(Vec::new());
+
+    assert!(matches!(ran.ending, Termination::Interrupted));
+}
+
+#[test]
+fn l_opens_the_history_screen_q_returns_and_q_quits_with_the_terminal_dropped() {
+    let rig = Rig::new();
+
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('L'),
+        Step::Wait(HISTORY),
+        press('q'),
+        Step::Wait(WORKSPACE),
+        press('q'),
+    ]);
+
+    ran.success();
+    let order: Vec<bool> = ran
+        .seen
+        .screens
+        .iter()
+        .filter(|screen| screen.contains(WORKSPACE) || screen.contains(HISTORY))
+        .map(|screen| screen.contains(HISTORY))
+        .collect();
+    let mut kinds = order.clone();
+    kinds.dedup();
+    assert_eq!(kinds, [false, true, false], "{order:?}");
+    assert_eq!(ran.events, ["session", "hold", "open", "drop", "release"]);
+}
+
+#[test]
+fn ctrl_c_and_ctrl_q_quit_from_the_history_screen() {
+    for chord in ['c', 'q'] {
+        let rig = Rig::new();
+
+        let ran = rig.run(vec![
+            Step::Wait(WORKSPACE),
+            press('L'),
+            Step::Wait(HISTORY),
+            Step::Key(ctrl(chord)),
+        ]);
+
+        ran.success();
+    }
+}
+
+#[test]
+fn an_interrupt_noted_while_the_loop_runs_ends_interrupted_after_the_release() {
+    let rig = Rig::new();
+    let interrupts = &rig.interrupts;
+
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(move || {
+            assert!(interrupts.is_deferred());
+            interrupts.note();
+        })),
+    ]);
+
+    assert!(matches!(ran.ending, Termination::Interrupted));
+    assert_eq!(ran.ending.exit_code(), 130);
+    assert!(ran.position("drop") < ran.position("release"));
+    assert!(!rig.interrupts.is_deferred());
+}
+
+#[test]
+fn a_task_that_panics_ends_as_the_internal_failure_after_the_terminal_is_dropped() {
+    let mut rig = Rig::new();
+    rig.behaviour = Behaviour::Panics;
+
+    let ran = rig.run(vec![Step::Wait("a screen that never comes")]);
+
+    let Termination::Internal(error) = &ran.ending else {
+        panic!("{:?}", ran.ending);
+    };
+    assert!(
+        matches!(&**error, InternalError::Panic { message, .. } if message.contains("boom")),
+        "{error}"
+    );
+    assert_eq!(ran.ending.exit_code(), 1);
+    // The held report is written by the release.
+    assert!(ran.position("drop") < ran.position("release"));
+}
+
+#[test]
+fn a_worker_that_panics_while_the_quit_waits_for_it_ends_as_the_internal_failure() {
+    let mut rig = Rig::new();
+    rig.behaviour = Behaviour::GatedPanic;
+    let gate = &rig.gate;
+
+    let ran = rig.run(vec![
+        Step::Do(Box::new(move || gate.wait_reached())),
+        press('q'),
+    ]);
+
+    assert!(
+        matches!(&ran.ending, Termination::Internal(error) if matches!(**error, InternalError::Panic { .. })),
+        "{:?}",
+        ran.ending
+    );
+}
+
+#[test]
+fn a_draw_that_fails_ends_as_a_terminal_error_once_every_worker_is_joined() {
+    let mut rig = Rig::new();
+    rig.behaviour = Behaviour::Gated;
+    rig.fault = Fault::DrawFails;
+
+    let ran = rig.run(Vec::new());
+
+    assert_eq!(ran.message(), "error: terminal: the draw failed");
+    assert_eq!(ran.ending.exit_code(), 1);
+    // The gate opens as the terminal drops, so a git call that ends before the release was waited for.
+    assert!(ran.position("drop") < ran.position("git ended"));
+    assert!(ran.position("git ended") < ran.position("release"));
+    assert_eq!(ran.events.last().map(String::as_str), Some("release"));
+}
+
+#[test]
+fn a_read_of_the_next_event_that_fails_ends_as_a_terminal_error() {
+    let rig = Rig::new();
+
+    let ran = rig.run(vec![Step::Fail]);
+
+    assert_eq!(ran.message(), "error: terminal: the read failed");
+}
+
+#[test]
+fn a_captured_failures_notice_is_drawn_at_the_bottom_right_for_six_seconds() {
+    let mut rig = Rig::new();
+    rig.behaviour = Behaviour::Broken;
+
+    let ran = rig.run(vec![
+        Step::Wait("git error"),
+        Step::Snap,
+        Step::Pass(Duration::from_millis(5900)),
+        Step::Snap,
+        Step::Pass(Duration::from_millis(200)),
+        Step::Snap,
+        press('q'),
+    ]);
+
+    ran.success();
+    let [first, near, past] = ran.seen.snaps.as_slice() else {
+        panic!("{:?}", ran.seen.snaps);
+    };
+    let rows: Vec<&str> = first.lines().collect();
+    let title = rows
+        .iter()
+        .position(|row| row.contains("git error"))
+        .expect("the title");
+    let hint = rows
+        .iter()
+        .position(|row| row.contains("Press L for log"))
+        .expect("the hint");
+    assert!(title < hint, "{first}");
+    // Above the footer, and ending in the right half of the screen.
+    assert_eq!(hint, rows.len() - 2, "{first}");
+    let column = rows[title]
+        .chars()
+        .position(|c| c == '│')
+        .expect("the bar of the notice");
+    assert!(column >= usize::from(SIZE.width / 2), "{first}");
+    assert!(near.contains("git error"), "{near}");
+    assert!(!past.contains("git error"), "{past}");
+}
+
+#[test]
+fn a_newer_notice_is_drawn_below_an_older_one() {
+    let host = MemoryHost::default();
+    let mut notices = Notices::default();
+    for text in ["older", "newer"] {
+        let notice = Notice {
+            severity: Severity::Error,
+            title: None,
+            text: format!("{text}\u{1b}"),
+        };
+        notices.notify(host.monotonic(), notice, Duration::from_secs(5));
+    }
+    let mut terminal =
+        ratatui_core::terminal::Terminal::new(ratatui_core::backend::TestBackend::new(40, 12))
+            .expect("a terminal");
+
+    terminal
+        .draw(|frame| draw_notices(frame, &notices, host.monotonic()))
+        .expect("drawn");
+
+    let screen = text(terminal.backend().buffer());
+    let row = |wanted: &str| screen.lines().position(|line| line.contains(wanted));
+    assert!(row("older^[") < row("newer^["), "{screen}");
+    assert_eq!(row("newer^["), Some(10), "{screen}");
+    assert!(screen.lines().nth(10).expect("a row").ends_with("newer^["));
+}
+
+#[test]
+fn the_footer_reads_the_natives_of_the_top_screen() {
+    let rig = Rig::new();
+
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Snap,
+        press('L'),
+        Step::Wait(HISTORY),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+
+    ran.success();
+    assert_eq!(
+        ran.seen
+            .snaps
+            .iter()
+            .map(|screen| last_row(screen))
+            .collect::<Vec<_>>(),
+        [
+            "r Refresh  L Log  t Cycle layout  q Quit",
+            "q Back  c Clear  r Refresh"
+        ]
+    );
+}
+
+#[test]
+fn the_header_reads_the_title_with_the_source_override_when_one_is_given() {
+    for (source, header) in [
+        (None, "Winter Dashboard"),
+        (Some("X".to_owned()), "Winter Dashboard — X"),
+    ] {
+        let mut rig = Rig::new();
+        rig.source_override = source;
+
+        let ran = rig.run(vec![Step::Wait(WORKSPACE), Step::Snap, press('q')]);
+
+        ran.success();
+        assert_eq!(
+            ran.seen.snaps[0].lines().next().map(str::trim_end),
+            Some(header)
+        );
+    }
+}
+
+#[test]
+fn no_wait_of_the_loop_is_longer_than_a_tick() {
+    let rig = Rig::new();
+
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Pass(Duration::from_millis(250)),
+        press('q'),
+    ]);
+
+    ran.success();
+    assert_eq!(TICK, Duration::from_millis(100));
+    assert!(!ran.seen.timeouts.is_empty());
+    assert!(ran.seen.timeouts.iter().all(|timeout| *timeout == TICK));
+}
+
+/// A screen that starts two pieces of work one after the other, each writing to its diagnostics, after one of the
+/// kind whose diagnostics are dropped.
+struct Writing {
+    id: u64,
+    step: u8,
+    begun: bool,
+}
+
+impl Writing {
+    fn start(&self, work: &mut Work<'_, '_>, kind: WorkKind, line: &'static str) {
+        work.start(self.id, kind, roots::REFRESH_WORKSPACE, move |_, out| {
+            diagnostics::notice(&mut *out.err, line);
+            work::Outcome::Test(0)
+        });
+    }
+}
+
+impl Screen for Writing {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::Workspace
+    }
+    fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
+    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+    fn on_key(&mut self, _: Key, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Option<Transition> {
+        None
+    }
+    fn takes(&self, _: Key) -> bool {
+        false
+    }
+    fn handles(&self, _: ActionId) -> bool {
+        false
+    }
+    fn on_done(&mut self, _: Done, _: &mut Session<'_>, work: &mut Work<'_, '_>) -> Transition {
+        self.step += 1;
+        match self.step {
+            1 => self.start(work, WorkKind::Refresh, "first"),
+            2 => self.start(work, WorkKind::Detail, "second"),
+            _ => return Transition::Quit,
+        }
+        Transition::Stay
+    }
+    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, work: &mut Work<'_, '_>) -> Transition {
+        if !std::mem::replace(&mut self.begun, true) {
+            self.start(work, WorkKind::Init, "dropped");
+        }
+        Transition::Stay
+    }
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_workers_diagnostics_are_written_to_stderr_after_the_terminal_drops_in_the_order_recorded() {
+    let rig = Rig::new();
+
+    let ran = rig.run_with(
+        vec![Step::Wait("a screen that never comes")],
+        &mut DefaultKeys,
+        |_| {
+            Box::new(Writing {
+                id: next_screen_id(),
+                step: 0,
+                begun: false,
+            })
+        },
+    );
+
+    ran.success();
+    assert_eq!(ran.stderr, "first\nsecond\n");
+    assert!(ran.stdout.is_empty());
+    assert!(ran.position("drop") < ran.position("stderr"));
+    assert!(ran.position("release") < ran.position("stderr"));
+}
+
+/// A dispatch that answers the key `x` with several items, holds a sequence after the key `d`, and records the
+/// screens it is told were opened.
+#[derive(Default)]
+struct Sequences {
+    opened: Vec<ScreenKind>,
+    held: Option<Duration>,
+    due: Vec<ActionId>,
+}
+
+impl KeyDispatch for Sequences {
+    fn feed(&mut self, screen: ScreenKind, pressed: Key, now: Duration) -> Vec<Fed> {
+        let item = |c| Fed::Key {
+            key: key(c),
+            native: DefaultKeys.native(screen, key(c)),
+        };
+        match pressed.code {
+            // Opens the history, goes back with a key it takes, then presses a key and completes an action.
+            KeyCode::Char('x') => vec![
+                item('L'),
+                item('q'),
+                // Its native is left for the loop to ask of the screen then on top.
+                Fed::Key {
+                    key: key('t'),
+                    native: None,
+                },
+                Fed::Action(ActionId("app.quit")),
+            ],
+            KeyCode::Char('d') => {
+                self.held = Some(now + Duration::from_millis(30));
+                self.due = vec![ActionId("workspace.open_log")];
+                Vec::new()
+            }
+            _ => DefaultKeys.feed(screen, pressed, now),
+        }
+    }
+
+    fn opened(&mut self, screen: ScreenKind, _: Duration, _: &mut Notices) {
+        self.opened.push(screen);
+    }
+
+    fn deadline(&self) -> Option<Duration> {
+        self.held
+    }
+
+    fn fire_due(&mut self, _: ScreenKind, now: Duration) -> Vec<ActionId> {
+        if self.held.is_some_and(|due| now >= due) {
+            self.held = None;
+            return std::mem::take(&mut self.due);
+        }
+        Vec::new()
+    }
+
+    fn natives(&self, screen: ScreenKind) -> Vec<Native> {
+        DefaultKeys.natives(screen)
+    }
+
+    fn native(&self, screen: ScreenKind, pressed: Key) -> Option<ActionId> {
+        DefaultKeys.native(screen, pressed)
+    }
+}
+
+#[test]
+fn what_follows_a_transition_reaches_the_new_top_screen_and_completed_actions_are_dropped() {
+    let rig = Rig::new();
+    let mut keys = Sequences::default();
+
+    let ran = rig.run_with(
+        vec![
+            Step::Wait(WORKSPACE),
+            press('x'),
+            // Still running: the completed quit was dropped. The layout cycled by the last key.
+            Step::Wait("Feature Repositories — repos-as-columns"),
+            press('q'),
+        ],
+        &mut keys,
+        |session| Box::new(WorkspaceScreen::new(session)),
+    );
+
+    ran.success();
+    assert_eq!(keys.opened, [ScreenKind::Workspace, ScreenKind::History]);
+}
+
+#[test]
+fn a_held_sequence_shortens_the_wait_and_fires_its_action_on_the_top_screen() {
+    let rig = Rig::new();
+    let mut keys = Sequences::default();
+
+    let ran = rig.run_with(
+        vec![
+            Step::Wait(WORKSPACE),
+            press('d'),
+            Step::Pass(Duration::from_millis(30)),
+            Step::Wait(HISTORY),
+            Step::Key(ctrl('c')),
+        ],
+        &mut keys,
+        |session| Box::new(WorkspaceScreen::new(session)),
+    );
+
+    ran.success();
+    assert!(
+        ran.seen.timeouts.contains(&Duration::from_millis(30)),
+        "{:?}",
+        ran.seen.timeouts
+    );
+}

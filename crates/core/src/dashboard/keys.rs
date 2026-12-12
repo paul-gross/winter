@@ -13,12 +13,13 @@ pub(crate) struct ActionId(pub &'static str);
 /// What a fed key completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fed {
+    #[allow(
+        dead_code,
+        reason = "epic:workspace-dashboard/keymap feeds a completed sequence as an action or removes it"
+    )]
     Action(ActionId),
     /// A key no sequence or single binding consumed, with the action natively bound to it on that screen, if any.
-    Key {
-        key: Key,
-        native: Option<ActionId>,
-    },
+    Key { key: Key, native: Option<ActionId> },
 }
 
 pub(crate) trait KeyDispatch {

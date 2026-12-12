@@ -1,24 +1,38 @@
-//! The dashboard: what every screen shares for the session, and the terminal port its screens draw through and read
-//! keys from.
+//! The dashboard: the session that runs its screens over the terminal port, and what every screen shares for the
+//! session.
 
-#![allow(
-    dead_code,
-    reason = "the dashboard's seams land before `dashboard::run` calls them"
-)]
-
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::backtrace::Backtrace;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
-use ratatui_core::terminal::Frame;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::terminal::{Frame, Terminal as Ratatui};
+use ratatui_core::text::{Line, Span};
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::block::{Block, Padding};
+use ratatui_widgets::borders::Borders;
+use ratatui_widgets::clear::Clear;
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::config_load;
 use crate::config_model::Workspace;
+use crate::context::Context;
+use crate::diagnostics;
+use crate::process::Interrupts;
 use crate::services::host::ProviderHost;
+use crate::termination::{CommandError, DashboardError, InternalError, Termination};
 
 use history::History;
-use keys::{ActionId, Native};
-use terminal::{Key, KeyCode, Modifiers};
-use work::{Done, SESSION, Work};
+use keys::{ActionId, DefaultKeys, Fed, KeyDispatch, Native};
+use terminal::{Key, KeyCode, Modifiers, OpenError, PortBackend, Terminal, TerminalEvent};
+use text::safe;
+use work::{Done, SESSION, SharedPorts, Work, WorkKind};
+use workspace::{WorkspaceScreen, wrapped_height};
 
 pub(crate) mod collect;
 pub(crate) mod detail;
@@ -30,6 +44,8 @@ pub(crate) mod work;
 pub(crate) mod workspace;
 
 #[cfg(test)]
+mod session_tests;
+#[cfg(test)]
 mod workspace_identity_tests;
 #[cfg(test)]
 mod workspace_recovery_tests;
@@ -39,6 +55,397 @@ mod workspace_supersession_tests;
 mod workspace_tests;
 #[cfg(test)]
 mod workspace_trace_tests;
+
+/// The longest the loop waits for a terminal event: the spinner's frame time.
+pub(crate) const TICK: Duration = Duration::from_millis(100);
+
+const TITLE: &str = "Winter Dashboard";
+
+/// The widest a notification is drawn.
+const NOTICE_WIDTH: u16 = 60;
+
+/// Runs the dashboard on the invocation's terminal until it is quit, and answers how the invocation ends.
+///
+/// The interrupt is deferred for the whole session, and nothing is written to the stdout or stderr handle before
+/// the terminal is restored and every worker is joined.
+pub(crate) fn run(cx: &mut Context<'_>) -> Termination {
+    run_screens(cx, &mut DefaultKeys, |session| {
+        Box::new(WorkspaceScreen::new(session))
+    })
+}
+
+/// [`run`] over the key dispatch `keys`, opening on the screen `first` builds.
+fn run_screens(
+    cx: &mut Context<'_>,
+    keys: &mut dyn KeyDispatch,
+    first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
+) -> Termination {
+    cx.interrupts.defer();
+    cx.tracer.session_started();
+    let mut buffered = Vec::new();
+    let ended = open_session(cx, keys, first, &mut buffered);
+    cx.panics.release();
+    diagnostics::replay(cx.err, &buffered);
+    cx.interrupts.release();
+    match ended.panic {
+        Some(message) => Termination::Internal(Box::new(InternalError::Panic {
+            message,
+            backtrace: Backtrace::disabled(),
+        })),
+        None if cx.interrupts.pending() => Termination::Interrupted,
+        None => ended.ending,
+    }
+}
+
+/// How the part of a session that the panic hold covers ended.
+struct Ended {
+    /// The text of the first worker panic found.
+    panic: Option<String>,
+    /// The ending when no worker panicked and no interrupt is pending.
+    ending: Termination,
+}
+
+impl From<Termination> for Ended {
+    fn from(ending: Termination) -> Self {
+        Self {
+            panic: None,
+            ending,
+        }
+    }
+}
+
+fn failed(error: DashboardError) -> Termination {
+    Termination::Command(Box::new(CommandError::Dashboard(error)))
+}
+
+/// Loads the configuration, takes the panic hold, opens the terminal, and runs the loop. On return the terminal is
+/// restored and every worker is joined; the diagnostics of the accepted and dropped work are in `buffered`.
+fn open_session(
+    cx: &Context<'_>,
+    keys: &mut dyn KeyDispatch,
+    first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
+    buffered: &mut Vec<u8>,
+) -> Ended {
+    let launch = match config_load::load(cx.files, cx.cwd) {
+        Ok(launch) => launch,
+        Err(error) => return Termination::Config(Box::new(error)).into(),
+    };
+    cx.panics.hold();
+    let terminal = match cx.terminal.open() {
+        Ok(terminal) => terminal,
+        Err(OpenError::NoTerminal) => return failed(DashboardError::NoTerminal).into(),
+        Err(OpenError::Io(error)) => return failed(DashboardError::Terminal(error)).into(),
+    };
+    let title = match &cx.root.source_override {
+        Some(source) => format!("{TITLE} — {source}"),
+        None => TITLE.to_owned(),
+    };
+    let session = Session {
+        title,
+        launch,
+        history: History::default(),
+        notices: Notices::default(),
+        clock: Clock::new(cx.host, cx.local_offset),
+    };
+    let ports = SharedPorts {
+        files: cx.files,
+        programs: cx.programs,
+        tracer: cx.tracer,
+        host: cx.host,
+        start: cx.cwd,
+        env: cx.env,
+        log: cx.log,
+    };
+    let interrupts = cx.interrupts;
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let mut terminal = terminal;
+        let (sender, done) = mpsc::channel();
+        let mut dashboard = Dashboard {
+            stack: Vec::new(),
+            session,
+            keys,
+            work: Work::new(scope, sender, &stop, ports),
+            done,
+            buffered,
+            panics: Vec::new(),
+            quit: false,
+        };
+        let first = first(&dashboard.session);
+        let ran = dashboard.run(&mut *terminal, first, interrupts);
+        stop.store(true, Ordering::SeqCst);
+        drop(terminal);
+        let mut panics = dashboard.panics;
+        panics.extend(dashboard.work.finish());
+        Ended {
+            panic: panics.into_iter().next(),
+            ending: match ran {
+                Ok(()) => Termination::Success,
+                Err(error) => failed(DashboardError::Terminal(error)),
+            },
+        }
+    })
+}
+
+/// The loop's state: the screen stack and what its screens are handed.
+struct Dashboard<'scope, 'env, 'a> {
+    /// The open screens, the one drawn last.
+    stack: Vec<Box<dyn Screen>>,
+    session: Session<'a>,
+    keys: &'a mut dyn KeyDispatch,
+    work: Work<'scope, 'env>,
+    done: mpsc::Receiver<Done>,
+    buffered: &'a mut Vec<u8>,
+    /// The text of each worker panic found while the loop ran.
+    panics: Vec<String>,
+    quit: bool,
+}
+
+impl Dashboard<'_, '_, '_> {
+    /// Turns the loop until a screen, a key, a worker's panic, or an interrupt quits it. An error is the
+    /// terminal's.
+    fn run(
+        &mut self,
+        terminal: &mut dyn Terminal,
+        first: Box<dyn Screen>,
+        interrupts: &Interrupts,
+    ) -> io::Result<()> {
+        let mut ui = Ratatui::new(PortBackend::new(terminal))?;
+        self.apply(Transition::Push(first));
+        while !self.quit {
+            self.receive();
+            self.reap();
+            self.fire_due();
+            self.tick();
+            if self.quit {
+                break;
+            }
+            ui.draw(|frame| self.draw(frame))?;
+            let now = self.session.clock.monotonic();
+            let timeout = self
+                .keys
+                .deadline()
+                .map_or(TICK, |deadline| deadline.saturating_sub(now).min(TICK));
+            match ui.backend_mut().next_event(timeout)? {
+                Some(TerminalEvent::Key(key)) => self.press(key),
+                // The next draw takes the new size.
+                Some(TerminalEvent::Resize) | None => {}
+            }
+            if interrupts.pending() {
+                self.quit = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes every finished piece of work that has arrived, without waiting.
+    fn receive(&mut self) {
+        while !self.quit
+            && let Ok(done) = self.done.try_recv()
+        {
+            if !matches!(done.ticket.kind, WorkKind::Init) {
+                self.buffered.extend_from_slice(&done.diagnostics);
+            }
+            if !self.work.accepts(&done.ticket, &self.stack) {
+                done.outcome.dropped(&mut self.session);
+                continue;
+            }
+            let id = done.ticket.screen;
+            let transition = match self.stack.iter_mut().find(|screen| screen.id() == id) {
+                Some(screen) => screen.on_done(done, &mut self.session, &mut self.work),
+                None => Transition::Stay,
+            };
+            self.apply(transition);
+        }
+    }
+
+    /// Joins the finished workers; one that panicked quits.
+    fn reap(&mut self) {
+        let panics = self.work.join();
+        if !panics.is_empty() {
+            self.panics.extend(panics);
+            self.quit = true;
+        }
+    }
+
+    /// Performs the actions of a held key sequence that is due.
+    fn fire_due(&mut self) {
+        let Some(top) = self.stack.last() else {
+            return;
+        };
+        let actions = self
+            .keys
+            .fire_due(top.kind(), self.session.clock.monotonic());
+        for action in actions {
+            let Some(top) = self.stack.last_mut() else {
+                return;
+            };
+            let transition = top.on_action(action, &mut self.session, &mut self.work);
+            self.apply(transition);
+        }
+    }
+
+    /// Ticks every screen of the stack, the top one last.
+    fn tick(&mut self) {
+        let now = self.session.clock.monotonic();
+        for index in 0..self.stack.len() {
+            let Some(screen) = self.stack.get_mut(index) else {
+                return;
+            };
+            let transition = screen.on_tick(now, &mut self.session, &mut self.work);
+            self.apply(transition);
+        }
+    }
+
+    /// Hands one key of the terminal to the key dispatch and the top screen. Ctrl+C and Ctrl+Q quit whatever is
+    /// bound.
+    fn press(&mut self, key: Key) {
+        if quits(key) {
+            self.quit = true;
+            return;
+        }
+        let Some(top) = self.stack.last() else {
+            return;
+        };
+        let fed = self
+            .keys
+            .feed(top.kind(), key, self.session.clock.monotonic());
+        // Whether an earlier item of this key opened or closed a screen.
+        let mut moved = false;
+        for item in fed {
+            if self.quit {
+                return;
+            }
+            let Some(top) = self.stack.last_mut() else {
+                return;
+            };
+            let transition = match item {
+                Fed::Action(_) if moved => continue,
+                Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
+                Fed::Key { key, native } => {
+                    // The dispatch resolved `native` for the screen that was on top then.
+                    let native = if moved {
+                        self.keys.native(top.kind(), key)
+                    } else {
+                        native
+                    };
+                    match top.on_key(key, &mut self.session, &mut self.work) {
+                        Some(transition) => transition,
+                        None => native.map_or(Transition::Stay, |action| {
+                            top.on_action(action, &mut self.session, &mut self.work)
+                        }),
+                    }
+                }
+            };
+            moved |= !matches!(transition, Transition::Stay);
+            self.apply(transition);
+        }
+    }
+
+    /// Changes the stack as `transition` asks; closing the last screen quits.
+    fn apply(&mut self, transition: Transition) {
+        match transition {
+            Transition::Stay => {}
+            Transition::Push(screen) => {
+                let now = self.session.clock.monotonic();
+                self.keys
+                    .opened(screen.kind(), now, &mut self.session.notices);
+                self.stack.push(screen);
+            }
+            Transition::Pop if self.stack.len() > 1 => {
+                self.stack.pop();
+            }
+            Transition::Pop | Transition::Quit => self.quit = true,
+        }
+    }
+
+    /// The top screen, then the open notifications over it and the footer on the last row.
+    fn draw(&mut self, frame: &mut Frame<'_>) {
+        let Some(top) = self.stack.last_mut() else {
+            return;
+        };
+        top.render(frame, &self.session);
+        let entries = footer(top.as_ref(), &self.keys.natives(top.kind()));
+        draw_notices(frame, &self.session.notices, self.session.clock.monotonic());
+        draw_footer(frame, &entries);
+    }
+}
+
+/// Draws `entries` on the last row of the frame: each key in bold, then its label.
+fn draw_footer(frame: &mut Frame<'_>, entries: &[(String, &'static str)]) {
+    let area = frame.area();
+    if area.height == 0 {
+        return;
+    }
+    let mut spans = Vec::new();
+    for (key, label) in entries {
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(
+            key.clone(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw(format!(" {label}")));
+    }
+    let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    Clear.render(row, frame.buffer_mut());
+    Paragraph::new(Line::from(spans)).render(row, frame.buffer_mut());
+}
+
+/// Draws the notices open at `now` over the bottom-right corner, above the footer's row, the newest lowest. One
+/// that does not fit is cut at the top of the frame.
+fn draw_notices(frame: &mut Frame<'_>, notices: &Notices, now: Duration) {
+    let area = frame.area();
+    let mut bottom = area.bottom().saturating_sub(1);
+    let open: Vec<&Notice> = notices.open(now).collect();
+    for notice in open.into_iter().rev() {
+        let room = bottom.saturating_sub(area.y);
+        if room == 0 {
+            return;
+        }
+        let color = match notice.severity {
+            Severity::Information => Color::Green,
+            Severity::Warning => Color::Yellow,
+            Severity::Error => Color::Red,
+        };
+        let title = notice.title.as_deref().map(|title| {
+            Line::from(Span::styled(
+                safe(title).replace('\n', " "),
+                Style::new().fg(color).add_modifier(Modifier::BOLD),
+            ))
+        });
+        let text = safe(&notice.text);
+        let lines: Vec<Line<'static>> = title
+            .into_iter()
+            .chain(text.split('\n').map(|line| Line::from(line.to_owned())))
+            .collect();
+        // The bar at the left and the space after it.
+        let longest = lines.iter().map(Line::width).max().unwrap_or(0);
+        let width = u16::try_from(longest.saturating_add(2))
+            .unwrap_or(u16::MAX)
+            .min(NOTICE_WIDTH)
+            .min(area.width);
+        let height = lines
+            .iter()
+            .map(|line| wrapped_height(line, width.saturating_sub(2), room))
+            .fold(0u16, u16::saturating_add)
+            .min(room);
+        let place = Rect::new(area.right() - width, bottom - height, width, height);
+        Clear.render(place, frame.buffer_mut());
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(
+                Block::new()
+                    .borders(Borders::LEFT)
+                    .border_style(Style::new().fg(color))
+                    .padding(Padding::left(1)),
+            )
+            .render(place, frame.buffer_mut());
+        // A blank row parts one notice from the next.
+        bottom = place.y.saturating_sub(1);
+    }
+}
 
 /// What every screen of the dashboard implements.
 pub(crate) trait Screen {
@@ -98,14 +505,6 @@ pub(crate) trait Screen {
 /// take, whose action the screen handles, and that is not Ctrl+C or Ctrl+Q; as (key text, label).
 pub(crate) fn footer(screen: &dyn Screen, natives: &[Native]) -> Vec<(String, &'static str)> {
     let own = screen.own_footer();
-    let quits = |key: Key| {
-        key.modifiers
-            == Modifiers {
-                ctrl: true,
-                ..Modifiers::default()
-            }
-            && matches!(key.code, KeyCode::Char('c' | 'q'))
-    };
     let mut entries: Vec<(String, &'static str)> = own
         .iter()
         .map(|(_, text, label)| (text.clone(), *label))
@@ -122,6 +521,16 @@ pub(crate) fn footer(screen: &dyn Screen, natives: &[Native]) -> Vec<(String, &'
             .map(|n| (n.text.clone(), n.label)),
     );
     entries
+}
+
+/// Whether `key` is Ctrl+C or Ctrl+Q, which quit on every screen.
+fn quits(key: Key) -> bool {
+    key.modifiers
+        == Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        }
+        && matches!(key.code, KeyCode::Char('c' | 'q'))
 }
 
 /// Which screen a [`Screen`] is, for the keymap's per-screen bindings.
@@ -177,7 +586,15 @@ pub(crate) struct Notice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
+    #[allow(
+        dead_code,
+        reason = "epic:workspace-dashboard/agent-view or epic:workspace-dashboard/keymap raises it or removes it"
+    )]
     Information,
+    #[allow(
+        dead_code,
+        reason = "epic:workspace-dashboard/agent-view or epic:workspace-dashboard/keymap raises it or removes it"
+    )]
     Warning,
     Error,
 }
@@ -197,7 +614,7 @@ impl Notices {
     }
 }
 
-/// `monotonic` and `now` of the host, and `now_local`, `now` at the offset the binary read; nothing else in the
+/// `monotonic` of the host, and `now_local`, the host's `now` at the offset the binary read; nothing else in the
 /// dashboard reads time.
 pub(crate) struct Clock<'h> {
     host: &'h dyn ProviderHost,
@@ -211,10 +628,6 @@ impl<'h> Clock<'h> {
 
     pub(crate) fn monotonic(&self) -> Duration {
         self.host.monotonic()
-    }
-
-    pub(crate) fn now(&self) -> OffsetDateTime {
-        self.host.now()
     }
 
     pub(crate) fn now_local(&self) -> OffsetDateTime {
@@ -262,13 +675,12 @@ mod tests {
     }
 
     #[test]
-    fn the_clock_answers_the_host_and_now_local_at_the_stored_offset() {
+    fn the_clock_answers_the_hosts_monotonic_and_its_now_at_the_stored_offset() {
         let host = MemoryHost::default();
         host.sleep(Duration::from_secs(90));
         let offset = UtcOffset::from_hms(5, 30, 0).expect("an offset");
         let clock = Clock::new(&host, offset);
         assert_eq!(clock.monotonic(), Duration::from_secs(90));
-        assert_eq!(clock.now(), host.now());
         let local = clock.now_local();
         assert_eq!(local, host.now());
         assert_eq!(local.offset(), offset);

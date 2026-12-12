@@ -16,6 +16,7 @@ does. Read `winter-workspace context topics` for every topic this version holds.
 - Read `winter-workspace context clean` to run the declared `clean` commands of feature envs.
 - Read `winter-workspace context graph` to print the module dependency graph of the workspace.
 - Read `winter-workspace context doctor` to check the workspace and report each result.
+- Read `winter-workspace context dashboard` to watch the workspace in the terminal dashboard.
 - Read `winter-workspace context lint` to run the lint checks over projects, environments, or changed files.
 - Read `winter-workspace context ws` for the commands on feature environments and the workspace they are cut from.
 - Read `winter-workspace context repo` for the commands on the repositories a workspace declares.
