@@ -13,13 +13,12 @@ pub(crate) struct ActionId(pub &'static str);
 /// What a fed key completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fed {
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/keymap feeds a completed sequence as an action or removes it"
-    )]
     Action(ActionId),
     /// A key no sequence or single binding consumed, with the action natively bound to it on that screen, if any.
-    Key { key: Key, native: Option<ActionId> },
+    Key {
+        key: Key,
+        native: Option<ActionId>,
+    },
 }
 
 pub(crate) trait KeyDispatch {
@@ -78,6 +77,10 @@ const ENTER: Key = Key {
 
 /// One default binding: the action, its screen, its key, the key as the footer writes it, and the footer label when
 /// the footer shows it.
+#[allow(
+    dead_code,
+    reason = "retire-default-keys removes the superseded table entries"
+)]
 struct Default {
     id: ActionId,
     screen: ScreenKind,
@@ -103,6 +106,10 @@ const fn bind(
 }
 
 /// Every action's default, in the order of the keymap's action registry.
+#[allow(
+    dead_code,
+    reason = "retire-default-keys removes the superseded binding table"
+)]
 const DEFAULTS: &[Default] = &[
     bind(
         "workspace.refresh",
@@ -246,8 +253,12 @@ const DEFAULTS: &[Default] = &[
     ),
 ];
 
-/// One key per action, each action's default, until the keymap's `Keymap` replaces it. Every default is native: `feed`
+/// One key per action, each action's default. Every default is native: `feed`
 /// answers `[Key { key, native }]`.
+#[allow(
+    dead_code,
+    reason = "retire-default-keys removes the superseded dispatch"
+)]
 pub(crate) struct DefaultKeys;
 
 impl KeyDispatch for DefaultKeys {

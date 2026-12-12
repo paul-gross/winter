@@ -130,6 +130,7 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
         session.notices.notify(
             now,
             Notice {
+                hidden_on: None,
                 severity: Severity::Error,
                 title: Some(title.to_owned()),
                 text: format!("{}\nPress L for log", safe(&message)),
