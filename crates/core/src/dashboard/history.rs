@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::{Constraint, Layout, Rect};
 use ratatui_core::style::{Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span};
+use ratatui_core::widgets::StatefulWidget;
 use ratatui_widgets::paragraph::Paragraph;
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 use time::OffsetDateTime;
@@ -203,6 +205,10 @@ const EMPTY: &str = "No errors captured in this session.";
 const HEADINGS: [&str; 5] = ["Time", "Where", "git", "Exit", "Message"];
 /// The table's visible rows before the first draw measures them.
 const FIRST_PAGE: usize = 10;
+/// The table's visible width before the first draw measures it.
+const FIRST_VIEW: usize = 80;
+/// Cells between two columns.
+const COLUMN_GAP: usize = 2;
 
 /// The history screen: a copy of the session's entries, newest first, with a row cursor and the detail of the
 /// selected row.
@@ -213,8 +219,11 @@ pub(crate) struct HistoryScreen {
     cursor: usize,
     /// Cells the table is scrolled left.
     scroll: usize,
-    /// The table's visible rows, as the last draw measured them.
+    /// The table's visible rows and width, as the last draw measured them.
     page: usize,
+    view: usize,
+    /// The first row drawn: kept between draws so the cursor moves through the view.
+    offset: usize,
 }
 
 impl HistoryScreen {
@@ -225,6 +234,8 @@ impl HistoryScreen {
             cursor: 0,
             scroll: 0,
             page: FIRST_PAGE,
+            view: FIRST_VIEW,
+            offset: 0,
         };
         screen.copy(session);
         screen
@@ -233,6 +244,7 @@ impl HistoryScreen {
     fn copy(&mut self, session: &Session<'_>) {
         self.rows = session.history.entries().iter().rev().cloned().collect();
         self.cursor = 0;
+        self.offset = 0;
     }
 
     fn move_to(&mut self, row: usize) {
@@ -257,36 +269,79 @@ impl HistoryScreen {
         ]
     }
 
-    /// The table's rows as drawn: each column padded to its widest cell, the row scrolled left by `scroll`.
-    fn table_lines(&self) -> Vec<String> {
-        self.lines_from(self.scroll)
-    }
-
-    /// The widest table row, in cells: the farthest the table scrolls left.
-    fn table_width(&self) -> usize {
-        self.lines_from(0)
-            .iter()
-            .map(|l| l.chars().count())
-            .max()
-            .unwrap_or(0)
-    }
-
-    fn lines_from(&self, scroll: usize) -> Vec<String> {
+    /// The table's cells, headings first, and each column's display width.
+    fn grid(&self) -> (Vec<[String; 5]>, [u16; 5]) {
         let mut grid: Vec<[String; 5]> = vec![HEADINGS.map(str::to_owned)];
         grid.extend(self.rows.iter().map(Self::cells));
-        let widths: Vec<usize> = (0..5)
-            .map(|c| grid.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))
-            .collect();
-        grid.iter()
-            .map(|row| {
-                let joined: Vec<String> = row
-                    .iter()
-                    .zip(&widths)
-                    .map(|(cell, w)| format!("{cell:<w$}"))
-                    .collect();
-                joined.join("  ").chars().skip(scroll).collect()
-            })
-            .collect()
+        let mut widths = [0u16; 5];
+        for row in &grid {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                let cell_width =
+                    u16::try_from(Line::from(cell.as_str()).width()).unwrap_or(u16::MAX);
+                *width = (*width).max(cell_width);
+            }
+        }
+        (grid, widths)
+    }
+
+    /// The table's width in cells with every column in full.
+    fn table_width(&self) -> usize {
+        let (_, widths) = self.grid();
+        widths.iter().map(|w| usize::from(*w)).sum::<usize>() + COLUMN_GAP * (widths.len() - 1)
+    }
+
+    /// The farthest the table scrolls left: what does not fit the width it was last drawn in.
+    fn max_scroll(&self) -> usize {
+        self.table_width().saturating_sub(self.view)
+    }
+
+    /// Draws the table at `area`: the whole table into a buffer of its own width, then the part from `scroll` on
+    /// into the frame.
+    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        self.page = usize::from(area.height).saturating_sub(1).max(1);
+        self.view = usize::from(area.width);
+        self.scroll = self.scroll.min(self.max_scroll());
+        if self.cursor < self.offset {
+            self.offset = self.cursor;
+        } else if self.cursor >= self.offset + self.page {
+            self.offset = self.cursor + 1 - self.page;
+        }
+        let (grid, widths) = self.grid();
+        let mut cells = grid.into_iter();
+        let heading = cells.next().unwrap_or_default();
+        let row = |texts: [String; 5]| Row::new(texts.map(Cell::from));
+        let widget = Table::new(cells.map(row), widths.map(Constraint::Length))
+            .header(row(heading).style(Style::default().add_modifier(Modifier::BOLD)))
+            .column_spacing(COLUMN_GAP as u16)
+            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        let mut state = TableState::default().with_offset(self.offset);
+        if !self.rows.is_empty() {
+            state.select(Some(self.cursor));
+        }
+        let whole = Rect::new(
+            0,
+            0,
+            u16::try_from(self.table_width()).unwrap_or(u16::MAX),
+            area.height,
+        );
+        let mut buffer = Buffer::empty(whole);
+        StatefulWidget::render(widget, whole, &mut buffer, &mut state);
+        let target = frame.buffer_mut();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let from = usize::from(x) + self.scroll;
+                let Ok(from) = u16::try_from(from) else { break };
+                if from >= whole.width {
+                    break;
+                }
+                let mut cell = buffer[(from, y)].clone();
+                // A wide glyph cut by the left edge leaves its trailing half: blank it.
+                if x == 0 && self.scroll > 0 && cell.symbol().is_empty() {
+                    cell.set_symbol(" ");
+                }
+                target[(area.x + x, area.y + y)] = cell;
+            }
+        }
     }
 
     fn detail(&self) -> Vec<Line<'static>> {
@@ -418,23 +473,8 @@ impl Screen for HistoryScreen {
             ))),
             header,
         );
-        self.page = usize::from(table.height).saturating_sub(1).max(1);
-        let lines = self.table_lines();
-        let top = self.cursor.saturating_sub(self.page - 1);
-        let mut rows = lines.into_iter();
-        let heading = Row::new([Cell::from(rows.next().unwrap_or_default())])
-            .style(Style::default().add_modifier(Modifier::BOLD));
-        let body: Vec<Row<'_>> = rows.map(|l| Row::new([Cell::from(l)])).collect();
-        let widget = Table::new(body, [Constraint::Fill(1)])
-            .header(heading)
-            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-        let mut state = TableState::default().with_offset(top);
-        if !self.rows.is_empty() {
-            state.select(Some(self.cursor));
-        }
-        frame.render_stateful_widget(widget, table, &mut state);
-        let area: Rect = detail;
-        frame.render_widget(Paragraph::new(self.detail()), area);
+        self.draw_table(frame, table);
+        frame.render_widget(Paragraph::new(self.detail()), detail);
     }
 
     fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
@@ -465,10 +505,10 @@ impl Screen for HistoryScreen {
             (true, KeyCode::Home) => self.move_to(0),
             (true, KeyCode::End) => self.move_to(last),
             (false, KeyCode::Left) => self.scroll = self.scroll.saturating_sub(1),
-            (false, KeyCode::Right) => self.scroll = (self.scroll + 1).min(self.table_width()),
+            (false, KeyCode::Right) => self.scroll = (self.scroll + 1).min(self.max_scroll()),
             (false, KeyCode::Home) => self.scroll = 0,
             (false, KeyCode::End) => {
-                self.scroll = self.table_width();
+                self.scroll = self.max_scroll();
             }
             _ => {}
         }
@@ -793,11 +833,19 @@ mod tests {
         let buffer = terminal.backend().buffer();
         (0..24)
             .map(|y| {
-                (0..120)
-                    .map(|x| buffer[(x, y)].symbol().to_owned())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
+                let mut row = String::new();
+                let mut covered = 0;
+                for x in 0..120 {
+                    // The cells a wide glyph covers hold blanks the terminal never shows.
+                    if covered > 0 {
+                        covered -= 1;
+                        continue;
+                    }
+                    let symbol = buffer[(x, y)].symbol();
+                    covered = Line::from(symbol).width().saturating_sub(1);
+                    row.push_str(symbol);
+                }
+                row.trim_end().to_owned()
             })
             .collect()
     }
@@ -1062,5 +1110,58 @@ mod tests {
         assert!(find(&lines, "00:00:00").ends_with("bad ^[[31m"));
         assert!(lines.iter().any(|l| l == "bad ^[[31m"));
         assert!(!lines.iter().any(|l| l.contains('\u{1b}')));
+    }
+    #[test]
+    fn moving_up_inside_the_view_keeps_the_view_still() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        for n in 0..30 {
+            record(&mut session, other(&format!("failure {n:02}")));
+        }
+        let mut screen = HistoryScreen::new(1, &session);
+        drawn(&mut screen, &session);
+        let page = screen.page;
+        for _ in 0..page + 3 {
+            press(&mut screen, &mut session, &host, plain(KeyCode::Down));
+            drawn(&mut screen, &session);
+        }
+        let offset = screen.offset;
+        assert!(offset > 0);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Up));
+        drawn(&mut screen, &session);
+        assert_eq!(
+            screen.offset, offset,
+            "the view stays while the cursor climbs"
+        );
+        for _ in 0..page {
+            press(&mut screen, &mut session, &host, plain(KeyCode::Up));
+        }
+        drawn(&mut screen, &session);
+        assert_eq!(
+            screen.offset, screen.cursor,
+            "the view follows past its top"
+        );
+    }
+
+    #[test]
+    fn wide_glyphs_keep_the_columns_aligned() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        for (location, message) in [("日本語", "wide"), ("abcdef", "narrow")] {
+            let mut entry = other(message);
+            entry.location = location.to_owned();
+            record(&mut session, entry);
+        }
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        // The Message column starts at one cell whatever the Where column holds.
+        let message_at = |row: &str, message: &str| {
+            let head = row.split(message).next().unwrap_or_default();
+            ratatui_core::text::Line::from(head).width()
+        };
+        assert_eq!(
+            message_at(find(&lines, "wide"), "wide"),
+            message_at(find(&lines, "narrow"), "narrow")
+        );
     }
 }
