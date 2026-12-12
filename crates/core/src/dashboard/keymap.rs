@@ -7,7 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::config_model::Keybindings;
-use crate::dashboard::{ScreenKind, keys::ActionId, terminal::Key};
+use crate::dashboard::{
+    Notice, Notices, ScreenKind, Severity,
+    keys::{ActionId, Fed, KeyDispatch, Native},
+    terminal::Key,
+};
 use crate::termination::{ConfigError, repr};
 use actions::{ACTIONS, EXTENSION_PREFIX};
 
@@ -31,6 +35,22 @@ struct Held {
 }
 
 impl Keymap {
+    fn bindings(&self, screen: ScreenKind) -> Option<&Bound> {
+        self.bound
+            .iter()
+            .find(|(kind, _)| *kind == screen)
+            .map(|(_, bound)| bound)
+    }
+
+    fn resolve(&self, screen: ScreenKind, keys: &[Key]) -> Option<ActionId> {
+        let bound = self.bindings(screen)?;
+        if keys.len() == 1 {
+            bound.singles.get(&keys[0]).copied()
+        } else {
+            bound.sequences.get(keys).copied()
+        }
+    }
+
     pub(crate) fn build(keybindings: &Keybindings) -> Result<Self, ConfigError> {
         let leader =
             spec::parse_leader(&keybindings.leader).map_err(|reason| ConfigError::Leader {
@@ -145,6 +165,117 @@ impl Keymap {
     }
 }
 
+impl KeyDispatch for Keymap {
+    fn feed(&mut self, screen: ScreenKind, key: Key, now: Duration) -> Vec<Fed> {
+        let key = spec::normalize(key);
+        if self.held.as_ref().is_some_and(|held| held.screen != screen) {
+            self.held = None;
+        }
+        let mut candidate = self
+            .held
+            .as_ref()
+            .map_or_else(Vec::new, |held| held.keys.clone());
+        candidate.push(key);
+        if let Some(bound) = self.bindings(screen) {
+            let longer = bound
+                .sequences
+                .keys()
+                .any(|seq| seq.len() > candidate.len() && seq.starts_with(&candidate));
+            if longer {
+                self.held = Some(Held {
+                    screen,
+                    keys: candidate,
+                    deadline: now + self.timeout,
+                });
+                return Vec::new();
+            }
+            if let Some(action) = bound.sequences.get(&candidate) {
+                let action = *action;
+                self.held = None;
+                return vec![Fed::Action(action)];
+            }
+        }
+        if let Some(held) = self.held.take() {
+            let mut result: Vec<Fed> = self
+                .resolve(screen, &held.keys)
+                .into_iter()
+                .map(Fed::Action)
+                .collect();
+            result.extend(self.feed(screen, key, now));
+            return result;
+        }
+        if let Some(action) = self.resolve(screen, &[key]) {
+            return vec![Fed::Action(action)];
+        }
+        vec![Fed::Key {
+            key,
+            native: self.native(screen, key),
+        }]
+    }
+
+    fn opened(&mut self, screen: ScreenKind, now: Duration, notices: &mut Notices) {
+        if let Some((_, reports)) = self.reports.iter().find(|(kind, _)| *kind == screen) {
+            for text in reports {
+                notices.notify(
+                    now,
+                    Notice {
+                        severity: Severity::Error,
+                        title: Some("keybindings".into()),
+                        text: text.clone(),
+                    },
+                    Duration::from_secs(8),
+                );
+            }
+        }
+    }
+
+    fn deadline(&self) -> Option<Duration> {
+        self.held.as_ref().map(|held| held.deadline)
+    }
+
+    fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<ActionId> {
+        if self.held.as_ref().is_some_and(|held| held.screen != screen) {
+            self.held = None;
+        }
+        if self.held.as_ref().is_some_and(|held| now >= held.deadline) {
+            let held = self.held.take().unwrap();
+            return self.resolve(screen, &held.keys).into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    fn natives(&self, screen: ScreenKind) -> Vec<Native> {
+        let Some(bound) = self.bindings(screen) else {
+            return Vec::new();
+        };
+        ACTIONS
+            .iter()
+            .filter(|action| action.screen == screen)
+            .filter_map(|action| {
+                let label = action.footer?;
+                let (key, _) = bound.natives.iter().find(|(_, id)| *id == action.id)?;
+                if self.native(screen, *key) != Some(action.id) {
+                    return None;
+                }
+                Some(Native {
+                    action: action.id,
+                    key: *key,
+                    text: spec::key_text(key),
+                    label,
+                })
+            })
+            .collect()
+    }
+
+    fn native(&self, screen: ScreenKind, key: Key) -> Option<ActionId> {
+        self.bindings(screen)?
+            .natives
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, id)| *id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +320,203 @@ mod tests {
         spec::parse(text, &spec::parse_leader("\\").unwrap())
             .unwrap()
             .keys
+    }
+
+    #[test]
+    fn chord_completion_timeout_and_break() {
+        let make = || {
+            Keymap::build(&config(&[
+                ("workspace.open_log", "gl"),
+                ("workspace.cycle_layout", "g"),
+            ]))
+            .unwrap()
+        };
+        let screen = ScreenKind::Workspace;
+        let (g, l, r) = (keys("g")[0], keys("l")[0], keys("r")[0]);
+        let ms = Duration::from_millis;
+        let mut map = make();
+        assert!(map.feed(screen, g, ms(0)).is_empty());
+        assert_eq!(map.deadline(), Some(ms(1000)));
+        assert_eq!(
+            map.feed(screen, l, ms(500)),
+            [Fed::Action(ActionId("workspace.open_log"))]
+        );
+        assert_eq!(map.deadline(), None);
+        map.feed(screen, g, ms(0));
+        assert!(map.fire_due(screen, ms(999)).is_empty());
+        assert_eq!(
+            map.fire_due(screen, ms(1000)),
+            [ActionId("workspace.cycle_layout")]
+        );
+        assert_eq!(map.deadline(), None);
+        map.feed(screen, g, ms(0));
+        assert_eq!(
+            map.feed(screen, r, ms(10)),
+            [
+                Fed::Action(ActionId("workspace.cycle_layout")),
+                Fed::Key {
+                    key: r,
+                    native: Some(ActionId("workspace.refresh"))
+                },
+            ]
+        );
+        map.feed(screen, g, ms(0));
+        assert_eq!(
+            map.feed(screen, g, ms(10)),
+            [Fed::Action(ActionId("workspace.cycle_layout"))]
+        );
+        assert_eq!(map.deadline(), Some(ms(1010)));
+    }
+
+    #[test]
+    fn incomplete_and_cross_screen_holds_are_dropped() {
+        let mut map = Keymap::build(&config(&[
+            ("workspace.refresh", "abc"),
+            ("agent_matrix.refresh", "qq"),
+        ]))
+        .unwrap();
+        let now = Duration::ZERO;
+        for key in keys("ab") {
+            assert!(map.feed(ScreenKind::Workspace, key, now).is_empty());
+        }
+        let x = keys("x")[0];
+        assert_eq!(
+            map.feed(ScreenKind::Workspace, x, now),
+            [Fed::Key {
+                key: x,
+                native: None
+            }]
+        );
+        let q = keys("q")[0];
+        assert!(map.feed(ScreenKind::Agents, q, now).is_empty());
+        assert!(
+            map.fire_due(ScreenKind::Agents, Duration::from_secs(1))
+                .is_empty()
+        );
+        let a = keys("a")[0];
+        map.feed(ScreenKind::Workspace, a, now);
+        assert_eq!(
+            map.feed(ScreenKind::Worktree, x, now),
+            [Fed::Key {
+                key: x,
+                native: None
+            }]
+        );
+        map.feed(ScreenKind::Workspace, a, now);
+        assert!(
+            map.fire_due(ScreenKind::Worktree, Duration::from_secs(1))
+                .is_empty()
+        );
+        assert_eq!(map.deadline(), None);
+    }
+
+    #[test]
+    fn native_footer_and_normalization() {
+        use crate::dashboard::terminal::{KeyCode, Modifiers};
+        let mut map = Keymap::build(&config(&[
+            ("workspace.open_log", "gl"),
+            ("workspace.refresh", "<S-tab>"),
+        ]))
+        .unwrap();
+        let now = Duration::ZERO;
+        map.feed(ScreenKind::Workspace, keys("g")[0], now);
+        assert_eq!(
+            map.native(ScreenKind::Worktree, keys("q")[0]),
+            Some(ActionId("worktree.back"))
+        );
+        assert_eq!(map.deadline(), Some(Duration::from_secs(1)));
+        let tab = Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers {
+                shift: true,
+                ctrl: false,
+                alt: false,
+            },
+        };
+        assert_eq!(
+            map.feed(ScreenKind::Workspace, tab, now),
+            [Fed::Key {
+                key: keys("<S-tab>")[0],
+                native: Some(ActionId("workspace.refresh"))
+            }]
+        );
+        for key in [keys("r")[0], tab] {
+            let normalized = spec::normalize(key);
+            assert_eq!(
+                map.feed(ScreenKind::History, key, now),
+                [Fed::Key {
+                    key: normalized,
+                    native: None
+                }]
+            );
+        }
+        let defaults = Keymap::build(&config(&[])).unwrap();
+        assert_eq!(
+            defaults
+                .natives(ScreenKind::Workspace)
+                .iter()
+                .map(|n| (n.text.as_str(), n.label))
+                .collect::<Vec<_>>(),
+            [
+                ("r", "Refresh"),
+                ("L", "Log"),
+                ("t", "Cycle layout"),
+                ("M", "Agent matrix"),
+                ("q", "Quit")
+            ]
+        );
+        assert!(defaults.natives(ScreenKind::History).is_empty());
+        let sequence = Keymap::build(&config(&[("workspace.open_log", "<leader>l")])).unwrap();
+        assert!(
+            !sequence
+                .natives(ScreenKind::Workspace)
+                .iter()
+                .any(|n| n.label == "Log")
+        );
+        let collision = Keymap::build(&config(&[("workspace.open_log", "r")])).unwrap();
+        assert_eq!(
+            collision
+                .natives(ScreenKind::Workspace)
+                .iter()
+                .filter(|n| n.text == "r")
+                .map(|n| n.label)
+                .collect::<Vec<_>>(),
+            ["Refresh"]
+        );
+    }
+
+    #[test]
+    fn opened_posts_ordered_reports_without_changing_hold() {
+        let mut map = Keymap::build(&config(&[
+            ("workspace.refresh", "<C-r"),
+            ("workspace.open_log", "r"),
+            ("workspace.cycle_layout", "gl"),
+            ("unknown", "x"),
+        ]))
+        .unwrap();
+        let now = Duration::from_secs(2);
+        map.feed(ScreenKind::Workspace, keys("g")[0], now);
+        let deadline = map.deadline();
+        let expected = reports(&map, ScreenKind::Workspace).to_vec();
+        let mut notices = Notices::default();
+        map.opened(ScreenKind::Workspace, now, &mut notices);
+        assert_eq!(map.deadline(), deadline);
+        let posted: Vec<_> = notices.open(now).collect();
+        assert_eq!(posted.len(), 3);
+        assert_eq!(
+            posted.iter().map(|n| &n.text).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert!(posted.iter().all(|n| n.severity == Severity::Error && n.title.as_deref() == Some("keybindings")));
+        assert_eq!(notices.open(now + Duration::from_secs(8)).count(), 3);
+        assert_eq!(
+            notices
+                .open(now + Duration::from_secs(8) + Duration::from_millis(1))
+                .count(),
+            0
+        );
+        map.opened(ScreenKind::History, now, &mut notices);
+        assert_eq!(notices.open(now).count(), 3);
     }
 
     #[test]
