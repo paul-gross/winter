@@ -15,7 +15,7 @@ use ratatui_widgets::table::{Cell, Row, Table, TableState};
 use super::collect::{
     self, EnvState, Environment, Following, Overview, Project, Read, TmuxSetup, TmuxState,
 };
-use super::detail::{StandaloneDetail, WorktreeDetail};
+use super::detail::{StandaloneDetail, TableTarget, WorktreeDetail};
 use super::history::{Cause, Failure, HistoryScreen, capture};
 use super::keys::ActionId;
 use super::terminal::{Key, KeyCode, Modifiers};
@@ -40,6 +40,10 @@ const UNPINNED: &str = "   ";
 
 /// The dark orange of an upstream not pushed yet.
 const ORANGE: Color = Color::Indexed(208);
+
+#[cfg(test)]
+#[path = "workspace_regression_tests.rs"]
+mod regression_tests;
 
 /// When the refresh status last changed, as durations on the dashboard's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +299,7 @@ pub(crate) struct WorkspaceScreen {
     table_offset: usize,
     grid_offset: usize,
     grid_start: usize,
+    grid_view: usize,
     table_page: usize,
     grid_page: usize,
     poll: Poll,
@@ -332,6 +337,7 @@ impl WorkspaceScreen {
             table_offset: 0,
             grid_offset: 0,
             grid_start: 0,
+            grid_view: 0,
             table_page: 1,
             grid_page: 1,
             poll: Poll::new(),
@@ -399,9 +405,21 @@ impl WorkspaceScreen {
                 .table
                 .get(self.table_cursor)
                 .map_or(Transition::Stay, |row| {
-                    Transition::Push(Box::new(StandaloneDetail::new(
+                    let standalone_start = o
+                        .table
+                        .len()
+                        .saturating_sub(o.workspace.config.standalone_repositories.len());
+                    let target = if self.table_cursor == 0 {
+                        TableTarget::Root
+                    } else if self.table_cursor < standalone_start {
+                        TableTarget::Implicit
+                    } else {
+                        TableTarget::Standalone
+                    };
+                    Transition::Push(Box::new(StandaloneDetail::for_target(
                         row.name.clone(),
                         Arc::clone(&self.launch),
+                        target,
                     )))
                 });
         }
@@ -511,7 +529,16 @@ fn grid_data(
                     Row::new(cells)
                 })
                 .collect();
-            let mut widths = vec![Constraint::Length(40)];
+            let label_width = o
+                .projects
+                .iter()
+                .map(|p| project_label(p).width())
+                .max()
+                .unwrap_or(0)
+                .max(40);
+            let mut widths = vec![Constraint::Length(
+                u16::try_from(label_width).unwrap_or(u16::MAX),
+            )];
             widths.extend(o.environments.iter().map(|_| Constraint::Length(20)));
             (header, rows, widths)
         }
@@ -536,7 +563,11 @@ fn grid_data(
                 })
                 .collect();
             let mut widths = vec![Constraint::Length(20)];
-            widths.extend(o.projects.iter().map(|_| Constraint::Length(20)));
+            widths.extend(o.projects.iter().map(|p| {
+                Constraint::Length(
+                    u16::try_from(project_label(p).width().max(20)).unwrap_or(u16::MAX),
+                )
+            }));
             (header, rows, widths)
         }
         DashboardLayout::List => {
@@ -573,7 +604,23 @@ fn grid_data(
                     .map(Cell::from)
                     .to_vec(),
                 rows,
-                [12, 20, 30, 20, 20].map(Constraint::Length).to_vec(),
+                [
+                    12,
+                    u16::try_from(
+                        o.projects
+                            .iter()
+                            .map(|p| project_label(p).width())
+                            .max()
+                            .unwrap_or(0)
+                            .max(20),
+                    )
+                    .unwrap_or(u16::MAX),
+                    30,
+                    20,
+                    20,
+                ]
+                .map(Constraint::Length)
+                .to_vec(),
             )
         }
         DashboardLayout::Auto => (vec![], vec![], vec![]),
@@ -858,13 +905,16 @@ impl Screen for WorkspaceScreen {
             .grid_start
             .min(usize::from(width).saturating_sub(usize::from(grid_area.width)));
         if self.focus == Focus::Grid {
-            if selected_left < grid_start {
+            if selected_right <= grid_start
+                || selected_left >= grid_start + usize::from(grid_area.width)
+                || (selected_left < grid_start
+                    && selected_right - selected_left <= usize::from(grid_area.width))
+            {
                 grid_start = selected_left;
-            }
-            if selected_right > grid_start + usize::from(grid_area.width) {
-                grid_start = selected_right
-                    .saturating_sub(usize::from(grid_area.width))
-                    .min(selected_left);
+            } else if selected_right > grid_start + usize::from(grid_area.width)
+                && selected_right - selected_left <= usize::from(grid_area.width)
+            {
+                grid_start = selected_right.saturating_sub(usize::from(grid_area.width));
             }
         }
         let whole = ratatui_core::layout::Rect::new(0, 0, width, grid_area.height);
@@ -888,7 +938,13 @@ impl Screen for WorkspaceScreen {
                     break;
                 }
                 let mut shown = buffer[(from as u16, y)].clone();
-                if x == 0 && grid_start > 0 && shown.symbol().is_empty() {
+                if x == 0
+                    && grid_start > 0
+                    && Line::from(buffer[((from - 1) as u16, y)].symbol()).width() > 1
+                {
+                    shown.set_symbol(" ");
+                }
+                if x + 1 == grid_area.width && Line::from(shown.symbol()).width() > 1 {
                     shown.set_symbol(" ");
                 }
                 frame.buffer_mut()[(grid_area.x + x, grid_area.y + y)] = shown;
@@ -920,6 +976,7 @@ impl Screen for WorkspaceScreen {
         self.table_offset = state.offset();
         self.grid_offset = grid_state.offset();
         self.grid_start = grid_start;
+        self.grid_view = usize::from(grid_area.width);
         self.table_page = usize::from(table_area.height).saturating_sub(1).max(1);
         self.grid_page = (usize::from(grid_area.height).saturating_sub(usize::from(header_height))
             / if layout == DashboardLayout::ReposAsColumns {
@@ -1003,6 +1060,19 @@ impl Screen for WorkspaceScreen {
         let table_last = o.table.len().saturating_sub(1);
         let (rows, cols) = self.dimensions(o);
         let (last, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+        let (_, _, widths) = grid_data(o, self.layout(o));
+        let selected_left: usize = widths
+            .iter()
+            .take(self.grid_cursor.1)
+            .map(|w| match w {
+                Constraint::Length(n) => usize::from(*n) + 1,
+                _ => 0,
+            })
+            .sum();
+        let selected_width = widths.get(self.grid_cursor.1).map_or(0, |w| match w {
+            Constraint::Length(n) => usize::from(*n),
+            _ => 0,
+        });
         let ctrl = key.modifiers.ctrl;
         match (self.focus, ctrl, key.code) {
             (Focus::Table, false, KeyCode::Up | KeyCode::Char('k')) => {
@@ -1045,10 +1115,24 @@ impl Screen for WorkspaceScreen {
                 self.grid_cursor.0 = (self.grid_cursor.0 + 1).min(last)
             }
             (Focus::Grid, false, KeyCode::Left | KeyCode::Char('h')) => {
-                self.grid_cursor.1 = self.grid_cursor.1.saturating_sub(1)
+                if self.grid_view > 0
+                    && selected_width > self.grid_view
+                    && self.grid_start > selected_left
+                {
+                    self.grid_start -= 1;
+                } else {
+                    self.grid_cursor.1 = self.grid_cursor.1.saturating_sub(1)
+                }
             }
             (Focus::Grid, false, KeyCode::Right | KeyCode::Char('l')) => {
-                self.grid_cursor.1 = (self.grid_cursor.1 + 1).min(last_col)
+                if self.grid_view > 0
+                    && selected_width > self.grid_view
+                    && self.grid_start + self.grid_view < selected_left + selected_width
+                {
+                    self.grid_start += 1;
+                } else {
+                    self.grid_cursor.1 = (self.grid_cursor.1 + 1).min(last_col)
+                }
             }
             (Focus::Grid, false, KeyCode::PageUp) => {
                 self.grid_cursor.0 = self.grid_cursor.0.saturating_sub(self.grid_page)
