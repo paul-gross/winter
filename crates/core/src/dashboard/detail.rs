@@ -1106,6 +1106,85 @@ mod tests {
     use crate::trace::NoTrace;
 
     #[test]
+    fn standalone_manual_refresh_before_first_tick_is_not_superseded() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::work::SharedPorts;
+        use crate::dashboard::{Clock, Notices};
+        use crate::services::host::ProviderHost;
+        use std::sync::mpsc;
+        use std::thread;
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"")
+            .with("/ws/product/.git", b"gitdir: /elsewhere\n");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let programs = Script::new(move |args| {
+            if args[0] == "status" {
+                entered_tx.send(()).unwrap();
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            None
+        });
+        let mut session = Session {
+            title: "Dashboard".into(),
+            launch: launch.clone(),
+            history: History::default(),
+            notices: Notices::default(),
+            clock: Clock::new(&host, UtcOffset::UTC),
+        };
+        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::new(
+            "product".into(),
+            Arc::new(launch),
+        ))];
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let mut work = Work::new(
+                scope,
+                tx,
+                &stop,
+                SharedPorts {
+                    files: &files,
+                    programs: &programs,
+                    tracer: &NoTrace,
+                    host: &host,
+                    start: Path::new("/ws"),
+                    env: &env,
+                    log: Log::DEFAULT,
+                },
+            );
+            stack[0].on_action(ActionId("standalone.refresh"), &mut session, &mut work);
+            entered_rx.recv().unwrap();
+            stack[0].on_tick(host.monotonic(), &mut session, &mut work);
+            release_tx.send(()).unwrap();
+            let first = rx.recv().unwrap();
+            assert_eq!(first.ticket.generation, 1);
+            assert!(
+                work.accepts(&first.ticket, &stack),
+                "first tick must not supersede manual refresh"
+            );
+            stack[0].on_done(first, &mut session, &mut work);
+            host.sleep(POLL);
+            stack[0].on_tick(host.monotonic(), &mut session, &mut work);
+            entered_rx.recv().unwrap();
+            release_tx.send(()).unwrap();
+            let next = rx.recv().unwrap();
+            assert_eq!(next.ticket.generation, 2);
+            assert!(work.accepts(&next.ticket, &stack));
+        });
+    }
+
+    #[test]
     fn standalone_poll_waits_for_running_refresh_and_manual_refresh_supersedes_it() {
         use crate::config_load;
         use crate::dashboard::history::History;
