@@ -431,6 +431,58 @@ pub(crate) fn head_subject(
     Ok((!subject.is_empty()).then_some(subject))
 }
 
+/// The lines of the commit graph of `rev` at `path`: `git log --graph --decorate [--boundary] [--max-count=<n>]
+/// --no-color --no-show-signature --format=%h%d %s <rev> --`. The `--` keeps a path of the name of a revision
+/// from making it ambiguous, and the two `--no-` flags keep a colour or signature setting of the user's
+/// configuration out of the lines.
+///
+/// A non-zero exit is the failed call, an error of [`GitOperation::CommitHistoryProbe`] on `name`; a git that
+/// could not be started is the outer error.
+///
+/// Opens no span: the probe that calls it opens the one its calls share.
+pub(crate) fn graph(
+    programs: &dyn RunPrograms,
+    path: &Path,
+    name: &str,
+    rev: &str,
+    boundary: bool,
+    max_count: Option<usize>,
+) -> Result<Result<Vec<String>, Box<RepoError>>, GitFailure> {
+    let mut args: Vec<String> = ["log", "--graph", "--decorate"].map(str::to_owned).into();
+    if boundary {
+        args.push("--boundary".to_owned());
+    }
+    if let Some(count) = max_count {
+        args.push(format!("--max-count={count}"));
+    }
+    args.extend(
+        [
+            "--no-color",
+            "--no-show-signature",
+            "--format=%h%d %s",
+            rev,
+            "--",
+        ]
+        .map(str::to_owned),
+    );
+    let finished = run(programs, path, &args)?;
+    if finished.exit != Exit::Code(0) {
+        return Ok(Err(call_error(
+            &finished,
+            name,
+            path,
+            GitOperation::CommitHistoryProbe,
+            &args,
+        )));
+    }
+    let text = String::from_utf8_lossy(&finished.stdout);
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    Ok(Ok(lines))
+}
+
 /// The tree of the tracked content of the checkout at `path`, the checkout of the repository `repo`: what
 /// `HEAD` plus every change to a tracked file makes, whether staged or not.
 ///
@@ -1842,6 +1894,125 @@ mod tests {
                 stderr: Vec::new(),
             })
         }
+    }
+
+    /// A git that records the arguments it was given and answers `exit` with `stdout` and `stderr`.
+    struct Answers {
+        seen: std::sync::Mutex<Vec<Vec<String>>>,
+        exit: i32,
+        stdout: &'static str,
+        stderr: &'static str,
+    }
+
+    impl RunPrograms for Answers {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            let args = call
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            self.seen.lock().expect("seen").push(args);
+            Ok(Finished {
+                exit: Exit::Code(self.exit),
+                stdout: self.stdout.as_bytes().to_vec(),
+                stderr: self.stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    fn answers(exit: i32, stdout: &'static str, stderr: &'static str) -> Answers {
+        Answers {
+            seen: std::sync::Mutex::default(),
+            exit,
+            stdout,
+            stderr,
+        }
+    }
+
+    #[test]
+    fn a_graph_is_the_lines_of_its_log_with_the_boundary_and_count_only_when_asked() {
+        let git = answers(
+            0,
+            "* abc1234 (HEAD) one\n* def5678 two\no 1111111 base\n",
+            "",
+        );
+        let path = Path::new("/ws/api");
+
+        let beyond = graph(&git, path, "api", "origin/main..HEAD", true, None)
+            .expect("a run")
+            .expect("a log");
+        let head = graph(&git, path, "api", "HEAD", false, Some(30))
+            .expect("a run")
+            .expect("a log");
+
+        assert_eq!(
+            beyond,
+            ["* abc1234 (HEAD) one", "* def5678 two", "o 1111111 base"]
+        );
+        assert_eq!(head, beyond);
+        let seen = git.seen.lock().expect("seen").clone();
+        let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(
+            seen[0],
+            [
+                words("log --graph --decorate --boundary --no-color --no-show-signature"),
+                vec!["--format=%h%d %s".to_owned()],
+                words("origin/main..HEAD --")
+            ]
+            .concat()
+        );
+        assert_eq!(
+            seen[1],
+            [
+                words("log --graph --decorate --max-count=30 --no-color --no-show-signature"),
+                vec!["--format=%h%d %s".to_owned()],
+                words("HEAD --")
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn a_graph_of_no_output_is_no_lines() {
+        let git = answers(0, "", "");
+
+        let lines = graph(&git, Path::new("/ws/api"), "api", "HEAD", false, None)
+            .expect("a run")
+            .expect("a log");
+
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn a_failed_graph_is_the_call_as_a_commit_history_error() {
+        let git = answers(128, "", "fatal: bad revision\n");
+
+        let error = graph(&git, Path::new("/ws/api"), "api", "x..HEAD", true, None)
+            .expect("a run")
+            .expect_err("a failed log");
+
+        assert_eq!(error.to_string(), "commit-history probe failed for api");
+        assert_eq!(error.program.as_deref(), Some("git"));
+        assert_eq!(error.subcommand.as_deref(), Some("log"));
+        assert_eq!(error.args.last().map(String::as_str), Some("--"));
+        assert_eq!(error.cwd.as_deref(), Some(Path::new("/ws/api")));
+        assert_eq!(error.exit, Some(128));
+        assert_eq!(error.stderr.as_deref(), Some("fatal: bad revision"));
+    }
+
+    #[test]
+    fn a_graph_answers_internal_when_the_port_cannot_start_git() {
+        let failure = graph(
+            &CannotStart,
+            Path::new("/ws/api"),
+            "api",
+            "HEAD",
+            false,
+            None,
+        )
+        .expect_err("a git that cannot start");
+
+        assert!(matches!(failure, GitFailure::Internal(_)));
     }
 
     #[test]

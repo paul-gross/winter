@@ -463,6 +463,9 @@ pub(crate) struct Status {
     pub untracked: u64,
     /// The distinct paths of the staged and unstaged entries, plus the untracked files.
     pub dirty: u64,
+    /// The paths of the staged entries in output order, then those of the unstaged ones not already listed, then
+    /// the untracked files; a renamed or copied entry by its new path; each lossy UTF-8.
+    pub paths: Vec<String>,
 }
 
 /// What `output` holds, or `None` when a record of it does not read. A renamed or copied entry counts by its
@@ -473,6 +476,9 @@ fn read_status(output: &[u8]) -> Option<Status> {
         .filter(|record| !record.is_empty());
     let mut status = Status::default();
     let mut changed: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut staged_paths: Vec<String> = Vec::new();
+    let mut unstaged_paths: Vec<String> = Vec::new();
+    let mut untracked_paths: Vec<String> = Vec::new();
     while let Some(record) = records.next() {
         let (index, tree, path) = match record[0] {
             b'#' => {
@@ -481,6 +487,9 @@ fn read_status(output: &[u8]) -> Option<Status> {
             }
             b'?' => {
                 status.untracked += 1;
+                if let Some(path) = field(record, 1) {
+                    untracked_paths.push(String::from_utf8_lossy(path).into_owned());
+                }
                 continue;
             }
             b'1' => {
@@ -499,9 +508,19 @@ fn read_status(output: &[u8]) -> Option<Status> {
         status.staged += u64::from(index);
         status.unstaged += u64::from(tree);
         if index || tree {
-            changed.insert(path?);
+            let path = path?;
+            changed.insert(path);
+            let listed = String::from_utf8_lossy(path).into_owned();
+            if index {
+                staged_paths.push(listed);
+            } else {
+                unstaged_paths.push(listed);
+            }
         }
     }
+    status.paths = staged_paths;
+    status.paths.append(&mut unstaged_paths);
+    status.paths.append(&mut untracked_paths);
     status.dirty = u64::try_from(changed.len())
         .ok()?
         .checked_add(status.untracked)?;
@@ -800,6 +819,37 @@ mod tests {
                 ..Status::default()
             })
         );
+    }
+
+    #[test]
+    fn the_paths_are_the_staged_then_the_unstaged_then_the_untracked_with_a_rename_by_its_new_path()
+    {
+        let output = b"# branch.head topic\0\
+            1 .M N... 100644 100644 100644 a b unstaged.rs\0\
+            1 M. N... 100644 100644 100644 a b staged one.rs\0\
+            2 R. N... 100644 100644 100644 a b R100 new name.rs\0old name.rs\0\
+            u UU N... 100644 100644 100644 100644 a b c merged.rs\0\
+            1 MM N... 100644 100644 100644 a b both.rs\0\
+            ? untracked.rs\0\
+            ! ignored.rs\0";
+        let status = read_status(output).expect("a status");
+
+        assert_eq!(
+            status.paths,
+            [
+                "staged one.rs",
+                "new name.rs",
+                "merged.rs",
+                "both.rs",
+                "unstaged.rs",
+                "untracked.rs"
+            ]
+        );
+        assert_eq!(
+            (status.staged, status.unstaged, status.untracked),
+            (4, 3, 1)
+        );
+        assert_eq!(status.dirty, 6);
     }
 
     #[test]
