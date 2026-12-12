@@ -25,6 +25,7 @@ pub(crate) mod keys;
 pub(crate) mod terminal;
 pub(crate) mod text;
 pub(crate) mod work;
+pub(crate) mod workspace;
 
 /// What every screen of the dashboard implements.
 pub(crate) trait Screen {
