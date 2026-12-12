@@ -65,6 +65,7 @@ fn workspace_refresh_uses_the_dashboard_workspace_root() {
     let tracer = Recorder::default();
     let stop = AtomicBool::new(false);
     let mut session = Session {
+        init: Default::default(),
         title: "Winter Dashboard".into(),
         launch: config_load::load(&files, Path::new("/ws")).expect("workspace"),
         history: History::default(),
@@ -84,9 +85,17 @@ fn workspace_refresh_uses_the_dashboard_workspace_root() {
         },
     };
 
+    let writer = crate::files::MemoryTree::default();
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
-        let mut work = Work::new(scope, sender, &stop, ports);
+        let mut work = Work::new(
+            scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
+            sender,
+            &stop,
+            ports,
+        );
         let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(WorkspaceScreen::new(&session))];
         stack[0].on_tick(Duration::ZERO, &mut session, &mut work);
         let done = receiver

@@ -79,8 +79,6 @@ fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace()
         Step::Hold(Box::new(|| matrix_processed(3))),
         Step::Wait("fable"),
         Step::Snap,
-        press('i'),
-        Step::Snap,
         press('q'),
         Step::Wait(WORKSPACE),
         press('L'),
@@ -93,8 +91,7 @@ fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace()
     assert!(ran.seen.snaps[1].contains("fable"));
     assert!(ran.seen.snaps[1].contains("config error:"));
     assert!(!ran.seen.snaps[2].contains("config error:"));
-    assert_eq!(ran.seen.snaps[2], ran.seen.snaps[3]);
-    assert!(ran.seen.snaps[4].contains("AgentMatrixScreen.open"));
+    assert!(ran.seen.snaps[3].contains("AgentMatrixScreen.open"));
     let roots = locked(&rig.roots.opened);
     assert_eq!(
         roots
@@ -144,10 +141,13 @@ fn cancelled_matrix_task_reads_nothing_and_reports_no_effects() {
         roots: &rig.roots,
     };
     let stop = AtomicBool::new(true);
+    let writer = crate::files::MemoryTree::default();
     thread::scope(|scope| {
         let (sender, receiver) = mpsc::channel();
         let mut work = Work::new(
             scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
             sender,
             &stop,
             SharedPorts {
@@ -431,6 +431,7 @@ enum Behaviour {
     Gated,
     /// As `Gated`, then panics.
     GatedPanic,
+    Init,
 }
 
 #[derive(Default)]
@@ -482,7 +483,31 @@ struct Git<'r> {
     events: &'r Events,
 }
 
+fn assert_isolated(call: &Call<'_>) {
+    use std::ffi::OsStr;
+    assert_eq!(call.stdin, crate::programs::Stdin::Null);
+    assert_eq!(
+        call.env.last(),
+        Some(&(OsStr::new("GIT_TERMINAL_PROMPT"), OsStr::new("0")))
+    );
+}
 impl RunPrograms for Git<'_> {
+    fn stream(
+        &self,
+        call: &Call<'_>,
+        line: &mut dyn FnMut(&[u8]),
+    ) -> Result<Exit, crate::programs::StreamError> {
+        assert!(self.behaviour == Behaviour::Init);
+        assert_isolated(call);
+        assert_eq!(call.args, [std::ffi::OsStr::new("setup")]);
+        for _ in 0..200 {
+            line(b"setup-output");
+        }
+        self.gate.pass();
+        self.events.note("setup ended");
+        Ok(Exit::Code(0))
+    }
+
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
         let args: Vec<_> = call
             .args
@@ -497,6 +522,19 @@ impl RunPrograms for Git<'_> {
                 if self.behaviour == Behaviour::GatedPanic {
                     panic!("boom");
                 }
+            }
+            Behaviour::Init => {
+                assert_isolated(call);
+                let clone = args[0] == "clone";
+                return Ok(Finished {
+                    exit: Exit::Code(if clone { 128 } else { 0 }),
+                    stdout: call.cwd.as_os_str().as_encoded_bytes().to_vec(),
+                    stderr: if clone {
+                        b"bad\x1bclone".to_vec()
+                    } else {
+                        vec![]
+                    },
+                });
             }
             Behaviour::Clean | Behaviour::Broken => {}
         }

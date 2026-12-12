@@ -1,4 +1,6 @@
-//! Read-only agent matrix screen.
+//! Agent matrix screen and its explicit reconciliation action.
+
+pub(crate) mod init;
 
 #[cfg(test)]
 #[path = "agents_drawing_tests.rs"]
@@ -25,6 +27,7 @@ use crate::termination::ConfigError;
 use crate::trace::roots;
 
 pub(crate) struct AgentView {
+    seen_runs: u64,
     id: u64,
     tables: Option<Tables>,
     error: Option<String>,
@@ -68,8 +71,9 @@ pub(crate) fn failure(error: ConfigError) -> Failure {
 }
 
 impl AgentView {
-    pub(crate) fn open(work: &mut Work<'_, '_>) -> Box<dyn Screen> {
+    pub(crate) fn open(session: &Session<'_>, work: &mut Work<'_, '_>) -> Box<dyn Screen> {
         let view = Self {
+            seen_runs: session.init.finished(),
             id: next_screen_id(),
             tables: None,
             error: None,
@@ -413,16 +417,18 @@ impl Screen for AgentView {
     fn on_action(
         &mut self,
         action: ActionId,
-        _: &mut Session<'_>,
+        session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        if action.0 == "agent_matrix.refresh" {
+        if action.0 == "agent_matrix.ws_init" {
+            init::start(session, work);
+        } else if action.0 == "agent_matrix.refresh" {
             self.load(work);
         }
         Transition::Stay
     }
     fn handles(&self, action: ActionId) -> bool {
-        action.0 == "agent_matrix.refresh"
+        matches!(action.0, "agent_matrix.refresh" | "agent_matrix.ws_init")
     }
     fn takes(&self, key: Key) -> bool {
         let key = super::keymap::spec::normalize(key);
@@ -608,7 +614,16 @@ impl Screen for AgentView {
         }
         Transition::Stay
     }
-    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+    fn on_tick(
+        &mut self,
+        _: Duration,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        if self.seen_runs != session.init.finished() {
+            self.seen_runs = session.init.finished();
+            self.load(work);
+        }
         Transition::Stay
     }
     fn own_footer(&self) -> Vec<(Key, String, &'static str)> {

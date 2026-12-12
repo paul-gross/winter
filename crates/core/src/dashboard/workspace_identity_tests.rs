@@ -85,6 +85,7 @@ fn exercise(name: &str, implicit: bool, selected: usize, expected: &str) {
     let stop = AtomicBool::new(false);
     let launch = config_load::load(&files, Path::new("/ws")).unwrap();
     let mut session = Session {
+        init: Default::default(),
         title: "Dashboard".into(),
         launch,
         history: History::default(),
@@ -103,9 +104,17 @@ fn exercise(name: &str, implicit: bool, selected: usize, expected: &str) {
             switched: false,
         },
     };
+    let writer = crate::files::MemoryTree::default();
     thread::scope(|scope| {
         let (sender, done) = mpsc::channel();
-        let mut work = Work::new(scope, sender, &stop, ports);
+        let mut work = Work::new(
+            scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
+            sender,
+            &stop,
+            ports,
+        );
         let mut overview = WorkspaceScreen::new(&session);
         overview.on_tick(Duration::ZERO, &mut session, &mut work);
         let result = next(&done, &mut work);

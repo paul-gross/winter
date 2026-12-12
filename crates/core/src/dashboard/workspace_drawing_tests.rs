@@ -69,6 +69,7 @@ fn environment_labels_show_following_branches_in_both_grid_layouts() {
     for layout in ["repos-as-rows", "repos-as-columns"] {
         let rig = Rig::new(layout);
         let programs = FollowingGit;
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let session = rig.session();
             let screen = WorkspaceScreen::new(&session);
@@ -76,7 +77,7 @@ fn environment_labels_show_following_branches_in_both_grid_layouts() {
             let (sender, done) = mpsc::channel();
             let mut ports = rig.shared();
             ports.programs = &programs;
-            let work = Work::new(scope, sender, &rig.stop, ports);
+            let work = Work::new(scope, &writer, &crate::dashboard::work::NO_HOMES, sender, &rig.stop, ports);
             let mut run = Run {
                 screen,
                 session,
@@ -353,14 +354,15 @@ impl RunPrograms for EscapedGit {
 fn detached_branch_fallback_and_repository_text_are_safe_in_cells() {
     let rig = Rig::new("repos-as-rows");
     let git = EscapedGit;
-    thread::scope(|scope| {
+    let writer = crate::files::MemoryTree::default();
+        thread::scope(|scope| {
         let session = rig.session();
         let screen = WorkspaceScreen::new(&session);
         let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
         let (sender, done) = mpsc::channel();
         let mut ports = rig.shared();
         ports.programs = &git;
-        let work = Work::new(scope, sender, &rig.stop, ports);
+        let work = Work::new(scope, &writer, &crate::dashboard::work::NO_HOMES, sender, &rig.stop, ports);
         let mut run = Run {
             screen,
             session,
@@ -430,6 +432,7 @@ fn running_and_stopped_badges_and_dirty_source_marks_follow_layouts() {
             .insert("/fixture-bin/tmux".into());
         rig.env = ProcessEnv::from_vars([("PATH".into(), "/fixture-bin".into())]);
         let programs = TmuxAndSource;
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let session = rig.session();
             let screen = WorkspaceScreen::new(&session);
@@ -437,7 +440,7 @@ fn running_and_stopped_badges_and_dirty_source_marks_follow_layouts() {
             let (sender, done) = mpsc::channel();
             let mut ports = rig.shared();
             ports.programs = &programs;
-            let work = Work::new(scope, sender, &rig.stop, ports);
+            let work = Work::new(scope, &writer, &crate::dashboard::work::NO_HOMES, sender, &rig.stop, ports);
             let mut run = Run {
                 screen,
                 session,

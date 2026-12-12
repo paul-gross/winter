@@ -125,6 +125,7 @@ impl Rig {
 
     fn session(&self) -> Session<'_> {
         Session {
+            init: Default::default(),
             title: "Winter Dashboard".into(),
             launch: config_load::load(&self.files, Path::new("/ws")).expect("workspace"),
             history: History::default(),
@@ -245,12 +246,20 @@ impl Run<'_, '_> {
 }
 
 fn run(rig: &Rig, body: impl FnOnce(&mut Run<'_, '_>)) {
+    let writer = crate::files::MemoryTree::default();
     thread::scope(|scope| {
         let session = rig.session();
         let screen = WorkspaceScreen::new(&session);
         let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
         let (sender, done) = mpsc::channel();
-        let work = Work::new(scope, sender, &rig.stop, rig.shared());
+        let work = Work::new(
+            scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
+            sender,
+            &rig.stop,
+            rig.shared(),
+        );
         body(&mut Run {
             screen,
             session,

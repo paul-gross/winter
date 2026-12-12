@@ -218,6 +218,7 @@ impl Rig {
 
     fn session(&self) -> Session<'_> {
         Session {
+            init: Default::default(),
             title: "Winter Dashboard".to_owned(),
             launch: self.launch(),
             history: History::default(),
@@ -392,9 +393,17 @@ fn missing_completion_fails_instead_of_waiting_forever() {
 
 /// Runs `body` over a screen on `repo` with the stack holding it.
 fn run<R>(rig: &Rig, repo: &str, body: impl FnOnce(&mut Run<'_, '_, '_>) -> R) -> R {
+    let writer = crate::files::MemoryTree::default();
     thread::scope(|scope| {
         let (sender, done) = mpsc::channel();
-        let work = Work::new(scope, sender, &rig.stop, rig.shared());
+        let work = Work::new(
+            scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
+            sender,
+            &rig.stop,
+            rig.shared(),
+        );
         let screen = rig.screen(repo);
         let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
         let mut run = Run {

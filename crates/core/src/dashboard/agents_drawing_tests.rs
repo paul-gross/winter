@@ -33,6 +33,7 @@ fn draw(tables: Tables, width: u16) -> Buffer {
     let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
     let host = MemoryHost::default();
     let session = Session {
+        init: Default::default(),
         title: "Dashboard".into(),
         launch: config_load::load(&files, Path::new("/ws")).unwrap(),
         history: History::default(),
@@ -40,6 +41,7 @@ fn draw(tables: Tables, width: u16) -> Buffer {
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let mut view = AgentView {
+        seen_runs: 0,
         id: 1,
         tables: Some(tables),
         error: None,
@@ -220,6 +222,7 @@ fn agent_view_scrolls_wide_row_and_header_in_columns() {
     let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
     let host = MemoryHost::default();
     let session = Session {
+        init: Default::default(),
         title: "test".into(),
         launch: config_load::load(&files, Path::new("/ws")).unwrap(),
         history: History::default(),
@@ -233,6 +236,7 @@ fn agent_view_scrolls_wide_row_and_header_in_columns() {
         style: CellStyle::Green,
     }];
     let mut view = AgentView {
+        seen_runs: 0,
         id: 1,
         tables: Some(tables),
         error: None,
@@ -289,6 +293,7 @@ fn navigation_focus_and_viewport_rules() {
     let host = MemoryHost::default();
     let env = ProcessEnv::from_vars([]);
     let mut session = Session {
+        init: Default::default(),
         title: "test".into(),
         launch: config_load::load(&files, Path::new("/ws")).unwrap(),
         history: History::default(),
@@ -311,6 +316,7 @@ fn navigation_focus_and_viewport_rules() {
         unmatched: vec!["missing".into()],
     };
     let mut view = AgentView {
+        seen_runs: 0,
         id: 1,
         tables: Some(tables),
         error: None,
@@ -324,10 +330,13 @@ fn navigation_focus_and_viewport_rules() {
         reveal: false,
     };
     let stop = AtomicBool::new(false);
+    let writer = crate::files::MemoryTree::default();
     std::thread::scope(|scope| {
         let (sender, _) = mpsc::channel();
         let mut work = Work::new(
             scope,
+            &writer,
+            &crate::dashboard::work::NO_HOMES,
             sender,
             &stop,
             SharedPorts {
@@ -616,6 +625,10 @@ fn default_keymap_preserves_agent_view_footer() {
     let map = crate::dashboard::default_test_keymap();
     assert_eq!(
         crate::dashboard::footer(&screen, &map.natives(screen.kind())),
-        [("q".into(), "Back"), ("r".into(), "Refresh")]
+        [
+            ("q".into(), "Back"),
+            ("r".into(), "Refresh"),
+            ("i".into(), "ws init")
+        ]
     );
 }

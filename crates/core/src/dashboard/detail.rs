@@ -1143,6 +1143,7 @@ mod tests {
         let launch = config_load::load(&files, Path::new("/ws")).unwrap();
         let host = MemoryHost::default();
         let session = Session {
+            init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
             history: History::default(),
@@ -1195,6 +1196,7 @@ mod tests {
             None
         });
         let mut session = Session {
+            init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
             history: History::default(),
@@ -1206,10 +1208,13 @@ mod tests {
             Arc::new(launch),
             TableTarget::Implicit,
         ))];
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
                 scope,
+                &writer,
+                &crate::dashboard::work::NO_HOMES,
                 tx,
                 &stop,
                 SharedPorts {
@@ -1277,6 +1282,7 @@ mod tests {
             None
         });
         let mut session = Session {
+            init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
             history: History::default(),
@@ -1288,10 +1294,13 @@ mod tests {
             Arc::new(launch),
             TableTarget::Implicit,
         ))];
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
                 scope,
+                &writer,
+                &crate::dashboard::work::NO_HOMES,
                 tx,
                 &stop,
                 SharedPorts {
@@ -1366,6 +1375,7 @@ mod tests {
             })
         });
         let mut session = Session {
+            init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
             history: History::default(),
@@ -1374,10 +1384,13 @@ mod tests {
         };
         let mut screen =
             StandaloneDetail::for_target("product".into(), Arc::new(launch), TableTarget::Implicit);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
                 scope,
+                &writer,
+                &crate::dashboard::work::NO_HOMES,
                 tx,
                 &stop,
                 SharedPorts {
@@ -1517,6 +1530,7 @@ mod tests {
         let env = ProcessEnv::from_vars([]);
         let stop = AtomicBool::new(false);
         let mut session = Session {
+            init: Default::default(),
             title: "Winter Dashboard".into(),
             launch: launch.clone(),
             history: History::default(),
@@ -1538,10 +1552,13 @@ mod tests {
             );
         }
 
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(
                 scope,
+                &writer,
+                &crate::dashboard::work::NO_HOMES,
                 tx,
                 &stop,
                 SharedPorts {
@@ -1632,6 +1649,7 @@ mod tests {
         for name in ["lib", "unknown", "product", "ws"] {
             let programs = Script::new(|_| None);
             let mut session = Session {
+                init: Default::default(),
                 title: "Winter Dashboard".into(),
                 launch: launch.clone(),
                 history: History::default(),
@@ -1645,10 +1663,13 @@ mod tests {
             };
             let mut screen =
                 StandaloneDetail::for_target(name.into(), Arc::new(launch.clone()), kind);
+            let writer = crate::files::MemoryTree::default();
             thread::scope(|scope| {
                 let (tx, rx) = mpsc::channel();
                 let mut work = Work::new(
                     scope,
+                    &writer,
+                    &crate::dashboard::work::NO_HOMES,
                     tx,
                     &stop,
                     SharedPorts {
@@ -1696,6 +1717,7 @@ mod tests {
                 })
             });
             let mut session = Session {
+                init: Default::default(),
                 title: "Winter Dashboard".into(),
                 launch: launch.clone(),
                 history: History::default(),
@@ -1708,10 +1730,13 @@ mod tests {
                 TableTarget::Implicit,
             );
             screen.detail = Some(RepoDetail::empty("old", ""));
+            let writer = crate::files::MemoryTree::default();
             thread::scope(|scope| {
                 let (tx, rx) = mpsc::channel();
                 let mut work = Work::new(
                     scope,
+                    &writer,
+                    &crate::dashboard::work::NO_HOMES,
                     tx,
                     &stop,
                     SharedPorts {

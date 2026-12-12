@@ -13,13 +13,20 @@ use super::detail::RepoDetail;
 use super::history::Cause;
 use super::{Screen, Session};
 use crate::diagnostics::Diagnostics;
-use crate::files::ReadFiles;
+use crate::files::{ReadFiles, WriteFiles};
 use crate::logging::Log;
+use crate::process::Homes;
 use crate::process::ProcessEnv;
 use crate::programs::RunPrograms;
 use crate::services::host::ProviderHost;
 use crate::termination::panic_text;
 use crate::trace::{CommandTracer, open_root};
+
+#[cfg(test)]
+pub(crate) static NO_HOMES: Homes = Homes {
+    own: None,
+    user: |_| None,
+};
 
 /// Screen id 0, `SESSION`, is no screen's: work started under it belongs to the session.
 pub(crate) const SESSION: u64 = 0;
@@ -41,10 +48,6 @@ pub(crate) enum WorkKind {
     Refresh,
     Detail,
     Matrix,
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view runs `ws init` or removes it"
-    )]
     Init,
 }
 
@@ -66,6 +69,7 @@ pub(crate) enum Outcome {
         repo: String,
         read: Result<RepoDetail, Cause>,
     },
+    Init(super::agents::init::InitEnd),
     Standalone(Option<Result<RepoDetail, Cause>>),
     /// A matrix load, or `None` when cancelled before reading.
     Matrix(Option<Result<crate::agent_cells::Tables, crate::termination::ConfigError>>),
@@ -81,7 +85,8 @@ impl Outcome {
                 super::history::record(session, super::agents::failure(error))
             }
             Outcome::Matrix(_) => {}
-            Outcome::Overview(_)
+            Outcome::Init(_)
+            | Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
             | Outcome::Standalone(_) => {}
@@ -105,6 +110,7 @@ pub(crate) struct SharedPorts<'env> {
 }
 
 /// The ports a worker reaches. Its `Diagnostics`, handed beside them, is over a buffer of its own with `log`.
+#[derive(Clone, Copy)]
 pub(crate) struct WorkerPorts<'p> {
     pub files: &'p dyn ReadFiles,
     pub programs: &'p dyn RunPrograms,
@@ -118,6 +124,12 @@ pub(crate) struct WorkerPorts<'p> {
     pub log: Log,
 }
 
+pub(crate) struct MutatingPorts<'p> {
+    pub read: WorkerPorts<'p>,
+    pub writer: &'p dyn WriteFiles,
+    pub homes: &'p Homes,
+}
+
 type Key = (u64, WorkKind);
 
 /// A start held until a draining worker of its screen and kind is joined.
@@ -126,6 +138,8 @@ type Held<'scope, 'env> = Box<dyn FnOnce(&mut Work<'scope, 'env>) + 'scope>;
 /// The scoped workers of the dashboard, on the loop's thread.
 pub(crate) struct Work<'scope, 'env> {
     scope: &'scope thread::Scope<'scope, 'env>,
+    writer: &'env dyn WriteFiles,
+    homes: &'env Homes,
     done: mpsc::Sender<Done>,
     /// Set at quit.
     stop: &'env AtomicBool,
@@ -144,12 +158,16 @@ pub(crate) struct Work<'scope, 'env> {
 impl<'scope, 'env> Work<'scope, 'env> {
     pub(crate) fn new(
         scope: &'scope thread::Scope<'scope, 'env>,
+        writer: &'env dyn WriteFiles,
+        homes: &'env Homes,
         done: mpsc::Sender<Done>,
         stop: &'env AtomicBool,
         ports: SharedPorts<'env>,
     ) -> Self {
         Self {
             scope,
+            writer,
+            homes,
             done,
             stop,
             ports,
@@ -188,6 +206,27 @@ impl<'scope, 'env> Work<'scope, 'env> {
         } else {
             self.launch(ticket, cancel, root, task);
         }
+    }
+
+    /// Only the explicit reconciliation action may hand a worker the write side.
+    pub(crate) fn start_mutating(
+        &mut self,
+        screen: u64,
+        kind: WorkKind,
+        root: &'static str,
+        task: impl FnOnce(&MutatingPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) {
+        let (writer, homes) = (self.writer, self.homes);
+        self.start(screen, kind, root, move |read, diagnostics| {
+            task(
+                &MutatingPorts {
+                    read: *read,
+                    writer,
+                    homes,
+                },
+                diagnostics,
+            )
+        });
     }
 
     /// Whether no worker is left to join and no start is held.
@@ -489,7 +528,8 @@ mod tests {
     fn value(done: &Done) -> u32 {
         match done.outcome {
             Outcome::Test(n) => n,
-            Outcome::Overview(_)
+            Outcome::Init(_)
+            | Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
             | Outcome::Standalone(_)
@@ -525,9 +565,10 @@ mod tests {
     fn a_newer_start_cancels_the_older_and_accepts_drops_the_older_done() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             let stack = stack_of(&[7]);
             let (first_gate, first) = gated(1);
             let (second_gate, second) = gated(2);
@@ -549,9 +590,10 @@ mod tests {
     fn accepts_refuses_a_screen_off_the_stack_and_takes_the_session() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             let stack = stack_of(&[3, 7]);
             for (screen, kind) in [
                 (9, WorkKind::Refresh),
@@ -580,9 +622,10 @@ mod tests {
     fn running_holds_from_the_start_until_the_latest_done_is_sent() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             assert!(!work.running(7, WorkKind::Refresh));
             let (gate, task) = gated(0);
             work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, task);
@@ -600,9 +643,10 @@ mod tests {
     fn a_third_start_is_held_a_fourth_replaces_it_and_the_join_runs_it() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             let stack = stack_of(&[7]);
             let (ran, ran_ids) = mpsc::channel::<u32>();
             let key = (7, WorkKind::Refresh);
@@ -658,9 +702,10 @@ mod tests {
     fn a_panic_is_found_at_the_join_with_its_text_superseded_or_not() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             let (first_gate, first) = {
                 let (open, wait) = mpsc::channel::<()>();
                 (
@@ -701,9 +746,10 @@ mod tests {
     fn stop_turns_every_workers_cancelled_true() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             let (first_gate, first) = gated(1);
             let (second_gate, second) = gated(2);
             work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, first);
@@ -724,9 +770,10 @@ mod tests {
     fn a_worker_writes_its_diagnostics_into_the_done() {
         let fixture = Fixture::over(NoTrace);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             work.start(
                 7,
                 WorkKind::Refresh,
@@ -761,7 +808,22 @@ mod tests {
 
     impl RootSpan for RecordedRoot<'_> {
         fn tracer(&self) -> &dyn CommandTracer {
-            self.0
+            self
+        }
+    }
+
+    impl CommandTracer for RecordedRoot<'_> {
+        fn command_started(&self, _: &[String], _: TraceLog) {}
+        fn set_command_attribute(&self, key: &'static str, value: &str) {
+            self.0.set_command_attribute(key, value);
+        }
+        fn operation(
+            &self,
+            name: &'static str,
+            attributes: &[(&'static str, &str)],
+        ) -> Box<dyn OperationSpan + '_> {
+            self.0.note(name);
+            self.0.operation(name, attributes)
         }
     }
 
@@ -788,9 +850,10 @@ mod tests {
     fn the_task_runs_under_the_root_opened_on_the_workers_thread_and_ended_before_the_done() {
         let fixture = Fixture::over(Recorder::default());
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, done) = mpsc::channel();
-            let mut work = Work::new(scope, sender, &stop, fixture.shared());
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
             work.start(
                 7,
                 WorkKind::Refresh,
@@ -818,6 +881,54 @@ mod tests {
                 ],
                 "the root ended before the done arrived"
             );
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn mutating_workers_receive_session_authority_and_return_rooted_results_in_sequence() {
+        let fixture = Fixture::over(Recorder::default());
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        let homes = Homes {
+            own: Some("/home/test".into()),
+            user: |_| None,
+        };
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &homes, sender, &stop, fixture.shared());
+            for generation in 1..=2 {
+                work.start_mutating(
+                    SESSION,
+                    WorkKind::Init,
+                    "test root",
+                    |ports, diagnostics| {
+                        assert!(std::ptr::eq(ports.homes, &homes));
+                        assert!(std::ptr::addr_eq(ports.writer, &writer));
+                        let _span = ports.read.tracer.operation("nested", &[]);
+                        crate::diagnostics::notice(diagnostics.err, "worker notice");
+                        Outcome::Init(crate::dashboard::agents::init::InitEnd::Complete)
+                    },
+                );
+                let result = done
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("mutating done");
+                assert_eq!(result.ticket, ticket(SESSION, WorkKind::Init, generation));
+                assert!(matches!(
+                    result.outcome,
+                    Outcome::Init(crate::dashboard::agents::init::InitEnd::Complete)
+                ));
+                assert_eq!(result.diagnostics, b"worker notice\n");
+                let mut events = fixture.tracer.0.lock().unwrap();
+                assert_eq!(
+                    events
+                        .iter()
+                        .map(|event| event.split_once(" on ").unwrap().0)
+                        .collect::<Vec<_>>(),
+                    ["opened test root", "nested", "ended"]
+                );
+                events.clear();
+            }
             assert!(join_all(&mut work).is_empty());
         });
     }

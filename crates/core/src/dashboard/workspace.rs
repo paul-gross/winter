@@ -1030,7 +1030,7 @@ impl Screen for WorkspaceScreen {
                 return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
             }
             "workspace.open_agent_matrix" => {
-                return Transition::Push(super::agents::AgentView::open(work));
+                return Transition::Push(super::agents::AgentView::open(session, work));
             }
             "app.quit" => return Transition::Quit,
             "worktree.open_detail" => return self.open(),
