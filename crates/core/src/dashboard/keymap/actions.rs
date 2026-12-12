@@ -58,3 +58,54 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("agent_matrix.refresh", Agents, "r", Some("Refresh")),
     action("agent_matrix.ws_init", Agents, "i", Some("ws init")),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dashboard::keymap::spec::{parse, parse_leader};
+
+    #[test]
+    fn registry_has_the_ordered_actions_and_parseable_defaults() {
+        let expected = [
+            ("workspace.refresh", Workspace, "r", Some("Refresh")),
+            ("workspace.open_log", Workspace, "L", Some("Log")),
+            (
+                "workspace.cycle_layout",
+                Workspace,
+                "t",
+                Some("Cycle layout"),
+            ),
+            (
+                "workspace.open_agent_matrix",
+                Workspace,
+                "M",
+                Some("Agent matrix"),
+            ),
+            ("app.quit", Workspace, "q", Some("Quit")),
+            ("worktree.open_detail", Workspace, "<enter>", None),
+            ("workspace.jump_prev", Workspace, "<C-k>", None),
+            ("workspace.jump_next", Workspace, "<C-j>", None),
+            ("worktree.refresh", Worktree, "r", Some("Refresh")),
+            ("worktree.open_log", Worktree, "L", Some("Log")),
+            ("worktree.back", Worktree, "q", Some("Back")),
+            ("worktree.cursor_left", Worktree, "h", None),
+            ("worktree.cursor_down", Worktree, "j", None),
+            ("worktree.cursor_up", Worktree, "k", None),
+            ("worktree.cursor_right", Worktree, "l", None),
+            ("standalone.refresh", Standalone, "r", Some("Refresh")),
+            ("standalone.open_log", Standalone, "L", Some("Log")),
+            ("standalone.back", Standalone, "q", Some("Back")),
+            ("agent_matrix.refresh", Agents, "r", Some("Refresh")),
+            ("agent_matrix.ws_init", Agents, "i", Some("ws init")),
+        ];
+        let actual: Vec<_> = ACTIONS
+            .iter()
+            .map(|a| (a.id.0, a.screen, a.default, a.footer))
+            .collect();
+        assert_eq!(actual, expected);
+        let leader = parse_leader("\\").unwrap();
+        for action in ACTIONS {
+            assert!(parse(action.default, &leader).is_ok(), "{}", action.id.0);
+        }
+    }
+}
