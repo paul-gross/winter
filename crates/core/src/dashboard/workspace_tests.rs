@@ -1,5 +1,11 @@
 //! Workspace screen tests through the screen and worker ports.
 
+mod drawing {
+    include!("workspace_drawing_tests.rs");
+}
+#[path = "workspace_navigation_tests.rs"]
+mod workspace_navigation_tests;
+
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
