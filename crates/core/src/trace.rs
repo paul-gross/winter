@@ -250,10 +250,6 @@ pub(crate) mod roots {
     pub const REFRESH_STANDALONE: &str = "dashboard refresh standalone";
     pub const LOAD_REPO_DETAIL: &str = "dashboard load repo detail";
     pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view runs `ws init` or removes it"
-    )]
     pub const WS_INIT: &str = "dashboard ws init";
 }
 

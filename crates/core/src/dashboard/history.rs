@@ -142,10 +142,6 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
 
 /// Records `failure` as [`capture`] does, its fingerprint's last notification included, and raises no
 /// notification: for a caller that posts its own notice for every occurrence.
-#[allow(
-    dead_code,
-    reason = "epic:workspace-dashboard/agent-view records a failed `ws init` or removes it"
-)]
 pub(crate) fn record(session: &mut Session<'_>, failure: Failure) {
     record_entry(session, failure);
 }
@@ -562,6 +558,7 @@ mod tests {
     fn a_session(host: &MemoryHost, offset: UtcOffset) -> Session<'_> {
         let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
         Session {
+            init: Default::default(),
             title: "Winter Dashboard".to_owned(),
             launch: config_load::load(&files, Path::new("/ws")).expect("a workspace"),
             history: History::default(),
@@ -808,10 +805,13 @@ mod tests {
         let files = MemoryFiles::default();
         let env = ProcessEnv::from_vars([]);
         let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
             let (sender, _done) = mpsc::channel();
             let mut work = Work::new(
                 scope,
+                &writer,
+                &crate::dashboard::work::NO_HOMES,
                 sender,
                 &stop,
                 SharedPorts {

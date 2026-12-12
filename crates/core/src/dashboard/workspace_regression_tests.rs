@@ -49,6 +49,7 @@ fn long_project_and_mark_render_in_all_layouts() {
     let workspace = config_load::load(&files, Path::new("/ws")).unwrap();
     let host = MemoryHost::default();
     let session = Session {
+        init: Default::default(),
         title: "Dashboard".into(),
         launch: workspace.clone(),
         history: History::default(),
@@ -105,6 +106,7 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
     let workspace = config_load::load(&files, Path::new("/ws")).unwrap();
     let host = MemoryHost::default();
     let session = Session {
+        init: Default::default(),
         title: "Dashboard".into(),
         launch: workspace.clone(),
         history: History::default(),

@@ -244,3 +244,345 @@ fn extension_and_copy_changes_are_observed_on_refresh_and_reopen() {
     }
     assert!(rig.files.writes().is_empty());
 }
+
+const STARTED: &str = "Running winter ws init…";
+const COMPLETE: &str = "winter ws init complete";
+const BUSY: &str = "winter ws init is still running";
+const CONFIG_PATH: &str = "/ws/.winter/config.toml";
+
+fn init_rig() -> Rig {
+    let mut rig=Rig::over(MemoryFiles::default()
+ .with(CONFIG_PATH,b"[[standalone_repository]]\nname = 'rev'\ncmd = ['setup']\n")
+ .with("/ws/rev/winter-ext.toml",b"prefix = 'kit'\n")
+ .with("/ws/rev/agents/review.md",b"---\nname: review\ndescription: Reviews a change\nmodel: sonnet\n---\nRead the diff.\n"));
+    rig.behaviour = Behaviour::Init;
+    rig
+}
+
+fn loaded<'a>(count: usize) -> Step<'a> {
+    Step::Hold(Box::new(move || matrix_processed(count)))
+}
+
+#[test]
+fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        Step::Snap,
+        press('i'),
+        Step::Wait(STARTED),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('i'),
+        Step::Snap,
+        press('q'),
+        press('M'),
+        loaded(2),
+        press('i'),
+        Step::Snap,
+        Step::Key(Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers::default(),
+        }),
+        Step::Key(Key {
+            code: KeyCode::Down,
+            modifiers: Modifiers::default(),
+        }),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.gate.open())),
+        loaded(3),
+        Step::Snap,
+        press('q'),
+        press('L'),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    let footer = last_row(&snaps[0])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(footer, "q Back r Refresh i ws init");
+    assert!(
+        snaps[0]
+            .lines()
+            .any(|row| row.contains("review") && row.contains("[missing]")),
+        "{}",
+        snaps[0]
+    );
+    assert_eq!(snaps[1].matches(BUSY).count(), 1);
+    assert_eq!(snaps[2].matches(BUSY).count(), 2);
+    assert_eq!(snaps[4].matches(COMPLETE).count(), 1, "{}", snaps[4]);
+    assert!(
+        snaps[4]
+            .lines()
+            .any(|row| row.contains("review") && !row.contains("[missing]")),
+        "{}",
+        snaps[4]
+    );
+    let focused = cursor_line(&ran.seen.snap_buffers[3]).unwrap();
+    assert_eq!(focused, cursor_line(&ran.seen.snap_buffers[4]).unwrap());
+    assert!(snaps[5].contains(HISTORY));
+    assert!(ran.seen.screens.iter().all(|s| !s.contains("setup-output")));
+    assert!(ran.stderr.is_empty(), "{}", ran.stderr);
+    assert_eq!(locked(&rig.gate.state).0, 1);
+    let roots = locked(&rig.roots.opened);
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|r| r.name == roots::LOAD_AGENT_MATRIX)
+            .count(),
+        3
+    );
+    let runs = roots
+        .iter()
+        .filter(|r| r.name == "dashboard ws init")
+        .collect::<Vec<_>>();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].ended && runs[0].operations.contains(&"git rev-parse"));
+    assert!(locked(&rig.roots.outside).is_empty());
+}
+
+#[test]
+fn init_warns_once_and_finishes_on_the_workspace_after_back() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        press('i'),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('q'),
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(59)))),
+        Step::Pass(TICK),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(2)))),
+        Step::Pass(TICK * 3),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(9)))),
+        Step::Pass(TICK),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.gate.open())),
+        Step::Wait(COMPLETE),
+        Step::Snap,
+        press('q'),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    assert!(!snaps[0].contains(BUSY));
+    assert_eq!(snaps[1].matches("still running after 60s").count(), 1);
+    assert!(snaps[1].contains("background"));
+    assert!(!snaps[2].contains(BUSY));
+    assert!(snaps[3].contains(WORKSPACE));
+}
+
+#[test]
+fn init_quit_restores_terminal_before_joining_and_discards_the_result() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        press('i'),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(ran.position("drop") < ran.position("setup ended"));
+    assert!(
+        ran.seen
+            .screens
+            .iter()
+            .all(|s| !s.contains(COMPLETE) && !s.contains("ws init failed"))
+    );
+    assert!(PROCESSED.with_borrow(|tickets| tickets.iter().all(|t| t.kind != WorkKind::Init)));
+    assert!(
+        locked(&rig.roots.opened)
+            .iter()
+            .any(|r| r.name == roots::WS_INIT && r.ended)
+    );
+}
+
+#[test]
+fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
+        press('i'),
+        loaded(2),
+        Step::Snap,
+        press('q'),
+        press('L'),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    assert!(
+        snaps[0].contains("ws init failed") && snaps[0].contains("config.toml"),
+        "{}",
+        snaps[0]
+    );
+    assert!(snaps[0].contains("See the Log tab") && !snaps[0].contains("Press L for log"));
+    assert_eq!(
+        snaps[1]
+            .lines()
+            .filter(|line| line.starts_with("00:00:00  AgentMatrixScreen.ws_init"))
+            .count(),
+        1,
+        "{}",
+        snaps[1]
+    );
+    assert!(snaps[1].contains("AgentMatrixScreen.open"));
+    assert!(rig.files.writes().is_empty());
+}
+
+#[test]
+fn init_reports_clone_and_standalone_refusals_as_one_failure_each() {
+    for (config, repo, target) in [
+        (
+            "[[project_repository]]\nname='api'\nurl='remote'\n",
+            "[api]",
+            "projects/ failed",
+        ),
+        (
+            "[[standalone_repository]]\nname='rev'\nurl='wrong'\n",
+            "[rev]",
+            "standalone/ failed",
+        ),
+    ] {
+        let rig = init_rig();
+        let ran = rig.run(vec![
+            Step::Wait(WORKSPACE),
+            press('M'),
+            loaded(1),
+            Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, config.as_bytes()))),
+            press('i'),
+            loaded(2),
+            Step::Snap,
+            press('q'),
+            press('L'),
+            Step::Snap,
+            Step::Key(ctrl('q')),
+        ]);
+        ran.success();
+        let snaps = &ran.seen.snaps;
+        assert!(
+            snaps[0].contains("ws init failed")
+                && snaps[0].contains(repo)
+                && snaps[0].contains(target),
+            "{}",
+            snaps[0]
+        );
+        if repo == "[api]" {
+            assert!(snaps[0].contains("^["));
+        }
+        assert_eq!(
+            snaps[1]
+                .lines()
+                .filter(|line| line.starts_with("00:00:00  AgentMatrixScreen.ws_init"))
+                .count(),
+            1,
+            "{}",
+            snaps[1]
+        );
+    }
+}
+
+#[test]
+fn init_discards_reconciliation_warnings_after_the_view_closes() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        Step::Do(Box::new(|| {
+            rig.files.put("/ws/rev/agents/bad.md", b"not an agent")
+        })),
+        press('i'),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('q'),
+        Step::Do(Box::new(|| rig.gate.open())),
+        Step::Wait(COMPLETE),
+        press('q'),
+    ]);
+    ran.success();
+    assert!(ran.stderr.is_empty(), "{}", ran.stderr);
+}
+
+#[test]
+fn accepted_session_init_discards_both_record_and_notice_bytes() {
+    let rig = Rig::new();
+    let screen = Stub::new(|screen, work| {
+        if !std::mem::replace(&mut screen.begun, true) {
+            work.start_mutating(SESSION, WorkKind::Init, roots::WS_INIT, |_, out| {
+                diagnostics::record(
+                    out.err,
+                    out.log,
+                    &diagnostics::Record {
+                        level: Level::Warning,
+                        origin: "test",
+                        message: "warning",
+                        only_when_switched: false,
+                    },
+                );
+                diagnostics::notice(out.err, "notice");
+                work::Outcome::Init(agents::init::InitEnd::Complete)
+            });
+        }
+        Transition::Stay
+    });
+    let ran = rig.run_with(
+        vec![Step::Wait(COMPLETE), Step::Key(ctrl('q'))],
+        &mut default_test_keymap(),
+        |_| Box::new(screen),
+    );
+    ran.success();
+    assert!(ran.stderr.is_empty(), "{}", ran.stderr);
+}
+
+#[test]
+fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
+        press('i'),
+        loaded(2),
+        Step::Wait("ws init failed"),
+        Step::Do(Box::new(|| {
+            rig.files
+                .put(CONFIG_PATH, b"[[standalone_repository]]\nname='rev'\n")
+        })),
+        press('i'),
+        loaded(3),
+        Step::Wait(COMPLETE),
+        press('q'),
+        press('M'),
+        loaded(4),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(
+        ran.seen.snaps[0]
+            .lines()
+            .any(|line| line.contains("review") && !line.contains("[missing]"))
+    );
+    let roots = locked(&rig.roots.opened);
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|r| r.name == roots::LOAD_AGENT_MATRIX)
+            .count(),
+        4
+    );
+    assert_eq!(roots.iter().filter(|r| r.name == roots::WS_INIT).count(), 2);
+}

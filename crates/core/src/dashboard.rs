@@ -146,6 +146,7 @@ fn open_session(
         None => TITLE.to_owned(),
     };
     let session = Session {
+        init: Default::default(),
         title,
         launch,
         history: History::default(),
@@ -170,7 +171,7 @@ fn open_session(
             stack: Vec::new(),
             session,
             keys: keys.unwrap_or(&mut keymap),
-            work: Work::new(scope, sender, &stop, ports),
+            work: Work::new(scope, cx.file_writer, cx.homes, sender, &stop, ports),
             done,
             buffered,
             panics: Vec::new(),
@@ -262,9 +263,15 @@ impl Dashboard<'_, '_, '_> {
             #[cfg(test)]
             let ticket = done.ticket;
             let id = done.ticket.screen;
-            let transition = match self.stack.iter_mut().find(|screen| screen.id() == id) {
-                Some(screen) => screen.on_done(done, &mut self.session, &mut self.work),
-                None => Transition::Stay,
+            let transition = if id == SESSION && done.ticket.kind == WorkKind::Init {
+                if let work::Outcome::Init(end) = done.outcome {
+                    agents::init::finish(end, &mut self.session);
+                }
+                Transition::Stay
+            } else if let Some(screen) = self.stack.iter_mut().find(|screen| screen.id() == id) {
+                screen.on_done(done, &mut self.session, &mut self.work)
+            } else {
+                Transition::Stay
             };
             self.apply(transition);
             #[cfg(test)]
@@ -301,6 +308,7 @@ impl Dashboard<'_, '_, '_> {
     /// Ticks every screen of the stack, the top one last.
     fn tick(&mut self) {
         let now = self.session.clock.monotonic();
+        agents::init::tick(now, &mut self.session);
         for index in 0..self.stack.len() {
             let Some(screen) = self.stack.get_mut(index) else {
                 return;
@@ -583,6 +591,7 @@ pub(crate) struct Session<'h> {
     pub title: String,
     /// The configuration loaded at launch: the overview's first last-good.
     pub launch: Workspace,
+    pub init: agents::init::InitRun,
     pub history: History,
     pub notices: Notices,
     pub clock: Clock<'h>,
@@ -606,15 +615,7 @@ pub(crate) struct Notice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Severity {
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view or epic:workspace-dashboard/keymap raises it or removes it"
-    )]
     Information,
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view or epic:workspace-dashboard/keymap raises it or removes it"
-    )]
     Warning,
     Error,
 }
