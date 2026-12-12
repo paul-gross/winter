@@ -29,6 +29,8 @@ const CONFIG: &str = "main_branch = \"main\"\n\n\
     [[project_repository]]\nname = \"web\"\n\n\
     [[project_repository]]\nname = \"docs\"\n";
 const ENV: &str = "alpha";
+const WAIT_TURNS: usize = 2_000;
+const WAIT_TURN: Duration = Duration::from_millis(5);
 
 fn finished(stdout: &str) -> Finished {
     Finished {
@@ -294,13 +296,24 @@ struct Run<'w, 's, 'e> {
 impl Run<'_, '_, '_> {
     /// Receives the next `Done` and delivers it as the loop does; whether it was delivered, and its ticket.
     fn next(&mut self) -> (bool, Ticket) {
+        self.next_with_turns(WAIT_TURNS)
+    }
+
+    fn next_with_turns(&mut self, turns: usize) -> (bool, Ticket) {
         // The loop joins finished workers on every turn, which also starts a start it held.
-        let done = loop {
+        let mut done = None;
+        for _ in 0..turns {
             self.work.join();
-            if let Ok(done) = self.done.recv_timeout(Duration::from_millis(5)) {
-                break done;
+            match self.done.recv_timeout(WAIT_TURN) {
+                Ok(value) => {
+                    done = Some(value);
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => panic!("worker channel disconnected"),
             }
-        };
+        }
+        let done = done.expect("worker completion did not arrive");
         let ticket = done.ticket;
         let delivered = deliver(
             &mut self.screen,
@@ -321,10 +334,14 @@ impl Run<'_, '_, '_> {
 
     /// Joins every worker that has finished, as the loop's turns do, until none is left.
     fn reap(&mut self) {
-        while !self.work.idle() {
+        for _ in 0..WAIT_TURNS {
             self.work.join();
-            thread::yield_now();
+            if self.work.idle() {
+                return;
+            }
+            thread::park_timeout(WAIT_TURN);
         }
+        panic!("workers did not finish");
     }
 
     fn tick(&mut self, secs: u64) {
@@ -363,6 +380,14 @@ impl Run<'_, '_, '_> {
             .collect();
         (lines, terminal)
     }
+}
+
+#[test]
+#[should_panic(expected = "worker completion did not arrive")]
+fn missing_completion_fails_instead_of_waiting_forever() {
+    run(&Rig::healthy(), "api", |run| {
+        run.next_with_turns(2);
+    });
 }
 
 /// Runs `body` over a screen on `repo` with the stack holding it.
