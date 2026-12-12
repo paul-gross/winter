@@ -796,7 +796,7 @@ mod tests {
                 "symbolic-ref --quiet --short HEAD",
                 "rev-parse --verify --quiet HEAD",
                 "diff --cached --name-only -z -M HEAD",
-                "status --porcelain=v2 --untracked-files=no -z",
+                "status --porcelain=v2 --untracked-files=normal -z",
                 "ls-files --others --exclude-standard -z",
                 "config --get branch.main.remote",
                 "config --get branch.main.merge",
@@ -902,7 +902,7 @@ mod tests {
             [
                 "symbolic-ref --quiet --short HEAD",
                 "rev-parse --verify --quiet HEAD",
-                "status --porcelain=v2 --untracked-files=no -z",
+                "status --porcelain=v2 --untracked-files=normal -z",
                 "ls-files --others --exclude-standard -z",
                 "config --get branch.main.remote",
             ]

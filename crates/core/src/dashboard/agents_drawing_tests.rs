@@ -188,6 +188,76 @@ fn grapheme_fitting_preserves_columns_and_styles() {
 }
 
 #[test]
+fn horizontal_scroll_clips_wide_glyph_at_column_and_keeps_styles() {
+    let source = Line::from(vec![
+        Span::styled("A界B", Color::Green),
+        Span::styled("C", Color::Cyan),
+    ])
+    .style(Style::default().add_modifier(Modifier::REVERSED));
+    for (offset, expected) in [(1, ["界", " ", "B", "C"]), (2, [" ", "B", "C", " "])] {
+        let mut terminal = Terminal::new(TestBackend::new(4, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Paragraph::new(scroll_line(source.clone(), offset)),
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for (x, symbol) in expected.into_iter().enumerate() {
+            assert_eq!(buffer[(x as u16, 0)].symbol(), symbol);
+        }
+        let cyan_x = if offset == 1 { 3 } else { 2 };
+        assert_eq!(buffer[(0, 0)].fg, Color::Green);
+        assert_eq!(buffer[(cyan_x, 0)].fg, Color::Cyan);
+        assert!(buffer[(0, 0)].modifier.contains(Modifier::REVERSED));
+    }
+}
+
+#[test]
+fn agent_view_scrolls_wide_row_and_header_in_columns() {
+    let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
+    let host = MemoryHost::default();
+    let session = Session {
+        title: "test".into(),
+        launch: config_load::load(&files, Path::new("/ws")).unwrap(),
+        history: History::default(),
+        notices: Notices::default(),
+        clock: Clock::new(&host, UtcOffset::UTC),
+    };
+    let mut tables = fixture();
+    tables.code_defaults[0].first = "界B".into();
+    tables.code_defaults[0].harnesses[0] = vec![Segment {
+        text: "model".into(),
+        style: CellStyle::Green,
+    }];
+    let mut view = AgentView {
+        id: 1,
+        tables: Some(tables),
+        error: None,
+        focus: Focus::Body,
+        rows: [0; 3],
+        offset: [2, 0, 0],
+        scroll: [0; 3],
+        top: 0,
+        width: 80,
+        height: 37,
+        reveal: false,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+    terminal.draw(|frame| view.render(frame, &session)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let header = find(buffer, "claude");
+    let row = header + 1;
+    assert_eq!(buffer[(0, row)].symbol(), " ");
+    assert_eq!(buffer[(1, row)].symbol(), "B");
+    assert_eq!(buffer[(49, header)].symbol(), "c");
+    assert_eq!(buffer[(49, row)].symbol(), "m");
+    assert_eq!(buffer[(49, row)].fg, Color::Green);
+}
+
+#[test]
 fn every_harness_column_matches_shared_rows() {
     let tables = fixture();
     let buffer = draw(fixture(), 210);
@@ -472,16 +542,16 @@ fn navigation_focus_and_viewport_rules() {
         view.focus = Focus::Body;
         view.height = 3;
         view.top = 0;
-        for code in [
-            KeyCode::Down,
-            KeyCode::PageDown,
-            KeyCode::End,
-            KeyCode::Up,
-            KeyCode::PageUp,
-            KeyCode::Home,
+        for (code, expected) in [
+            (KeyCode::Down, 1),
+            (KeyCode::PageDown, 4),
+            (KeyCode::End, view.content_height() - view.height),
+            (KeyCode::Up, view.content_height() - view.height - 1),
+            (KeyCode::PageUp, view.content_height() - view.height - 4),
+            (KeyCode::Home, 0),
         ] {
             send(&mut view, &mut session, &mut work, key(code));
-            assert!(view.top <= view.content_height().saturating_sub(view.height));
+            assert_eq!(view.top, expected);
         }
         assert_eq!(view.top, 0);
         for code in [
@@ -512,9 +582,11 @@ fn navigation_focus_and_viewport_rules() {
         let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
         terminal.draw(|frame| view.render(frame, &session)).unwrap();
         assert!((1..6).any(|y| line(terminal.backend().buffer(), y).contains("tier")));
+        assert!((1..6).any(|y| line(terminal.backend().buffer(), y).contains("row")));
         view.offset[0] = 27;
         terminal.draw(|frame| view.render(frame, &session)).unwrap();
         assert!(!(1..6).any(|y| line(terminal.backend().buffer(), y).contains("tier")));
+        assert!(!(1..6).any(|y| line(terminal.backend().buffer(), y).contains("row")));
         view.focus = Focus::Table(TableId::Effective);
         view.top = 0;
         view.reveal = true;

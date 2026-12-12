@@ -333,7 +333,7 @@ fn count_dirty(
 ) -> Result<Result<u64, Unanswered>, InternalError> {
     const HEAD: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD"];
     const STAGED: &[&str] = &["diff", "--cached", "--name-only", "-z", "-M", "HEAD"];
-    const CHANGED: &[&str] = &["status", "--porcelain=v2", "--untracked-files=no", "-z"];
+    const CHANGED: &[&str] = &["status", "--porcelain=v2", "--untracked-files=normal", "-z"];
     const UNTRACKED: &[&str] = &["ls-files", "--others", "--exclude-standard", "-z"];
 
     let finished = git(programs, root, HEAD)?;

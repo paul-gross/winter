@@ -255,6 +255,29 @@ fn table_line(columns: [Vec<Span<'static>>; 5]) -> Line<'static> {
     Line::from(spans)
 }
 
+fn scroll_line(line: Line<'static>, offset: u16) -> Line<'static> {
+    let mut remaining = usize::from(offset);
+    let mut spans = Vec::new();
+    for span in line.spans {
+        let mut text = String::new();
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let width = Span::raw(grapheme.symbol).width();
+            if remaining >= width {
+                remaining -= width;
+            } else {
+                if remaining > 0 {
+                    text.push_str(&" ".repeat(width - remaining));
+                    remaining = 0;
+                } else {
+                    text.push_str(grapheme.symbol);
+                }
+            }
+        }
+        spans.push(Span::styled(text, span.style));
+    }
+    Line::from(spans).style(line.style)
+}
+
 impl Screen for AgentView {
     fn id(&self) -> u64 {
         self.id
@@ -368,7 +391,7 @@ impl Screen for AgentView {
             .enumerate()
         {
             frame.render_widget(
-                Paragraph::new(line).scroll((0, offset)),
+                Paragraph::new(scroll_line(line, offset)),
                 Rect::new(area.x, area.y + 1 + y as u16, area.width, 1),
             );
         }

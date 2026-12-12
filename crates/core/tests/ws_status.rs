@@ -269,6 +269,30 @@ fn status_observes_clean_checkouts_without_refreshing_their_indexes() {
 }
 
 #[test]
+fn standalone_counts_untracked_submodule_content_once() {
+    let fixture = Fixture::new();
+    let source = fixture.root.join("projects/api");
+    fixture.git(
+        "lib",
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source.to_str().expect("UTF-8"),
+            "module",
+        ],
+    );
+    fixture.git("lib", &["commit", "-m", "add module"]);
+    fixture.git("lib", &["config", "diff.ignoreSubmodules", "none"]);
+    fixture.write("lib/module/untracked", "new\n");
+    fixture.write("lib/untracked", "new\n");
+
+    let (document, _) = fixture.document(&[]);
+    assert_eq!(document["standalones"][0]["dirty"], 2);
+}
+
+#[test]
 fn standalone_dirty_counts_distinct_staged_and_worktree_paths() {
     let fixture = Fixture::new();
     for name in ["both", "deleted", "renamed"] {

@@ -113,6 +113,42 @@ fn clean_is_true_for_a_fresh_clone_and_false_for_a_modified_tracked_file() {
 }
 
 #[test]
+fn clean_does_not_refresh_a_stale_index() {
+    use std::os::unix::fs::MetadataExt;
+
+    let f = fixture();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(f.clone.join("a.txt"))
+        .expect("tracked file");
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .expect("stale stat information");
+    let index = f.clone.join(".git/index");
+    let before = std::fs::metadata(&index).expect("index");
+    let bytes = std::fs::read(&index).expect("index bytes");
+
+    assert!(clean(&f.programs, &Spans::default(), "api", &f.clone).expect("an answer"));
+    let after = std::fs::metadata(&index).expect("index");
+    assert_eq!(
+        (
+            before.ino(),
+            before.mtime(),
+            before.mtime_nsec(),
+            before.ctime(),
+            before.ctime_nsec()
+        ),
+        (
+            after.ino(),
+            after.mtime(),
+            after.mtime_nsec(),
+            after.ctime(),
+            after.ctime_nsec()
+        )
+    );
+    assert_eq!(bytes, std::fs::read(index).expect("index bytes"));
+}
+
+#[test]
 fn clean_is_false_for_an_untracked_file_alone() {
     let f = fixture();
     f.write("new.txt", "x\n");
