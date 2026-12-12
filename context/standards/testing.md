@@ -60,7 +60,8 @@ Choose the lowest tier that can make the claim:
   fake `RunPrograms` whose `run` fails stands in for a script that cannot be started.
 - A unit test takes no file, git, or process input and uses nothing from the support package, except as follows.
   The unit tests of the file port, `crates/core/src/files.rs`, touch the file system, and only inside a `TempTree` of
-  their own. In the binary package, a unit test whose subject ends its own process or changes its own environment starts
+  their own. So do the unit tests of the descriptor swap in `crates/cli/src/terminal.rs`, which write through
+  descriptors of files they open there and leave the standard descriptors of the test process alone. In the binary package, a unit test whose subject ends its own process or changes its own environment starts
   a child test of its own test binary through `invoke`, as [Tests that must fail](#tests-that-must-fail) describes.
   There are three such subjects: the SIGINT handler of `crates/cli/src/interrupt.rs`; the removal of the generic
   exporter variables in `crates/cli/src/trace.rs`; and the tracer of that file under the handler, whose test holds the

@@ -14,6 +14,7 @@
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};
+use std::env;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::OpenOptions;
 use std::io::{self, IsTerminal, Write};
@@ -22,6 +23,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -366,19 +368,70 @@ fn keep(info: &PanicHookInfo<'_>) -> bool {
         return false;
     };
     let thread = thread::current();
-    let name = thread.name().unwrap_or("<unnamed>");
     let at = info
         .location()
         .map(|location| format!(" at {location}"))
         .unwrap_or_default();
-    let text = payload_text(info.payload());
-    let mut report = format!("\nthread '{name}' panicked{at}:\n{text}\n");
-    let backtrace = Backtrace::capture();
-    if backtrace.status() == BacktraceStatus::Captured {
-        report.push_str(&line_ended(format!("stack backtrace:\n{backtrace}")));
-    }
-    reports.push(report);
+    let asked = env::var_os("RUST_BACKTRACE");
+    reports.push(held_report(
+        thread.name().unwrap_or("<unnamed>"),
+        os_thread_id(),
+        &at,
+        payload_text(info.payload()),
+        &trace_of(asked.as_deref(), &NOTE_OWED),
+    ));
     true
+}
+
+/// Whether the note that says how to have a backtrace is still to be written: a held report carries it once in
+/// the process, as the standard library's hook writes it.
+static NOTE_OWED: AtomicBool = AtomicBool::new(true);
+
+/// What follows the message in a held report.
+enum Trace {
+    Note,
+    Nothing,
+    Stack(String),
+}
+
+/// What `asked`, the value of `RUST_BACKTRACE`, has follow the message of a report.
+fn trace_of(asked: Option<&OsStr>, note_owed: &AtomicBool) -> Trace {
+    if asked.is_some_and(|value| value != "0") {
+        Trace::Stack(Backtrace::force_capture().to_string())
+    } else if note_owed.swap(false, Ordering::Relaxed) {
+        Trace::Note
+    } else {
+        Trace::Nothing
+    }
+}
+
+/// One held report, ending its last line.
+fn held_report(name: &str, id: u64, at: &str, text: &str, trace: &Trace) -> String {
+    let head = format!("\nthread '{name}' ({id}) panicked{at}:\n{text}\n");
+    match trace {
+        Trace::Note => format!(
+            "{head}note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+        ),
+        Trace::Nothing => head,
+        Trace::Stack(stack) => line_ended(format!("{head}stack backtrace:\n{stack}")),
+    }
+}
+
+/// The number the operating system gives the calling thread, which the standard library's hook names.
+#[cfg(target_os = "linux")]
+fn os_thread_id() -> u64 {
+    // SAFETY: `gettid` takes nothing and cannot fail.
+    let id = unsafe { libc::syscall(libc::SYS_gettid) };
+    u64::try_from(id).unwrap_or_default()
+}
+
+/// The number the operating system gives the calling thread, which the standard library's hook names.
+#[cfg(target_os = "macos")]
+fn os_thread_id() -> u64 {
+    let mut id = 0;
+    // SAFETY: a thread of 0 names the calling one, and `id` is a `u64` the call may write.
+    unsafe { libc::pthread_threadid_np(0, &raw mut id) };
+    id
 }
 
 /// Stores the panic of `info` in the slot of the panicking thread, and answers whether that thread has one.
@@ -698,8 +751,12 @@ mod tests {
         assert!(!was_forwarded(second));
         let written = text(written);
         let at = |name: &str, message: &str| {
-            let head = format!("\nthread '{name}' panicked at {}:", file!());
-            let head = written.find(&head).expect("the head of the report");
+            let after_number = format!(") panicked at {}:", file!());
+            let head = written
+                .find(&format!("\nthread '{name}' ("))
+                .expect("the head of the report");
+            let line = written[head + 1..].lines().next().expect("a line");
+            assert!(line.contains(&after_number), "{written}");
             let message = written.find(message).expect("the message of the report");
             assert!(head < message, "{written}");
             head
@@ -710,6 +767,70 @@ mod tests {
         );
         assert!(written.ends_with('\n'), "{written}");
         assert_eq!(text(again), "");
+    }
+
+    #[test]
+    fn a_held_report_names_the_thread_by_the_number_of_the_operating_system() {
+        install();
+        let _hold_on = HOLD_USE.write().unwrap_or_else(PoisonError::into_inner);
+        let mut number = None;
+
+        PanicHold.hold();
+        let joined = thread::scope(|scope| {
+            thread::Builder::new()
+                .name("numbered".to_owned())
+                .spawn_scoped(scope, || -> () {
+                    number = Some(os_thread_id());
+                    panic!("gave up");
+                })
+                .expect("a thread")
+                .join()
+        });
+        let mut written = Vec::new();
+        PanicHold.release_to(&mut written);
+
+        assert!(joined.is_err());
+        let number = number.expect("the number of the thread");
+        let head = format!("thread 'numbered' ({number}) panicked");
+        assert!(text(written).contains(&head));
+    }
+
+    #[test]
+    fn the_note_follows_one_report_alone_where_no_backtrace_is_asked() {
+        let owed = AtomicBool::new(true);
+        let report = |asked: Option<&str>| {
+            held_report(
+                "w",
+                7,
+                " at a.rs:1:2",
+                "boom",
+                &trace_of(asked.map(OsStr::new), &owed),
+            )
+        };
+
+        let first = report(None);
+        let second = report(Some("0"));
+
+        assert_eq!(
+            first,
+            "\nthread 'w' (7) panicked at a.rs:1:2:\nboom\n\
+             note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+        );
+        assert_eq!(second, "\nthread 'w' (7) panicked at a.rs:1:2:\nboom\n");
+    }
+
+    #[test]
+    fn a_backtrace_asked_for_follows_the_message_and_leaves_the_note_owed() {
+        let owed = AtomicBool::new(true);
+
+        let report = held_report("w", 7, "", "boom", &trace_of(Some(OsStr::new("1")), &owed));
+
+        assert!(
+            report.starts_with("\nthread 'w' (7) panicked:\nboom\nstack backtrace:\n"),
+            "{report}"
+        );
+        assert!(report.ends_with('\n'), "{report}");
+        assert!(owed.load(Ordering::Relaxed));
     }
 
     #[test]
