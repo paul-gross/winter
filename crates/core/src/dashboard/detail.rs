@@ -1133,6 +1133,37 @@ mod tests {
     use crate::trace::NoTrace;
 
     #[test]
+    fn a_standalone_graph_taller_than_the_screen_leaves_the_footer_row_empty() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::{Clock, Notices};
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let session = Session {
+            title: "Dashboard".into(),
+            launch: launch.clone(),
+            history: History::default(),
+            notices: Notices::default(),
+            clock: Clock::new(&host, UtcOffset::UTC),
+        };
+        let mut screen =
+            StandaloneDetail::for_target("product".into(), Arc::new(launch), TableTarget::Implicit);
+        screen.detail = Some(numbered(40));
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("a terminal");
+
+        terminal
+            .draw(|frame| screen.render(frame, &session))
+            .expect("a draw");
+
+        let buffer = terminal.backend().buffer();
+        assert!(row(buffer, HEIGHT - 2).starts_with("line "));
+        assert_eq!(row(buffer, HEIGHT - 1), "");
+    }
+
+    #[test]
     fn standalone_manual_refresh_before_first_tick_is_not_superseded() {
         use crate::config_load;
         use crate::dashboard::history::History;

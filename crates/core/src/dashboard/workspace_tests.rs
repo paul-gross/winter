@@ -284,6 +284,22 @@ fn wait_for_config(files: &SessionFiles, previous_reads: usize) {
 }
 
 #[test]
+fn an_overview_taller_than_the_screen_leaves_the_footer_row_empty() {
+    let rig = Rig::new("list");
+    run(&rig, |run| {
+        run.open();
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert!(row(14).starts_with("Services"), "{:?}", row(14));
+        assert_eq!(row(15).trim(), "");
+    });
+}
+
+#[test]
 fn loading_then_tables_and_scheduled_refreshes() {
     let rig = Rig::new("repos-as-rows");
     run(&rig, |run| {

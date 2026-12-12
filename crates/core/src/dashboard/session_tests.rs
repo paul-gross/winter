@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -33,8 +33,10 @@ const SIZE: Size = Size {
 };
 const WORKSPACE: &str = "Standalone Repositories";
 const HISTORY: &str = "No errors captured in this session.";
-/// The turns a script waits for the screen or a gate before it gives up, a millisecond of parking each.
+/// The turns a script waits for the screen before it fails, a millisecond of parking each.
 const PATIENCE: usize = 10_000;
+/// The longest a thread is held at a gate, or waits for one to be reached, before the test fails.
+const GATE_DEADLINE: Duration = Duration::from_secs(10);
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -84,22 +86,30 @@ impl Gate {
         let mut state = locked(&self.state);
         state.0 += 1;
         self.changed.notify_all();
-        while !state.1 {
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        self.wait_until(state, |(_, open)| *open, "the gate never opened");
     }
 
     fn wait_reached(&self) {
-        let mut state = locked(&self.state);
-        while state.0 == 0 {
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        let state = locked(&self.state);
+        self.wait_until(
+            state,
+            |(reached, _)| *reached > 0,
+            "the gate was never reached",
+        );
+    }
+
+    fn wait_until(
+        &self,
+        state: MutexGuard<'_, (usize, bool)>,
+        done: impl Fn(&(usize, bool)) -> bool,
+        failure: &str,
+    ) {
+        let (state, waited) = self
+            .changed
+            .wait_timeout_while(state, GATE_DEADLINE, |state| !done(state))
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(state);
+        assert!(!waited.timed_out(), "{failure}");
     }
 }
 
@@ -207,6 +217,7 @@ impl OpenTerminal for Opener<'_> {
             inner: ScriptedTerminal::new(self.host, SIZE, []),
             opener: self,
             passing: None,
+            waited: 0,
         }))
     }
 }
@@ -217,6 +228,8 @@ struct Scripted<'o, 'r> {
     inner: ScriptedTerminal<'o>,
     opener: &'o Opener<'r>,
     passing: Option<Duration>,
+    /// The turns the current [`Step::Wait`] has not been met.
+    waited: usize,
 }
 
 impl Drop for Scripted<'_, '_> {
@@ -272,7 +285,7 @@ impl Terminal for Scripted<'_, '_> {
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
         locked(&self.opener.seen).timeouts.push(timeout);
         let mut script = locked(&self.opener.script);
-        for _ in 0..PATIENCE {
+        loop {
             let Some(step) = script.pop_front() else {
                 return Err(io::Error::other("the script ran out"));
             };
@@ -281,10 +294,16 @@ impl Terminal for Scripted<'_, '_> {
                 Step::Wait(wanted) => {
                     let shown = locked(&self.opener.seen).screen.contains(wanted);
                     if !shown {
+                        self.waited += 1;
+                        if self.waited > PATIENCE {
+                            let unmet = format!("the screen never held {wanted:?}");
+                            return Err(io::Error::other(unmet));
+                        }
                         script.push_front(step);
                         thread::park_timeout(Duration::from_millis(1));
                         return Ok(None);
                     }
+                    self.waited = 0;
                 }
                 Step::Pass(left) => {
                     let left = self.passing.unwrap_or(left);
@@ -306,7 +325,6 @@ impl Terminal for Scripted<'_, '_> {
                 Step::Fail => return Err(io::Error::other("the read failed")),
             }
         }
-        Err(io::Error::other("the script made no progress"))
     }
 }
 
@@ -425,10 +443,9 @@ impl Rig {
         }
     }
 
+    /// Runs the dashboard over `script`.
     fn run<'r>(&'r self, script: Vec<Step<'r>>) -> Ran {
-        self.run_with(script, &mut DefaultKeys, |session| {
-            Box::new(WorkspaceScreen::new(session))
-        })
+        self.drive(script, super::run)
     }
 
     fn run_with<'r>(
@@ -436,6 +453,14 @@ impl Rig {
         script: Vec<Step<'r>>,
         keys: &mut dyn KeyDispatch,
         first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
+    ) -> Ran {
+        self.drive(script, |cx| run_screens(cx, keys, first))
+    }
+
+    fn drive<'r>(
+        &'r self,
+        script: Vec<Step<'r>>,
+        dashboard: impl FnOnce(&mut Context<'_>) -> Termination,
     ) -> Ran {
         let opener = Opener {
             host: &self.host,
@@ -476,38 +501,34 @@ impl Rig {
             events: &self.events,
             written: Vec::new(),
         };
-        let ending = run_screens(
-            &mut Context {
-                cwd: &self.cwd,
-                env: &self.env,
-                identity: &identity,
-                stdin: &mut stdin,
-                out: &mut stdout,
-                err: &mut stderr,
-                out_is_terminal: false,
-                err_is_terminal: false,
-                files: &self.files,
-                file_writer: &self.files,
-                scratch: &OsFiles,
-                log_files: &OsLogFiles,
-                programs: &git,
-                host: &self.host,
-                tracer: &tracer,
-                terminal: &opener,
-                panics: &holder,
-                invoked: &invoked,
-                root: &root,
-                log: Log {
-                    threshold: Level::Warning,
-                    switched: false,
-                },
-                interrupts: &self.interrupts,
-                homes: &homes,
-                local_offset: UtcOffset::UTC,
+        let ending = dashboard(&mut Context {
+            cwd: &self.cwd,
+            env: &self.env,
+            identity: &identity,
+            stdin: &mut stdin,
+            out: &mut stdout,
+            err: &mut stderr,
+            out_is_terminal: false,
+            err_is_terminal: false,
+            files: &self.files,
+            file_writer: &self.files,
+            scratch: &OsFiles,
+            log_files: &OsLogFiles,
+            programs: &git,
+            host: &self.host,
+            tracer: &tracer,
+            terminal: &opener,
+            panics: &holder,
+            invoked: &invoked,
+            root: &root,
+            log: Log {
+                threshold: Level::Warning,
+                switched: false,
             },
-            keys,
-            first,
-        );
+            interrupts: &self.interrupts,
+            homes: &homes,
+            local_offset: UtcOffset::UTC,
+        });
         Ran {
             ending,
             stdout,
@@ -687,7 +708,8 @@ fn a_worker_that_panics_while_the_quit_waits_for_it_ends_as_the_internal_failure
     ]);
 
     assert!(
-        matches!(&ran.ending, Termination::Internal(error) if matches!(**error, InternalError::Panic { .. })),
+        matches!(&ran.ending, Termination::Internal(error)
+            if matches!(&**error, InternalError::Panic { message, .. } if message.contains("boom"))),
         "{:?}",
         ran.ending
     );
@@ -783,6 +805,64 @@ fn a_newer_notice_is_drawn_below_an_older_one() {
     assert!(row("older^[") < row("newer^["), "{screen}");
     assert_eq!(row("newer^["), Some(10), "{screen}");
     assert!(screen.lines().nth(10).expect("a row").ends_with("newer^["));
+}
+
+/// The rows, trimmed, of a frame of `width` by `height` with one error notice of `text` over it.
+fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
+    let mut notices = Notices::default();
+    let notice = Notice {
+        severity: Severity::Error,
+        title: None,
+        text: text_of_notice.to_owned(),
+    };
+    notices.notify(Duration::ZERO, notice, Duration::from_secs(5));
+    let mut terminal = ratatui_core::terminal::Terminal::new(
+        ratatui_core::backend::TestBackend::new(width, height),
+    )
+    .expect("a terminal");
+    terminal
+        .draw(|frame| draw_notices(frame, &notices, Duration::ZERO))
+        .expect("drawn");
+    text(terminal.backend().buffer())
+        .lines()
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_long_notice_is_no_wider_than_sixty_columns() {
+    let rows = drawn_notice(100, 6, &"x".repeat(80));
+
+    let margin = " ".repeat(40);
+    assert_eq!(
+        rows[3],
+        format!("{margin}│ {}", "x".repeat(58)),
+        "{rows:#?}"
+    );
+    assert_eq!(
+        rows[4],
+        format!("{margin}│ {}", "x".repeat(22)),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_notice_line_too_wide_for_the_frame_wraps_onto_the_rows_it_needs() {
+    let words = ["a", "b", "c"].map(|letter| letter.repeat(20));
+
+    let rows = drawn_notice(30, 6, &words.join(" "));
+
+    let wanted: Vec<String> = words.iter().map(|word| format!("│ {word}")).collect();
+    assert_eq!(rows[2..5], wanted, "{rows:#?}");
+    assert_eq!(rows[..2], ["", ""], "{rows:#?}");
+}
+
+#[test]
+fn a_notice_taller_than_the_frame_is_cut_at_its_top_and_leaves_the_footer_row() {
+    let rows = drawn_notice(20, 5, "one\ntwo\nthree\nfour\nfive\nsix");
+
+    let shown: Vec<&str> = rows.iter().map(|row| row.trim_start()).collect();
+    assert_eq!(shown, ["│ one", "│ two", "│ three", "│ four", ""]);
 }
 
 #[test]
@@ -1032,4 +1112,157 @@ fn a_held_sequence_shortens_the_wait_and_fires_its_action_on_the_top_screen() {
         "{:?}",
         ran.seen.timeouts
     );
+}
+
+/// A screen that takes every key, noting it, and does on each tick what `tick` says.
+struct Stub {
+    id: u64,
+    begun: bool,
+    joined: bool,
+    tick: fn(&mut Stub, &mut Work<'_, '_>) -> Transition,
+    taken: Arc<Mutex<Vec<Key>>>,
+}
+
+impl Stub {
+    fn new(tick: fn(&mut Stub, &mut Work<'_, '_>) -> Transition) -> Self {
+        Self {
+            id: next_screen_id(),
+            begun: false,
+            joined: false,
+            tick,
+            taken: Arc::default(),
+        }
+    }
+}
+
+impl Screen for Stub {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::Workspace
+    }
+    fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
+    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+    fn on_key(
+        &mut self,
+        key: Key,
+        _: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Option<Transition> {
+        locked(&self.taken).push(key);
+        Some(Transition::Stay)
+    }
+    fn takes(&self, _: Key) -> bool {
+        true
+    }
+    fn handles(&self, _: ActionId) -> bool {
+        true
+    }
+    fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
+        Transition::Stay
+    }
+    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, work: &mut Work<'_, '_>) -> Transition {
+        (self.tick)(self, work)
+    }
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        Vec::new()
+    }
+}
+
+/// A dispatch that claims every key, noting it: as an action when `bound`, else as a key with a native for the
+/// screen to take.
+struct Claiming {
+    bound: bool,
+    fed: Vec<Key>,
+}
+
+impl KeyDispatch for Claiming {
+    fn feed(&mut self, _: ScreenKind, pressed: Key, _: Duration) -> Vec<Fed> {
+        self.fed.push(pressed);
+        let action = ActionId("app.claimed");
+        vec![if self.bound {
+            Fed::Action(action)
+        } else {
+            Fed::Key {
+                key: pressed,
+                native: Some(action),
+            }
+        }]
+    }
+    fn opened(&mut self, _: ScreenKind, _: Duration, _: &mut Notices) {}
+    fn deadline(&self) -> Option<Duration> {
+        None
+    }
+    fn fire_due(&mut self, _: ScreenKind, _: Duration) -> Vec<ActionId> {
+        Vec::new()
+    }
+    fn natives(&self, _: ScreenKind) -> Vec<Native> {
+        Vec::new()
+    }
+    fn native(&self, _: ScreenKind, _: Key) -> Option<ActionId> {
+        None
+    }
+}
+
+#[test]
+fn ctrl_c_and_ctrl_q_quit_before_a_binding_or_the_screen_sees_them() {
+    for (chord, bound) in [('c', true), ('c', false), ('q', true), ('q', false)] {
+        let rig = Rig::new();
+        let mut keys = Claiming {
+            bound,
+            fed: Vec::new(),
+        };
+        let screen = Stub::new(|_, _| Transition::Stay);
+        let taken = Arc::clone(&screen.taken);
+
+        let ran = rig.run_with(vec![Step::Key(ctrl(chord))], &mut keys, |_| {
+            Box::new(screen)
+        });
+
+        ran.success();
+        assert!(keys.fed.is_empty(), "{chord} {bound}");
+        assert!(locked(&taken).is_empty(), "{chord} {bound}");
+    }
+}
+
+/// Starts `line` as a worker that writes it to its diagnostics.
+fn start_writing(work: &mut Work<'_, '_>, screen: u64, kind: WorkKind, line: &'static str) {
+    work.start(screen, kind, roots::REFRESH_WORKSPACE, move |_, out| {
+        diagnostics::notice(&mut *out.err, line);
+        work::Outcome::Test(0)
+    });
+}
+
+#[test]
+fn superseded_work_and_work_of_a_closed_screen_still_have_their_diagnostics_written() {
+    let rig = Rig::new();
+    let screen = Stub::new(|screen, work| {
+        if !std::mem::replace(&mut screen.begun, true) {
+            start_writing(work, screen.id, WorkKind::Refresh, "superseded");
+            start_writing(work, screen.id, WorkKind::Refresh, "latest");
+            let closed = next_screen_id();
+            start_writing(work, closed, WorkKind::Detail, "closed");
+            start_writing(work, closed, WorkKind::Init, "init");
+        } else if screen.joined {
+            return Transition::Quit;
+        } else {
+            // Quitting a turn after the last join lets the loop take what that worker sent.
+            screen.joined = work.idle();
+        }
+        Transition::Stay
+    });
+
+    let ran = rig.run_with(
+        vec![Step::Wait("a screen that never comes")],
+        &mut DefaultKeys,
+        |_| Box::new(screen),
+    );
+
+    ran.success();
+    let mut written: Vec<&str> = ran.stderr.lines().collect();
+    written.sort_unstable();
+    assert_eq!(written, ["closed", "latest", "superseded"]);
 }

@@ -394,6 +394,16 @@ fn entries(run: &Run<'_, '_, '_>) -> Vec<(String, Option<String>)> {
 }
 
 #[test]
+fn a_graph_taller_than_the_screen_leaves_the_footer_row_empty() {
+    run(&Rig::healthy(), "api", |run| {
+        run.open();
+        let (lines, _) = run.drawn(100, 20);
+        assert!(lines[18].starts_with("* abc"), "{lines:#?}");
+        assert_eq!(lines[19].trim(), "", "{lines:#?}");
+    });
+}
+
+#[test]
 fn opened_on_api_the_cursor_is_on_its_row_and_the_detail_is_its() {
     run(&Rig::healthy(), "web", |run| {
         run.open();
