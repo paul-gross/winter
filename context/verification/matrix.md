@@ -4411,10 +4411,11 @@ outside `$tree` is touched.
 Exercises `dashboard` on a real terminal through the built binary: the screens and keys of its footer, the quit keys
 and an interrupt, the restored terminal, the escaped text and the unchanged window title, the tmux state of an
 environment after `service up` and `service down`, the refusals at launch, a paste and a click, and the freshness that
-`context dashboard` states. Use it when changing the session loop of `dashboard.rs`, its screens, keys, footer, or
-notices, `crates/cli/src/terminal.rs`, the panic hold, or the dashboard topic. The unit tests drive the loop over a
+`context dashboard` states, and the requests the session sends a collector. Use it when changing the session loop of
+`dashboard.rs`, its screens, keys, footer, or notices, `crates/cli/src/terminal.rs`, the panic hold, the dashboard topic,
+or the session export of `crates/cli/src/trace.rs`. The unit tests drive the loop over a
 scripted terminal; no automated tier runs the binary on a terminal of its own, since a child of the test harness keeps
-the harness's controlling terminal. It needs tmux, `setsid`, and bash on Linux. Complete the feature environment's
+the harness's controlling terminal. It needs tmux, `setsid`, bash, and `perl` on Linux. Complete the feature environment's
 provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -4674,6 +4675,66 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    taking effect at the next refresh, a configuration that a refresh cannot load leaving the last good in use and
    recorded in the failure history, and one that cannot be loaded at launch ending the command. It claims nothing the
    run contradicted.
+
+8. **Session tracing.**
+
+   ```bash
+   cat >"$base/collector.pl" <<'PL'
+   use strict;
+   use warnings;
+   use IO::Socket::INET;
+   use Time::HiRes qw(time);
+   my ($mode, $out) = @ARGV;
+   $SIG{CHLD} = 'IGNORE';
+   my $server = IO::Socket::INET->new(LocalAddr => '127.0.0.1:0', Listen => 5) or die "listen: $!";
+   sub save { my ($name, $how, $text) = @_; open my $file, $how, "$out/$name" or die; binmode $file; print $file $text; }
+   save('port', '>', $server->sockport);
+   my $count = 0;
+   while (my $client = $server->accept) {
+     $count++;
+     if (fork) { close $client; next }
+     my ($path, $length, $body) = ('', 0, '');
+     while (my $line = <$client>) {
+       $path = $1 if $line =~ /^POST (\S+)/;
+       $length = $1 if $line =~ /^content-length:\s*(\d+)/i;
+       last if $line eq "\r\n";
+     }
+     read $client, $body, $length;
+     save("body-$count", '>', $body);
+     save('requests.log', '>>', sprintf("%.3f %s %d\n", time, $path, length $body));
+     if ($mode eq 'hang') { sleep 5 }
+     else { print $client "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+     exit;
+   }
+   PL
+   cp crates/cli/tests/data/trust-root.pem "$base/trust-root.pem"
+   collect() {
+     mkdir -p "$evidence/$1"; rm -f "$evidence/$1"/*
+     perl "$base/collector.pl" "$1" "$evidence/$1" & collector=$!
+     sleep 1
+   }
+   traced() {
+     t send-keys -t d -l "clear; stty -g >$(printf %q "$evidence/$1.stty-before"); OTEL_SDK_DISABLED=false \
+   WINTER_OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:$(cat "$evidence/$1/port") \
+   SSL_CERT_FILE=$(printf %q "$base/trust-root.pem") $(printf %q "$B") dashboard; \
+   echo \$? >$(printf %q "$evidence/$1.exit"); date +%s.%N >$(printf %q "$evidence/$1.ended"); \
+   stty -g >$(printf %q "$evidence/$1.stty-after")"
+     t send-keys -t d Enter
+   }
+   collect ok; traced ok; date +%s.%N >"$evidence/ok.launched"
+   sleep 12; date +%s.%N >"$evidence/ok.r"; t send-keys -t d r
+   sleep 7; date +%s.%N >"$evidence/ok.q"; t send-keys -t d q; ended ok
+   kill "$collector"; cat "$evidence/ok/requests.log"; cat "$evidence"/ok.{launched,r,q,ended}
+   grep -a -c 'dashboard refresh workspace' "$evidence"/ok/body-*; grep -a -c 'winter dashboard' "$evidence"/ok/body-*
+   collect hang; traced hang; sleep 7; date +%s.%N >"$evidence/hang.q"; t send-keys -t d q; ended hang
+   cat "$evidence"/hang.{q,ended}; cat "$evidence/hang/requests.log"; kill "$collector"
+   ```
+
+   In the `ok` run every request is a `POST` of `/v1/traces`. The first arrives about 5 s after the launch and its body
+   holds `dashboard refresh workspace`. No request arrives after it until about 5 s or less after `r`, when one does.
+   The last arrives at `q`, and its body holds `winter dashboard` as the name of the command span. No two requests are
+   at the same instant and no body repeats another. The run ends with `exit=0` and `stty same`. In the `hang` run the
+   collector never answers, and `hang.ended` is less than one second after `hang.q`, with `exit=0` and `stty same`.
 
 **Success.** Every step ends as stated. In the same shell, `w kill-server` and `t kill-server` end the run's servers;
 "no server running" is acceptable for `w`, whose server exits with its last session. No process of the run remains:
