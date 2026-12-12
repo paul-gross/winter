@@ -83,6 +83,88 @@ Every failure of the session, newest first, with the detail of the selected one.
 An active screen's new failure may also be shown for a few seconds at the bottom right. A matrix load failure discarded
 after its screen closes or a newer request supersedes it is recorded in history without a notice.
 
+## Keybindings
+
+`[keybindings]` rebinds the actions below. Each is bound on one screen, and its footer label is what the footer of that
+screen shows for it, where it shows it.
+
+| Action | Screen | Default | Footer |
+| ------ | ------ | ------- | ------ |
+| `workspace.refresh` | Workspace | `r` | Refresh |
+| `workspace.open_log` | Workspace | `L` | Log |
+| `workspace.cycle_layout` | Workspace | `t` | Cycle layout |
+| `workspace.open_agent_matrix` | Workspace | `M` | Agent matrix |
+| `app.quit` | Workspace | `q` | Quit |
+| `worktree.open_detail` | Workspace | `<enter>` | none |
+| `workspace.jump_prev` | Workspace | `<C-k>` | none |
+| `workspace.jump_next` | Workspace | `<C-j>` | none |
+| `worktree.refresh` | Environment | `r` | Refresh |
+| `worktree.open_log` | Environment | `L` | Log |
+| `worktree.back` | Environment | `q` | Back |
+| `worktree.cursor_left` | Environment | `h` | none |
+| `worktree.cursor_down` | Environment | `j` | none |
+| `worktree.cursor_up` | Environment | `k` | none |
+| `worktree.cursor_right` | Environment | `l` | none |
+| `standalone.refresh` | Repository | `r` | Refresh |
+| `standalone.open_log` | Repository | `L` | Log |
+| `standalone.back` | Repository | `q` | Back |
+| `agent_matrix.refresh` | Agent view | `r` | Refresh |
+| `agent_matrix.ws_init` | Agent view | `i` | ws init |
+
+`agent_matrix.ws_init` does nothing in this version. An id that starts with `plugin.` is ignored without a report,
+since the dashboard loads no extension.
+
+```toml
+[keybindings]
+leader = "\\"
+timeoutlen = 1000
+
+[keybindings.bindings]
+"workspace.open_log" = "<leader>l"
+```
+
+- `leader`: the keys `<leader>` stands for. The default is a backslash.
+- `timeoutlen`: the milliseconds to wait for the next key of a sequence. The default is 1000.
+- `[keybindings.bindings]`: quoted action ids, each with a key spec. A bindings table in `.winter/config.local.toml`
+  replaces the shared one whole.
+
+The configuration is read once, at launch: a change takes effect when the dashboard is started again.
+
+### Key specs
+
+A key spec is one key, or a sequence of keys written one after another, such as `gg`.
+
+- A character is that key; an uppercase letter is the shifted one.
+- A name in angle brackets is a named key: `<enter>`, `<cr>`, or `<return>`; `<tab>`; `<space>`; `<bs>` or
+  `<backspace>`; `<esc>` or `<escape>`; `<del>` or `<delete>`; `<insert>`; `<up>`, `<down>`, `<left>`, `<right>`;
+  `<home>`, `<end>`, `<pageup>`, `<pagedown>`; `<f1>` to `<f12>`.
+- `<C-x>` is Ctrl, `<A-x>` or `<M-x>` is Alt, and `<S-x>` is Shift. They combine, as in `<C-A-x>`. `<S-x>` on a letter
+  is the uppercase letter.
+- `<leader>` is the leader's keys.
+
+A complete binding that also starts a longer sequence runs when `timeoutlen` passes without another key. A terminal
+that does not report keys the kitty way sends Ctrl+I as Tab, Ctrl+M as Enter, and Ctrl+[ as Esc, so `<C-i>`, `<C-m>`,
+and `<C-[>` never fire there.
+
+### Fixed keys
+
+Only the actions listed above can be rebound. Ctrl+C and Ctrl+Q, the movement keys a screen takes itself, such as the
+arrows and Tab, the failure history's `q`, `c`, and `r`, and the agent view's `q` are not actions. The second paragraph
+under Screens and keys says when a binding or a screen's own key wins.
+
+### Reports
+
+A binding that cannot work is reported in a notice titled `keybindings` when the screen that holds the action opens. No
+report discards another binding.
+
+- An invalid key spec, and the action keeps its default:
+  `keybindings: action '<id>': invalid key spec '<spec>' (<reason>); using default '<default>'`.
+- An unknown action id, reported on the workspace screen: `keybindings: unknown action id '<id>' in config; ignored`.
+- Actions of one screen on the same key: `keybindings: <id>, <id> all bind '<key>'; only <id> takes effect`.
+
+A `leader` that does not parse ends the command before the dashboard opens, with
+`keybindings.leader '<leader>' is not a key spec: <reason>` and exit 1.
+
 ## Layouts
 
 `[tui.dashboard] layout` chooses the grid's first layout: `auto`, `repos-as-rows`, `repos-as-columns`, or `list`. `auto`

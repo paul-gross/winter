@@ -108,4 +108,32 @@ mod tests {
             assert!(parse(action.default, &leader).is_ok(), "{}", action.id.0);
         }
     }
+
+    #[test]
+    fn the_dashboard_topic_tables_every_action_with_its_screen_default_and_label() {
+        let topic = crate::topics::find("dashboard").unwrap().text;
+        let (_, section) = topic.split_once("\n## Keybindings\n").unwrap();
+        let section = section
+            .split_once("\n## ")
+            .map_or(section, |(body, _)| body);
+        for action in ACTIONS {
+            let screen = match action.screen {
+                Workspace => "Workspace",
+                Worktree => "Environment",
+                Standalone => "Repository",
+                Agents => "Agent view",
+                crate::dashboard::ScreenKind::History => unreachable!("no action is bound there"),
+            };
+            let row = format!(
+                "| `{}` | {screen} | `{}` | {} |",
+                action.id.0,
+                action.default,
+                action.footer.unwrap_or("none")
+            );
+            assert!(
+                section.lines().any(|line| line == row),
+                "the topic lacks {row}"
+            );
+        }
+    }
 }
