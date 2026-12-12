@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::dashboard::terminal::OpenTerminal;
 use crate::files::{LogFiles, ReadFiles, ScratchFiles, WriteFiles};
 use crate::logging::Log;
-use crate::process::{Homes, Identity, Interrupts, ProcessEnv};
+use crate::process::{HoldPanics, Homes, Identity, Interrupts, ProcessEnv};
 use crate::programs::RunPrograms;
 use crate::services::host::ProviderHost;
 use crate::termination::Usage;
@@ -14,7 +14,7 @@ use crate::trace::CommandTracer;
 
 /// The working directory, environment, identity, and stream handles of one invocation, its file, scratch-file,
 /// log-file, and program ports, the tracer, the node being run, the root option values, what is logged, the
-/// interrupt state of the process, the home directories a leading `~` names, and the local UTC offset.
+/// interrupt state of the process, the host's terminal and panic hold, the home directories a leading `~` names, and the local UTC offset.
 #[allow(
     dead_code,
     reason = "the command contract: a field stays whether or not a present command reads it"
@@ -36,6 +36,7 @@ pub(crate) struct Context<'a> {
     pub host: &'a dyn ProviderHost,
     pub tracer: &'a dyn CommandTracer,
     pub terminal: &'a dyn OpenTerminal,
+    pub panics: &'a dyn HoldPanics,
     pub invoked: &'a Invoked,
     pub root: &'a RootOptions,
     pub log: Log,

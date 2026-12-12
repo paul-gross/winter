@@ -141,27 +141,27 @@ write stdout, so the command file holds the handle once and each borrows it only
 A command file does not spell its own command path as a string literal. The path follows from where the file is, and
 reaches `run` as `cx.invoked`, with the usage of the node.
 
-A command defers the interrupt, with `cx.interrupts.defer()`, only around work it must see to an end: a child process
-it must outlive or, in a domain entry, the provider calls of a dispatch or collection, or a wait that ends on a noted
-interrupt. It calls `release` once that work has ended. While it defers, an interrupt ends nothing and is only noted. The command reads
-`cx.interrupts.pending()` after its `release`, never before, and when it is true ends the invocation: a pending
-interrupt always ends the invocation, and nothing clears `pending` within one. Every other command leaves the interrupt
-alone, and the handler of the binary ends the process at once. A process that started with SIGINT ignored has no
-handler, and there `pending` stays false. A program-port call given `interrupts` defers and releases around its child on
-the command's behalf, which is how a command defers around a lookup's child; the command still reads `pending()` after
-the call, and ends the invocation when it is true. `service_status` of `services/commands.rs`, which a command file
-calls as `crate::service_status`, likewise defers on its command's behalf, around the collection of status, and reads
-`pending()` itself: its command file converts the answer and touches no `Interrupts`. `service_down` does the same
-around its dispatch, `service_up` defers around each dispatch and around the wait, and `restart` of
-`services/restart.rs`, called as `crate::service_restart`, and `logs` of `services/logs.rs`, called as
-`crate::service_logs`, defer around their provider calls; their command files map the answer and touch no `Interrupts`.
-`env_destroy` defers nothing around its service stop, and reads `pending()` after the dispatch, since a provider's call
-may have deferred around its own child.
-`provision::run`, which `provision` and `clean` call, defers around the whole run and not only around one child: from
-the first phase until the last closing event is written, and not under `--dry-run`. While it defers, the run reads
-`pending()` after each command, lookup, and service-check call, as well as after it has released, so an interrupted run
-starts nothing more and still closes every phase. A pending interrupt ends the invocation all the same, also where the
-run completed.
+A command defers the interrupt, with `cx.interrupts.defer()`, only around work it must see to an end: a child process it
+must outlive or, in a domain entry, the provider calls of a dispatch or collection, or a wait that ends on a noted
+interrupt. It calls `release` once that work has ended. While it defers, an interrupt ends nothing and is only noted.
+The command reads `cx.interrupts.pending()` after its `release`, and when it is true ends the invocation: a pending
+interrupt always ends the invocation, and nothing clears `pending` within one. The one reading before the release is
+that of a command whose loop outlives every child: it may read `pending()` while it defers, to end the loop, and reads
+it again after its release. Every other command leaves the interrupt alone, and the handler of the binary ends the
+process at once. A process that started with SIGINT ignored has no handler, and there `pending` stays false. A
+program-port call given `interrupts` defers and releases around its child on the command's behalf, which is how a
+command defers around a lookup's child; the command still reads `pending()` after the call, and ends the invocation when
+it is true. `service_status` of `services/commands.rs`, which a command file calls as `crate::service_status`, likewise
+defers on its command's behalf, around the collection of status, and reads `pending()` itself: its command file converts
+the answer and touches no `Interrupts`. `service_down` does the same around its dispatch, `service_up` defers around
+each dispatch and around the wait, and `restart` of `services/restart.rs`, called as `crate::service_restart`, and
+`logs` of `services/logs.rs`, called as `crate::service_logs`, defer around their provider calls; their command files
+map the answer and touch no `Interrupts`. `env_destroy` defers nothing around its service stop, and reads `pending()`
+after the dispatch, since a provider's call may have deferred around its own child. `provision::run`, which `provision`
+and `clean` call, defers around the whole run and not only around one child: from the first phase until the last closing
+event is written, and not under `--dry-run`. While it defers, the run reads `pending()` after each command, lookup, and
+service-check call, as well as after it has released, so an interrupted run starts nothing more and still closes every
+phase. A pending interrupt ends the invocation all the same, also where the run completed.
 
 A command file names none of these:
 

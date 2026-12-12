@@ -91,10 +91,33 @@ pub struct Invocation<'a> {
     pub http: &'a dyn HttpGet,
     /// The host's terminal adapter, which a command opens when it draws full screen.
     pub terminal: &'a dyn OpenTerminal,
+    /// The host's hold on panic reports, which a command takes while it draws full screen.
+    pub panics: &'a dyn HoldPanics,
     /// The home directories a leading `~` names, which the binary built once.
     pub homes: Homes,
     /// The local UTC offset the binary read while the process had one thread; UTC where it could not.
     pub local_offset: time::UtcOffset,
+}
+
+/// The host's hold on the reports of panics, so that none is written over a full screen.
+pub trait HoldPanics: Sync {
+    /// From now until [`HoldPanics::release`], the host writes no report of a panic on a thread whose panic it
+    /// does not answer itself: it keeps each report, in the order raised.
+    fn hold(&self);
+
+    /// Writes each kept report to the error stream of the process, in order, and ends the hold.
+    fn release(&self);
+}
+
+/// An in-memory invocation has no panic hook of its own, so there is nothing to hold.
+#[cfg(test)]
+pub(crate) struct NoHold;
+
+#[cfg(test)]
+impl HoldPanics for NoHold {
+    fn hold(&self) {}
+
+    fn release(&self) {}
 }
 
 /// Whether a command has taken the interrupt over, and whether an interrupt arrived.
@@ -138,9 +161,10 @@ impl Interrupts {
 
     /// Whether an interrupt was noted. Nothing clears it within an invocation: a `release` does not.
     ///
-    /// A command that deferred reads it after its [`Interrupts::release`], never before: an interrupt that
-    /// arrives after an earlier reading and before the release would end nothing. When it is true the command
-    /// ends the invocation: a pending interrupt always does.
+    /// A command that deferred reads it after its [`Interrupts::release`]: an interrupt that arrives after an
+    /// earlier reading and before the release would end nothing. When it is true the command ends the invocation:
+    /// a pending interrupt always does. A command whose loop outlives every child may also read it while it
+    /// defers, to end that loop, as long as it reads it again after its release.
     pub fn pending(&self) -> bool {
         self.pending.load(Ordering::SeqCst)
     }
@@ -208,6 +232,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
         tracer,
         http,
         terminal,
+        panics,
         homes,
         local_offset,
     } = invocation;
@@ -267,6 +292,7 @@ pub(crate) fn run_with(entries: &[Entry], invocation: Invocation<'_>) -> Termina
                 host: &host,
                 tracer,
                 terminal,
+                panics,
                 invoked: &invoked,
                 root: &options,
                 log,
@@ -313,6 +339,7 @@ pub(crate) fn run_in_memory(entries: &[Entry], args: &[&str]) -> (Termination, S
             tracer: &crate::trace::NoTrace,
             http: &crate::services::host::RefusingHttp,
             terminal: &crate::dashboard::terminal::NoTerminal,
+            panics: &NoHold,
             local_offset: time::UtcOffset::UTC,
             homes: Homes {
                 own: None,
@@ -630,6 +657,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &http,
                 terminal: &crate::dashboard::terminal::NoTerminal,
+                panics: &NoHold,
                 local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
@@ -708,6 +736,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
                 terminal: &opener,
+                panics: &NoHold,
                 local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
@@ -717,6 +746,74 @@ mod tests {
         );
         assert!(matches!(termination, Termination::Success));
         assert_eq!(opener.opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dispatched_commands_reach_the_invocations_panic_hold() {
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Holder {
+            calls: Mutex<Vec<&'static str>>,
+        }
+        impl HoldPanics for Holder {
+            fn hold(&self) {
+                self.calls.lock().expect("calls").push("hold");
+            }
+            fn release(&self) {
+                self.calls.lock().expect("calls").push("release");
+            }
+        }
+        fn hold_run(_: &ArgMatches, cx: &mut Context<'_>) -> Termination {
+            cx.panics.hold();
+            cx.panics.release();
+            Termination::Success
+        }
+        static HOLD: Registration = Registration::Command {
+            args: show_args,
+            run: hold_run,
+            hidden: false,
+        };
+        let entries = [Entry {
+            path: &["hold"],
+            file: "crates/core/src/commands/hold.rs",
+            registration: &HOLD,
+        }];
+        let holder = Holder::default();
+
+        let termination = run_with(
+            &entries,
+            Invocation {
+                args: vec!["hold".into()],
+                cwd: Ok(PathBuf::from("/")),
+                env: ProcessEnv::from_vars([]),
+                identity: Identity {
+                    program: "winter-workspace",
+                    version: "0.1.0",
+                },
+                executable: PathBuf::from("/opt/winter/bin/winter-workspace"),
+                stdin: &mut &b""[..],
+                inherit_stdin: false,
+                stdout: &mut Vec::new(),
+                stderr: &mut Vec::new(),
+                stdout_is_terminal: false,
+                stderr_is_terminal: false,
+                has_controlling_terminal: false,
+                interrupts: &Interrupts::new(),
+                tracer: &crate::trace::NoTrace,
+                http: &crate::services::host::RefusingHttp,
+                terminal: &crate::dashboard::terminal::NoTerminal,
+                panics: &holder,
+                local_offset: time::UtcOffset::UTC,
+                homes: Homes {
+                    own: None,
+                    user: |_| None,
+                },
+            },
+        );
+
+        assert!(matches!(termination, Termination::Success));
+        assert_eq!(*holder.calls.lock().expect("calls"), ["hold", "release"]);
     }
 
     #[test]
@@ -758,6 +855,7 @@ mod tests {
                 tracer: &crate::trace::NoTrace,
                 http: &crate::services::host::RefusingHttp,
                 terminal: &crate::dashboard::terminal::NoTerminal,
+                panics: &NoHold,
                 local_offset: time::UtcOffset::UTC,
                 homes: Homes {
                     own: None,
@@ -804,6 +902,7 @@ mod tests {
                     tracer: &crate::trace::NoTrace,
                     http: &crate::services::host::RefusingHttp,
                     terminal: &crate::dashboard::terminal::NoTerminal,
+                    panics: &NoHold,
                     local_offset: time::UtcOffset::UTC,
                     homes: Homes {
                         own: None,

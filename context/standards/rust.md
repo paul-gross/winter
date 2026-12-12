@@ -92,10 +92,13 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. No library code
   outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
   failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
-  debug assertions.
+  debug assertions. The hook also implements the `HoldPanics` port of `crates/core/src/process.rs`, for a command that
+  draws full screen: while the hold is on, the report of a panic on a thread the hook does not store for is kept, and is
+  written to stderr, in the order raised, when the hold is released.
 - A panic of a worker of `crates/core/src/fan_out.rs` is not one the hook stores. The hook installed before it writes
-  its report of the panic to stderr as it happens. `fan_out` joins the worker and, once every other worker has finished,
-  answers `InternalError::Panic` with the payload's text and no backtrace, so the error line names no location.
+  its report of the panic to stderr as it happens, or, while the panic hold is on, keeps it and writes it at release.
+  `fan_out` joins the worker and, once every other worker has finished, answers `InternalError::Panic` with the
+  payload's text and no backtrace, so the error line names no location.
 
 The width of `Termination` is checked by its unit test, and the ending of a panic that reaches `conclude` by the unit
 tests of `crates/cli/src/main.rs`. The rest is checked in review, the absence of an unwind catch in library code outside

@@ -12,7 +12,8 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 use winter_workspace_core::{
-    CommandTracer, Homes, Identity, Interrupts, Invocation, ProcessEnv, Termination, TraceLog, run,
+    CommandTracer, HoldPanics, Homes, Identity, Interrupts, Invocation, ProcessEnv, Termination,
+    TraceLog, run,
 };
 use winter_workspace_test_support::{PinnedEnv, TempTree};
 
@@ -25,6 +26,36 @@ impl winter_workspace_core::OpenTerminal for NoTerminal {
     ) -> Result<Box<dyn winter_workspace_core::Terminal + '_>, winter_workspace_core::OpenError>
     {
         Err(winter_workspace_core::OpenError::NoTerminal)
+    }
+}
+
+/// What a command asked of the panic hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicHoldCall {
+    Hold,
+    Release,
+}
+
+/// The panic hold of the scaffold. No hook of the binary runs in process, so there is no report to keep: it keeps
+/// the calls, in order.
+#[derive(Default)]
+struct RecordingHold {
+    calls: Mutex<Vec<PanicHoldCall>>,
+}
+
+impl HoldPanics for RecordingHold {
+    fn hold(&self) {
+        self.calls
+            .lock()
+            .expect("panic hold calls")
+            .push(PanicHoldCall::Hold);
+    }
+
+    fn release(&self) {
+        self.calls
+            .lock()
+            .expect("panic hold calls")
+            .push(PanicHoldCall::Release);
     }
 }
 
@@ -175,6 +206,7 @@ impl InProcess {
         let mut stdin: &[u8] = &self.stdin;
         let mut stderr = Vec::new();
         let tracer = Recording::default();
+        let panics = RecordingHold::default();
         let termination = run(Invocation {
             args: self.args,
             cwd: self.cwd,
@@ -195,6 +227,7 @@ impl InProcess {
             tracer: &tracer,
             http: &RefusingHttp,
             terminal: &NoTerminal,
+            panics: &panics,
             local_offset: time::UtcOffset::UTC,
             homes: self.homes,
         });
@@ -204,6 +237,7 @@ impl InProcess {
             stderr: String::from_utf8(stderr).expect("UTF-8 on stderr"),
             announced: tracer.announced.into_inner().expect("the announcement"),
             command_attributes: tracer.attributes.into_inner().expect("command attributes"),
+            panic_hold_calls: panics.calls.into_inner().expect("panic hold calls"),
         }
     }
 }
@@ -218,6 +252,8 @@ pub struct Ended {
     pub announced: Option<Vec<String>>,
     /// Explicit attributes set on the command span, in call order.
     pub command_attributes: Vec<(&'static str, String)>,
+    /// What the command asked of the panic hold, in call order.
+    pub panic_hold_calls: Vec<PanicHoldCall>,
 }
 
 /// The assertions more than one component test file makes on an ending. Each panics with what it found, at

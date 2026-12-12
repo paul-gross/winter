@@ -198,7 +198,7 @@ pub use pins::repin::{EventSink, PinEvent, RunEnd, repin};
 pub use pins::resolve::{Resolution, resolve};
 pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
-pub use process::{Homes, Identity, Interrupts, Invocation, ProcessEnv, run};
+pub use process::{HoldPanics, Homes, Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
     Call, Ended, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms,
     Stdin, StreamError,
@@ -333,12 +333,13 @@ pub use targets::{
 };
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
-    ConfigError, ConfigFileName, ConfigValue, EntryIdent, EnvError, EnvNameError, EnvVarFault,
-    FileCause, GitOperation, HookError, InternalError, LintScopeError, MergedTable, ModelTierFault,
-    NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, ProvisionCause, ProvisionCommandError,
-    ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage, RepoRef, RepositoryFault,
-    ReservedLocation, SelectionError, StatusCollectionError, StrictPhase, Termination, TokenFault,
-    TomlParseError, TypedKey, UnsafeReason, Usage, UsageError, UsageRule, ValueType,
+    ConfigError, ConfigFileName, ConfigValue, DashboardError, EntryIdent, EnvError, EnvNameError,
+    EnvVarFault, FileCause, GitOperation, HookError, InternalError, LintScopeError, MergedTable,
+    ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, ProvisionCause,
+    ProvisionCommandError, ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage,
+    RepoRef, RepositoryFault, ReservedLocation, SelectionError, StatusCollectionError, StrictPhase,
+    Termination, TokenFault, TomlParseError, TypedKey, UnsafeReason, Usage, UsageError, UsageRule,
+    ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
