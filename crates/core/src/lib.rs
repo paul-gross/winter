@@ -334,12 +334,12 @@ pub use targets::{
 pub use termination::{
     AgentOverrideFault, BranchFault, ChoiceKey, CommandError, CommandFault, CommandField,
     ConfigError, ConfigFileName, ConfigValue, DashboardError, EntryIdent, EnvError, EnvNameError,
-    EnvVarFault, FileCause, GitOperation, HookError, InternalError, LintScopeError, MergedTable,
-    ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField, ProvisionCause,
-    ProvisionCommandError, ProvisionEntryError, RemovedKey, RepoError, RepoKind, RepoMessage,
-    RepoRef, RepositoryFault, ReservedLocation, SelectionError, StatusCollectionError, StrictPhase,
-    Termination, TokenFault, TomlParseError, TypedKey, UnsafeReason, Usage, UsageError, UsageRule,
-    ValueType,
+    EnvVarFault, FileCause, GitOperation, HookError, InternalError, KeySpecError, LintScopeError,
+    MergedTable, ModelTierFault, NestedExcludedKey, NestedOnlyKey, ParseFault, PathField,
+    ProvisionCause, ProvisionCommandError, ProvisionEntryError, RemovedKey, RepoError, RepoKind,
+    RepoMessage, RepoRef, RepositoryFault, ReservedLocation, SelectionError, StatusCollectionError,
+    StrictPhase, Termination, TokenFault, TomlParseError, TypedKey, UnsafeReason, Usage,
+    UsageError, UsageRule, ValueType,
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{

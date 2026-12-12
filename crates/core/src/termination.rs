@@ -360,6 +360,33 @@ fn is_printable(c: char) -> bool {
         || c == ' '
 }
 
+/// Why a key spec of `[keybindings]`, or the leader, does not parse.
+#[derive(Debug, thiserror::Error)]
+pub enum KeySpecError {
+    #[error("empty leader key")]
+    EmptyLeader,
+    #[error("empty key spec")]
+    Empty,
+    #[error("unclosed '<' in {}", repr(.spec))]
+    Unclosed { spec: String },
+    #[error("empty '<>' group in {}", repr(.spec))]
+    EmptyGroup { spec: String },
+    #[error("unexpected '>' in {}", repr(.spec))]
+    UnexpectedClose { spec: String },
+    #[error("leader key may not contain <leader>")]
+    LeaderInLeader,
+    #[error("<leader> may not be combined with modifiers")]
+    LeaderWithModifiers,
+    #[error("missing key after modifier in {}", repr(.spec))]
+    MissingKey { spec: String },
+    #[error("unknown key name {} in {}", repr(.name), repr(.spec))]
+    UnknownKeyName { name: String, spec: String },
+    #[error("unknown modifier {} in {}", repr(.modifier), repr(.spec))]
+    UnknownModifier { modifier: String, spec: String },
+    #[error("key {} has no one-character lowercase in {}", repr(.name), repr(.spec))]
+    Unlowerable { name: String, spec: String },
+}
+
 /// What the argument parser refused.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseFault {
