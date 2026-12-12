@@ -128,13 +128,14 @@ timeoutlen = 1000
 - `[keybindings.bindings]`: quoted action ids, each with a key spec. A bindings table in `.winter/config.local.toml`
   replaces the shared one whole.
 
-The configuration is read once, at launch: a change takes effect when the dashboard is started again.
+The keymap is loaded once, at launch: a change to `[keybindings]` takes effect when the dashboard is started again.
 
 ### Key specs
 
 A key spec is one key, or a sequence of keys written one after another, such as `gg`.
 
-- A character is that key; an uppercase letter is the shifted one.
+- A character is that key; an uppercase letter is the shifted one. `<` and `>` enclose names: the `<` key is written
+  `<<>`, and `>` cannot be bound.
 - A name in angle brackets is a named key: `<enter>`, `<cr>`, or `<return>`; `<tab>`; `<space>`; `<bs>` or
   `<backspace>`; `<esc>` or `<escape>`; `<del>` or `<delete>`; `<insert>`; `<up>`, `<down>`, `<left>`, `<right>`;
   `<home>`, `<end>`, `<pageup>`, `<pagedown>`; `<f1>` to `<f12>`.
@@ -149,13 +150,14 @@ and `<C-[>` never fire there.
 ### Fixed keys
 
 Only the actions listed above can be rebound. Ctrl+C and Ctrl+Q, the movement keys a screen takes itself, such as the
-arrows and Tab, the failure history's `q`, `c`, and `r`, and the agent view's `q` are not actions. The second paragraph
-under Screens and keys says when a binding or a screen's own key wins.
+arrows and Tab, the failure history's `q`, `c`, and `r`, and the agent view's `q` are not actions. The paragraph that
+opens Screens and keys says when a binding or a screen's own key wins.
 
 ### Reports
 
-A binding that cannot work is reported in a notice titled `keybindings` when the screen that holds the action opens. No
-report discards another binding.
+Three problems are reported, each in a notice titled `keybindings` when the screen that holds the action opens. Nothing
+else is: a key the terminal never sends, or one the screen takes first, has no report. No report discards another
+binding.
 
 - An invalid key spec, and the action keeps its default:
   `keybindings: action '<id>': invalid key spec '<spec>' (<reason>); using default '<default>'`.

@@ -5038,15 +5038,21 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 
     The kitty-capable terminal is `wezterm-gui` on an X display this step starts itself, from a private compositor. Every
     process of it starts under `env -i` with the fixture's environment, so none sees the host's display or runtime
-    directory. The display number comes only from that `Xwayland`'s `-displayfd`, and with none, nothing further starts
-    and no key is sent. `Xwayland` keeps its socket and lock under `/tmp` and removes them when it stops. The keys are
+    directory. The display number comes only from that `Xwayland`'s `-displayfd`. The display admits only a client that
+    holds the cookie made for this run under `$base`, so no other user of the host can send it keys; unless it has
+    refused a client without the cookie, nothing further starts. `Xwayland` keeps its socket and lock under `/tmp` and
+    removes them when it stops. The keys are
     real X key events, sent to that display through XTEST, which `wezterm-gui` encodes itself; the launch line alone is
     typed as text.
 
     ```bash
     xdg=$base/xdg; mkdir -m 700 "$xdg"
     kpin=("${pin[@]}" "XDG_RUNTIME_DIR=$xdg")
-    kwin= xwayland= wez= disp=
+    kwin= xwayland= wez= disp= refused=
+    # An authority file of one entry, for any host and display.
+    (umask 077 && perl -e '
+      open my $in, "<:raw", "/dev/urandom" or die; read($in, my $cookie, 16) == 16 or die;
+      print pack("n n/a* n/a* n/a* n/a*", 0xffff, "", "", "MIT-MAGIC-COOKIE-1", $cookie)' >"$base/xauth")
     cat >"$base/wezterm.lua" <<'LUA'
     return {
       enable_wayland = false,
@@ -5061,7 +5067,11 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
     use strict;
     use warnings;
     use IO::Socket::UNIX;
-    my ($display, @chords) = @ARGV;
+    my ($display, $authority, @chords) = @ARGV;
+    # The cookie is the last 16 bytes of the authority file; a file without one authorizes nothing.
+    open my $file, '<:raw', $authority or die "authority: $!\n";
+    my $entry = do { local $/; <$file> } // '';
+    my @auth = length $entry < 16 ? ('', '') : ('MIT-MAGIC-COOKIE-1', substr($entry, -16));
     my $x = IO::Socket::UNIX->new(Peer => "/tmp/.X11-unix/X$display") or die "no display $display: $!\n";
     sub take {
       my ($n) = @_;
@@ -5076,8 +5086,9 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
       die "X error " . ord(substr $head, 1) . "\n" unless ord($head) == 1;
       return $head . take(4 * unpack('x4 V', $head));
     }
-    # The connection setup, with no authorization: the private server asks for none.
-    syswrite $x, pack('a x v3 x4', 'l', 11, 0, 0);
+    # The connection setup, each of the authorization's two strings padded to four bytes.
+    syswrite $x, pack('a x v v v v x2', 'l', 11, 0, map { length } @auth)
+      . join('', map { $_ . "\0" x (-length($_) % 4) } @auth);
     my $setup = take(8);
     die "display refused the connection\n" unless ord($setup) == 1;
     $setup = take(4 * unpack('x6 v', $setup));
@@ -5114,25 +5125,28 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
       "${kpin[@]}" "WEZTERM_UNIX_SOCKET=$xdg/wezterm/gui-sock-$wez" \
         wezterm --config-file "$base/wezterm.lua" cli --no-auto-start "$@"
     }
-    key() { [[ $disp =~ ^[0-9]+$ ]] && "${pin[@]}" perl "$base/xkeys.pl" "$disp" "$@"; }
+    key() { [[ $disp =~ ^[0-9]+$ ]] && "${pin[@]}" perl "$base/xkeys.pl" "$disp" "$base/xauth" "$@"; }
     kshot() { sleep "${2:-1}"; wz get-text --pane-id 0 >"$evidence/screen-$1.txt"; }
     "${kpin[@]}" kwin_wayland --virtual --no-lockscreen --socket wayland-manual >"$evidence/10-kwin.log" 2>&1 & kwin=$!
     for i in $(seq 50); do test -S "$xdg/wayland-manual" && break; sleep 0.2; done
-    "${kpin[@]}" WAYLAND_DISPLAY=wayland-manual Xwayland -displayfd 3 \
+    "${kpin[@]}" WAYLAND_DISPLAY=wayland-manual Xwayland -auth "$base/xauth" -displayfd 3 \
       3>"$evidence/10-display" >"$evidence/10-xwayland.log" 2>&1 & xwayland=$!
     for i in $(seq 50); do test -s "$evidence/10-display" && break; sleep 0.2; done
     disp=$(cat "$evidence/10-display")
-    if [[ $disp =~ ^[0-9]+$ ]]; then
-      "${kpin[@]}" "DISPLAY=:$disp" wezterm-gui --config-file "$base/wezterm.lua" start --always-new-process \
+    [[ $disp =~ ^[0-9]+$ ]] && refused=$("${pin[@]}" perl "$base/xkeys.pl" "$disp" /dev/null 2>&1)
+    printf '%s\n' "$refused" >"$evidence/10-no-cookie"
+    if [[ $refused == 'display refused the connection' ]]; then
+      "${kpin[@]}" "DISPLAY=:$disp" "XAUTHORITY=$base/xauth" wezterm-gui --config-file "$base/wezterm.lua" start --always-new-process \
         --cwd "$ws" -- bash --norc --noprofile -i >"$evidence/10-wezterm.log" 2>&1 & wez=$!
       for i in $(seq 50); do wz list >/dev/null 2>&1 && break; sleep 0.2; done
     else
-      echo 'FAIL: no private display'
+      echo 'FAIL: no private display that refuses a client without the cookie'
     fi
     printf 'kwin=%s xwayland=%s wezterm=%s display=%s\n' "$kwin" "$xwayland" "$wez" "$disp" | tee "$evidence/10-processes"
     ```
 
-    `10-processes` names three process ids and a display number. Then, only if it does:
+    `10-no-cookie` reads `display refused the connection`, and `10-processes` names three process ids and a display
+    number. Then, only if it does:
 
     ```bash
     out=$evidence/keymap-kitty
