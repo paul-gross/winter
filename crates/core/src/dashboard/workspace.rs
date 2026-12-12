@@ -299,7 +299,6 @@ pub(crate) struct WorkspaceScreen {
     table_offset: usize,
     grid_offset: usize,
     grid_start: usize,
-    grid_view: usize,
     table_page: usize,
     grid_page: usize,
     poll: Poll,
@@ -337,7 +336,6 @@ impl WorkspaceScreen {
             table_offset: 0,
             grid_offset: 0,
             grid_start: 0,
-            grid_view: 0,
             table_page: 1,
             grid_page: 1,
             poll: Poll::new(),
@@ -906,8 +904,7 @@ impl Screen for WorkspaceScreen {
         if self.focus == Focus::Grid {
             if selected_right <= grid_start
                 || selected_left >= grid_start + usize::from(grid_area.width)
-                || (selected_left < grid_start
-                    && selected_right - selected_left <= usize::from(grid_area.width))
+                || selected_left < grid_start
             {
                 grid_start = selected_left;
             } else if selected_right > grid_start + usize::from(grid_area.width)
@@ -976,7 +973,6 @@ impl Screen for WorkspaceScreen {
         self.table_offset = state.offset();
         self.grid_offset = grid_state.offset();
         self.grid_start = grid_start;
-        self.grid_view = usize::from(grid_area.width);
         self.table_page = usize::from(table_area.height).saturating_sub(1).max(1);
         self.grid_page = (usize::from(grid_area.height).saturating_sub(usize::from(header_height))
             / if layout == DashboardLayout::ReposAsColumns {
@@ -1060,19 +1056,6 @@ impl Screen for WorkspaceScreen {
         let table_last = o.table.len().saturating_sub(1);
         let (rows, cols) = self.dimensions(o);
         let (last, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
-        let (_, _, widths) = grid_data(o, self.layout(o));
-        let selected_left: usize = widths
-            .iter()
-            .take(self.grid_cursor.1)
-            .map(|w| match w {
-                Constraint::Length(n) => usize::from(*n) + 1,
-                _ => 0,
-            })
-            .sum();
-        let selected_width = widths.get(self.grid_cursor.1).map_or(0, |w| match w {
-            Constraint::Length(n) => usize::from(*n),
-            _ => 0,
-        });
         let ctrl = key.modifiers.ctrl;
         match (self.focus, ctrl, key.code) {
             (Focus::Table, false, KeyCode::Up | KeyCode::Char('k')) => {
@@ -1115,24 +1098,10 @@ impl Screen for WorkspaceScreen {
                 self.grid_cursor.0 = (self.grid_cursor.0 + 1).min(last)
             }
             (Focus::Grid, false, KeyCode::Left | KeyCode::Char('h')) => {
-                if self.grid_view > 0
-                    && selected_width > self.grid_view
-                    && self.grid_start > selected_left
-                {
-                    self.grid_start -= 1;
-                } else {
-                    self.grid_cursor.1 = self.grid_cursor.1.saturating_sub(1)
-                }
+                self.grid_cursor.1 = self.grid_cursor.1.saturating_sub(1)
             }
             (Focus::Grid, false, KeyCode::Right | KeyCode::Char('l')) => {
-                if self.grid_view > 0
-                    && selected_width > self.grid_view
-                    && self.grid_start + self.grid_view < selected_left + selected_width
-                {
-                    self.grid_start += 1;
-                } else {
-                    self.grid_cursor.1 = (self.grid_cursor.1 + 1).min(last_col)
-                }
+                self.grid_cursor.1 = (self.grid_cursor.1 + 1).min(last_col)
             }
             (Focus::Grid, false, KeyCode::PageUp) => {
                 self.grid_cursor.0 = self.grid_cursor.0.saturating_sub(self.grid_page)

@@ -251,6 +251,62 @@ fn grid_scrolls_to_an_offscreen_column_and_back_to_the_label() {
 }
 
 #[test]
+fn arrow_keys_cross_oversized_grid_columns() {
+    let name = "a-project-name-longer-than-forty-terminal-cells";
+    for layout in ["repos-as-rows", "repos-as-columns"] {
+        let rig = Rig::new(layout);
+        rig.files.put(
+            CONFIG,
+            format!(
+                "main_branch = \"main\"\n[[project_repository]]\nname = \"{name}\"\n[tui.dashboard]\nlayout = \"{layout}\"\n"
+            )
+            .as_bytes(),
+        );
+        rig.files
+            .put(&format!("/ws/alpha/{name}/.git"), b"gitdir: /elsewhere\n");
+        run(&rig, |run| {
+            run.open();
+            run.action("workspace.jump_next");
+            let mut terminal = Terminal::new(TestBackend::new(30, 45)).unwrap();
+            terminal
+                .draw(|f| run.screen.render(f, &run.session))
+                .unwrap();
+            run.key(key(KeyCode::Right));
+            terminal
+                .draw(|f| run.screen.render(f, &run.session))
+                .unwrap();
+            assert!(
+                selected(terminal.backend().buffer(), "·"),
+                "{layout}: Right"
+            );
+            run.key(key(KeyCode::Left));
+            terminal
+                .draw(|f| run.screen.render(f, &run.session))
+                .unwrap();
+            let label = if layout == "repos-as-rows" {
+                "a-project"
+            } else {
+                "Alpha"
+            };
+            assert!(
+                selected(terminal.backend().buffer(), label),
+                "{layout}: Left"
+            );
+            run.key(key(KeyCode::Char('l')));
+            terminal
+                .draw(|f| run.screen.render(f, &run.session))
+                .unwrap();
+            assert!(selected(terminal.backend().buffer(), "·"), "{layout}: l");
+            run.key(key(KeyCode::Char('h')));
+            terminal
+                .draw(|f| run.screen.render(f, &run.session))
+                .unwrap();
+            assert!(selected(terminal.backend().buffer(), label), "{layout}: h");
+        });
+    }
+}
+
+#[test]
 fn grid_column_stays_in_place_on_idle_redraw() {
     let rig = Rig::new("repos-as-columns");
     run(&rig, |run| {
