@@ -378,6 +378,7 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
                 [
                     ("r".into(), "Refresh"),
                     ("L".into(), "Log"),
+                    ("t".into(), "Cycle layout"),
                     ("q".into(), "Quit")
                 ]
             );
@@ -502,9 +503,7 @@ fn takes_matches_the_key_matrix_in_loading_and_both_shown_focuses() {
         assert_eq!(taken(&run.screen), expected);
         run.action("workspace.jump_prev");
         assert_eq!(taken(&run.screen), expected);
-        for action in ["workspace.open_agent_matrix", "workspace.cycle_layout"] {
-            assert!(!run.screen.handles(ActionId(action)));
-        }
+        assert!(!run.screen.handles(ActionId("workspace.open_agent_matrix")));
     });
 }
 
