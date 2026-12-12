@@ -1,4 +1,4 @@
-//! The binary's tracer: the command span, its end, and its one export to a trace collector.
+//! The binary's tracer: the command span, its end, and the export of it and of its spans to a trace collector.
 //!
 //! Nothing of the tracing stack exists before the library announces a command, and nothing ever does when the
 //! settings do not turn tracing on. Beside the process boundary this is the one file of the binary that touches
@@ -197,7 +197,7 @@ impl<E: SpanExporter + 'static> Tracer<E> {
                 match sent {
                     Sent::Answered(Ok(())) => {}
                     Sent::Answered(Err(cause)) => log.export_failed(stderr, &cause),
-                    Sent::Dropped => log.final_spans_dropped(stderr),
+                    Sent::Dropped => log.final_spans_dropped(stderr, &CAP_EXPIRED),
                 }
             }
         }
@@ -362,16 +362,11 @@ impl Session {
     }
 }
 
-/// The body of `trace-flush`, up to its answer. It takes the exporter out of `outbox`, so that every span that
-/// ends from then on is only queued, and sends the queue every [`FLUSH_INTERVAL`] until `signalled`. A flush
-/// that fails drops its batch and writes nothing.
+/// The body of `trace-flush`, up to its answer: runs [`flush_until_signalled`], and on the signal of `finish`
+/// ends and exports the command span as [`end_and_export`] does. The answer is that of this last export; there
+/// is none when the thread makes no last export.
 ///
-/// On the signal it gives the exporter back and ends and exports the command span as [`end_and_export`] does,
-/// and the answer is that of the last export. After the wait for it was abandoned it sends nothing, and drops
-/// the span, the provider, and the exporter.
-///
-/// The thread is armed for its life, so a panic on it writes nothing. A panic of a flush ends the thread
-/// without an answer: the batch is lost, and the exporter goes back to `outbox` for the export of `finish`.
+/// The thread is armed for its life, here and then by [`end_and_export`], so a panic on it writes nothing.
 fn flush<E: SpanExporter + 'static>(
     outbox: Weak<Outbox<E>>,
     signalled: &Receiver<SystemTime>,
@@ -380,10 +375,26 @@ fn flush<E: SpanExporter + 'static>(
 ) -> Option<Result<(), String>> {
     let thread = thread::current().id();
     crate::arm(thread);
-    let outbox = outbox.upgrade();
-    let exporter = outbox.as_deref().and_then(|outbox| take(&outbox.exporter));
+    let ended = flush_until_signalled(outbox, signalled, &handoff);
+    let _ = crate::disarm(thread);
+    ended.map(|ended| end_and_export(&handoff.exported, ended, &kept))
+}
+
+/// Takes the exporter out of `outbox`, so that every span that ends from then on is only queued, and sends the
+/// queue every [`FLUSH_INTERVAL`] until `signalled`. A flush that fails drops its batch and writes nothing.
+///
+/// On the signal it gives the exporter back and answers the instant the command span ends at. After the wait
+/// for the last export was abandoned it sends nothing, drops the span and the provider, and answers `None`. A
+/// panic of a flush is caught: the batch is lost, the exporter goes back to `outbox` for the export of
+/// `finish`, and the answer is `None`. Whatever it holds of the tracing stack is dropped before it returns.
+fn flush_until_signalled<E: SpanExporter + 'static>(
+    outbox: Weak<Outbox<E>>,
+    signalled: &Receiver<SystemTime>,
+    handoff: &Handoff,
+) -> Option<SystemTime> {
+    let outbox = outbox.upgrade()?;
+    let exporter = take(&outbox.exporter)?;
     let signal = panic::catch_unwind(AssertUnwindSafe(|| {
-        let (outbox, exporter) = (outbox.as_deref()?, exporter.as_deref()?);
         loop {
             match signalled.recv_timeout(FLUSH_INTERVAL) {
                 Ok(ended) => return Some(ended),
@@ -399,29 +410,27 @@ fn flush<E: SpanExporter + 'static>(
             }
         }
     }));
-    let _ = crate::disarm(thread);
     let abandoned = handoff
         .abandoned
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let give_back = || {
-        if let Some(outbox) = outbox.as_deref() {
-            *outbox
-                .exporter
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = exporter.clone();
-        }
+        *outbox
+            .exporter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&exporter));
     };
     match signal {
         Ok(Some(ended)) if !*abandoned => {
             give_back();
-            drop(abandoned);
-            drop((outbox, exporter));
-            Some(end_and_export(&handoff.exported, ended, &kept))
+            Some(ended)
         }
         Ok(Some(_)) => {
             // The exporter is not given back, so the command span is queued when it ends and nothing sends it.
-            discard(take(&handoff.exported));
+            if let Some(Exported { span, provider }) = take(&handoff.exported) {
+                drop(span);
+                let _ = provider.shutdown();
+            }
             None
         }
         Ok(None) => None,
@@ -432,20 +441,6 @@ fn flush<E: SpanExporter + 'static>(
             None
         }
     }
-}
-
-/// Ends and drops what `exported` holds, on a thread that may wait for it, with the slot of the panic hook
-/// armed as [`end_and_export`] has it.
-fn discard(exported: Option<Exported>) {
-    let thread = thread::current().id();
-    crate::arm(thread);
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-        if let Some(Exported { span, provider }) = exported {
-            drop(span);
-            let _ = provider.shutdown();
-        }
-    }));
-    let _ = crate::disarm(thread);
 }
 
 /// Polls `future` on this thread to its end, parking while it is pending.
@@ -467,15 +462,15 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// The body of the export thread, up to its answer, and the last part of that of `trace-flush`: takes what `slot` holds, ends the span at `ended`, which
-/// has the processor hand a recorded span to the exporter on this thread, reads the result of that export from
-/// `kept`, shuts the provider down, and drops the span and the provider, the exporter and its HTTP client with
-/// them. A span the sampler did not record is handed to no exporter, and the answer is `Ok` as for an export
-/// that was delivered.
+/// The body of the export thread, up to its answer, and the last part of that of `trace-flush`: takes what `slot`
+/// holds, ends the span at `ended`, which has the processor hand a recorded span to the exporter on this thread,
+/// reads the result of that export from `kept`, shuts the provider down, and drops the span and the provider, the
+/// exporter and its HTTP client with them. A span the sampler did not record is handed to no exporter, and the
+/// answer is `Ok` as for an export that was delivered.
 ///
-/// A panic of any of that is the answer of a failed export. The thread is armed for the whole of it, so the
-/// panic hook writes nothing for the panic and stores its message, which is the cause; a thread that is still
-/// at work when the wait for it has run out is still armed.
+/// A panic of any of that is the answer of a failed export. The thread is armed for the whole of it, so the panic
+/// hook writes nothing for the panic and stores its message, which is the cause; a thread that is still at work
+/// when the wait for it has run out is still armed.
 fn end_and_export(
     slot: &Mutex<Option<Exported>>,
     ended: SystemTime,
@@ -520,7 +515,7 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
     }
 
     /// Opens a child of the command span, recorded only when the command span is. The span is ended when the
-    /// handle drops, and is sent in the command span's one export.
+    /// handle drops, and is sent in the command span's export, or in an earlier flush of a session.
     fn operation(
         &self,
         name: &'static str,
@@ -753,7 +748,7 @@ impl OperationSpan for Operation {
     }
 
     /// The context of this operation span as [`injected`] gives it. It is recording: it is a child of a
-    /// recording command span, under a sampler that follows its parent.
+    /// recording command span or of a root of one, under a sampler that follows its parent.
     fn child_context(&self) -> Option<(String, Option<String>)> {
         injected(&Context::new().with_remote_span_context(self.span.span_context().clone()))
     }
@@ -2119,8 +2114,11 @@ mod tests {
     }
 
     #[test]
-    fn ended_roots_are_sent_in_one_request_on_trace_flush_and_an_empty_queue_sends_none() {
-        let probe = session(Exporter::Records, Logging::Unswitched);
+    fn ended_spans_are_sent_in_one_request_on_trace_flush_and_an_empty_queue_sends_none() {
+        let probe = probe(TraceSettings::On(on()), Exporter::Records);
+        announce_dashboard(&probe.tracer, Logging::Unswitched);
+        drop(probe.tracer.operation("before the session", &[]));
+        probe.tracer.session_started();
 
         root(&probe, "first");
         root(&probe, "second");
@@ -2136,7 +2134,10 @@ mod tests {
         );
         let batches = probe.handed.batches();
         assert_eq!(batches[0].thread, FLUSH_THREAD);
-        assert_eq!(batches[0].names(), ["first", "second"]);
+        assert_eq!(
+            batches[0].names(),
+            ["before the session", "first", "second"]
+        );
         finished(&probe.tracer, None);
         assert_eq!(probe.handed.batches()[1].names(), ["winter dashboard"]);
     }

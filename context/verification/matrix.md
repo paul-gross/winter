@@ -4702,7 +4702,8 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
      read $client, $body, $length;
      save("body-$count", '>', $body);
      save('requests.log', '>>', sprintf("%.3f %s %d\n", time, $path, length $body));
-     if ($mode eq 'hang') { sleep 5 }
+     # Holds the request unanswered until the client gives it up, so no handler outlives the run.
+     if ($mode eq 'hang') { 1 while sysread $client, my $rest, 4096 }
      else { print $client "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
      exit;
    }
@@ -4724,17 +4725,20 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    collect ok; traced ok; date +%s.%N >"$evidence/ok.launched"
    sleep 12; date +%s.%N >"$evidence/ok.r"; t send-keys -t d r
    sleep 7; date +%s.%N >"$evidence/ok.q"; t send-keys -t d q; ended ok
-   kill "$collector"; cat "$evidence/ok/requests.log"; cat "$evidence"/ok.{launched,r,q,ended}
-   grep -a -c 'dashboard refresh workspace' "$evidence"/ok/body-*; grep -a -c 'winter dashboard' "$evidence"/ok/body-*
+   kill "$collector"; wait "$collector"; cat "$evidence/ok/requests.log"; cat "$evidence"/ok.{launched,r,q,ended}
+   grep -a -c 'dashboard refresh workspace' "$evidence"/ok/body-*
+   # A span's name in the request: field 5, its length 16, the text. An attribute that holds the same text differs.
+   grep -a -c -F $'*\020winter dashboard' "$evidence"/ok/body-*
    collect hang; traced hang; sleep 7; date +%s.%N >"$evidence/hang.q"; t send-keys -t d q; ended hang
-   cat "$evidence"/hang.{q,ended}; cat "$evidence/hang/requests.log"; kill "$collector"
+   cat "$evidence"/hang.{q,ended}; cat "$evidence/hang/requests.log"; kill "$collector"; wait
    ```
 
    In the `ok` run every request is a `POST` of `/v1/traces`. The first arrives about 5 s after the launch and its body
    holds `dashboard refresh workspace`. No request arrives after it until about 5 s or less after `r`, when one does.
-   The last arrives at `q`, and its body holds `winter dashboard` as the name of the command span. No two requests are
-   at the same instant and no body repeats another. The run ends with `exit=0` and `stty same`. In the `hang` run the
-   collector never answers, and `hang.ended` is less than one second after `hang.q`, with `exit=0` and `stty same`.
+   The last arrives at `q`. The second `grep` finds the command span, named `winter dashboard`, in the last body alone:
+   it prints 1 for that body and 0 for every other. No two requests are at the same instant and no body repeats another.
+   The run ends with `exit=0` and `stty same`. In the `hang` run the collector never answers, and `hang.ended` is less
+   than one second after `hang.q`, with `exit=0` and `stty same`.
 
 **Success.** Every step ends as stated. In the same shell, `w kill-server` and `t kill-server` end the run's servers;
 "no server running" is acceptable for `w`, whose server exits with its last session. No process of the run remains:

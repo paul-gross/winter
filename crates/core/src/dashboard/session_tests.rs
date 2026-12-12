@@ -368,6 +368,15 @@ impl CommandTracer for Tracer<'_> {
         self.events.note("session");
     }
 
+    fn operation(
+        &self,
+        name: &'static str,
+        _: &[(&'static str, &str)],
+    ) -> Box<dyn OperationSpan + '_> {
+        locked(&self.roots.outside).push(name);
+        Box::new(Operation)
+    }
+
     fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
         Some(Box::new(self.roots.open(name)))
     }
@@ -384,11 +393,15 @@ struct RootRecord {
 
 /// The root spans of a session, in the order they opened.
 #[derive(Default)]
-struct Roots(Mutex<Vec<RootRecord>>);
+struct Roots {
+    opened: Mutex<Vec<RootRecord>>,
+    /// The names of the operations opened through the session's tracer, under no root.
+    outside: Mutex<Vec<&'static str>>,
+}
 
 impl Roots {
     fn open(&self, name: &'static str) -> RecordedRoot<'_> {
-        let mut held = locked(&self.0);
+        let mut held = locked(&self.opened);
         held.push(RootRecord {
             name,
             opened_on: thread::current().id(),
@@ -402,7 +415,10 @@ impl Roots {
     }
 
     fn ended(&self) -> usize {
-        locked(&self.0).iter().filter(|root| root.ended).count()
+        locked(&self.opened)
+            .iter()
+            .filter(|root| root.ended)
+            .count()
     }
 }
 
@@ -430,14 +446,14 @@ impl CommandTracer for RecordedRoot<'_> {
         name: &'static str,
         _: &[(&'static str, &str)],
     ) -> Box<dyn OperationSpan + '_> {
-        locked(&self.roots.0)[self.at].operations.push(name);
+        locked(&self.roots.opened)[self.at].operations.push(name);
         Box::new(Operation)
     }
 }
 
 impl Drop for RecordedRoot<'_> {
     fn drop(&mut self) {
-        locked(&self.roots.0)[self.at].ended = true;
+        locked(&self.roots.opened)[self.at].ended = true;
     }
 }
 
@@ -763,7 +779,8 @@ fn each_refresh_of_a_session_runs_under_its_own_root_on_a_worker() {
     ]);
 
     ran.success();
-    let held = locked(&rig.roots.0);
+    assert_eq!(*locked(&rig.roots.outside), [""; 0]);
+    let held = locked(&rig.roots.opened);
     let names: Vec<_> = held.iter().map(|root| root.name).collect();
     assert_eq!(names, [roots::REFRESH_WORKSPACE; 4]);
     // The git calls of one refresh run in any order.
