@@ -34,6 +34,7 @@ use text::safe;
 use work::{Done, SESSION, SharedPorts, Work, WorkKind};
 use workspace::{WorkspaceScreen, wrapped_height};
 
+pub(crate) mod agents;
 pub(crate) mod collect;
 pub(crate) mod detail;
 pub(crate) mod history;

@@ -40,10 +40,6 @@ pub(crate) struct Ticket {
 pub(crate) enum WorkKind {
     Refresh,
     Detail,
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view loads the matrix or removes it"
-    )]
     Matrix,
     #[allow(
         dead_code,
@@ -71,14 +67,20 @@ pub(crate) enum Outcome {
         read: Result<RepoDetail, Cause>,
     },
     Standalone(Option<Result<RepoDetail, Cause>>),
+    /// A matrix load, or `None` when cancelled before reading.
+    Matrix(Option<Result<crate::agent_cells::Tables, crate::termination::ConfigError>>),
     #[cfg(test)]
     Test(u32),
 }
 
 impl Outcome {
-    /// What a `Done` that `accepts` drops still leaves in the session: nothing.
-    pub(crate) fn dropped(self, _session: &mut Session<'_>) {
+    /// A dropped matrix failure remains in history without a notice; other dropped results leave nothing.
+    pub(crate) fn dropped(self, session: &mut Session<'_>) {
         match self {
+            Outcome::Matrix(Some(Err(error))) => {
+                super::history::record(session, super::agents::failure(error))
+            }
+            Outcome::Matrix(_) => {}
             Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
@@ -490,7 +492,8 @@ mod tests {
             Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
-            | Outcome::Standalone(_) => 0,
+            | Outcome::Standalone(_)
+            | Outcome::Matrix(_) => 0,
         }
     }
 

@@ -249,10 +249,6 @@ pub(crate) mod roots {
     pub const REFRESH_WORKTREE: &str = "dashboard refresh worktree";
     pub const REFRESH_STANDALONE: &str = "dashboard refresh standalone";
     pub const LOAD_REPO_DETAIL: &str = "dashboard load repo detail";
-    #[allow(
-        dead_code,
-        reason = "epic:workspace-dashboard/agent-view loads the matrix or removes it"
-    )]
     pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
     #[allow(
         dead_code,
