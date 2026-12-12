@@ -187,7 +187,7 @@ pub(crate) fn finish(end: InitEnd, session: &mut Session<'_>) {
         InitEnd::Failed { message } => {
             let title = "ws init failed";
             let text = format!("{}\nSee the Log tab", safe(&message));
-            history::record(
+            history::record_notified(
                 session,
                 Failure {
                     location: "AgentMatrixScreen.ws_init".to_owned(),

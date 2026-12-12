@@ -125,7 +125,7 @@ impl History {
 /// Records `failure`, then raises its notification unless its fingerprint notified within [`NOTIFY_TTL`].
 pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
     let title = failure.title;
-    if let Some(message) = record_entry(session, failure) {
+    if let Some(message) = record_entry(session, failure, Stamp::WhenDue) {
         let now = session.clock.monotonic();
         session.notices.notify(
             now,
@@ -140,14 +140,23 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
     }
 }
 
-/// Records `failure` as [`capture`] does, its fingerprint's last notification included, and raises no
-/// notification: for a caller that posts its own notice for every occurrence.
+/// Records `failure` as [`capture`] does, including the ordinary rate limit, without raising a notice.
 pub(crate) fn record(session: &mut Session<'_>, failure: Failure) {
-    record_entry(session, failure);
+    record_entry(session, failure, Stamp::WhenDue);
 }
 
-/// Keeps the entry of `failure` and answers its message when it is due a notification.
-fn record_entry(session: &mut Session<'_>, failure: Failure) -> Option<String> {
+/// The caller posts its own notice on every occurrence, even inside an earlier notice's window.
+pub(crate) fn record_notified(session: &mut Session<'_>, failure: Failure) {
+    record_entry(session, failure, Stamp::Always);
+}
+
+enum Stamp {
+    WhenDue,
+    Always,
+}
+
+/// Keeps the entry and returns its message when the notification stamp advances.
+fn record_entry(session: &mut Session<'_>, failure: Failure, stamp: Stamp) -> Option<String> {
     let Failure {
         location,
         repository,
@@ -192,7 +201,7 @@ fn record_entry(session: &mut Session<'_>, failure: Failure) -> Option<String> {
         .last_notified
         .get(&fingerprint)
         .is_none_or(|last| now - *last > NOTIFY_TTL);
-    if due {
+    if due || matches!(stamp, Stamp::Always) {
         session.history.last_notified.insert(fingerprint, now);
         Some(message)
     } else {

@@ -586,3 +586,37 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
     );
     assert_eq!(roots.iter().filter(|r| r.name == roots::WS_INIT).count(), 2);
 }
+
+#[test]
+fn failed_init_restarts_the_notification_window_even_after_a_recent_config_notice() {
+    let rig = init_rig();
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        loaded(1),
+        Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
+        press('r'),
+        loaded(2),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(20)))),
+        press('i'),
+        loaded(3),
+        Step::Snap,
+        // The original stamp has expired, but the init notice is only 11 seconds old.
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(11)))),
+        press('r'),
+        loaded(4),
+        Step::Snap,
+        Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(20)))),
+        press('r'),
+        loaded(5),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    assert!(snaps[0].contains("Press L for log"));
+    assert!(snaps[1].contains("ws init failed"));
+    assert!(!snaps[2].contains("Press L for log"), "{}", snaps[2]);
+    assert!(snaps[3].contains("Press L for log"));
+}
