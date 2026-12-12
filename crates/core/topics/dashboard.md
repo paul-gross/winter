@@ -19,6 +19,7 @@ environment, a legend, and the services of each environment.
 - `r`: refresh now.
 - `L`: open the failure history.
 - `t`: change the grid layout, until the dashboard ends; the configuration is not written.
+- `M`: open the agent matrix.
 - `q`: quit.
 - Enter: open the repository of the table's row, or the environment of the grid's cell.
 - Tab, or Ctrl+K and Ctrl+J: move between the table and the grid.

@@ -69,6 +69,14 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
     let stdout = printed(&["dashboard"]);
 
     assert!(stdout.starts_with("The terminal dashboard\n\n"), "{stdout}");
+    let (_, workspace) = stdout.split_once("### Workspace").expect("the section");
+    let (workspace, _) = workspace
+        .split_once("### Environment")
+        .expect("the next section");
+    assert!(
+        workspace.contains("- `M`: open the agent matrix."),
+        "{workspace}"
+    );
     let (_, freshness) = stdout.split_once("## Freshness").expect("the section");
     let (next, restart) = freshness
         .split_once("only when the dashboard is started again")

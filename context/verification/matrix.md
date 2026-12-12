@@ -4423,8 +4423,8 @@ provision step before building there.
 holding two environments, `alpha` and `beta`, a standalone, `lib`, and the tmux provider configured with one service of
 the `project` scope. Set `evidence` to an existing directory outside any workspace, such as one under
 `$BLIZZARD_TMPDIR`, and run the block below from the checkout after bootstrap, in one Bash shell without `set -e`, then
-every step in that shell. The base is the first of `$BLIZZARD_TMPDIR` and `/tmp` whose ancestor check passes; the run
-stops when neither does. The remotes are local bare repositories, and the binary is started by its path, only inside
+every step in that shell. The canonical `$BLIZZARD_TMPDIR` and every ancestor through `/` must pass the safety check;
+there is no fallback. The remotes are local bare repositories, and the binary is started by its path, only inside
 the workspace.
 
 Every tmux server of the run is its own: `TMUX_TMPDIR` is inside `$base` and `TMUX` is unset in every shell, the pane's
@@ -4450,7 +4450,7 @@ evidence=$(realpath "${evidence:?set the evidence directory}") || exit 1
 safe() {
   local p=$1
   while :; do
-    if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+    if test -e "$p/.git" || test -L "$p/.git" || test -e "$p/.winter/config.toml" || test -L "$p/.winter/config.toml" ||
        { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
       printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; return 1
     fi
@@ -4458,11 +4458,8 @@ safe() {
     p=$(dirname "$p")
   done
 }
-root=
-for candidate in ${BLIZZARD_TMPDIR:+"$BLIZZARD_TMPDIR"} /tmp; do
-  candidate=$(realpath "$candidate") && safe "$candidate" && { root=$candidate; break; }
-done
-test -n "$root" || exit 1
+root=$(realpath "${BLIZZARD_TMPDIR:?set the lease scratch directory}") || exit 1
+test -d "$root" && safe "$root" || exit 1
 base=$(mktemp -d "$root/manual-dashboard.XXXXXX") || exit 1
 ws=$base/workspace
 mkdir -p "$base"/{home,cache,tmp,git-template,remotes,tmux} "$ws/.winter/config/service-tmux" || exit 1
@@ -4517,6 +4514,7 @@ done
 cat >"$ws/.winter/config.toml" <<TOML
 main_branch = "main"
 service_prefix = "md"
+adopt_extensions = "all"
 [[project_repository]]
 name = "api"
 url = "$base/remotes/api.git"
@@ -4527,7 +4525,29 @@ url = "$base/remotes/web.git"
 name = "lib"
 url = "$base/remotes/lib.git"
 path = "lib"
+[[standalone_repository]]
+name = "kit"
+path = "kit"
+[agent_model_overrides]
+absent = "sonnet"
 TOML
+cat >"$ws/.winter/config.local.toml" <<'TOML'
+[model_tiers.opus]
+codex = "fixture-opus"
+TOML
+mkdir -p "$ws/kit/agents"
+cat >"$ws/kit/winter-ext.toml" <<'TOML'
+prefix = "kit"
+agents_dir = "agents"
+TOML
+cat >"$ws/kit/agents/rev.md" <<'MD'
+---
+name: rev
+description: Fixture reviewer
+model: opus
+---
+Fixture body.
+MD
 cat >"$ws/.winter/config/service-tmux/config.toml" <<'TOML'
 [[service]]
 name = "ticker"
@@ -4536,9 +4556,24 @@ target = "0.0"
 log = "pane"
 cmd = "sh -c 'while :; do date; sleep 5; done'"
 TOML
+g -C "$ws/kit" init -q -b main
+g -C "$ws/kit" add .
+g -C "$ws/kit" commit -qm "fixture kit"
 cp "$ws/.winter/config.toml" "$base/config.good"
 run init ws init && run init-alpha ws init alpha && run init-beta ws init beta
 cat "$evidence"/init*.exit
+cp "$ws/.winter/config.local.toml" "$base/local.good"
+cp "$ws/.claude/agents/kit-rev.md" "$base/claude.staged" || exit 1
+cat >"$ws/.winter/config.local.toml" <<'TOML'
+[model_tiers.opus]
+codex = "edited-opus"
+TOML
+run stage-edited ws init
+test "$(cat "$evidence/stage-edited.exit")" = 0 || exit 1
+cp "$ws/.codex/agents/kit-rev.toml" "$base/codex.staged" || exit 1
+cp "$base/local.good" "$ws/.winter/config.local.toml"
+cp "$base/claude.staged" "$ws/.claude/agents/kit-rev.md"
+rm -f "$ws/.codex/agents/kit-rev.toml" "$ws/.opencode/agent/kit-rev.md"
 g -C "$ws/lib" commit -q --allow-empty -m "$(printf 'esc \033]0;x\007 end')"
 t new-session -d -s d -x 120 -y 36 \
   "$(printf '%q ' "${pin[@]}") TERM=tmux-256color PS1='\$ ' bash --norc --noprofile -i"
@@ -4560,23 +4595,23 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    t send-keys -t d L; shot 1-history; t send-keys -t d q; shot 1-history-q
    t send-keys -t d Enter; shot 1-repository; t send-keys -t d q; shot 1-repository-q
    t send-keys -t d Tab Enter; shot 1-environment; t send-keys -t d q; shot 1-environment-q
-   t send-keys -t d M; shot 1-M; same 1-environment-q 1-M
+   t send-keys -t d M; shot 1-M; t send-keys -t d q; shot 1-M-q; same 1-environment-q 1-M-q
    t send-keys -t d q; ended keys
    launch redirected ">$(printf %q "$evidence/redirected.stdout")"; shot 1-redirected 0
    t send-keys -t d q; ended redirected; wc -c <"$evidence/redirected.stdout"
    ```
 
-   `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace` and `lib`, the grid
+   `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace`, `lib`, and `kit`, the grid
    `Feature Repositories — auto→repos-as-columns` with `Alpha ○` and `Beta ○`, the legend, `Services  ○ alpha  ○ beta`,
-   and on the last row the footer `r Refresh  L Log  t Cycle layout  q Quit`, with a countdown such as `28s` at the end
+   and on the last row the footer `r Refresh  L Log  t Cycle layout  M Agent matrix  q Quit`, with a countdown such as `28s` at the end
    of the legend. Its flags read `alternate=1 mouse=0 cursor=0`. `1-resized` is the same screen drawn 140 columns wide,
    the footer still on the last row. `t` names the layouts `repos-as-columns`, `repos-as-rows`, `list`, and then
    `auto→repos-as-columns` again. `r` refreshes at once: the countdown of `1-t4` is below `30s`, and `1-r` shows
    `refreshing…` while the refresh runs or `30s` once it has ended. `L` opens the failure history,
    `No errors captured in this session.` over the footer `q Back  c Clear  r Refresh`, and `q` comes back. Enter opens
    the repository screen of `workspace`, the table's first row, and Tab then Enter the environment screen
-   `Alpha ○`, both over the footer `r Refresh  L Log  q Back`, and `q` comes back from each. `M` prints `same`: it does
-   nothing. After `q` the dashboard ended: `exit=0`, `stty same`, `alternate=0` and `cursor=1`, and the last line of the
+   `Alpha ○`, both over the footer `r Refresh  L Log  q Back`, and `q` comes back from each. `M` opens the agent view;
+   its `q` returns to the same overview (`same`), and the next `q` quits. After `q` the dashboard ended: `exit=0`, `stty same`, `alternate=0` and `cursor=1`, and the last line of the
    pane is the prompt `$`. Started with stdout redirected, `1-redirected` is the workspace screen on the pane, `q`
    ends it the same way, and the redirected file holds 0 bytes.
 
@@ -4676,7 +4711,95 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    recorded in the failure history, and one that cannot be loaded at launch ending the command. It claims nothing the
    run contradicted.
 
-8. **Session tracing.**
+8. **Agent view.** Setup stages generated copies outside the workspace, with the corresponding mapping held fixed.
+   Claude begins in sync; Codex and OpenCode are missing. After the local mapping edit, install the staged Codex copy,
+   generated using that edited mapping. Require the stated states from `agents --json`; do not fabricate rendered copies.
+   Record snapshots outside the workspace around each observation. Edits between snapshots are intentional.
+
+   ```bash
+   agent_snapshot() {
+     (cd "$ws" && find . -printf '%y %p %l\n' | LC_ALL=C sort
+      cd "$ws" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+      cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | LC_ALL=C sort)
+   }
+   copy="$ws/.claude/agents/kit-rev.md"
+   test -f "$copy" && test ! -L "$copy" || echo 'FAIL: staged Claude copy missing'
+   run agents-before agents; run agents-before-json agents --json
+   perl -MJSON::PP -e '
+     local $/; my $d = decode_json(<>); my %s = map { $_->{harness} => $_->{on_disk} }
+       grep { $_->{extension} eq "kit" && $_->{agent} eq "rev" } @{$d->{agents}};
+     die "unexpected baseline copy states\n" unless keys(%s) == 3 && $s{claude} eq "in_sync"
+       && $s{codex} eq "missing" && $s{opencode} eq "missing";
+   ' "$evidence/agents-before-json.stdout"
+   t resize-window -t d -x 260 -y 60
+   agent_snapshot >"$evidence/agent-open.before"
+   launch agent; t send-keys -t d M; shot agent-open 2
+   agent_snapshot >"$evidence/agent-open.after"
+   cmp "$evidence/agent-open.before" "$evidence/agent-open.after"
+   t resize-window -t d -x 80 -y 24; shot agent-narrow
+   agent_snapshot >"$evidence/agent-i.before"
+   shot agent-i-before
+   t send-keys -t d i; shot agent-i
+   same agent-i-before agent-i
+   agent_snapshot >"$evidence/agent-i.after"
+   cmp "$evidence/agent-i.before" "$evidence/agent-i.after"
+   t resize-window -t d -x 260 -y 60
+   cat >"$ws/.winter/config.local.toml" <<'TOML'
+   [model_tiers.opus]
+   codex = "edited-opus"
+   TOML
+   cp "$base/codex.staged" "$ws/.codex/agents/kit-rev.toml"
+   run agents-edited agents; run agents-edited-json agents --json
+   perl -MJSON::PP -e '
+     local $/; my $d = decode_json(<>); my %s = map { $_->{harness} => $_->{on_disk} }
+       grep { $_->{extension} eq "kit" && $_->{agent} eq "rev" } @{$d->{agents}};
+     die "unexpected edited copy states\n" unless keys(%s) == 3 && $s{claude} eq "in_sync"
+       && $s{codex} eq "in_sync" && $s{opencode} eq "missing";
+   ' "$evidence/agents-edited-json.stdout"
+   agent_snapshot >"$evidence/agent-refresh.before"
+   t send-keys -t d r; shot agent-refresh 2
+   agent_snapshot >"$evidence/agent-refresh.after"
+   cmp "$evidence/agent-refresh.before" "$evidence/agent-refresh.after"
+   agent_snapshot >"$evidence/agent-reopen.before"
+   t send-keys -t d q M; shot agent-reopen 2
+   agent_snapshot >"$evidence/agent-reopen.after"
+   cmp "$evidence/agent-reopen.before" "$evidence/agent-reopen.after"
+   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
+   agent_snapshot >"$evidence/agent-error.before"
+   t send-keys -t d r; shot agent-error 2
+   agent_snapshot >"$evidence/agent-error.after"
+   cmp "$evidence/agent-error.before" "$evidence/agent-error.after"
+   agent_snapshot >"$evidence/agent-error-repeat.before"
+   t send-keys -t d r; shot agent-error-repeat 2
+   agent_snapshot >"$evidence/agent-error-repeat.after"
+   cmp "$evidence/agent-error-repeat.before" "$evidence/agent-error-repeat.after"
+   cp "$base/config.good" "$ws/.winter/config.toml"
+   agent_snapshot >"$evidence/agent-repaired.before"
+   t send-keys -t d r; shot agent-repaired 2
+   agent_snapshot >"$evidence/agent-repaired.after"
+   cmp "$evidence/agent-repaired.before" "$evidence/agent-repaired.after"
+   t send-keys -t d q L; shot agent-history
+   t send-keys -t d q M; shot agent-recovered 2
+   t send-keys -t d q q; ended agent
+   cp "$base/local.good" "$ws/.winter/config.local.toml"
+   rm -f "$ws/.codex/agents/kit-rev.toml"
+   run agent-topic context dashboard
+   grep -i -e 'agent matrix' -e 'agent view' "$evidence/agent-topic.stdout"
+   t resize-window -t d -x 140 -y 40
+   ```
+
+   Compare `agents-before` and `agent-open` table by table: code defaults, global overrides, effective matrix,
+   missing copies, unmatched `absent`, and the five legend labels agree, including local `fixture-opus` provenance;
+   the staged Claude copy is not missing or stale. Check `agents-before-json` for the copy state. The wide capture
+   exposes all columns; the narrow capture clips at the right without corrupting the frame. At this phase `i` has no
+   effect: screen comparison and snapshot remain unchanged. The edited command, refresh, and reopen agree on
+   `edited-opus` and the now in-sync Codex copy without `[missing]`; OpenCode remains missing.
+   Both malformed refreshes show `config error` while retaining those tables; the history names
+   `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error and reproduce the edited tables; reopening
+   agrees. The dashboard topic explains that `M` opens the agent view. All snapshot comparisons
+   pass, and both `q` keys restore the terminal with exit 0. Retain commands, outputs, captures, and comparisons.
+
+9. **Session tracing.**
 
    ```bash
    cat >"$base/collector.pl" <<'PL'
@@ -4724,9 +4847,12 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    }
    collect ok; traced ok; date +%s.%N >"$evidence/ok.launched"
    sleep 12; date +%s.%N >"$evidence/ok.r"; t send-keys -t d r
-   sleep 7; date +%s.%N >"$evidence/ok.q"; t send-keys -t d q; ended ok
+   sleep 7; t send-keys -t d M; shot trace-agent 7
+   t send-keys -t d r; shot trace-agent-r 7
+   date +%s.%N >"$evidence/ok.q"; t send-keys -t d q q; ended ok
    kill "$collector"; wait "$collector"; cat "$evidence/ok/requests.log"; cat "$evidence"/ok.{launched,r,q,ended}
    grep -a -c 'dashboard refresh workspace' "$evidence"/ok/body-*
+   grep -a -c 'dashboard load agent matrix' "$evidence"/ok/body-*
    # A span's name in the request: field 5, its length 16, the text. An attribute that holds the same text differs.
    grep -a -c -F $'*\020winter dashboard' "$evidence"/ok/body-*
    collect hang; traced hang; sleep 7; date +%s.%N >"$evidence/hang.q"; t send-keys -t d q; ended hang
@@ -4735,8 +4861,10 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 
    In the `ok` run every request is a `POST` of `/v1/traces`. The first arrives about 5 s after the launch and its body
    holds `dashboard refresh workspace`. No request arrives after it until about 5 s or less after `r`, when one does.
-   The last arrives at `q`. The second `grep` finds the command span, named `winter dashboard`, in the last body alone:
+   The last arrives at `q`. The last `grep` finds the command span, named `winter dashboard`, in the last body alone:
    it prints 1 for that body and 0 for every other. No two requests are at the same instant and no body repeats another.
+   The agent open and refresh each emit a `dashboard load agent matrix` root, without another workspace refresh caused
+   by opening the view; inspect request bodies and their timing for both. The two `q` keys return then quit.
    The run ends with `exit=0` and `stty same`. In the `hang` run the collector never answers, and `hang.ended` is less
    than one second after `hang.q`, with `exit=0` and `stty same`.
 
