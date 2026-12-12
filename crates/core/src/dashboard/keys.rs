@@ -1,9 +1,9 @@
 //! The dashboard's key seam: the name of an action a screen performs, the dispatch that turns keys into actions, and
-//! the default key of each action.
+//! its native bindings.
 
 use std::time::Duration;
 
-use super::terminal::{Key, KeyCode, Modifiers};
+use super::terminal::Key;
 use super::{Notices, ScreenKind};
 
 /// The name of an action of the keymap's action registry, such as `workspace.refresh`.
@@ -44,270 +44,43 @@ pub(crate) struct Native {
     pub label: &'static str,
 }
 
-const fn plain(c: char) -> Key {
-    Key {
-        code: KeyCode::Char(c),
+#[cfg(test)]
+mod tests {
+    use super::super::default_test_keymap;
+    use super::super::terminal::{KeyCode, Modifiers};
+    use super::*;
+
+    const fn plain(c: char) -> Key {
+        Key {
+            code: KeyCode::Char(c),
+            modifiers: Modifiers {
+                ctrl: false,
+                alt: false,
+                shift: false,
+            },
+        }
+    }
+    const fn ctrl(c: char) -> Key {
+        Key {
+            code: KeyCode::Char(c),
+            modifiers: Modifiers {
+                ctrl: true,
+                alt: false,
+                shift: false,
+            },
+        }
+    }
+    const ENTER: Key = Key {
+        code: KeyCode::Enter,
         modifiers: Modifiers {
             ctrl: false,
             alt: false,
             shift: false,
         },
-    }
-}
-
-const fn ctrl(c: char) -> Key {
-    Key {
-        code: KeyCode::Char(c),
-        modifiers: Modifiers {
-            ctrl: true,
-            alt: false,
-            shift: false,
-        },
-    }
-}
-
-const ENTER: Key = Key {
-    code: KeyCode::Enter,
-    modifiers: Modifiers {
-        ctrl: false,
-        alt: false,
-        shift: false,
-    },
-};
-
-/// One default binding: the action, its screen, its key, the key as the footer writes it, and the footer label when
-/// the footer shows it.
-#[allow(
-    dead_code,
-    reason = "retire-default-keys removes the superseded table entries"
-)]
-struct Default {
-    id: ActionId,
-    screen: ScreenKind,
-    key: Key,
-    text: &'static str,
-    footer: Option<&'static str>,
-}
-
-const fn bind(
-    id: &'static str,
-    screen: ScreenKind,
-    key: Key,
-    text: &'static str,
-    footer: Option<&'static str>,
-) -> Default {
-    Default {
-        id: ActionId(id),
-        screen,
-        key,
-        text,
-        footer,
-    }
-}
-
-/// Every action's default, in the order of the keymap's action registry.
-#[allow(
-    dead_code,
-    reason = "retire-default-keys removes the superseded binding table"
-)]
-const DEFAULTS: &[Default] = &[
-    bind(
-        "workspace.refresh",
-        ScreenKind::Workspace,
-        plain('r'),
-        "r",
-        Some("Refresh"),
-    ),
-    bind(
-        "workspace.open_log",
-        ScreenKind::Workspace,
-        plain('L'),
-        "L",
-        Some("Log"),
-    ),
-    bind(
-        "workspace.cycle_layout",
-        ScreenKind::Workspace,
-        plain('t'),
-        "t",
-        Some("Cycle layout"),
-    ),
-    bind(
-        "workspace.open_agent_matrix",
-        ScreenKind::Workspace,
-        plain('M'),
-        "M",
-        Some("Agent matrix"),
-    ),
-    bind(
-        "app.quit",
-        ScreenKind::Workspace,
-        plain('q'),
-        "q",
-        Some("Quit"),
-    ),
-    bind(
-        "worktree.open_detail",
-        ScreenKind::Workspace,
-        ENTER,
-        "Enter",
-        None,
-    ),
-    bind(
-        "workspace.jump_prev",
-        ScreenKind::Workspace,
-        ctrl('k'),
-        "^k",
-        None,
-    ),
-    bind(
-        "workspace.jump_next",
-        ScreenKind::Workspace,
-        ctrl('j'),
-        "^j",
-        None,
-    ),
-    bind(
-        "worktree.refresh",
-        ScreenKind::Worktree,
-        plain('r'),
-        "r",
-        Some("Refresh"),
-    ),
-    bind(
-        "worktree.open_log",
-        ScreenKind::Worktree,
-        plain('L'),
-        "L",
-        Some("Log"),
-    ),
-    bind(
-        "worktree.back",
-        ScreenKind::Worktree,
-        plain('q'),
-        "q",
-        Some("Back"),
-    ),
-    bind(
-        "worktree.cursor_left",
-        ScreenKind::Worktree,
-        plain('h'),
-        "h",
-        None,
-    ),
-    bind(
-        "worktree.cursor_down",
-        ScreenKind::Worktree,
-        plain('j'),
-        "j",
-        None,
-    ),
-    bind(
-        "worktree.cursor_up",
-        ScreenKind::Worktree,
-        plain('k'),
-        "k",
-        None,
-    ),
-    bind(
-        "worktree.cursor_right",
-        ScreenKind::Worktree,
-        plain('l'),
-        "l",
-        None,
-    ),
-    bind(
-        "standalone.refresh",
-        ScreenKind::Standalone,
-        plain('r'),
-        "r",
-        Some("Refresh"),
-    ),
-    bind(
-        "standalone.open_log",
-        ScreenKind::Standalone,
-        plain('L'),
-        "L",
-        Some("Log"),
-    ),
-    bind(
-        "standalone.back",
-        ScreenKind::Standalone,
-        plain('q'),
-        "q",
-        Some("Back"),
-    ),
-    bind(
-        "agent_matrix.refresh",
-        ScreenKind::Agents,
-        plain('r'),
-        "r",
-        Some("Refresh"),
-    ),
-    bind(
-        "agent_matrix.ws_init",
-        ScreenKind::Agents,
-        plain('i'),
-        "i",
-        Some("ws init"),
-    ),
-];
-
-/// One key per action, each action's default. Every default is native: `feed`
-/// answers `[Key { key, native }]`.
-#[allow(
-    dead_code,
-    reason = "retire-default-keys removes the superseded dispatch"
-)]
-pub(crate) struct DefaultKeys;
-
-impl KeyDispatch for DefaultKeys {
-    fn feed(&mut self, screen: ScreenKind, key: Key, _now: Duration) -> Vec<Fed> {
-        vec![Fed::Key {
-            key,
-            native: self.native(screen, key),
-        }]
-    }
-
-    fn opened(&mut self, _screen: ScreenKind, _now: Duration, _notices: &mut Notices) {}
-
-    fn deadline(&self) -> Option<Duration> {
-        None
-    }
-
-    fn fire_due(&mut self, _screen: ScreenKind, _now: Duration) -> Vec<ActionId> {
-        Vec::new()
-    }
-
-    fn natives(&self, screen: ScreenKind) -> Vec<Native> {
-        DEFAULTS
-            .iter()
-            .filter(|d| d.screen == screen)
-            .filter_map(|d| {
-                Some(Native {
-                    action: d.id,
-                    key: d.key,
-                    text: d.text.to_owned(),
-                    label: d.footer?,
-                })
-            })
-            .collect()
-    }
-
-    fn native(&self, screen: ScreenKind, key: Key) -> Option<ActionId> {
-        DEFAULTS
-            .iter()
-            .find(|d| d.screen == screen && d.key == key)
-            .map(|d| d.id)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
+    };
 
     fn feed(screen: ScreenKind, key: Key) -> Vec<Fed> {
-        DefaultKeys.feed(screen, key, Duration::ZERO)
+        default_test_keymap().feed(screen, key, Duration::ZERO)
     }
 
     fn native_of(screen: ScreenKind, key: Key) -> Option<ActionId> {
@@ -361,7 +134,7 @@ mod tests {
 
     #[test]
     fn no_default_is_a_sequence_and_nothing_is_reported() {
-        let mut keys = DefaultKeys;
+        let mut keys = default_test_keymap();
         let mut notices = Notices::default();
         for key in [plain('r'), plain('x'), ENTER] {
             keys.feed(ScreenKind::Workspace, key, Duration::ZERO);
@@ -376,7 +149,7 @@ mod tests {
     }
 
     fn shown(screen: ScreenKind) -> Vec<(String, &'static str)> {
-        DefaultKeys
+        default_test_keymap()
             .natives(screen)
             .into_iter()
             .map(|n| (n.text, n.label))
@@ -407,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_native_carries_its_action_and_key() {
-        let natives = DefaultKeys.natives(ScreenKind::Worktree);
+        let natives = default_test_keymap().natives(ScreenKind::Worktree);
         assert_eq!(natives[2].action, ActionId("worktree.back"));
         assert_eq!(natives[2].key, plain('q'));
     }

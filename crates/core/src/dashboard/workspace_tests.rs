@@ -19,8 +19,9 @@ use ratatui_core::style::{Color, Modifier};
 use ratatui_core::terminal::Terminal;
 use time::UtcOffset;
 
+use super::default_test_keymap;
 use super::history::History;
-use super::keys::{ActionId, DefaultKeys, KeyDispatch};
+use super::keys::{ActionId, KeyDispatch};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::work::{Done, SharedPorts, Ticket, Work, WorkKind};
 use super::workspace::WorkspaceScreen;
@@ -390,7 +391,10 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
                 assert!(text.contains("auto→"), "{text}");
             }
             assert_eq!(
-                footer(&run.screen, &DefaultKeys.natives(ScreenKind::Workspace)),
+                footer(
+                    &run.screen,
+                    &default_test_keymap().natives(ScreenKind::Workspace)
+                ),
                 [
                     ("r".into(), "Refresh"),
                     ("L".into(), "Log"),
