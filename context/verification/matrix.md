@@ -4491,10 +4491,10 @@ shot() {
 # The screen without the refresh status at the end of its lines, which changes every second.
 still() { sed -E 's/([0-9]+s|. refreshing…) *$//' "$evidence/screen-$1.txt"; }
 same() { diff <(still "$1") <(still "$2") && echo same; }
-# Starts the dashboard in the pane; its exit and the terminal modes around it go to files under the label.
+# Starts the dashboard in the pane, with the redirection given second if any; its exit and the terminal modes around it go to files under the label.
 launch() {
   shot "$1-before" 0
-  t send-keys -t d -l "clear; stty -g >$(printf %q "$evidence/$1.stty-before"); $(printf %q "$B") dashboard; \
+  t send-keys -t d -l "clear; stty -g >$(printf %q "$evidence/$1.stty-before"); $(printf %q "$B") dashboard ${2:-}; \
 echo \$? >$(printf %q "$evidence/$1.exit"); stty -g >$(printf %q "$evidence/$1.stty-after")"
   t send-keys -t d Enter
   sleep 2
@@ -4561,6 +4561,8 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    t send-keys -t d Tab Enter; shot 1-environment; t send-keys -t d q; shot 1-environment-q
    t send-keys -t d M; shot 1-M; same 1-environment-q 1-M
    t send-keys -t d q; ended keys
+   launch redirected ">$(printf %q "$evidence/redirected.stdout")"; shot 1-redirected 0
+   t send-keys -t d q; ended redirected; wc -c <"$evidence/redirected.stdout"
    ```
 
    `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace` and `lib`, the grid
@@ -4574,7 +4576,8 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    the repository screen of `workspace`, the table's first row, and Tab then Enter the environment screen
    `Alpha ○`, both over the footer `r Refresh  L Log  q Back`, and `q` comes back from each. `M` prints `same`: it does
    nothing. After `q` the dashboard ended: `exit=0`, `stty same`, `alternate=0` and `cursor=1`, and the last line of the
-   pane is the prompt `$`.
+   pane is the prompt `$`. Started with stdout redirected, `1-redirected` is the workspace screen on the pane, `q`
+   ends it the same way, and the redirected file holds 0 bytes.
 
 2. **Quit keys and an interrupt.**
 

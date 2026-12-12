@@ -3,9 +3,13 @@
 //! This file touches the process's terminal and nothing else of it. crossterm takes raw mode and input from file
 //! descriptor 0 when stdin is a terminal and opens `/dev/tty` only otherwise; it installs a SIGWINCH handler on
 //! the first event read, and reads `NO_COLOR` from the environment. Mouse reporting is never enabled.
+//!
+//! crossterm writes its keyboard enhancement query to standard output, so file descriptor 1 names the terminal
+//! for the length of that query and nothing reaches what standard output was opened on.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
@@ -57,6 +61,47 @@ fn open_error(error: io::Error) -> OpenError {
     }
 }
 
+/// Runs `ask` while the descriptor `target` names what `stand_in` names, then gives `target` back what it named,
+/// also when `ask` unwinds. `ask` is not run where `target` cannot be saved or replaced.
+fn with_fd_naming<T>(
+    target: RawFd,
+    stand_in: BorrowedFd<'_>,
+    ask: impl FnOnce() -> T,
+) -> io::Result<T> {
+    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes integers alone, and answers -1 for a `target` that is not open.
+    let saved = unsafe { libc::fcntl(target, libc::F_DUPFD_CLOEXEC, 0) };
+    if saved == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `saved` is a descriptor `fcntl` has just opened, which nothing else owns.
+    let saved = unsafe { OwnedFd::from_raw_fd(saved) };
+    point(target, stand_in.as_raw_fd())?;
+    let _restore = Restore { target, saved };
+    Ok(ask())
+}
+
+/// Makes the descriptor `target` name what `source` names.
+fn point(target: RawFd, source: RawFd) -> io::Result<()> {
+    // SAFETY: `dup2` takes integers alone. It replaces `target` in one step, so the number is never free for
+    // another thread to be handed, and whoever owns `target` goes on owning an open descriptor.
+    if unsafe { libc::dup2(source, target) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Gives `target` back what `saved` names when it is dropped.
+struct Restore {
+    target: RawFd,
+    saved: OwnedFd,
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = point(self.target, self.saved.as_raw_fd());
+    }
+}
+
 /// The steps taken so far that `Opened::undo` reverses.
 #[derive(Default)]
 struct Entered {
@@ -82,8 +127,14 @@ impl Opened {
         crossterm::execute!(&mut self.control, EnterAlternateScreen)?;
         self.entered.cursor_hidden = true;
         crossterm::execute!(&mut self.control, Hide)?;
-        // No answer, which crossterm gives up on after two seconds, means no enhancement.
-        if supports_keyboard_enhancement().unwrap_or(false) {
+        // No answer, which crossterm gives up on after two seconds, means no enhancement, and so does a
+        // descriptor that could not be pointed at the terminal, which leaves the query unasked.
+        let supported = with_fd_naming(
+            libc::STDOUT_FILENO,
+            self.control.as_fd(),
+            supports_keyboard_enhancement,
+        );
+        if matches!(supported, Ok(Ok(true))) {
             self.entered.keyboard = true;
             crossterm::execute!(
                 &mut self.control,
@@ -235,9 +286,56 @@ fn key_of(event: KeyEvent) -> Option<Key> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use crossterm::event::{KeyEventState, MouseEvent, MouseEventKind};
+    use winter_workspace_test_support::TempTree;
 
     use super::*;
+
+    #[test]
+    fn a_descriptor_names_its_stand_in_for_the_length_of_the_call_alone() {
+        let tree = TempTree::new().expect("a tree");
+        let (target_path, stand_in_path) =
+            (tree.root().join("target"), tree.root().join("stand-in"));
+        let mut target = File::create(&target_path).expect("the target");
+        let stand_in = File::create(&stand_in_path).expect("the stand-in");
+
+        target.write_all(b"before ").expect("a write");
+        let written = with_fd_naming(target.as_raw_fd(), stand_in.as_fd(), || {
+            (&target).write_all(b"during")
+        });
+        target.write_all(b"after").expect("a write");
+
+        written.expect("the swap").expect("a write");
+        assert_eq!(
+            std::fs::read_to_string(target_path).expect("read"),
+            "before after"
+        );
+        assert_eq!(
+            std::fs::read_to_string(stand_in_path).expect("read"),
+            "during"
+        );
+    }
+
+    #[test]
+    fn a_descriptor_is_given_back_when_the_call_unwinds() {
+        let tree = TempTree::new().expect("a tree");
+        let target_path = tree.root().join("target");
+        let mut target = File::create(&target_path).expect("the target");
+        let stand_in = File::create(tree.root().join("stand-in")).expect("the stand-in");
+
+        let fd = target.as_raw_fd();
+        let unwound = std::thread::scope(|scope| {
+            scope
+                .spawn(|| with_fd_naming(fd, stand_in.as_fd(), || -> () { panic!("gave up") }))
+                .join()
+        });
+        target.write_all(b"after").expect("a write");
+
+        assert!(unwound.is_err());
+        assert_eq!(std::fs::read_to_string(target_path).expect("read"), "after");
+    }
 
     fn press(code: CtCode, modifiers: KeyModifiers) -> Event {
         Event::Key(KeyEvent::new(code, modifiers))

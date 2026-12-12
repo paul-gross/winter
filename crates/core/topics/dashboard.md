@@ -80,5 +80,5 @@ These take effect only when the dashboard is started again:
 
 - `[tui.dashboard] layout`.
 - `[keybindings]`. This version binds the keys above and applies no `[keybindings]` table.
-- The configuration and tmux declarations that the environment and repository screens read; their `r` reads git again
-  and nothing else.
+- The configuration and tmux declarations that the environment and repository screens read. Their `r` reads git again,
+  and an environment screen's the state of its tmux session, but neither reads these again.
