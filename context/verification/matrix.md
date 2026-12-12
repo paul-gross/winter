@@ -4747,12 +4747,6 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    agent_snapshot >"$evidence/agent-open.after"
    cmp "$evidence/agent-open.before" "$evidence/agent-open.after"
    t resize-window -t d -x 80 -y 24; shot agent-narrow
-   agent_snapshot >"$evidence/agent-i.before"
-   shot agent-i-before
-   t send-keys -t d i; shot agent-i
-   same agent-i-before agent-i
-   agent_snapshot >"$evidence/agent-i.after"
-   cmp "$evidence/agent-i.before" "$evidence/agent-i.after"
    t resize-window -t d -x 260 -y 60
    cat >"$ws/.winter/config.local.toml" <<'TOML'
    [model_tiers.opus]
@@ -4801,8 +4795,8 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    Compare `agents-before` and `agent-open` table by table: code defaults, global overrides, effective matrix,
    missing copies, unmatched `absent`, and the five legend labels agree, including local `fixture-opus` provenance;
    the staged Claude copy is not missing or stale. Check `agents-before-json` for the copy state. The wide capture
-   exposes all columns; the narrow capture clips at the right without corrupting the frame. At this phase `i` has no
-   effect: screen comparison and snapshot remain unchanged. The edited command, refresh, and reopen agree on
+   exposes all columns; the narrow capture clips at the right without corrupting the frame.
+   The edited command, refresh, and reopen agree on
    `edited-opus` and the now in-sync Codex copy without `[missing]`; OpenCode remains missing.
    Both malformed refreshes show `config error` while retaining those tables; the history names
    `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error lines in the body and reproduce the edited
@@ -4884,6 +4878,70 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    refreshing leaves focus on global overrides and selects its new last row. A failed first load has no selected table;
    after repair and refresh the first code-default row is selected. Every snapshot comparison passes, and `ended`
    reports exit 0 and restored terminal modes. Retain commands, outputs, styled captures, and comparisons.
+
+   **Agent init and quitting.** Run after the read-only checks. Use the scratch `api` project and the single `kit`
+   agent. Remove its generated copies and give `api` a setup command that reads stdin, prints to both streams and
+   sleeps for 20 seconds. The two `exec`s keep the recorded PID through the sleep.
+
+   ```bash
+   rm -f "$ws/.claude/agents/kit-rev.md" "$ws/.codex/agents/kit-rev.toml" "$ws/.opencode/agent/kit-rev.md"
+   cat >"$base/probe" <<'SH'
+   if IFS= read -r line; then exit 1; fi
+   echo PROBE-OUT
+   echo PROBE-ERR >&2
+   echo "$$ $GIT_TERMINAL_PROMPT" >"$0.pid"
+   exec sleep 20
+   SH
+   sed -i "/^name = \"api\"/a cmd = ['exec sh $base/probe']" "$ws/.winter/config.toml"
+   t resize-window -t d -x 260 -y 60
+   run missing agents
+   launch complete
+   t send-keys -t d M; shot missing
+   ```
+
+   Compare `screen-missing.txt` with `missing.stdout`: all three tables and the legend agree, and each of the three
+   `rev` cells shows `[missing]`. Watch the pane throughout the next run.
+
+   ```bash
+   t send-keys -t d i; styled running .5
+   t send-keys -t d j; styled moved .4
+   read -r pid prompt <"$base/probe.pid"
+   ps -p "$pid" -o pid,etimes,args
+   for n in {1..120}; do test -d "/proc/$pid" || break; sleep .2; done
+   shot done .4
+   t send-keys -t d q q; ended complete
+   ```
+
+   `Running winter ws init…` appears. Neither a prompt nor either `PROBE-` line appears. The screen stays drawn;
+   the reversed row moves from fable to opus while `sleep 20` runs. `winter ws init complete` appears and the
+   reloaded matrix has no missing markers. Exit is 0 with the terminal restored.
+
+   ```bash
+   leave() {
+     rm -f "$base/probe.pid"
+     launch "$1"
+     t send-keys -t d M; shot "$1-open"
+     t send-keys -t d i; shot "$1-run"
+     read -r pid prompt <"$base/probe.pid" || return 1
+     t send-keys -t d q q; shot "$1-wait" .3
+     cat "$evidence/flags-$1-wait.txt"
+     stty -g -F "$(t display -p -t d '#{pane_tty}')" | cmp - "$evidence/$1.stty-before" && echo restored
+     test ! -e "$evidence/$1.exit" && ps -p "$pid" -o pid,etimes,args
+   }
+   leave silent
+   for n in {1..50}; do test -e "$evidence/silent.exit" && break; sleep .5; done
+   ended silent
+   ```
+
+   Both `leave` calls must show `alternate=0`, `cursor=1`, `restored` and a live `sleep 20` before the binary
+   exits. In `silent`, the shell prompt returns only when setup finishes, with exit 0 and no output about the run.
+
+   Run `leave interrupt` by itself. While the sleep is still live and the terminal restored, type Ctrl+C in the
+   pane (`t send-keys -t d C-c` from the driving shell). This is a manual terminal action only; never send it from
+   an automated test. Immediately run `ended interrupt` and `ps -p "$pid" -o pid,etimes,args`. Require exit 130,
+   `stty same`, normal screen and cursor, and no process row well before the 20 seconds elapse. Retain the wait
+   and exit observations. Restore the fixture with `cp "$base/config.good" "$ws/.winter/config.toml"` and
+   `t resize-window -t d -x 140 -y 40`.
 
 9. **Session tracing.**
 

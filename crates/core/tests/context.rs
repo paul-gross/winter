@@ -139,7 +139,7 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
 }
 
 #[test]
-fn the_dashboard_topic_serves_agent_view_navigation_and_refresh_guidance() {
+fn the_dashboard_topic_serves_agent_view_navigation_refresh_and_init_guidance() {
     let stdout = printed(&["dashboard"]);
     let (_, agent) = stdout.split_once("### Agent view").expect("agent view");
     let (agent, _) = agent
@@ -147,7 +147,13 @@ fn the_dashboard_topic_serves_agent_view_navigation_and_refresh_guidance() {
         .expect("next section");
     for text in [
         "`M`",
+        "`winter-workspace agents`",
+        "`[stale]` or `[missing]`",
         "`r` reread",
+        "`i` runs `winter-workspace ws init` with no arguments",
+        "non-interactive",
+        "empty stdin and `GIT_TERMINAL_PROMPT=0`",
+        "waits for the run to finish",
         "load error",
         "focused table and row",
         "Tab and Shift+Tab",

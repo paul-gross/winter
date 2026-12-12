@@ -48,11 +48,23 @@ The detail of one standalone or source checkout.
 
 ### Agent view
 
-`M` on the workspace opens the code defaults, global overrides, and effective agent matrix, with copy states, unmatched
-overrides, and a legend. Opening the view and `r` reread the configuration and copies. A load error appears in the view
+`M` on the workspace opens the same three tables as `winter-workspace agents`: code defaults, global overrides, and
+the effective agent matrix. It shows `[stale]` or `[missing]` beside affected copies, any overrides matching no
+installed agent, and the legend. Opening the view and `r` reread the configuration and copies without writing them.
+A load error appears in the view
 and is kept in failure history; a refresh keeps the focused table and row where possible.
 
-These movement keys and `q` are screen keys, subject to the sequence behavior above:
+`i` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
+and run setup commands. Only one run at a time is allowed per session. The run is non-interactive: the dashboard hides
+its output and gives every child empty stdin and `GIT_TERMINAL_PROMPT=0`. This does not prevent a program such as
+`ssh` from opening the terminal itself.
+
+You can keep navigating. After 60 seconds the dashboard warns if the run is still going. It reports the outcome once,
+keeps failures in the history, and reloads the open agent view. Going back leaves the run active. Quitting restores
+the terminal immediately, then waits for the run to finish without printing its outcome. Ctrl+C during that wait
+interrupts the run and exits with status 130.
+
+These movement keys and `q` are fixed screen keys, subject to the sequence behavior above:
 
 - Tab and Shift+Tab cycle focus between the body and the three tables; `q` goes back.
 - In a table, Up/Down or `k`/`j` move between rows and cross to the preceding or next nonempty table at an edge.
