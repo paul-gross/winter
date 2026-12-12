@@ -28,6 +28,34 @@ pub(crate) struct AgentView {
     id: u64,
     tables: Option<Tables>,
     error: Option<String>,
+    focus: Focus,
+    rows: [usize; 3],
+    offset: [u16; 3],
+    scroll: [u16; 3],
+    top: u16,
+    width: u16,
+    height: u16,
+    reveal: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableId {
+    CodeDefaults,
+    GlobalOverrides,
+    Effective,
+}
+
+impl TableId {
+    const ALL: [Self; 3] = [Self::CodeDefaults, Self::GlobalOverrides, Self::Effective];
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Body,
+    Table(TableId),
 }
 
 pub(crate) fn failure(error: ConfigError) -> Failure {
@@ -45,6 +73,14 @@ impl AgentView {
             id: next_screen_id(),
             tables: None,
             error: None,
+            focus: Focus::Body,
+            rows: [0; 3],
+            offset: [0; 3],
+            scroll: [0; 3],
+            top: 0,
+            width: 0,
+            height: 0,
+            reveal: false,
         };
         view.load(work);
         Box::new(view)
@@ -65,6 +101,81 @@ impl AgentView {
             1 => &t.global_overrides,
             _ => &t.effective,
         })
+    }
+
+    fn table_height(&self, t: usize) -> u16 {
+        if self.tables.is_none() {
+            0
+        } else {
+            u16::try_from(self.entries(t).len().saturating_add(1))
+                .unwrap_or(u16::MAX)
+                .min(self.height)
+        }
+    }
+
+    fn table_start(&self, t: usize) -> u16 {
+        let errors = self.error.as_ref().map_or(0, |e| safe(e).lines().count());
+        let mut start = u16::try_from(errors).unwrap_or(u16::MAX);
+        for i in 0..t {
+            start = start.saturating_add(1).saturating_add(self.table_height(i));
+        }
+        start.saturating_add(1)
+    }
+
+    fn content_height(&self) -> u16 {
+        self.table_start(2)
+            .saturating_add(self.table_height(2))
+            .saturating_add(u16::from(
+                self.tables
+                    .as_ref()
+                    .is_some_and(|t| !t.unmatched.is_empty()),
+            ))
+    }
+
+    fn reveal_table(&mut self, t: usize) {
+        let start = self.table_start(t);
+        let end = start.saturating_add(self.table_height(t));
+        if start < self.top || self.table_height(t) >= self.height {
+            self.top = start;
+        } else if end > self.top.saturating_add(self.height) {
+            self.top = end.saturating_sub(self.height);
+        }
+        self.top = self
+            .top
+            .min(self.content_height().saturating_sub(self.height));
+    }
+
+    fn reveal_row(&mut self, t: usize) {
+        let visible = self.table_height(t).saturating_sub(1);
+        let row = u16::try_from(self.rows[t]).unwrap_or(u16::MAX);
+        if row < self.scroll[t] {
+            self.scroll[t] = row;
+        } else if visible > 0 && row >= self.scroll[t].saturating_add(visible) {
+            self.scroll[t] = row.saturating_add(1).saturating_sub(visible);
+        }
+    }
+
+    fn after_load(&mut self) {
+        self.offset = [0; 3];
+        self.scroll = [0; 3];
+        let focused = match self.focus {
+            Focus::Body => TableId::ALL
+                .into_iter()
+                .find(|t| !self.entries(t.index()).is_empty()),
+            Focus::Table(t) => Some(t),
+        };
+        let old = if self.focus == Focus::Body {
+            [0; 3]
+        } else {
+            self.rows
+        };
+        self.rows = [0; 3];
+        if let Some(t) = focused {
+            let i = t.index();
+            self.rows[i] = old[i].min(self.entries(i).len().saturating_sub(1));
+            self.focus = Focus::Table(t);
+            self.reveal = true;
+        }
     }
 }
 
@@ -155,6 +266,23 @@ impl Screen for AgentView {
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
         let area = frame.area();
         let height = area.height.saturating_sub(3);
+        let resized = self.width != area.width || self.height != height;
+        self.width = area.width;
+        self.height = height;
+        for offset in &mut self.offset {
+            *offset = (*offset).min(200u16.saturating_sub(area.width));
+        }
+        for t in 0..3 {
+            self.reveal_row(t);
+        }
+        self.top = self.top.min(self.content_height().saturating_sub(height));
+        if self.reveal || resized {
+            if let Focus::Table(t) = self.focus {
+                self.reveal_row(t.index());
+                self.reveal_table(t.index());
+            }
+            self.reveal = false;
+        }
         frame.render_widget(
             Paragraph::new(safe(&session.title).into_owned())
                 .style(Style::default().add_modifier(Modifier::BOLD)),
@@ -180,24 +308,19 @@ impl Screen for AgentView {
                 Line::styled(title, Style::default().add_modifier(Modifier::BOLD)),
                 0,
             ));
-            let count = self.entries(t).len();
-            let table_height = if self.tables.is_some() {
-                u16::try_from(count.saturating_add(1))
-                    .unwrap_or(u16::MAX)
-                    .min(height)
-            } else {
-                0
-            };
+            let table_height = self.table_height(t);
             if self.tables.is_some() && table_height > 0 {
                 let labels = if t == 2 {
                     ["agent", "extension", "claude", "codex", "opencode"]
                 } else {
                     ["tier", "", "claude", "codex", "opencode"]
                 };
-                lines.push((table_line(labels.map(cell)), 0));
-                for row in self
+                lines.push((table_line(labels.map(cell)), self.offset[t]));
+                for (index, row) in self
                     .entries(t)
                     .iter()
+                    .enumerate()
+                    .skip(self.scroll[t] as usize)
                     .take(table_height.saturating_sub(1) as usize)
                 {
                     let columns = [
@@ -216,7 +339,11 @@ impl Screen for AgentView {
                             .map(|s| Span::styled(safe(&s.text).replace('\n', " "), style(s.style)))
                             .collect(),
                     ];
-                    lines.push((table_line(columns), 0));
+                    let mut line = table_line(columns);
+                    if self.focus == Focus::Table(TableId::ALL[t]) && self.rows[t] == index {
+                        line = line.style(Style::default().add_modifier(Modifier::REVERSED));
+                    }
+                    lines.push((line, self.offset[t]));
                 }
             }
         }
@@ -234,7 +361,12 @@ impl Screen for AgentView {
                 0,
             ));
         }
-        for (y, (line, offset)) in lines.into_iter().take(height as usize).enumerate() {
+        for (y, (line, offset)) in lines
+            .into_iter()
+            .skip(self.top as usize)
+            .take(height as usize)
+            .enumerate()
+        {
             frame.render_widget(
                 Paragraph::new(line).scroll((0, offset)),
                 Rect::new(area.x, area.y + 1 + y as u16, area.width, 1),
@@ -270,7 +402,58 @@ impl Screen for AgentView {
         action.0 == "agent_matrix.refresh"
     }
     fn takes(&self, key: Key) -> bool {
-        key.modifiers == Modifiers::default() && key.code == KeyCode::Char('q')
+        let key = super::keymap::spec::normalize(key);
+        let plain = key.modifiers == Modifiers::default();
+        let ctrl = key.modifiers
+            == (Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            });
+        if plain
+            && matches!(
+                key.code,
+                KeyCode::Char('q') | KeyCode::Tab | KeyCode::BackTab
+            )
+        {
+            return true;
+        }
+        match self.focus {
+            Focus::Body => {
+                plain
+                    && self.content_height() > self.height
+                    && matches!(
+                        key.code,
+                        KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::PageUp
+                            | KeyCode::PageDown
+                            | KeyCode::Home
+                            | KeyCode::End
+                    )
+            }
+            Focus::Table(_) => {
+                (plain
+                    && matches!(
+                        key.code,
+                        KeyCode::Char('j' | 'k')
+                            | KeyCode::Down
+                            | KeyCode::Up
+                            | KeyCode::PageDown
+                            | KeyCode::PageUp
+                            | KeyCode::Home
+                            | KeyCode::End
+                            | KeyCode::Enter
+                    ))
+                    || (ctrl && matches!(key.code, KeyCode::Home | KeyCode::End))
+                    || (self.width < 200
+                        && ((plain
+                            && matches!(
+                                key.code,
+                                KeyCode::Char('h' | 'l') | KeyCode::Left | KeyCode::Right
+                            ))
+                            || (ctrl && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown))))
+            }
+        }
     }
     fn on_key(
         &mut self,
@@ -278,7 +461,108 @@ impl Screen for AgentView {
         _: &mut Session<'_>,
         _: &mut Work<'_, '_>,
     ) -> Option<Transition> {
-        self.takes(key).then_some(Transition::Pop)
+        let key = super::keymap::spec::normalize(key);
+        if !self.takes(key) {
+            return None;
+        }
+        if key.code == KeyCode::Char('q') {
+            return Some(Transition::Pop);
+        }
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            let current = match self.focus {
+                Focus::Body => 0,
+                Focus::Table(t) => t.index() + 1,
+            };
+            let next = if key.code == KeyCode::Tab {
+                (current + 1) % 4
+            } else {
+                (current + 3) % 4
+            };
+            self.focus = if next == 0 {
+                Focus::Body
+            } else {
+                Focus::Table(TableId::ALL[next - 1])
+            };
+            if let Focus::Table(t) = self.focus {
+                self.reveal_table(t.index());
+            }
+            return Some(Transition::Stay);
+        }
+        match self.focus {
+            Focus::Body => {
+                let max = self.content_height().saturating_sub(self.height);
+                self.top = match key.code {
+                    KeyCode::Up => self.top.saturating_sub(1),
+                    KeyCode::Down => self.top.saturating_add(1).min(max),
+                    KeyCode::PageUp => self.top.saturating_sub(self.height),
+                    KeyCode::PageDown => self.top.saturating_add(self.height).min(max),
+                    KeyCode::Home => 0,
+                    KeyCode::End => max,
+                    _ => self.top,
+                };
+            }
+            Focus::Table(t) => {
+                let i = t.index();
+                let len = self.entries(i).len();
+                let last = len.saturating_sub(1);
+                let visible = self.table_height(i).saturating_sub(1) as usize;
+                let max_offset = 200u16.saturating_sub(self.width);
+                match (key.modifiers.ctrl, key.code) {
+                    (false, KeyCode::Char('j') | KeyCode::Down) => {
+                        if len > 0 && self.rows[i] < last {
+                            self.rows[i] += 1;
+                        } else if let Some(next) = TableId::ALL
+                            .into_iter()
+                            .skip(i + 1)
+                            .find(|t| !self.entries(t.index()).is_empty())
+                        {
+                            self.focus = Focus::Table(next);
+                            self.rows[next.index()] = 0;
+                            self.reveal_row(next.index());
+                            self.reveal_table(next.index());
+                        }
+                    }
+                    (false, KeyCode::Char('k') | KeyCode::Up) => {
+                        if self.rows[i] > 0 {
+                            self.rows[i] -= 1;
+                        } else if let Some(next) = TableId::ALL
+                            .into_iter()
+                            .take(i)
+                            .rev()
+                            .find(|t| !self.entries(t.index()).is_empty())
+                        {
+                            self.focus = Focus::Table(next);
+                            self.rows[next.index()] = self.entries(next.index()).len() - 1;
+                            self.reveal_row(next.index());
+                            self.reveal_table(next.index());
+                        }
+                    }
+                    (false, KeyCode::PageDown) => {
+                        self.rows[i] = self.rows[i].saturating_add(visible).min(last)
+                    }
+                    (false, KeyCode::PageUp) => self.rows[i] = self.rows[i].saturating_sub(visible),
+                    (true, KeyCode::Home) => self.rows[i] = 0,
+                    (true, KeyCode::End) => self.rows[i] = last,
+                    (false, KeyCode::Home) => self.offset[i] = 0,
+                    (false, KeyCode::End) => self.offset[i] = max_offset,
+                    (false, KeyCode::Char('h') | KeyCode::Left) => {
+                        self.offset[i] = self.offset[i].saturating_sub(1)
+                    }
+                    (false, KeyCode::Char('l') | KeyCode::Right) => {
+                        self.offset[i] = self.offset[i].saturating_add(1).min(max_offset)
+                    }
+                    (true, KeyCode::PageUp) => {
+                        self.offset[i] = self.offset[i].saturating_sub(self.width)
+                    }
+                    (true, KeyCode::PageDown) => {
+                        self.offset[i] = self.offset[i].saturating_add(self.width).min(max_offset)
+                    }
+                    _ => {}
+                }
+                self.reveal_row(i);
+            }
+        }
+        Some(Transition::Stay)
     }
     fn on_done(
         &mut self,
@@ -290,6 +574,7 @@ impl Screen for AgentView {
             Outcome::Matrix(Some(Ok(tables))) => {
                 self.tables = Some(tables);
                 self.error = None;
+                self.after_load();
             }
             Outcome::Matrix(Some(Err(error))) => {
                 self.error = Some(error.to_string());

@@ -111,6 +111,29 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
 }
 
 #[test]
+fn the_dashboard_topic_serves_agent_view_navigation_and_refresh_guidance() {
+    let stdout = printed(&["dashboard"]);
+    let (_, agent) = stdout.split_once("### Agent view").expect("agent view");
+    let (agent, _) = agent
+        .split_once("### Failure history")
+        .expect("next section");
+    for text in [
+        "`M`",
+        "`r` reread",
+        "load error",
+        "focused table and row",
+        "Tab and Shift+Tab",
+        "cross to the preceding or next nonempty table",
+        "Ctrl+Home/Ctrl+End",
+        "scroll horizontally",
+        "scroll vertically",
+        "`q` goes back",
+    ] {
+        assert!(agent.contains(text), "{text}: {agent}");
+    }
+}
+
+#[test]
 fn json_is_one_document_whose_text_is_the_served_text_and_whose_next_is_the_references_in_order() {
     let document = InProcess::new(&["context", "safety", "--json"])
         .run()
