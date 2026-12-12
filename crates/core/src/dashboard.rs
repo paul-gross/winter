@@ -28,7 +28,8 @@ use crate::services::host::ProviderHost;
 use crate::termination::{CommandError, DashboardError, InternalError, Termination};
 
 use history::History;
-use keys::{ActionId, DefaultKeys, Fed, KeyDispatch, Native};
+use keymap::Keymap;
+use keys::{ActionId, Fed, KeyDispatch, Native};
 use terminal::{Key, KeyCode, Modifiers, OpenError, PortBackend, Terminal, TerminalEvent};
 use text::safe;
 use work::{Done, SESSION, SharedPorts, Work, WorkKind};
@@ -38,10 +39,6 @@ pub(crate) mod agents;
 pub(crate) mod collect;
 pub(crate) mod detail;
 pub(crate) mod history;
-#[allow(
-    dead_code,
-    reason = "epic:workspace-dashboard/keymap: a seam landed before session-keymap builds the keymap into the session"
-)]
 pub(crate) mod keymap;
 pub(crate) mod keys;
 pub(crate) mod terminal;
@@ -75,15 +72,13 @@ const NOTICE_WIDTH: u16 = 60;
 /// The interrupt is deferred for the whole session, and nothing is written to the stdout or stderr handle before
 /// the terminal is restored and every worker is joined.
 pub(crate) fn run(cx: &mut Context<'_>) -> Termination {
-    run_screens(cx, &mut DefaultKeys, |session| {
-        Box::new(WorkspaceScreen::new(session))
-    })
+    run_screens(cx, None, |session| Box::new(WorkspaceScreen::new(session)))
 }
 
-/// [`run`] over the key dispatch `keys`, opening on the screen `first` builds.
+/// [`run`] with an optional dispatch override, opening on the screen `first` builds.
 fn run_screens(
     cx: &mut Context<'_>,
-    keys: &mut dyn KeyDispatch,
+    keys: Option<&mut dyn KeyDispatch>,
     first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
 ) -> Termination {
     cx.interrupts.defer();
@@ -128,12 +123,16 @@ fn failed(error: DashboardError) -> Termination {
 /// restored and every worker is joined; the diagnostics of the accepted and dropped work are in `buffered`.
 fn open_session(
     cx: &Context<'_>,
-    keys: &mut dyn KeyDispatch,
+    keys: Option<&mut dyn KeyDispatch>,
     first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
     buffered: &mut Vec<u8>,
 ) -> Ended {
     let launch = match config_load::load(cx.files, cx.cwd) {
         Ok(launch) => launch,
+        Err(error) => return Termination::Config(Box::new(error)).into(),
+    };
+    let mut keymap = match Keymap::build(&launch.config.keybindings) {
+        Ok(map) => map,
         Err(error) => return Termination::Config(Box::new(error)).into(),
     };
     cx.panics.hold();
@@ -170,7 +169,7 @@ fn open_session(
         let mut dashboard = Dashboard {
             stack: Vec::new(),
             session,
-            keys,
+            keys: keys.unwrap_or(&mut keymap),
             work: Work::new(scope, sender, &stop, ports),
             done,
             buffered,
@@ -380,7 +379,11 @@ impl Dashboard<'_, '_, '_> {
         };
         top.render(frame, &self.session);
         let entries = footer(top.as_ref(), &self.keys.natives(top.kind()));
-        draw_notices(frame, &self.session.notices, self.session.clock.monotonic());
+        let open = self.session.notices.open(self.session.clock.monotonic());
+        draw_notices(
+            frame,
+            open.filter(|notice| notice.hidden_on != Some(top.kind())),
+        );
         draw_footer(frame, &entries);
     }
 }
@@ -409,11 +412,10 @@ fn draw_footer(frame: &mut Frame<'_>, entries: &[(String, &'static str)]) {
 
 /// Draws the notices open at `now` over the bottom-right corner, above the footer's row, the newest lowest. One
 /// that does not fit is cut at the top of the frame.
-fn draw_notices(frame: &mut Frame<'_>, notices: &Notices, now: Duration) {
+fn draw_notices<'a>(frame: &mut Frame<'_>, open: impl DoubleEndedIterator<Item = &'a Notice>) {
     let area = frame.area();
     let mut bottom = area.bottom().saturating_sub(1);
-    let open: Vec<&Notice> = notices.open(now).collect();
-    for notice in open.into_iter().rev() {
+    for notice in open.rev() {
         let room = bottom.saturating_sub(area.y);
         if room == 0 {
             return;
@@ -595,6 +597,8 @@ pub(crate) struct Notices {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
+    /// Suppress the overlay on this screen without changing its expiry.
+    pub hidden_on: Option<ScreenKind>,
     pub severity: Severity,
     pub title: Option<String>,
     pub text: String,
@@ -622,7 +626,7 @@ impl Notices {
     }
 
     /// The notices still open at `now`, oldest first: one is open until `now` has passed its expiry.
-    pub(crate) fn open(&self, now: Duration) -> impl Iterator<Item = &Notice> {
+    pub(crate) fn open(&self, now: Duration) -> impl DoubleEndedIterator<Item = &Notice> {
         self.held
             .iter()
             .filter(move |(expiry, _)| now <= *expiry)
@@ -659,6 +663,7 @@ mod tests {
 
     fn notice(text: &str) -> Notice {
         Notice {
+            hidden_on: None,
             severity: Severity::Information,
             title: None,
             text: text.to_owned(),
@@ -704,6 +709,7 @@ mod tests {
     }
 
     struct FooterScreen {
+        kind: ScreenKind,
         own: Vec<(Key, String, &'static str)>,
         taken: Vec<Key>,
         unhandled: Vec<&'static str>,
@@ -714,7 +720,7 @@ mod tests {
             1
         }
         fn kind(&self) -> ScreenKind {
-            ScreenKind::Workspace
+            self.kind
         }
         fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
         fn on_action(
@@ -764,10 +770,36 @@ mod tests {
 
     fn screen() -> FooterScreen {
         FooterScreen {
+            kind: ScreenKind::Workspace,
             own: Vec::new(),
             taken: Vec::new(),
             unhandled: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_agents_own_q_hides_the_rebound_refresh() {
+        let files = crate::files::MemoryFiles::default().with(
+            "/ws/.winter/config.toml",
+            b"main_branch = 'main'\n[keybindings.bindings]\n'agent_matrix.refresh' = 'q'",
+        );
+        let launch = config_load::load(&files, std::path::Path::new("/ws")).unwrap();
+        let map = Keymap::build(&launch.config.keybindings).unwrap();
+        let agents = FooterScreen {
+            kind: ScreenKind::Agents,
+            own: vec![(key('q'), "q".into(), "Back")],
+            ..screen()
+        };
+        let natives = map.natives(agents.kind());
+        assert!(
+            natives
+                .iter()
+                .any(|n| n.key == key('q') && n.label == "Refresh")
+        );
+        assert_eq!(
+            footer(&agents, &natives),
+            [("q".into(), "Back"), ("i".into(), "ws init")]
+        );
     }
 
     fn texts(screen: &FooterScreen, kind: ScreenKind) -> Vec<String> {

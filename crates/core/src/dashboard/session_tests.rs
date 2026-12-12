@@ -938,7 +938,7 @@ impl Rig {
         keys: &mut dyn KeyDispatch,
         first: impl FnOnce(&Session<'_>) -> Box<dyn Screen>,
     ) -> Ran {
-        self.drive(script, |cx| run_screens(cx, keys, first))
+        self.drive(script, |cx| run_screens(cx, Some(keys), first))
     }
 
     fn drive<'r>(
@@ -1053,6 +1053,323 @@ fn press<'r>(c: char) -> Step<'r> {
 
 fn last_row(screen: &str) -> &str {
     screen.lines().last().unwrap_or_default().trim_end()
+}
+
+const CONFIG_PATH: &str = "/ws/.winter/config.toml";
+const COLUMNS: &str = "Feature Repositories — repos-as-columns";
+
+fn configured(bindings: &str) -> Rig {
+    let rig = Rig::new();
+    rig.files.put(
+        CONFIG_PATH,
+        format!("{CONFIG}[keybindings.bindings]\n{bindings}").as_bytes(),
+    );
+    rig
+}
+
+fn enter<'r>() -> Step<'r> {
+    Step::Key(Key {
+        code: KeyCode::Enter,
+        modifiers: Modifiers::default(),
+    })
+}
+
+#[test]
+fn a_bad_leader_fails_before_the_terminal_opens() {
+    let rig = Rig::new();
+    rig.files.put(
+        CONFIG_PATH,
+        format!("{CONFIG}[keybindings]\nleader = '<foo>'").as_bytes(),
+    );
+    let ran = rig.run(vec![]);
+    assert!(matches!(ran.ending, Termination::Config(_)));
+    assert_eq!(ran.ending.exit_code(), 1);
+    assert!(ran.message().contains("keybindings.leader"));
+    assert!(!ran.seen.opened);
+}
+
+#[test]
+fn only_the_leader_sequence_opens_history_and_it_is_not_native() {
+    let rig = configured("'workspace.open_log' = '<leader>l'");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('L'),
+        Step::Snap,
+        press('\\'),
+        Step::Pass(Duration::from_millis(900)),
+        press('l'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains(WORKSPACE));
+    assert!(!last_row(&ran.seen.snaps[0]).contains("Log"));
+    assert!(ran.seen.snaps[1].contains(HISTORY));
+}
+
+#[test]
+fn a_prefix_cycles_only_on_timeout_or_when_the_sequence_breaks() {
+    for finish in [Step::Pass(Duration::from_millis(2)), press('c')] {
+        let rig = configured("'workspace.cycle_layout' = 'g'\n'workspace.open_log' = 'gl'");
+        let ran = rig.run(vec![
+            Step::Wait(WORKSPACE),
+            press('g'),
+            Step::Pass(Duration::from_millis(999)),
+            Step::Snap,
+            finish,
+            Step::Snap,
+            Step::Key(ctrl('c')),
+        ]);
+        ran.success();
+        assert!(ran.seen.snaps[0].contains("auto→"));
+        assert!(ran.seen.snaps[1].contains(COLUMNS));
+        assert!(!ran.seen.screens.iter().any(|s| s.contains(HISTORY)));
+    }
+}
+
+#[test]
+fn the_key_breaking_a_layout_prefix_reaches_the_workspace_key_handler() {
+    // The overview has no visible response to c. Observe delivery at the screen port.
+    let rig = configured("'workspace.cycle_layout' = 'g'\n'workspace.open_log' = 'gl'");
+    let screen = Stub::new(|_, _| Transition::Stay);
+    let taken = Arc::clone(&screen.taken);
+    let ran = rig.drive(vec![press('g'), press('c'), Step::Key(ctrl('c'))], |cx| {
+        run_screens(cx, None, |_| Box::new(screen))
+    });
+    ran.success();
+    assert_eq!(*locked(&taken), [key('c')]);
+}
+
+#[test]
+fn quit_chords_override_bindings_and_a_held_prefix() {
+    for prefix in [false, true] {
+        let rig = configured(
+            "'app.quit' = 'x'\n'workspace.refresh' = '<C-c>'\n'workspace.open_log' = 'gl'",
+        );
+        let mut script = vec![Step::Wait(WORKSPACE)];
+        if prefix {
+            script.push(press('g'));
+        }
+        script.push(Step::Key(ctrl('c')));
+        let ran = rig.run(script);
+        ran.success();
+        assert_eq!(rig.roots.ended(), 1);
+        assert!(!ran.seen.screens.iter().any(|s| s.contains(HISTORY)));
+    }
+    let rig = configured("'app.quit' = 'x'\n'workspace.refresh' = '<C-c>'");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Key(ctrl('j')),
+        press('l'),
+        enter(),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(last_row(&ran.seen.snaps[0]).contains("q Back"));
+}
+
+const REPORT_BINDINGS: &str =
+    "'workspace.refresh' = '<C-r'\n'nope' = 'y'\n'worktree.refresh' = 'q'";
+
+#[test]
+fn reports_are_posted_on_placement_but_never_shown_or_recorded_in_history() {
+    let rig = configured(REPORT_BINDINGS);
+    let ran = rig.run(vec![
+        Step::Snap,
+        Step::Wait(WORKSPACE),
+        press('r'),
+        Step::Hold(Box::new(|| rig.roots.ended() >= 2)),
+        Step::Key(ctrl('j')),
+        press('l'),
+        enter(),
+        Step::Snap,
+        press('L'),
+        Step::Snap,
+        press('q'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    assert!(
+        snaps[0].contains("invalid key spec") && snaps[0].contains("unknown action id"),
+        "{}",
+        snaps[0]
+    );
+    assert!(!snaps[0].contains("worktree.refresh"));
+    assert!(
+        snaps[2].contains(HISTORY) && !snaps[2].contains("keybindings"),
+        "{}",
+        snaps[2]
+    );
+    for i in [1, 3] {
+        assert!(snaps[i].contains("all bind"), "{}", snaps[i]);
+        assert!(last_row(&snaps[i]).contains("q Refresh"));
+    }
+}
+
+#[test]
+fn the_native_collision_is_posted_on_every_worktree_placement() {
+    // Refresh wins native q, so exercise repeated placement directly without a Back binding.
+    let rig = configured(REPORT_BINDINGS);
+    let launch = config_load::load(&rig.files, &rig.cwd).unwrap();
+    let mut keys = Keymap::build(&launch.config.keybindings).unwrap();
+    let mut notices = Notices::default();
+    for now in [Duration::ZERO, Duration::from_secs(9)] {
+        assert_eq!(notices.open(now).count(), 0);
+        keys.opened(ScreenKind::Worktree, now, &mut notices);
+        let posted: Vec<_> = notices.open(now).collect();
+        assert_eq!(posted.len(), 1);
+        assert!(
+            posted[0]
+                .text
+                .contains("only worktree.refresh takes effect")
+        );
+    }
+}
+
+#[test]
+fn returning_to_the_workspace_and_reopening_detail_posts_the_collision_again() {
+    // Include q in a sequence so the last single (Back) wins the collision.
+    let rig = configured(&format!("{REPORT_BINDINGS}\n'worktree.cursor_left' = 'zq'"));
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Key(ctrl('j')),
+        press('l'),
+        enter(),
+        Step::Snap,
+        press('q'),
+        Step::Pass(Duration::from_secs(9)),
+        Step::Snap,
+        enter(),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    let snaps = &ran.seen.snaps;
+    assert!(snaps[0].contains("all bind"));
+    assert!(snaps[1].contains(WORKSPACE) && !snaps[1].contains("keybindings"));
+    assert!(snaps[2].contains("all bind"));
+}
+
+#[test]
+fn history_keeps_its_fixed_clear_key_even_after_a_broken_sequence() {
+    for broken in [false, true] {
+        let mut rig = configured(
+            "'history.clear' = 'x'\n'workspace.open_log' = 'g'\n'workspace.refresh' = 'gx'",
+        );
+        rig.behaviour = Behaviour::Broken;
+        let mut script = vec![Step::Wait("git error"), press('g')];
+        if !broken {
+            script.extend([Step::Pass(Duration::from_secs(1)), press('x'), Step::Snap]);
+        }
+        script.extend([press('c'), Step::Snap, Step::Key(ctrl('c'))]);
+        let ran = rig.run(script);
+        ran.success();
+        if !broken {
+            assert!(last_row(&ran.seen.snaps[0]).contains("c Clear"));
+            assert!(!ran.seen.snaps[0].contains(HISTORY));
+        }
+        assert!(ran.seen.snaps.last().unwrap().contains(HISTORY));
+    }
+}
+
+#[test]
+fn after_a_push_the_breaking_key_uses_the_new_native() {
+    let rig = configured("'worktree.open_detail' = 'g'\n'workspace.refresh' = 'gx'");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Key(ctrl('j')),
+        press('l'),
+        press('g'),
+        press('L'),
+        Step::Snap,
+        press('q'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains(HISTORY));
+    assert!(last_row(&ran.seen.snaps[1]).contains("q Back"));
+}
+
+#[test]
+fn after_a_push_the_second_completed_action_is_dropped() {
+    let rig = configured(
+        "'workspace.open_log' = 'g'\n'workspace.refresh' = 'gx'\n'workspace.cycle_layout' = 'c'\n'workspace.open_agent_matrix' = 'zc'",
+    );
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('g'),
+        press('c'),
+        Step::Snap,
+        press('q'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains(HISTORY));
+    assert!(ran.seen.snaps[1].contains("auto→"));
+}
+
+#[test]
+fn grid_navigation_precedes_a_native_refresh() {
+    let rig = configured("'workspace.refresh' = 'j'");
+    rig.files.put(
+        "/ws/.winter/state.toml",
+        b"[env_index]\nalpha = 1\nbeta = 2\n",
+    );
+    rig.files.put("/ws/beta/api/.git", b"gitdir: /elsewhere\n");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('t'),
+        Step::Key(ctrl('j')),
+        press('j'),
+        enter(),
+        Step::Wait("Branch:"),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    assert!(
+        ran.seen.snaps[0].lines().nth(1).unwrap().contains("Beta"),
+        "{}",
+        ran.seen.snaps[0]
+    );
+    assert_eq!(
+        locked(&rig.roots.opened)
+            .iter()
+            .filter(|r| r.name == roots::REFRESH_WORKSPACE)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn refreshing_the_overview_does_not_reload_the_keymap() {
+    let rig = configured("'workspace.open_log' = 'x'");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(|| {
+            rig.files.put(
+                CONFIG_PATH,
+                format!("{CONFIG}[keybindings.bindings]\n'workspace.open_log' = 'y'\n'nope' = 'z'")
+                    .as_bytes(),
+            );
+        })),
+        press('r'),
+        Step::Hold(Box::new(|| rig.roots.ended() >= 2)),
+        press('y'),
+        Step::Snap,
+        press('x'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains(WORKSPACE));
+    assert!(ran.seen.snaps[1].contains(HISTORY));
+    assert!(!ran.seen.screens.iter().any(|s| s.contains("keybindings")));
 }
 
 #[test]
@@ -1313,6 +1630,7 @@ fn a_newer_notice_is_drawn_below_an_older_one() {
     let mut notices = Notices::default();
     for text in ["older", "newer"] {
         let notice = Notice {
+            hidden_on: None,
             severity: Severity::Error,
             title: None,
             text: format!("{text}\u{1b}"),
@@ -1324,7 +1642,7 @@ fn a_newer_notice_is_drawn_below_an_older_one() {
             .expect("a terminal");
 
     terminal
-        .draw(|frame| draw_notices(frame, &notices, host.monotonic()))
+        .draw(|frame| draw_notices(frame, notices.open(host.monotonic())))
         .expect("drawn");
 
     let screen = text(terminal.backend().buffer());
@@ -1338,6 +1656,7 @@ fn a_newer_notice_is_drawn_below_an_older_one() {
 fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
     let mut notices = Notices::default();
     let notice = Notice {
+        hidden_on: None,
         severity: Severity::Error,
         title: None,
         text: text_of_notice.to_owned(),
@@ -1348,7 +1667,7 @@ fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
     )
     .expect("a terminal");
     terminal
-        .draw(|frame| draw_notices(frame, &notices, Duration::ZERO))
+        .draw(|frame| draw_notices(frame, notices.open(Duration::ZERO)))
         .expect("drawn");
     text(terminal.backend().buffer())
         .lines()

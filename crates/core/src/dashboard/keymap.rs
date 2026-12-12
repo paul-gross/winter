@@ -219,6 +219,7 @@ impl KeyDispatch for Keymap {
                 notices.notify(
                     now,
                     Notice {
+                        hidden_on: Some(ScreenKind::History),
                         severity: Severity::Error,
                         title: Some("keybindings".into()),
                         text: text.clone(),
@@ -320,6 +321,19 @@ mod tests {
         spec::parse(text, &spec::parse_leader("\\").unwrap())
             .unwrap()
             .keys
+    }
+
+    #[test]
+    fn agents_gets_q_as_a_key_before_its_native_refresh() {
+        let mut map = Keymap::build(&config(&[("agent_matrix.refresh", "q")])).unwrap();
+        let q = keys("q")[0];
+        assert_eq!(
+            map.feed(ScreenKind::Agents, q, Duration::ZERO),
+            [Fed::Key {
+                key: q,
+                native: Some(ActionId("agent_matrix.refresh"))
+            }]
+        );
     }
 
     #[test]
