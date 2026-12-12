@@ -4415,7 +4415,7 @@ environment after `service up` and `service down`, the refusals at launch, a pas
 `dashboard.rs`, its screens, keys, footer, or notices, `crates/cli/src/terminal.rs`, the panic hold, the dashboard topic,
 or the session export of `crates/cli/src/trace.rs`. The unit tests drive the loop over a
 scripted terminal; no automated tier runs the binary on a terminal of its own, since a child of the test harness keeps
-the harness's controlling terminal. It needs tmux, `setsid`, bash, and `perl` on Linux. Complete the feature environment's
+the harness's controlling terminal. It needs tmux, `setsid`, bash, `perl`, and `jq` on Linux. Complete the feature environment's
 provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
@@ -4725,11 +4725,10 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    copy="$ws/.claude/agents/kit-rev.md"
    test -f "$copy" && test ! -L "$copy" || echo 'FAIL: staged Claude copy missing'
    run agents-before agents; run agents-before-json agents --json
-   perl -MJSON::PP -e '
-     local $/; my $d = decode_json(<>); my %s = map { $_->{harness} => $_->{on_disk} }
-       grep { $_->{extension} eq "kit" && $_->{agent} eq "rev" } @{$d->{agents}};
-     die "unexpected baseline copy states\n" unless keys(%s) == 3 && $s{claude} eq "in_sync"
-       && $s{codex} eq "missing" && $s{opencode} eq "missing";
+   jq -e '
+     [.agents[] | select(.extension == "kit" and .agent == "rev") |
+       {key: .harness, value: .on_disk}] | from_entries ==
+       {"claude": "in_sync", "codex": "missing", "opencode": "missing"}
    ' "$evidence/agents-before-json.stdout"
    t resize-window -t d -x 260 -y 60
    agent_snapshot >"$evidence/agent-open.before"
@@ -4750,11 +4749,10 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    TOML
    cp "$base/codex.staged" "$ws/.codex/agents/kit-rev.toml"
    run agents-edited agents; run agents-edited-json agents --json
-   perl -MJSON::PP -e '
-     local $/; my $d = decode_json(<>); my %s = map { $_->{harness} => $_->{on_disk} }
-       grep { $_->{extension} eq "kit" && $_->{agent} eq "rev" } @{$d->{agents}};
-     die "unexpected edited copy states\n" unless keys(%s) == 3 && $s{claude} eq "in_sync"
-       && $s{codex} eq "in_sync" && $s{opencode} eq "missing";
+   jq -e '
+     [.agents[] | select(.extension == "kit" and .agent == "rev") |
+       {key: .harness, value: .on_disk}] | from_entries ==
+       {"claude": "in_sync", "codex": "in_sync", "opencode": "missing"}
    ' "$evidence/agents-edited-json.stdout"
    agent_snapshot >"$evidence/agent-refresh.before"
    t send-keys -t d r; shot agent-refresh 2
