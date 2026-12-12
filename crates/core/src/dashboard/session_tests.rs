@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use ratatui_core::buffer::{Buffer, Cell};
@@ -24,7 +24,7 @@ use crate::process::{HoldPanics, Homes, Identity, ProcessEnv};
 use crate::programs::{Call, Exit, Finished, RunPrograms};
 use crate::services::host::MemoryHost;
 use crate::termination::Usage;
-use crate::trace::{CommandTracer, TraceLog, roots};
+use crate::trace::{CommandTracer, OperationSpan, RootSpan, TraceLog, roots};
 
 const CONFIG: &str = "main_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n";
 const SIZE: Size = Size {
@@ -165,6 +165,8 @@ enum Step<'r> {
     Key(Key),
     /// Waits, without time passing, until the screen holds the text.
     Wait(&'static str),
+    /// Holds the next step, without time passing, until the condition holds.
+    Hold(Box<dyn Fn() -> bool + Send + 'r>),
     /// Lets the dashboard's clock pass, one wait of the loop at a time.
     Pass(Duration),
     /// Keeps the screen for the test to read.
@@ -228,7 +230,7 @@ struct Scripted<'o, 'r> {
     inner: ScriptedTerminal<'o>,
     opener: &'o Opener<'r>,
     passing: Option<Duration>,
-    /// The turns the current [`Step::Wait`] has not been met.
+    /// The turns the current [`Step::Wait`] or [`Step::Hold`] has not been met.
     waited: usize,
 }
 
@@ -292,16 +294,17 @@ impl Terminal for Scripted<'_, '_> {
             match step {
                 Step::Key(key) => return Ok(Some(TerminalEvent::Key(key))),
                 Step::Wait(wanted) => {
-                    let shown = locked(&self.opener.seen).screen.contains(wanted);
-                    if !shown {
-                        self.waited += 1;
-                        if self.waited > PATIENCE {
-                            let unmet = format!("the screen never held {wanted:?}");
-                            return Err(io::Error::other(unmet));
-                        }
+                    if !locked(&self.opener.seen).screen.contains(wanted) {
+                        let unmet = || format!("the screen never held {wanted:?}");
                         script.push_front(step);
-                        thread::park_timeout(Duration::from_millis(1));
-                        return Ok(None);
+                        return self.park(unmet);
+                    }
+                    self.waited = 0;
+                }
+                Step::Hold(ref met) => {
+                    if !met() {
+                        script.push_front(step);
+                        return self.park(|| "the held condition never held".to_owned());
                     }
                     self.waited = 0;
                 }
@@ -328,6 +331,19 @@ impl Terminal for Scripted<'_, '_> {
     }
 }
 
+impl Scripted<'_, '_> {
+    /// One turn of a step that is not yet met: parks and lets the loop turn without the clock moving, and fails
+    /// with `unmet` when the step has been turned [`PATIENCE`] times.
+    fn park(&mut self, unmet: impl FnOnce() -> String) -> io::Result<Option<TerminalEvent>> {
+        self.waited += 1;
+        if self.waited > PATIENCE {
+            return Err(io::Error::other(unmet()));
+        }
+        thread::park_timeout(Duration::from_millis(1));
+        Ok(None)
+    }
+}
+
 struct Holder<'r>(&'r Events);
 
 impl HoldPanics for Holder<'_> {
@@ -340,14 +356,95 @@ impl HoldPanics for Holder<'_> {
     }
 }
 
-struct Tracer<'r>(&'r Events);
+struct Tracer<'r> {
+    events: &'r Events,
+    roots: &'r Roots,
+}
 
 impl CommandTracer for Tracer<'_> {
     fn command_started(&self, _: &[String], _: TraceLog) {}
     fn set_command_attribute(&self, _: &'static str, _: &str) {}
     fn session_started(&self) {
-        self.0.note("session");
+        self.events.note("session");
     }
+
+    fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
+        Some(Box::new(self.roots.open(name)))
+    }
+}
+
+/// A root span as the session's tracer recorded it.
+struct RootRecord {
+    name: &'static str,
+    opened_on: ThreadId,
+    ended: bool,
+    /// The names of the operations opened through the tracer of this root.
+    operations: Vec<&'static str>,
+}
+
+/// The root spans of a session, in the order they opened.
+#[derive(Default)]
+struct Roots(Mutex<Vec<RootRecord>>);
+
+impl Roots {
+    fn open(&self, name: &'static str) -> RecordedRoot<'_> {
+        let mut held = locked(&self.0);
+        held.push(RootRecord {
+            name,
+            opened_on: thread::current().id(),
+            ended: false,
+            operations: Vec::new(),
+        });
+        RecordedRoot {
+            at: held.len() - 1,
+            roots: self,
+        }
+    }
+
+    fn ended(&self) -> usize {
+        locked(&self.0).iter().filter(|root| root.ended).count()
+    }
+}
+
+/// An open root, and the tracer of its work.
+struct RecordedRoot<'r> {
+    roots: &'r Roots,
+    at: usize,
+}
+
+impl OperationSpan for RecordedRoot<'_> {
+    fn failed(&mut self, _: &'static str) {}
+}
+
+impl RootSpan for RecordedRoot<'_> {
+    fn tracer(&self) -> &dyn CommandTracer {
+        self
+    }
+}
+
+impl CommandTracer for RecordedRoot<'_> {
+    fn command_started(&self, _: &[String], _: TraceLog) {}
+
+    fn operation(
+        &self,
+        name: &'static str,
+        _: &[(&'static str, &str)],
+    ) -> Box<dyn OperationSpan + '_> {
+        locked(&self.roots.0)[self.at].operations.push(name);
+        Box::new(Operation)
+    }
+}
+
+impl Drop for RecordedRoot<'_> {
+    fn drop(&mut self) {
+        locked(&self.roots.0)[self.at].ended = true;
+    }
+}
+
+struct Operation;
+
+impl OperationSpan for Operation {
+    fn failed(&mut self, _: &'static str) {}
 }
 
 /// A stderr handle that records when it is written.
@@ -376,6 +473,7 @@ struct Rig {
     host: MemoryHost,
     env: ProcessEnv,
     events: Events,
+    roots: Roots,
     gate: Gate,
     interrupts: Interrupts,
     cwd: PathBuf,
@@ -434,6 +532,7 @@ impl Rig {
             host: MemoryHost::default(),
             env: ProcessEnv::from_vars([]),
             events: Events::default(),
+            roots: Roots::default(),
             gate: Gate::default(),
             interrupts: Interrupts::new(),
             cwd: PathBuf::from("/ws"),
@@ -476,7 +575,10 @@ impl Rig {
             events: &self.events,
         };
         let holder = Holder(&self.events);
-        let tracer = Tracer(&self.events);
+        let tracer = Tracer {
+            events: &self.events,
+            roots: &self.roots,
+        };
         let identity = Identity {
             program: "winter-workspace",
             version: "0.1.0",
@@ -640,6 +742,41 @@ fn l_opens_the_history_screen_q_returns_and_q_quits_with_the_terminal_dropped() 
     kinds.dedup();
     assert_eq!(kinds, [false, true, false], "{order:?}");
     assert_eq!(ran.events, ["session", "hold", "open", "drop", "release"]);
+}
+
+#[test]
+fn each_refresh_of_a_session_runs_under_its_own_root_on_a_worker() {
+    let rig = Rig::new();
+    let roots = &rig.roots;
+    let until_ended = |count: usize| Step::Hold(Box::new(move || roots.ended() >= count) as Box<_>);
+
+    let ran = rig.run(vec![
+        until_ended(1),
+        press('r'),
+        until_ended(2),
+        press('r'),
+        until_ended(3),
+        press('r'),
+        // A start still held at the quit never runs.
+        until_ended(4),
+        press('q'),
+    ]);
+
+    ran.success();
+    let held = locked(&rig.roots.0);
+    let names: Vec<_> = held.iter().map(|root| root.name).collect();
+    assert_eq!(names, [roots::REFRESH_WORKSPACE; 4]);
+    // The git calls of one refresh run in any order.
+    let sorted = |root: &RootRecord| {
+        let mut operations = root.operations.clone();
+        operations.sort_unstable();
+        operations
+    };
+    for root in held.iter() {
+        assert_ne!(root.opened_on, thread::current().id());
+        assert!(!root.operations.is_empty());
+        assert_eq!(sorted(root), sorted(&held[0]));
+    }
 }
 
 #[test]
