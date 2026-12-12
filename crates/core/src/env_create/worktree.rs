@@ -21,6 +21,10 @@ use crate::programs::RunPrograms;
 use crate::termination::{GitOperation, RepoError, RepoMessage};
 use crate::trace::CommandTracer;
 
+/// The name, under a source checkout, whose directory lock serializes the worktree adds to that source. The file
+/// is never written.
+const WORKTREE_ADD_LOCK: &str = ".winter-worktree-add.lock";
+
 /// One project's worktree in one environment.
 pub struct EnvWorktree<'r> {
     pub project: &'r ProjectRepository,
@@ -216,12 +220,22 @@ fn location(
         if files.resolve(&root.join(w.env)) != files.resolve(root).join(w.env) {
             return Err(refused());
         }
-        if exists {
-            worktree_add(programs, tracer, name, &w.source, &w.location, w.env)?;
-        } else {
-            let base = &w.project.common.main_branch;
-            worktree_add_new(programs, tracer, name, &w.source, &w.location, w.env, base)?;
-        }
+        // Git picks each worktree's metadata directory under the source without a lock of its own: two adds to
+        // one source at once can read one another's half-written directory. The directory lock of the source
+        // makes them take turns, across processes.
+        let mut added = None;
+        ports
+            .writer
+            .update(&w.source.join(WORKTREE_ADD_LOCK), &mut |_| {
+                added = Some(if exists {
+                    worktree_add(programs, tracer, name, &w.source, &w.location, w.env)
+                } else {
+                    let base = &w.project.common.main_branch;
+                    worktree_add_new(programs, tracer, name, &w.source, &w.location, w.env, base)
+                });
+                None
+            })?;
+        added.expect("the locked update ran its edit")?;
         sink(action(w, Action::WorktreeCreated, String::new()));
         return Ok(!exists);
     }
