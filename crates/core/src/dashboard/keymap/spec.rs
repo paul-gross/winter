@@ -146,7 +146,7 @@ fn group(body: &str, spec: &str) -> Result<Key, KeySpecError> {
     if base.eq_ignore_ascii_case("leader") {
         return Err(KeySpecError::LeaderWithModifiers);
     }
-    let mut code = match named(&base.to_ascii_lowercase()) {
+    let mut code = match named(&base.to_lowercase()) {
         Some(code) => code,
         None => base_char(base, spec)?,
     };
@@ -302,6 +302,8 @@ mod tests {
             ("<C-s>", vec![ctrl('s')]),
             ("<A-s>", vec![alt('s')]),
             ("<M-s>", vec![alt('s')]),
+            ("<a-s>", vec![alt('s')]),
+            ("<s-x>", vec![char_key('X')]),
             ("<c-m-s>", vec![with(KeyCode::Char('s'), true, true, false)]),
             ("<C-C-s>", vec![ctrl('s')]),
             ("<S-s>", vec![char_key('S')]),
@@ -351,6 +353,8 @@ mod tests {
             ("<pageup>", KeyCode::PageUp),
             ("<pagedown>", KeyCode::PageDown),
             ("<insert>", KeyCode::Insert),
+            // The Kelvin sign, whose lowercase is `k`.
+            ("<bac\u{212a}space>", KeyCode::Backspace),
         ];
         for (spec, code) in cases {
             assert_eq!(keys(spec), [key(code)], "{spec}");
@@ -392,6 +396,7 @@ mod tests {
         let cases = [
             ("", "empty key spec"),
             ("  ", "empty key spec"),
+            ("\u{1c}", "empty key spec"),
             (">", "unexpected '>' in '>'"),
             ("<C-s", "unclosed '<' in '<C-s'"),
             ("<>", "empty '<>' group in '<>'"),
@@ -399,10 +404,12 @@ mod tests {
             ("<->", "missing key after modifier in '<->'"),
             ("<C-->", "missing key after modifier in '<C-->'"),
             ("<C-leader>", "<leader> may not be combined with modifiers"),
+            ("<C-LEADER>", "<leader> may not be combined with modifiers"),
             ("<f13>", "unknown key name 'f13' in '<f13>'"),
             ("<X-s>", "unknown modifier 'X' in '<X-s>'"),
             ("<C--s>", "unknown modifier '' in '<C--s>'"),
             ("<İ>", "key 'İ' has no one-character lowercase in '<İ>'"),
+            ("<S-İ>", "key 'İ' has no one-character lowercase in '<S-İ>'"),
             ("<C-İ>", "key 'İ' has no one-character lowercase in '<C-İ>'"),
             ("'\n>", "unexpected '>' in \"'\\n>\""),
         ];
