@@ -1097,12 +1097,263 @@ mod tests {
     use ratatui_core::terminal::Terminal;
 
     use super::*;
+    use crate::dashboard::workspace::POLL;
     use crate::files::MemoryFiles;
     use crate::logging::Log;
     use crate::process::ProcessEnv;
     use crate::programs::{Call, Exit, Finished, RunPrograms};
     use crate::services::host::MemoryHost;
     use crate::trace::NoTrace;
+
+    #[test]
+    fn standalone_poll_waits_for_running_refresh_and_manual_refresh_supersedes_it() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::work::SharedPorts;
+        use crate::dashboard::{Clock, Notices};
+        use crate::services::host::ProviderHost;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use std::thread;
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"")
+            .with("/ws/product/.git", b"gitdir: /elsewhere\n");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let count = AtomicUsize::new(0);
+        let programs = Script::new(move |args| {
+            if args[0] == "status" && count.fetch_add(1, Ordering::SeqCst) == 0 {
+                entered_tx.send(()).unwrap();
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+            None
+        });
+        let mut session = Session {
+            title: "Dashboard".into(),
+            launch: launch.clone(),
+            history: History::default(),
+            notices: Notices::default(),
+            clock: Clock::new(&host, UtcOffset::UTC),
+        };
+        let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::new(
+            "product".into(),
+            Arc::new(launch),
+        ))];
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let mut work = Work::new(
+                scope,
+                tx,
+                &stop,
+                SharedPorts {
+                    files: &files,
+                    programs: &programs,
+                    tracer: &NoTrace,
+                    host: &host,
+                    start: Path::new("/ws"),
+                    env: &env,
+                    log: Log::DEFAULT,
+                },
+            );
+            stack[0].on_tick(Duration::ZERO, &mut session, &mut work);
+            entered_rx.recv().unwrap();
+            assert!(work.running(stack[0].id(), WorkKind::Refresh));
+            host.sleep(POLL);
+            stack[0].on_tick(host.monotonic(), &mut session, &mut work);
+            stack[0].on_action(ActionId("standalone.refresh"), &mut session, &mut work);
+            let newest = rx.recv().unwrap();
+            assert_eq!(
+                newest.ticket.generation, 2,
+                "the poll did not start a worker"
+            );
+            assert!(work.accepts(&newest.ticket, &stack));
+            stack[0].on_done(newest, &mut session, &mut work);
+            release_tx.send(()).unwrap();
+            let stale = rx.recv().unwrap();
+            assert_eq!(stale.ticket.generation, 1);
+            assert!(!work.accepts(&stale.ticket, &stack));
+            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            terminal
+                .draw(|frame| stack[0].render(frame, &session))
+                .unwrap();
+            let row: String = (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 1)].symbol())
+                .collect();
+            assert!(row.contains("product  topic"));
+            assert!(session.history.entries().is_empty());
+        });
+    }
+
+    #[test]
+    fn standalone_graph_keys_move_and_refresh_keeps_then_clamps_scroll() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::work::SharedPorts;
+        use crate::dashboard::{Clock, Notices};
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+        use std::thread;
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"")
+            .with("/ws/product/.git", b"gitdir: /elsewhere\n");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        let reads = AtomicUsize::new(0);
+        let programs = Script::new(move |args| {
+            (args[0] == "log").then(|| {
+                let count = match reads.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => 30,
+                    _ => 8,
+                };
+                Ok(finished(
+                    &(0..count)
+                        .map(|n| format!("line {n}\n"))
+                        .collect::<String>(),
+                ))
+            })
+        });
+        let mut session = Session {
+            title: "Dashboard".into(),
+            launch: launch.clone(),
+            history: History::default(),
+            notices: Notices::default(),
+            clock: Clock::new(&host, UtcOffset::UTC),
+        };
+        let mut screen = StandaloneDetail::new("product".into(), Arc::new(launch));
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let mut work = Work::new(
+                scope,
+                tx,
+                &stop,
+                SharedPorts {
+                    files: &files,
+                    programs: &programs,
+                    tracer: &NoTrace,
+                    host: &host,
+                    start: Path::new("/ws"),
+                    env: &env,
+                    log: Log::DEFAULT,
+                },
+            );
+            screen.on_tick(Duration::ZERO, &mut session, &mut work);
+            screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
+            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            terminal
+                .draw(|frame| screen.render(frame, &session))
+                .unwrap();
+            assert_eq!(screen.page, 7);
+            for (code, expected) in [
+                (KeyCode::Down, 1),
+                (KeyCode::PageDown, 8),
+                (KeyCode::Up, 7),
+                (KeyCode::PageUp, 0),
+                (KeyCode::End, 23),
+                (KeyCode::Home, 0),
+                (KeyCode::PageDown, 7),
+            ] {
+                let key = Key {
+                    code,
+                    modifiers: Modifiers::default(),
+                };
+                assert!(screen.takes(key));
+                assert!(matches!(
+                    screen.on_key(key, &mut session, &mut work),
+                    Some(Transition::Stay)
+                ));
+                assert_eq!(screen.scroll, expected, "{code:?}");
+            }
+            for key in [
+                Key {
+                    code: KeyCode::Left,
+                    modifiers: Modifiers::default(),
+                },
+                Key {
+                    code: KeyCode::Right,
+                    modifiers: Modifiers::default(),
+                },
+                Key {
+                    code: KeyCode::Tab,
+                    modifiers: Modifiers::default(),
+                },
+                Key {
+                    code: KeyCode::BackTab,
+                    modifiers: Modifiers::default(),
+                },
+                Key {
+                    code: KeyCode::PageUp,
+                    modifiers: Modifiers {
+                        ctrl: true,
+                        ..Modifiers::default()
+                    },
+                },
+                Key {
+                    code: KeyCode::PageDown,
+                    modifiers: Modifiers {
+                        ctrl: true,
+                        ..Modifiers::default()
+                    },
+                },
+            ] {
+                assert!(screen.takes(key));
+                assert!(matches!(
+                    screen.on_key(key, &mut session, &mut work),
+                    Some(Transition::Stay)
+                ));
+                assert_eq!(screen.scroll, 7);
+            }
+            for key in [
+                Key {
+                    code: KeyCode::Char('x'),
+                    modifiers: Modifiers::default(),
+                },
+                Key {
+                    code: KeyCode::Home,
+                    modifiers: Modifiers {
+                        ctrl: true,
+                        ..Modifiers::default()
+                    },
+                },
+            ] {
+                assert!(!screen.takes(key));
+                assert!(screen.on_key(key, &mut session, &mut work).is_none());
+            }
+            screen.on_action(ActionId("standalone.refresh"), &mut session, &mut work);
+            screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
+            assert_eq!(screen.scroll, 7);
+            screen.on_action(ActionId("standalone.refresh"), &mut session, &mut work);
+            let done = loop {
+                assert!(work.join().is_empty());
+                if let Ok(done) = rx.try_recv() {
+                    break done;
+                }
+                thread::yield_now();
+            };
+            screen.on_done(done, &mut session, &mut work);
+            assert_eq!(screen.scroll, 1);
+            terminal
+                .draw(|frame| screen.render(frame, &session))
+                .unwrap();
+            let row: String = (0..80)
+                .map(|x| terminal.backend().buffer()[(x, 5)].symbol())
+                .collect();
+            assert!(row.contains("line 1"), "{row}");
+        });
+    }
 
     #[test]
     fn standalone_screen_reads_renders_and_handles_actions() {

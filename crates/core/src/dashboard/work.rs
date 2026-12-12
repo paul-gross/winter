@@ -77,7 +77,8 @@ impl Outcome {
             Outcome::Nothing
             | Outcome::Overview(_)
             | Outcome::Environment(..)
-            | Outcome::RepoDetail { .. } | Outcome::Standalone(_) => {}
+            | Outcome::RepoDetail { .. }
+            | Outcome::Standalone(_) => {}
             #[cfg(test)]
             Outcome::Test(_) => {}
         }
@@ -475,7 +476,8 @@ mod tests {
             Outcome::Nothing
             | Outcome::Overview(_)
             | Outcome::Environment(..)
-            | Outcome::RepoDetail { .. } | Outcome::Standalone(_) => 0,
+            | Outcome::RepoDetail { .. }
+            | Outcome::Standalone(_) => 0,
         }
     }
 
