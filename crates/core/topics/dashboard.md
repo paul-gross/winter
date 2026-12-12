@@ -10,6 +10,9 @@ terminal` and exit 1. Quit ends with exit 0, and an interrupt with exit 130.
 ## Screens and keys
 
 The footer of each screen shows its main keys. Ctrl+C and Ctrl+Q quit from every screen.
+The action keys below are defaults; `[keybindings]` can change those actions. Fixed screen
+navigation keys take precedence over conflicting single-key action bindings when the screen uses them. Configured
+sequences are matched before screen keys, so a sequence can intercept a fixed key.
 
 ### Workspace
 
@@ -96,6 +99,6 @@ the failure history. One that cannot be loaded at launch ends the command with i
 These take effect only when the dashboard is started again:
 
 - `[tui.dashboard] layout`.
-- `[keybindings]`. This version binds the keys above and applies no `[keybindings]` table.
+- `[keybindings]`: the keymap is loaded at launch, not rebuilt by a refresh.
 - The configuration and tmux declarations that the environment and repository screens read. Their `r` reads git again,
   and an environment screen's the state of its tmux session, but neither reads these again.

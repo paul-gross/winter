@@ -69,6 +69,24 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
     let stdout = printed(&["dashboard"]);
 
     assert!(stdout.starts_with("The terminal dashboard\n\n"), "{stdout}");
+    assert!(
+        stdout.contains("`[keybindings]` can change those actions"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "navigation keys take precedence over conflicting single-key action bindings"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("sequences are matched before screen keys"),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("applies no `[keybindings]` table"),
+        "{stdout}"
+    );
     let (_, workspace) = stdout.split_once("### Workspace").expect("the section");
     let (workspace, _) = workspace
         .split_once("### Environment")
@@ -108,6 +126,10 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
     ] {
         assert!(restart.contains(setting), "{setting}: {restart}");
     }
+    assert!(
+        restart.contains("the keymap is loaded at launch, not rebuilt by a refresh"),
+        "{restart}"
+    );
 }
 
 #[test]
