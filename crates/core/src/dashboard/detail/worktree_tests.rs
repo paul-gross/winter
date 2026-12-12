@@ -588,10 +588,12 @@ fn a_poll_at_thirty_seconds_refreshes_again() {
     run(&Rig::healthy(), "api", |run| {
         run.open();
         run.tick(29);
-        assert!(!run.work.running(run.screen.id, WorkKind::Refresh));
+        assert!(run.work.idle(), "not due at 29 s");
         run.tick(30);
-        assert!(run.work.running(run.screen.id, WorkKind::Refresh));
-        assert_eq!(run.settle(2), 2);
+        let (delivered, ticket) = run.next();
+        assert!(delivered);
+        assert_eq!((ticket.kind, ticket.generation), (WorkKind::Refresh, 2));
+        assert_eq!(run.settle(1), 1);
     });
 }
 
@@ -787,11 +789,10 @@ fn keys_in_the_table_pane_move_the_cursor_and_load_and_in_the_graph_pane_scroll(
     run(&Rig::healthy(), "api", |run| {
         run.open();
         run.drawn(60, 24);
-        let started = |run: &Run<'_, '_, '_>| run.work.running(run.screen.id, WorkKind::Detail);
         assert!(matches!(run.key(KeyCode::Down), Some(Transition::Stay)));
         assert_eq!(run.screen.cursor, 1);
-        assert!(started(run));
         assert_eq!(run.settle(1), 1);
+        assert_eq!(run.screen.detail.as_ref().expect("a detail").name, "web");
         run.key(KeyCode::Up);
         assert_eq!(run.screen.cursor, 0);
         assert_eq!(run.settle(1), 1);
@@ -822,10 +823,7 @@ fn keys_in_the_table_pane_move_the_cursor_and_load_and_in_the_graph_pane_scroll(
         assert_eq!(run.screen.scroll, 0);
         run.key(KeyCode::PageDown);
         assert_eq!(run.screen.scroll, run.screen.graph_page);
-        assert!(
-            !run.work.running(run.screen.id, WorkKind::Detail),
-            "scrolling loads nothing"
-        );
+        assert!(run.work.idle(), "scrolling loads nothing");
         run.key(KeyCode::BackTab);
         assert_eq!(run.screen.pane, Pane::Table);
         assert!(run.key(KeyCode::Char('x')).is_none());
