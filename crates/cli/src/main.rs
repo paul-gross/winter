@@ -27,8 +27,8 @@ use std::thread::{self, ThreadId};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use winter_workspace_core::{
-    Homes, Identity, InternalError, Invocation, ProcessEnv, Termination, TraceSettings, run,
-    settings,
+    HoldPanics, Homes, Identity, InternalError, Invocation, ProcessEnv, Termination, TraceSettings,
+    run, settings,
 };
 
 mod http;
@@ -123,6 +123,7 @@ fn main() -> ExitCode {
                 tracer: &tracer,
                 http: &http::Http,
                 terminal: &terminal::TtyTerminal,
+                panics: &PanicHold,
                 homes,
                 local_offset,
             })
@@ -305,18 +306,79 @@ fn disarm(thread: ThreadId) -> Option<Panicked> {
     slots.swap_remove(at).1
 }
 
-/// Replaces the process's panic hook with one that writes nothing for an armed thread.
+/// The reports kept while the panic hold is on, in the order raised; `None` while it is off.
+static HELD: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// The kept reports, under the same rule for a poisoned lock as [`slots`].
+fn held() -> MutexGuard<'static, Option<Vec<String>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The panic hold of the hook [`install_panic_hook`] installs.
+struct PanicHold;
+
+impl PanicHold {
+    /// Ends the hold and writes each kept report to `writer`, in order. The first write that fails ends the
+    /// function, and the reports are gone all the same.
+    fn release_to(&self, writer: &mut dyn Write) {
+        // Taken first, so that the lock is not held while writing.
+        let reports = held().take().unwrap_or_default();
+        for report in reports {
+            if writer.write_all(report.as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl HoldPanics for PanicHold {
+    fn hold(&self) {
+        held().get_or_insert_default();
+    }
+
+    fn release(&self) {
+        self.release_to(&mut io::stderr());
+    }
+}
+
+/// Replaces the process's panic hook with one that writes nothing for an armed thread, nor, while the panic hold
+/// is on, for any other.
 ///
 /// For a panic on an armed thread the hook stores the message with its location, and a backtrace captured as
-/// the process's backtrace variables ask, in that thread's slot. A panic on any other thread goes to the hook
-/// that was installed before.
+/// the process's backtrace variables ask, in that thread's slot. A panic on any other thread is kept for
+/// [`PanicHold`] while the hold is on, and goes to the hook that was installed before while it is off.
 fn install_panic_hook() {
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
-        if !store(info) {
+        if !store(info) && !keep(info) {
             previous(info);
         }
     }));
+}
+
+/// Keeps the report of the panic of `info` when the hold is on, and answers whether it is.
+///
+/// The report is formatted here, because `info` does not outlive the hook, in the layout of the standard
+/// library's hook.
+fn keep(info: &PanicHookInfo<'_>) -> bool {
+    let mut held = held();
+    let Some(reports) = held.as_mut() else {
+        return false;
+    };
+    let thread = thread::current();
+    let name = thread.name().unwrap_or("<unnamed>");
+    let at = info
+        .location()
+        .map(|location| format!(" at {location}"))
+        .unwrap_or_default();
+    let text = payload_text(info.payload());
+    let mut report = format!("\nthread '{name}' panicked{at}:\n{text}\n");
+    let backtrace = Backtrace::capture();
+    if backtrace.status() == BacktraceStatus::Captured {
+        report.push_str(&line_ended(format!("stack backtrace:\n{backtrace}")));
+    }
+    reports.push(report);
+    true
 }
 
 /// Stores the panic of `info` in the slot of the panicking thread, and answers whether that thread has one.
@@ -351,7 +413,7 @@ fn payload_text(payload: &(dyn Any + Send)) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Once;
+    use std::sync::{Once, RwLock};
 
     use winter_workspace_core::{ParseFault, Usage, UsageError};
 
@@ -382,6 +444,21 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&thread)
+    }
+
+    /// The hold is one for the process: a test that turns it on takes this for writing, and a test that asserts
+    /// that a panic of an unarmed thread is forwarded takes it for reading.
+    static HOLD_USE: RwLock<()> = RwLock::new(());
+
+    /// Panics on a new unarmed thread named `name` with `message`, and returns the id of that thread.
+    fn panic_on_thread(name: &str, message: &'static str) -> ThreadId {
+        let joined = thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || -> () { panic!("{message}") })
+            .expect("a thread");
+        let id = joined.thread().id();
+        assert!(joined.join().is_err());
+        id
     }
 
     /// A stderr whose every write fails, and that counts them.
@@ -572,6 +649,7 @@ mod tests {
     fn a_panic_on_a_thread_that_is_not_armed_reaches_the_previous_hook_and_leaves_the_armed_slot_empty()
      {
         install();
+        let _hold_off = HOLD_USE.read().unwrap_or_else(PoisonError::into_inner);
         let armed = thread::current().id();
         let mut other = None;
         let mut slot_is_empty = false;
@@ -597,6 +675,75 @@ mod tests {
         let other = other.expect("the id of the thread that panicked");
         assert!(was_forwarded(other));
         assert!(slots().iter().all(|(thread, _)| *thread != other));
+    }
+
+    // The tests of the hold assert nothing until it is released: a failed assertion of theirs would be kept.
+
+    #[test]
+    fn a_held_panic_of_an_unarmed_thread_is_kept_from_the_previous_hook_and_written_at_release_in_order()
+     {
+        install();
+        let _hold_on = HOLD_USE.write().unwrap_or_else(PoisonError::into_inner);
+
+        PanicHold.hold();
+        let first = panic_on_thread("first", "the first worker gave up");
+        PanicHold.hold();
+        let second = panic_on_thread("second", "the second worker gave up");
+        let mut written = Vec::new();
+        PanicHold.release_to(&mut written);
+        let mut again = Vec::new();
+        PanicHold.release_to(&mut again);
+
+        assert!(!was_forwarded(first));
+        assert!(!was_forwarded(second));
+        let written = text(written);
+        let at = |name: &str, message: &str| {
+            let head = format!("\nthread '{name}' panicked at {}:", file!());
+            let head = written.find(&head).expect("the head of the report");
+            let message = written.find(message).expect("the message of the report");
+            assert!(head < message, "{written}");
+            head
+        };
+        assert!(
+            at("first", "the first worker gave up") < at("second", "the second worker gave up"),
+            "{written}"
+        );
+        assert!(written.ends_with('\n'), "{written}");
+        assert_eq!(text(again), "");
+    }
+
+    #[test]
+    fn a_panic_after_the_release_reaches_the_previous_hook() {
+        install();
+        let _hold_on = HOLD_USE.write().unwrap_or_else(PoisonError::into_inner);
+
+        PanicHold.hold();
+        PanicHold.release_to(&mut Vec::new());
+        let thread = panic_on_thread("after", "a panic after the release");
+
+        assert!(was_forwarded(thread));
+    }
+
+    #[test]
+    fn a_panic_of_an_armed_thread_is_stored_and_not_kept_while_the_hold_is_on() {
+        install();
+        let _hold_on = HOLD_USE.write().unwrap_or_else(PoisonError::into_inner);
+        let mut stderr = Vec::new();
+
+        PanicHold.hold();
+        let code = conclude(
+            || panic!("the armed thread gave up"),
+            || Ok(()),
+            &mut stderr,
+        );
+        let mut kept = Vec::new();
+        PanicHold.release_to(&mut kept);
+
+        assert_eq!(code, 1);
+        let stderr = text(stderr);
+        assert!(stderr.starts_with("error: panicked at "), "{stderr}");
+        assert!(stderr.contains("the armed thread gave up"), "{stderr}");
+        assert!(!text(kept).contains("the armed thread gave up"));
     }
 
     #[test]

@@ -434,6 +434,17 @@ pub enum CommandError {
     Provision(#[from] ProvisionCommandError),
     #[error(transparent)]
     Lint(#[from] LintScopeError),
+    #[error(transparent)]
+    Dashboard(#[from] DashboardError),
+}
+
+/// Why the dashboard could not run on the terminal.
+#[derive(Debug, thiserror::Error)]
+pub enum DashboardError {
+    #[error("the dashboard needs a terminal")]
+    NoTerminal,
+    #[error("terminal: {0}")]
+    Terminal(#[source] std::io::Error),
 }
 
 /// A refusal of `provision` or `clean` before any phase starts.
@@ -3391,6 +3402,24 @@ mod tests {
 
         assert_eq!(ending.error_type(), Some("Command"));
         assert_eq!(ending.exit_code(), 1);
+    }
+
+    #[test]
+    fn each_dashboard_error_ends_as_a_command_failure_with_its_message() {
+        let cases = [
+            (DashboardError::NoTerminal, "the dashboard needs a terminal"),
+            (
+                DashboardError::Terminal(std::io::Error::other("the draw failed")),
+                "terminal: the draw failed",
+            ),
+        ];
+        for (error, message) in cases {
+            let ending = Termination::Command(Box::new(CommandError::from(error)));
+
+            assert_eq!(ending.error_type(), Some("Command"), "{message}");
+            assert_eq!(ending.exit_code(), 1, "{message}");
+            assert_eq!(ending.diagnostic(), Some(format!("error: {message}")));
+        }
     }
 
     #[test]
