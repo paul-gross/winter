@@ -29,11 +29,6 @@ pub(crate) mod text;
 pub(crate) mod work;
 pub(crate) mod workspace;
 
-fn screen_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 /// What every screen of the dashboard implements.
 pub(crate) trait Screen {
     /// The instance id drawn when the screen was built (`Work`, `Ticket`); never `SESSION`.
