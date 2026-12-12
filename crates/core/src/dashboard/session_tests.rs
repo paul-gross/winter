@@ -556,6 +556,7 @@ struct Seen {
     screen: String,
     screens: Vec<String>,
     snaps: Vec<String>,
+    snap_buffers: Vec<Buffer>,
     timeouts: Vec<Duration>,
     opened: bool,
 }
@@ -690,6 +691,8 @@ impl Terminal for Scripted<'_, '_> {
                     let mut seen = locked(&self.opener.seen);
                     let screen = seen.screen.clone();
                     seen.snaps.push(screen);
+                    seen.snap_buffers
+                        .push(self.inner.frames.last().expect("a flushed frame").clone());
                 }
                 Step::Do(action) => action(),
                 Step::Fail => return Err(io::Error::other("the read failed")),

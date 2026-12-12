@@ -4797,7 +4797,82 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error lines in the body and reproduce the edited
    tables; the existing notice may remain briefly, but is gone in `agent-repaired-later`. Reopening agrees. The
    dashboard topic explains that `M` opens the agent view. All snapshot comparisons
-   pass, and both `q` keys restore the terminal with exit 0. Retain commands, outputs, captures, and comparisons.
+   pass, and both `q` keys restore the terminal with exit 0.
+
+   **Focus and viewport.** Capture styles as well as text: the focused cursor row is reversed. Each snapshot pair
+   surrounds observations only; the local configuration edits between pairs are intentional.
+
+   ```bash
+   styled() { shot "$1" "${2:-1}"; t capture-pane -e -p -t d >"$evidence/styled-$1.txt"; }
+   t resize-window -t d -x 260 -y 60
+   launch agent-nav
+   agent_snapshot >"$evidence/nav.before"
+   t send-keys -t d M; styled nav-open 2
+   t send-keys -t d l Right C-NPage; styled nav-fit
+   same nav-open nav-fit
+   t send-keys -t d BTab; styled nav-body
+   t send-keys -t d Tab; styled nav-code
+   t send-keys -t d Tab; styled nav-global
+   t send-keys -t d Tab; styled nav-effective
+   t send-keys -t d Tab; styled nav-wrap
+   t send-keys -t d BTab; styled nav-reverse
+   t send-keys -t d BTab BTab C-End j; styled nav-cross-global
+   t send-keys -t d C-End j; styled nav-cross-effective
+   t send-keys -t d k; styled nav-cross-back
+   t send-keys -t d C-Home j; styled nav-selected
+   t send-keys -t d r; styled nav-retained 2
+   t resize-window -t d -x 80 -y 24
+   styled nav-narrow
+   t send-keys -t d l; styled nav-one-column
+   t send-keys -t d Right; styled nav-two-columns
+   t send-keys -t d C-NPage; styled nav-page-right
+   t send-keys -t d End; styled nav-right
+   t send-keys -t d Home; styled nav-left
+   t resize-window -t d -x 80 -y 10
+   t send-keys -t d BTab BTab End; styled nav-body-end
+   t send-keys -t d Tab; styled nav-reveal
+   agent_snapshot >"$evidence/nav.after"
+   cmp "$evidence/nav.before" "$evidence/nav.after"
+   t resize-window -t d -x 260 -y 60
+   cat >>"$ws/.winter/config.local.toml" <<'TOML'
+   [model_tiers.zeta]
+   codex = "zeta-model"
+   TOML
+   agent_snapshot >"$evidence/nav-zeta.before"
+   t send-keys -t d Tab r; styled nav-zeta-load 2
+   t send-keys -t d C-End; styled nav-zeta-selected
+   agent_snapshot >"$evidence/nav-zeta.after"
+   cmp "$evidence/nav-zeta.before" "$evidence/nav-zeta.after"
+   cp "$base/local.good" "$ws/.winter/config.local.toml"
+   agent_snapshot >"$evidence/nav-clamp.before"
+   t send-keys -t d r; styled nav-clamp 2
+   agent_snapshot >"$evidence/nav-clamp.after"
+   cmp "$evidence/nav-clamp.before" "$evidence/nav-clamp.after"
+   t send-keys -t d q
+   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
+   agent_snapshot >"$evidence/nav-first-error.before"
+   t send-keys -t d M; styled nav-first-error 2
+   agent_snapshot >"$evidence/nav-first-error.after"
+   cmp "$evidence/nav-first-error.before" "$evidence/nav-first-error.after"
+   cp "$base/config.good" "$ws/.winter/config.toml"
+   agent_snapshot >"$evidence/nav-first-recovery.before"
+   t send-keys -t d r; styled nav-first-recovery 2
+   agent_snapshot >"$evidence/nav-first-recovery.after"
+   cmp "$evidence/nav-first-recovery.before" "$evidence/nav-first-recovery.after"
+   t send-keys -t d q q; ended agent-nav
+   t resize-window -t d -x 140 -y 40
+   ```
+
+   On the wide frame, the initial reversed row is the first code default. Tab cycles body, code, global, effective,
+   body; BackTab reverses the chain. From the last code row `j` selects the first global row; from the last global row
+   `j` selects the first effective row, and `k` returns to the last global row. Refresh retains the selected second
+   global row. On the wide frame, `l`, Right, and Ctrl+PageDown leave the fitting table unchanged (`same`). In the
+   narrow frame, `l` and Right each move one column, Ctrl+PageDown moves a frame width, End reveals the right edge, and
+   Home returns to the left edge. At 80 by 10, body End reveals the unmatched override and Tab reveals the focused
+   table. With `zeta` selected, removing it and
+   refreshing leaves focus on global overrides and selects its new last row. A failed first load has no selected table;
+   after repair and refresh the first code-default row is selected. Every snapshot comparison passes, and `ended`
+   reports exit 0 and restored terminal modes. Retain commands, outputs, styled captures, and comparisons.
 
 9. **Session tracing.**
 

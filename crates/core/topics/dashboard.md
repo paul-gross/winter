@@ -41,6 +41,21 @@ The detail of one standalone or source checkout.
 - `r`: refresh now. `L`: open the failure history. `q`: go back.
 - Up, Down, PageUp, PageDown, Home, and End: scroll.
 
+### Agent view
+
+`M` on the workspace opens the code defaults, global overrides, and effective agent matrix, with copy states, unmatched
+overrides, and a legend. Opening the view and `r` reread the configuration and copies. A load error appears in the view
+and is kept in failure history; a refresh keeps the focused table and row where possible.
+
+These movement keys and `q` are fixed:
+
+- Tab and Shift+Tab cycle focus between the body and the three tables; `q` goes back.
+- In a table, Up/Down or `k`/`j` move between rows and cross to the preceding or next nonempty table at an edge.
+  PageUp/PageDown and Ctrl+Home/Ctrl+End move within the table.
+- In a table wider than the terminal, Left/Right or `h`/`l` scroll horizontally; Home/End jump to either edge and
+  Ctrl+PageUp/Ctrl+PageDown move a screen width.
+- On the body, Up/Down, PageUp/PageDown, and Home/End scroll vertically when its contents do not fit.
+
 ### Failure history
 
 Every failure of the session, newest first, with the detail of the selected one.

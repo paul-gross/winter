@@ -12,10 +12,22 @@ use super::*;
 use crate::agent_cells::{Segment, Tables};
 use crate::config_load;
 use crate::dashboard::history::History;
+use crate::dashboard::work::SharedPorts;
 use crate::dashboard::{Clock, Notices};
 use crate::files::MemoryFiles;
 use crate::logging::Log;
+use crate::process::ProcessEnv;
+use crate::programs::{Call, Finished, RunPrograms};
 use crate::services::host::MemoryHost;
+use crate::trace::NoTrace;
+use std::sync::{atomic::AtomicBool, mpsc};
+
+struct NoPrograms;
+impl RunPrograms for NoPrograms {
+    fn run(&self, _: &Call<'_>) -> std::io::Result<Finished> {
+        unreachable!()
+    }
+}
 
 fn draw(tables: Tables, width: u16) -> Buffer {
     let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
@@ -31,6 +43,14 @@ fn draw(tables: Tables, width: u16) -> Buffer {
         id: 1,
         tables: Some(tables),
         error: None,
+        focus: Focus::Body,
+        rows: [0; 3],
+        offset: [0; 3],
+        scroll: [0; 3],
+        top: 0,
+        width: 0,
+        height: 0,
+        reveal: false,
     };
     let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
     terminal.draw(|frame| view.render(frame, &session)).unwrap();
@@ -191,4 +211,316 @@ fn every_harness_column_matches_shared_rows() {
             }
         }
     }
+}
+
+#[test]
+fn navigation_focus_and_viewport_rules() {
+    let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
+    let host = MemoryHost::default();
+    let env = ProcessEnv::from_vars([]);
+    let mut session = Session {
+        title: "test".into(),
+        launch: config_load::load(&files, Path::new("/ws")).unwrap(),
+        history: History::default(),
+        notices: Notices::default(),
+        clock: Clock::new(&host, UtcOffset::UTC),
+    };
+    let rows = |n| {
+        (0..n)
+            .map(|_| Row {
+                first: "row".into(),
+                middle: String::new(),
+                harnesses: Default::default(),
+            })
+            .collect()
+    };
+    let tables = Tables {
+        code_defaults: rows(4),
+        global_overrides: rows(2),
+        effective: rows(3),
+        unmatched: vec!["missing".into()],
+    };
+    let mut view = AgentView {
+        id: 1,
+        tables: Some(tables),
+        error: None,
+        focus: Focus::Body,
+        rows: [0; 3],
+        offset: [0; 3],
+        scroll: [0; 3],
+        top: 0,
+        width: 80,
+        height: 5,
+        reveal: false,
+    };
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (sender, _) = mpsc::channel();
+        let mut work = Work::new(
+            scope,
+            sender,
+            &stop,
+            SharedPorts {
+                files: &files,
+                programs: &NoPrograms,
+                tracer: &NoTrace,
+                host: &host,
+                start: Path::new("/ws"),
+                env: &env,
+                log: Log::DEFAULT,
+            },
+        );
+        let key = |code| Key {
+            code,
+            modifiers: Modifiers::default(),
+        };
+        let ctrl = |code| Key {
+            code,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            },
+        };
+        let send =
+            |view: &mut AgentView, session: &mut Session<'_>, work: &mut Work<'_, '_>, key| {
+                assert!(view.takes(key));
+                assert!(matches!(
+                    view.on_key(key, session, work),
+                    Some(Transition::Stay)
+                ));
+            };
+        assert!(!view.takes(key(KeyCode::Char('j'))));
+        send(&mut view, &mut session, &mut work, key(KeyCode::End));
+        assert_eq!(view.top, view.content_height() - view.height);
+        send(&mut view, &mut session, &mut work, key(KeyCode::Tab));
+        assert_eq!(view.focus, Focus::Table(TableId::CodeDefaults));
+        send(&mut view, &mut session, &mut work, ctrl(KeyCode::End));
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('j')));
+        assert_eq!(
+            (view.focus, view.rows[1]),
+            (Focus::Table(TableId::GlobalOverrides), 0)
+        );
+        send(&mut view, &mut session, &mut work, ctrl(KeyCode::End));
+        send(&mut view, &mut session, &mut work, key(KeyCode::Down));
+        assert_eq!(
+            (view.focus, view.rows[2]),
+            (Focus::Table(TableId::Effective), 0)
+        );
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('k')));
+        assert_eq!(
+            (view.focus, view.rows[1]),
+            (Focus::Table(TableId::GlobalOverrides), 1)
+        );
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('l')));
+        assert_eq!(view.offset[1], 1);
+        send(&mut view, &mut session, &mut work, ctrl(KeyCode::PageDown));
+        assert_eq!(view.offset[1], 81);
+        send(&mut view, &mut session, &mut work, key(KeyCode::End));
+        assert_eq!(view.offset[1], 120);
+        send(&mut view, &mut session, &mut work, key(KeyCode::Home));
+        assert_eq!(view.offset[1], 0);
+        view.after_load();
+        assert_eq!(
+            (view.focus, view.rows),
+            (Focus::Table(TableId::GlobalOverrides), [0, 1, 0])
+        );
+        view.tables.as_mut().unwrap().global_overrides.truncate(1);
+        view.after_load();
+        assert_eq!(view.rows[1], 0);
+        view.width = 210;
+        assert!(!view.takes(key(KeyCode::Char('l'))));
+        assert!(view.takes(key(KeyCode::End)));
+        view.focus = Focus::Body;
+        view.rows = [3, 1, 2];
+        view.after_load();
+        assert_eq!(
+            (view.focus, view.rows),
+            (Focus::Table(TableId::CodeDefaults), [0, 0, 0])
+        );
+        let shifted_tab = Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        };
+        send(&mut view, &mut session, &mut work, shifted_tab);
+        assert_eq!(view.focus, Focus::Body);
+        send(&mut view, &mut session, &mut work, key(KeyCode::BackTab));
+        assert_eq!(view.focus, Focus::Table(TableId::Effective));
+        view.rows[2] = 2;
+        view.offset[2] = 120;
+        view.reveal = true;
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal.draw(|frame| view.render(frame, &session)).unwrap();
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
+        let mut terminal = Terminal::new(TestBackend::new(210, 12)).unwrap();
+        terminal.draw(|frame| view.render(frame, &session)).unwrap();
+        assert_eq!(view.offset[2], 0);
+        assert!(
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+        );
+        for focus in [
+            Focus::Body,
+            Focus::Table(TableId::CodeDefaults),
+            Focus::Table(TableId::GlobalOverrides),
+            Focus::Table(TableId::Effective),
+        ] {
+            view.focus = focus;
+            for code in [KeyCode::Char('x'), KeyCode::Esc] {
+                assert!(!view.takes(key(code)));
+                assert!(view.on_key(key(code), &mut session, &mut work).is_none());
+            }
+        }
+        // Tab includes empty tables and wraps in both directions.
+        view.focus = Focus::Body;
+        view.tables.as_mut().unwrap().global_overrides.clear();
+        for expected in [
+            Focus::Table(TableId::CodeDefaults),
+            Focus::Table(TableId::GlobalOverrides),
+            Focus::Table(TableId::Effective),
+            Focus::Body,
+        ] {
+            send(&mut view, &mut session, &mut work, key(KeyCode::Tab));
+            assert_eq!(view.focus, expected);
+        }
+        for expected in [
+            Focus::Table(TableId::Effective),
+            Focus::Table(TableId::GlobalOverrides),
+            Focus::Table(TableId::CodeDefaults),
+            Focus::Body,
+        ] {
+            send(&mut view, &mut session, &mut work, key(KeyCode::BackTab));
+            assert_eq!(view.focus, expected);
+        }
+        view.height = 3;
+        view.focus = Focus::Table(TableId::CodeDefaults);
+        view.rows[0] = 3;
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('j')));
+        assert_eq!(view.focus, Focus::Table(TableId::Effective));
+        assert_eq!(view.rows[2], 0);
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('k')));
+        assert_eq!(
+            (view.focus, view.rows[0]),
+            (Focus::Table(TableId::CodeDefaults), 3)
+        );
+        send(&mut view, &mut session, &mut work, ctrl(KeyCode::Home));
+        send(&mut view, &mut session, &mut work, key(KeyCode::PageDown));
+        assert_eq!((view.rows[0], view.scroll[0]), (2, 1));
+        send(&mut view, &mut session, &mut work, key(KeyCode::PageDown));
+        assert_eq!((view.rows[0], view.scroll[0]), (3, 2));
+        send(&mut view, &mut session, &mut work, key(KeyCode::PageUp));
+        assert_eq!((view.rows[0], view.scroll[0]), (1, 1));
+        send(&mut view, &mut session, &mut work, key(KeyCode::Enter));
+        assert_eq!(view.rows[0], 1);
+        view.focus = Focus::Table(TableId::GlobalOverrides);
+        for code in [KeyCode::PageDown, KeyCode::PageUp] {
+            send(&mut view, &mut session, &mut work, key(code));
+            assert_eq!(view.rows[1], 0);
+        }
+        for code in [KeyCode::Home, KeyCode::End] {
+            send(&mut view, &mut session, &mut work, ctrl(code));
+            assert_eq!(view.rows[1], 0);
+        }
+        view.focus = Focus::Table(TableId::Effective);
+        send(&mut view, &mut session, &mut work, ctrl(KeyCode::End));
+        send(&mut view, &mut session, &mut work, key(KeyCode::Char('j')));
+        assert_eq!(
+            (view.focus, view.rows[2]),
+            (Focus::Table(TableId::Effective), 2)
+        );
+
+        for width in [80, 210] {
+            view.width = width;
+            for code in [
+                KeyCode::Char('h'),
+                KeyCode::Char('l'),
+                KeyCode::Left,
+                KeyCode::Right,
+            ] {
+                let taken = width < 200;
+                assert_eq!(view.takes(key(code)), taken);
+                assert_eq!(
+                    view.on_key(key(code), &mut session, &mut work).is_some(),
+                    taken
+                );
+            }
+            for code in [KeyCode::PageUp, KeyCode::PageDown] {
+                let taken = width < 200;
+                assert_eq!(view.takes(ctrl(code)), taken);
+                assert_eq!(
+                    view.on_key(ctrl(code), &mut session, &mut work).is_some(),
+                    taken
+                );
+            }
+            for code in [KeyCode::Home, KeyCode::End] {
+                send(&mut view, &mut session, &mut work, key(code));
+            }
+        }
+        view.focus = Focus::Body;
+        view.height = 3;
+        view.top = 0;
+        for code in [
+            KeyCode::Down,
+            KeyCode::PageDown,
+            KeyCode::End,
+            KeyCode::Up,
+            KeyCode::PageUp,
+            KeyCode::Home,
+        ] {
+            send(&mut view, &mut session, &mut work, key(code));
+            assert!(view.top <= view.content_height().saturating_sub(view.height));
+        }
+        assert_eq!(view.top, 0);
+        for code in [
+            KeyCode::Char('h'),
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Enter,
+        ] {
+            assert!(!view.takes(key(code)));
+            assert!(view.on_key(key(code), &mut session, &mut work).is_none());
+        }
+        view.height = 100;
+        for code in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Home,
+            KeyCode::End,
+        ] {
+            assert!(!view.takes(key(code)));
+            assert!(view.on_key(key(code), &mut session, &mut work).is_none());
+        }
+        view.focus = Focus::Table(TableId::CodeDefaults);
+        view.top = 0;
+        view.offset[0] = 0;
+        view.reveal = true;
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        terminal.draw(|frame| view.render(frame, &session)).unwrap();
+        assert!((1..6).any(|y| line(terminal.backend().buffer(), y).contains("tier")));
+        view.offset[0] = 27;
+        terminal.draw(|frame| view.render(frame, &session)).unwrap();
+        assert!(!(1..6).any(|y| line(terminal.backend().buffer(), y).contains("tier")));
+        view.focus = Focus::Table(TableId::Effective);
+        view.top = 0;
+        view.reveal = true;
+        terminal.draw(|frame| view.render(frame, &session)).unwrap();
+        assert!(view.top > 0);
+        assert!(view.table_start(2) >= view.top);
+        assert!(view.table_start(2) + view.table_height(2) <= view.top + view.height);
+    });
 }
