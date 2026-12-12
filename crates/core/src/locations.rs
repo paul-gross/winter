@@ -758,7 +758,7 @@ mod tests {
             ["symbolic-ref", ..] => ended(0, b"main\n", b""),
             ["rev-parse", ..] => ended(0, b"1234\n", b""),
             ["diff", "--cached", ..] => ended(0, b"both.txt\0new name.txt\0", b""),
-            ["diff", ..] => ended(0, b"both.txt\0changed.txt\0", b""),
+            ["status", ..] => ended(0, b"1 .M N... 100644 100644 100644 a b both.txt\x001 .M N... 100644 100644 100644 a b changed.txt\0", b""),
             ["ls-files", ..] => ended(0, b"new.txt\0dir/one\0dir/two\0", b""),
             ["config", "--get", "branch.main.remote"] => ended(0, b"origin\n", b""),
             ["config", "--get", "branch.main.merge"] => ended(0, b"refs/heads/main\n", b""),
@@ -796,7 +796,7 @@ mod tests {
                 "symbolic-ref --quiet --short HEAD",
                 "rev-parse --verify --quiet HEAD",
                 "diff --cached --name-only -z -M HEAD",
-                "diff --name-only -z",
+                "status --porcelain=v2 --untracked-files=no -z",
                 "ls-files --others --exclude-standard -z",
                 "config --get branch.main.remote",
                 "config --get branch.main.merge",
@@ -902,7 +902,7 @@ mod tests {
             [
                 "symbolic-ref --quiet --short HEAD",
                 "rev-parse --verify --quiet HEAD",
-                "diff --name-only -z",
+                "status --porcelain=v2 --untracked-files=no -z",
                 "ls-files --others --exclude-standard -z",
                 "config --get branch.main.remote",
             ]

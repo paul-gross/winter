@@ -3,7 +3,9 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 
 use serde_json::{Value, json};
 use winter_workspace_core::Termination;
@@ -204,6 +206,85 @@ impl Fixture {
         assert_valid(&document);
         (document, ended)
     }
+}
+
+#[test]
+fn status_observes_clean_checkouts_without_refreshing_their_indexes() {
+    let fixture = Fixture::new();
+    let checkouts = ["projects/api", "alpha/api", "lib"];
+    let indexes: Vec<_> = checkouts
+        .iter()
+        .map(|checkout| {
+            let root = fixture.root.join(checkout);
+            let tracked = fs::File::options()
+                .write(true)
+                .open(root.join("README"))
+                .expect("tracked file");
+            tracked
+                .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
+                .expect("stale stat information");
+            let index = fixture
+                .git_support()
+                .run(&root, &["rev-parse", "--git-path", "index"])
+                .expect("index path");
+            root.join(index.trim())
+        })
+        .collect();
+    let before: Vec<_> = indexes
+        .iter()
+        .map(|path| {
+            let meta = fs::metadata(path).expect("index");
+            (
+                meta.ino(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                fs::read(path).expect("index bytes"),
+            )
+        })
+        .collect();
+
+    let (document, ended) = fixture.document(&[]);
+    assert_exit(&ended, 0);
+    assert_eq!(row(&document, "alpha", "api")["dirty"], 0);
+    for (path, expected) in indexes.iter().zip(before) {
+        assert_eq!(
+            {
+                let meta = fs::metadata(path).expect("index");
+                (
+                    meta.ino(),
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                    fs::read(path).expect("index bytes"),
+                )
+            },
+            expected,
+            "index changed: {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn standalone_dirty_counts_distinct_staged_and_worktree_paths() {
+    let fixture = Fixture::new();
+    for name in ["both", "deleted", "renamed"] {
+        fixture.write(&format!("lib/{name}"), "original\n");
+    }
+    fixture.git("lib", &["add", "."]);
+    fixture.git("lib", &["commit", "-m", "tracked files"]);
+    fixture.write("lib/both", "staged\n");
+    fixture.git("lib", &["add", "both"]);
+    fixture.write("lib/both", "unstaged\n");
+    fs::remove_file(fixture.root.join("lib/deleted")).expect("delete tracked file");
+    fixture.git("lib", &["mv", "renamed", "new-name"]);
+    fixture.write("lib/untracked", "new\n");
+
+    let (document, _) = fixture.document(&[]);
+    assert_eq!(document["standalones"][0]["dirty"], 4);
 }
 
 /// The row of the worktree of `repo` in the environment `env`.

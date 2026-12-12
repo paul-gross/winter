@@ -4587,6 +4587,12 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 1. **Screens, keys, and the restored terminal.**
 
    ```bash
+   snapshot_fresh() {
+     (cd "$ws" && find . -printf '%y %p %l\n' | LC_ALL=C sort
+      cd "$ws" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+      cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | LC_ALL=C sort)
+   }
+   snapshot_fresh >"$evidence/first-session.before"
    launch keys; shot 1-open 0
    t resize-window -t d -x 140 -y 40; shot 1-resized
    t send-keys -t d t; shot 1-t1; t send-keys -t d t; shot 1-t2; t send-keys -t d t; shot 1-t3
@@ -4597,9 +4603,14 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    t send-keys -t d Tab Enter; shot 1-environment; t send-keys -t d q; shot 1-environment-q
    t send-keys -t d M; shot 1-M; t send-keys -t d q; shot 1-M-q; same 1-environment-q 1-M-q
    t send-keys -t d q; ended keys
+   snapshot_fresh >"$evidence/first-session.after"
+   cmp "$evidence/first-session.before" "$evidence/first-session.after"
    launch redirected ">$(printf %q "$evidence/redirected.stdout")"; shot 1-redirected 0
    t send-keys -t d q; ended redirected; wc -c <"$evidence/redirected.stdout"
    ```
+
+   The first-session snapshots must compare equal, including Git index hashes, inodes, and timestamps. The first
+   snapshot precedes the very first dashboard launch, not a warmed-up session; retain both as evidence.
 
    `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace`, `lib`, and `kit`, the grid
    `Feature Repositories — auto→repos-as-columns` with `Alpha ○` and `Beta ○`, the legend, `Services  ○ alpha  ○ beta`,
