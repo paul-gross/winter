@@ -395,6 +395,7 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
                     ("r".into(), "Refresh"),
                     ("L".into(), "Log"),
                     ("t".into(), "Cycle layout"),
+                    ("M".into(), "Agent matrix"),
                     ("q".into(), "Quit")
                 ]
             );
@@ -406,7 +407,7 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
 fn keys_and_actions_open_details_history_and_quit() {
     let rig = Rig::new("repos-as-rows");
     run(&rig, |run| {
-        assert!(!run.screen.handles(ActionId("workspace.open_agent_matrix")));
+        assert!(run.screen.handles(ActionId("workspace.open_agent_matrix")));
         assert!(run.key(key(KeyCode::Char('x'))).is_none());
         assert!(matches!(run.action("app.quit"), Transition::Quit));
         let Transition::Push(history) = run.action("workspace.open_log") else {
@@ -519,7 +520,7 @@ fn takes_matches_the_key_matrix_in_loading_and_both_shown_focuses() {
         assert_eq!(taken(&run.screen), expected);
         run.action("workspace.jump_prev");
         assert_eq!(taken(&run.screen), expected);
-        assert!(!run.screen.handles(ActionId("workspace.open_agent_matrix")));
+        assert!(run.screen.handles(ActionId("workspace.open_agent_matrix")));
     });
 }
 

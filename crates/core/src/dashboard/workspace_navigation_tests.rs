@@ -106,7 +106,10 @@ fn default_dispatch_jumps_and_focus_handoff_preserve_both_cursors() {
         run.key(key(KeyCode::Up));
         run.key(key(KeyCode::Up));
         assert!(selected(&run.buffer(), "two"));
-        assert!(dispatch(run, key(KeyCode::Char('M'))).is_none());
+        assert!(matches!(
+            dispatch(run, key(KeyCode::Char('M'))),
+            Some(Transition::Push(_))
+        ));
         assert!(matches!(
             dispatch(run, key(KeyCode::Char('t'))),
             Some(Transition::Stay)

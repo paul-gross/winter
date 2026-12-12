@@ -1029,6 +1029,9 @@ impl Screen for WorkspaceScreen {
             "workspace.open_log" => {
                 return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
             }
+            "workspace.open_agent_matrix" => {
+                return Transition::Push(super::agents::AgentView::open(work));
+            }
             "app.quit" => return Transition::Quit,
             "worktree.open_detail" => return self.open(),
             "workspace.jump_prev" if self.overview().is_some() => self.focus = Focus::Table,
@@ -1158,6 +1161,7 @@ impl Screen for WorkspaceScreen {
             action.0,
             "workspace.refresh"
                 | "workspace.open_log"
+                | "workspace.open_agent_matrix"
                 | "workspace.cycle_layout"
                 | "app.quit"
                 | "worktree.open_detail"

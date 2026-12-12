@@ -1,5 +1,8 @@
 //! The dashboard's session, run over a context of in-memory ports and a terminal that answers a script.
 
+#[path = "agent_session_extra_tests.rs"]
+mod agent_session_extra_tests;
+
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +36,362 @@ const SIZE: Size = Size {
 };
 const WORKSPACE: &str = "Standalone Repositories";
 const HISTORY: &str = "No errors captured in this session.";
+
+#[test]
+fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace() {
+    let rig = Rig::new();
+    let files = &rig.files;
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        Step::Wait("fable"),
+        Step::Snap,
+        Step::Do(Box::new(move || {
+            files.put("/ws/.winter/config.toml", b"[[broken")
+        })),
+        press('r'),
+        Step::Wait("config error:"),
+        Step::Snap,
+        Step::Do(Box::new(move || {
+            files.put("/ws/.winter/config.toml", CONFIG.as_bytes())
+        })),
+        press('r'),
+        Step::Hold(Box::new(|| rig.roots.ended() >= 4)),
+        Step::Pass(Duration::from_millis(200)),
+        Step::Wait("fable"),
+        Step::Snap,
+        press('i'),
+        Step::Snap,
+        press('q'),
+        Step::Wait(WORKSPACE),
+        press('L'),
+        Step::Wait("AgentMatrixScreen.open"),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains("Code defaults"));
+    assert!(ran.seen.snaps[1].contains("fable"));
+    assert!(ran.seen.snaps[1].contains("config error:"));
+    assert!(!ran.seen.snaps[2].contains("config error:"));
+    assert_eq!(ran.seen.snaps[2], ran.seen.snaps[3]);
+    assert!(ran.seen.snaps[4].contains("AgentMatrixScreen.open"));
+    let roots = locked(&rig.roots.opened);
+    assert_eq!(
+        roots
+            .iter()
+            .filter(|root| root.name == roots::LOAD_AGENT_MATRIX)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn agent_matrix_first_load_failure_is_visible_and_recorded() {
+    let rig = Rig::new();
+    let files = &rig.files;
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(move || {
+            files.put("/ws/.winter/config.toml", b"[[broken")
+        })),
+        press('M'),
+        Step::Wait("config error:"),
+        Step::Snap,
+        press('q'),
+        press('L'),
+        Step::Wait("AgentMatrixScreen.open"),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains("config error:"));
+    assert!(!ran.seen.snaps[0].contains("fable"));
+    assert!(ran.seen.snaps[1].contains("AgentMatrixScreen.open"));
+}
+
+#[test]
+fn cancelled_matrix_task_reads_nothing_and_reports_no_effects() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    let rig = Rig::new();
+    let git = Git {
+        behaviour: Behaviour::Clean,
+        gate: &rig.gate,
+        events: &rig.events,
+    };
+    let tracer = Tracer {
+        events: &rig.events,
+        roots: &rig.roots,
+    };
+    let stop = AtomicBool::new(true);
+    thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let mut work = Work::new(
+            scope,
+            sender,
+            &stop,
+            SharedPorts {
+                files: &rig.files,
+                programs: &git,
+                tracer: &tracer,
+                host: &rig.host,
+                start: Path::new("/ws"),
+                env: &rig.env,
+                log: Log::DEFAULT,
+            },
+        );
+        work.start(
+            1,
+            WorkKind::Matrix,
+            roots::LOAD_AGENT_MATRIX,
+            agents::load_matrix,
+        );
+        let done = receiver
+            .recv_timeout(GATE_DEADLINE)
+            .expect("cancelled worker returns");
+        assert!(matches!(done.outcome, work::Outcome::Matrix(None)));
+        assert!(done.diagnostics.is_empty());
+        assert!(work.finish().is_empty());
+    });
+    assert!(rig.files.reads().is_empty());
+    assert!(rig.files.writes().is_empty());
+    let roots = locked(&rig.roots.opened);
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].name, roots::LOAD_AGENT_MATRIX);
+    assert!(roots[0].ended);
+}
+
+#[test]
+fn agent_matrix_warnings_are_replayed_after_terminal_restoration() {
+    let rig = Rig::over(
+        MemoryFiles::default()
+            .with(
+                "/ws/.winter/config.toml",
+                b"[[standalone_repository]]\nname = 'ext'\n",
+            )
+            .with("/ws/ext/winter-ext.toml", b"prefix = 'p'")
+            .with("/ws/ext/agents/bad.md", b"not an agent"),
+    );
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        Step::Wait("fable"),
+        press('q'),
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(
+        ran.stderr.contains("/ws/ext/agents/bad.md"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.position("drop") < ran.position("stderr"));
+    assert!(rig.files.writes().is_empty());
+}
+
+#[test]
+fn matrix_gated_open_and_two_refreshes_accept_only_newest_and_record_stale_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const SHARED: &str = "/ws/.winter/config.toml";
+    const LOCAL: &str = "/ws/.winter/config.local.toml";
+    let mut rig = Rig::new();
+    rig.release_file_on_terminal_drop = Some(LOCAL);
+    let files = &rig.files;
+    files.put(LOCAL, b"");
+    let before = AtomicUsize::new(0);
+    let count = || {
+        files
+            .reads()
+            .iter()
+            .filter(|p| p.as_path() == Path::new(LOCAL))
+            .count()
+    };
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(|| {
+            files.put(
+                SHARED,
+                format!("agent_model_overrides = 3\n{CONFIG}").as_bytes(),
+            );
+            before.store(count(), Ordering::SeqCst);
+            files.hold(LOCAL);
+        })),
+        press('M'),
+        Step::Hold(Box::new(|| count() > before.load(Ordering::SeqCst))),
+        Step::Do(Box::new(|| {
+            files.put(
+                SHARED,
+                format!("{CONFIG}\n[model_tiers.sonnet]\nclaude = 'OLDVALUE'\n").as_bytes(),
+            )
+        })),
+        press('r'),
+        Step::Hold(Box::new(|| count() >= before.load(Ordering::SeqCst) + 2)),
+        Step::Do(Box::new(|| {
+            files.put(
+                SHARED,
+                format!("{CONFIG}\n[model_tiers.sonnet]\nclaude = 'NEWVALUE'\n").as_bytes(),
+            )
+        })),
+        press('r'),
+        Step::Do(Box::new(|| files.release(LOCAL))),
+        Step::Wait("NEWVALUE"),
+        Step::Snap,
+        Step::Hold(Box::new(|| {
+            locked(&rig.roots.opened)
+                .iter()
+                .filter(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
+                .count()
+                == 3
+        })),
+        Step::Pass(Duration::from_millis(200)),
+        Step::Snap,
+        press('q'),
+        press('L'),
+        Step::Wait("AgentMatrixScreen.open"),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    for screen in &ran.seen.snaps[..2] {
+        assert!(screen.contains("NEWVALUE"), "{screen}");
+        assert!(!screen.contains("OLDVALUE"), "{screen}");
+        assert!(!screen.contains("config error"), "{screen}");
+    }
+    assert!(ran.seen.snaps[2].contains("AgentMatrixScreen.open"));
+    assert!(rig.files.writes().is_empty());
+}
+
+fn popped_matrix_completion(bad: bool) -> Ran {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const SHARED: &str = "/ws/.winter/config.toml";
+    const LOCAL: &str = "/ws/.winter/config.local.toml";
+    let mut rig = Rig::new();
+    rig.release_file_on_terminal_drop = Some(LOCAL);
+    rig.files.put(LOCAL, b"");
+    let files = &rig.files;
+    let baseline = AtomicUsize::new(0);
+    let count = || {
+        files
+            .reads()
+            .iter()
+            .filter(|p| p.as_path() == Path::new(LOCAL))
+            .count()
+    };
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(|| {
+            if bad {
+                files.put(
+                    SHARED,
+                    format!("agent_model_overrides = 3\n{CONFIG}").as_bytes(),
+                );
+            }
+            baseline.store(count(), Ordering::SeqCst);
+            files.hold(LOCAL);
+        })),
+        press('M'),
+        Step::Hold(Box::new(|| count() > baseline.load(Ordering::SeqCst))),
+        press('q'),
+        Step::Wait(WORKSPACE),
+        press('L'),
+        Step::Wait(HISTORY),
+        Step::Do(Box::new(|| files.release(LOCAL))),
+        Step::Hold(Box::new(|| {
+            locked(&rig.roots.opened)
+                .iter()
+                .any(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
+        })),
+        Step::Pass(Duration::from_millis(200)),
+        press('r'),
+        Step::Pass(Duration::from_millis(100)),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(files.writes().is_empty());
+    ran
+}
+
+#[test]
+fn popped_matrix_late_failure_records_once_without_notice() {
+    let ran = popped_matrix_completion(true);
+    let screen = &ran.seen.snaps[0];
+    assert_eq!(
+        screen
+            .lines()
+            .filter(|line| line.starts_with("00:00:00") && line.contains("AgentMatrixScreen.open"))
+            .count(),
+        1,
+        "{screen}"
+    );
+    assert!(!screen.contains("config error"), "{screen}");
+}
+
+#[test]
+fn popped_matrix_late_success_leaves_no_history_or_notice() {
+    let ran = popped_matrix_completion(false);
+    let screen = &ran.seen.snaps[0];
+    assert!(screen.contains(HISTORY), "{screen}");
+    assert!(!screen.contains("AgentMatrixScreen.open"), "{screen}");
+    assert!(!screen.contains("config error"), "{screen}");
+}
+
+#[test]
+fn matrix_late_success_cannot_replace_newer_displayed_tables() {
+    const SHARED: &str = "/ws/.winter/config.toml";
+    const AGENT: &str = "/ws/ext/agents/a.md";
+    let mut rig = Rig::over(
+        MemoryFiles::default()
+            .with(SHARED, CONFIG.as_bytes())
+            .with("/ws/.winter/state.toml", b"[env_index]\nalpha = 1\n")
+            .with("/ws/ext/winter-ext.toml", b"prefix = 'p'")
+            .with(AGENT, b"---\nname: alpha\ndescription: test\n---\nbody"),
+    );
+    rig.release_file_on_terminal_drop = Some(AGENT);
+    let files = &rig.files;
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Do(Box::new(|| {
+            files.put(
+                SHARED,
+                format!(
+                    "{CONFIG}\n[model_tiers.sonnet]\nclaude = 'OLDVALUE'\n[[standalone_repository]]\nname = 'ext'\n"
+                )
+                .as_bytes(),
+            );
+            files.hold(AGENT);
+        })),
+        press('M'),
+        Step::Hold(Box::new(|| files.reads().iter().any(|p| p == Path::new(AGENT)))),
+        Step::Do(Box::new(|| {
+            files.put(
+                SHARED,
+                format!("{CONFIG}\n[model_tiers.sonnet]\nclaude = 'NEWVALUE'\n").as_bytes(),
+            );
+        })),
+        press('r'),
+        Step::Wait("NEWVALUE"),
+        Step::Snap,
+        Step::Do(Box::new(|| files.release(AGENT))),
+        Step::Hold(Box::new(|| {
+            locked(&rig.roots.opened)
+                .iter()
+                .filter(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
+                .count()
+                == 2
+        })),
+        Step::Pass(Duration::from_millis(200)),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    for screen in &ran.seen.snaps {
+        assert!(screen.contains("NEWVALUE"), "{screen}");
+        assert!(!screen.contains("OLDVALUE"), "{screen}");
+    }
+    assert!(files.writes().is_empty());
+}
 /// The turns a script waits for the screen before it fails, a millisecond of parking each.
 const PATIENCE: usize = 10_000;
 /// The longest a thread is held at a gate, or waits for one to be reached, before the test fails.
@@ -201,6 +560,7 @@ struct Opener<'r> {
     host: &'r MemoryHost,
     events: &'r Events,
     gate: &'r Gate,
+    release_file: Option<(&'r SessionFiles, &'static str)>,
     fault: Fault,
     script: Mutex<VecDeque<Step<'r>>>,
     seen: Mutex<Seen>,
@@ -237,6 +597,9 @@ struct Scripted<'o, 'r> {
 impl Drop for Scripted<'_, '_> {
     fn drop(&mut self) {
         self.opener.events.note("drop");
+        if let Some((files, path)) = self.opener.release_file {
+            files.release(path);
+        }
         self.opener.gate.open();
     }
 }
@@ -496,6 +859,7 @@ struct Rig {
     source_override: Option<String>,
     behaviour: Behaviour,
     fault: Fault,
+    release_file_on_terminal_drop: Option<&'static str>,
 }
 
 /// What a session ended with and left behind.
@@ -555,6 +919,7 @@ impl Rig {
             source_override: None,
             behaviour: Behaviour::Clean,
             fault: Fault::None,
+            release_file_on_terminal_drop: None,
         }
     }
 
@@ -581,6 +946,9 @@ impl Rig {
             host: &self.host,
             events: &self.events,
             gate: &self.gate,
+            release_file: self
+                .release_file_on_terminal_drop
+                .map(|path| (&self.files, path)),
             fault: self.fault,
             script: Mutex::new(script.into()),
             seen: Mutex::default(),
@@ -1040,7 +1408,7 @@ fn the_footer_reads_the_natives_of_the_top_screen() {
             .map(|screen| last_row(screen))
             .collect::<Vec<_>>(),
         [
-            "r Refresh  L Log  t Cycle layout  q Quit",
+            "r Refresh  L Log  t Cycle layout  M Agent matrix  q Quit",
             "q Back  c Clear  r Refresh"
         ]
     );

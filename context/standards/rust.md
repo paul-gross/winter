@@ -149,9 +149,8 @@ item its own, with a `reason` that names the epic that uses or removes it:
 
 | Item                                            | Ended by                                                                   |
 | ----------------------------------------------- | -------------------------------------------------------------------------- |
-| `WorkKind::Matrix` and `WorkKind::Init`         | `epic:workspace-dashboard/agent-view`                                      |
-| The roots `LOAD_AGENT_MATRIX` and `WS_INIT`     | `epic:workspace-dashboard/agent-view`                                      |
-| `history::record`                               | `epic:workspace-dashboard/agent-view`                                      |
+| `WorkKind::Init`                                | `epic:workspace-dashboard/agent-view`                                      |
+| The root `WS_INIT`                              | `epic:workspace-dashboard/agent-view`                                      |
 | `Severity::Information` and `Severity::Warning` | `epic:workspace-dashboard/agent-view` or `epic:workspace-dashboard/keymap` |
 | `Fed::Action`                                   | `epic:workspace-dashboard/keymap`                                          |
 

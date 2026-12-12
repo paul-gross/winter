@@ -50,6 +50,8 @@ pub(crate) struct Tables {
     pub global_overrides: Vec<Row>,
     /// One row per (extension, agent): `first` the agent, `middle` the extension.
     pub effective: Vec<Row>,
+    /// Override names matching no installed agent, in matrix order.
+    pub unmatched: Vec<String>,
 }
 
 /// The legend, in this order, each label in its style; two spaces between labels.
@@ -84,6 +86,12 @@ pub(crate) fn tables(matrix: &Matrix, on_disk: &[Option<CopyStatus>]) -> Tables 
         code_defaults: code_defaults(matrix),
         global_overrides: global_overrides(matrix),
         effective: effective(matrix, on_disk),
+        unmatched: matrix
+            .agent_overrides
+            .iter()
+            .filter(|entry| !entry.matches_installed)
+            .map(|entry| entry.agent.clone())
+            .collect(),
     }
 }
 
@@ -263,6 +271,27 @@ mod tests {
 
     fn none(matrix: &Matrix) -> Vec<Option<CopyStatus>> {
         vec![None; matrix.agents.len()]
+    }
+
+    #[test]
+    fn unmatched_overrides_preserve_matrix_order() {
+        let (_, mut matrix) = fixture(
+            "[agent_model_overrides]\nalpha = 'sonnet'\nmissing_a = 'sonnet'\nmissing_z = 'sonnet'",
+            &[("a", "")],
+        );
+        matrix.agent_overrides.reverse();
+        assert_eq!(
+            matrix
+                .agent_overrides
+                .iter()
+                .map(|entry| (entry.agent.as_str(), entry.matches_installed))
+                .collect::<Vec<_>>(),
+            [("missing_z", false), ("missing_a", false), ("alpha", true)]
+        );
+        assert_eq!(
+            tables(&matrix, &none(&matrix)).unmatched,
+            ["missing_z", "missing_a"]
+        );
     }
 
     #[test]
