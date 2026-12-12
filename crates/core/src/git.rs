@@ -297,6 +297,7 @@ impl RunPrograms for OwnRepository<'_> {
 }
 
 /// Whether the checkout at `path` has no change: no modified tracked file and no untracked file.
+/// Git does not take an optional lock to refresh the index.
 ///
 /// Any failure of git reads as dirty. Only a git that cannot be started is an error.
 pub fn clean(
@@ -306,7 +307,8 @@ pub fn clean(
     path: &Path,
 ) -> Result<bool, GitFailure> {
     let _span = tracer.operation(STATUS_SPAN, &[(REPO_ATTRIBUTE, repo)]);
-    let finished = run(programs, path, &["status", "--porcelain"])?;
+    let env = [(OsStr::new("GIT_OPTIONAL_LOCKS"), OsStr::new("0"))];
+    let finished = run_for(programs, path, &["status", "--porcelain"], None, &env)?;
     Ok(finished.exit == Exit::Code(0) && finished.stdout.is_empty())
 }
 

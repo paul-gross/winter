@@ -333,7 +333,7 @@ fn count_dirty(
 ) -> Result<Result<u64, Unanswered>, InternalError> {
     const HEAD: &[&str] = &["rev-parse", "--verify", "--quiet", "HEAD"];
     const STAGED: &[&str] = &["diff", "--cached", "--name-only", "-z", "-M", "HEAD"];
-    const CHANGED: &[&str] = &["diff", "--name-only", "-z"];
+    const CHANGED: &[&str] = &["status", "--porcelain=v2", "--untracked-files=no", "-z"];
     const UNTRACKED: &[&str] = &["ls-files", "--others", "--exclude-standard", "-z"];
 
     let finished = git(programs, root, HEAD)?;
@@ -358,6 +358,30 @@ fn count_dirty(
         }
         if args == UNTRACKED {
             untracked = paths(&finished.stdout).count();
+        } else if args == CHANGED {
+            let mut records = finished.stdout.split(|byte| *byte == 0);
+            while let Some(record) = records.next().filter(|record| !record.is_empty()) {
+                let (tree, path) = match record[0] {
+                    b'1' => (
+                        changed_sides(record).map(|(_, tree)| tree),
+                        field(record, 8),
+                    ),
+                    b'2' => {
+                        records.next();
+                        (
+                            changed_sides(record).map(|(_, tree)| tree),
+                            field(record, 9),
+                        )
+                    }
+                    b'u' => (Some(true), field(record, 10)),
+                    _ => continue,
+                };
+                if tree == Some(true)
+                    && let Some(path) = path
+                {
+                    changed.insert(path.to_vec());
+                }
+            }
         } else {
             changed.extend(paths(&finished.stdout).map(<[u8]>::to_vec));
         }
@@ -396,7 +420,7 @@ fn paths(output: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|path| !path.is_empty())
 }
 
-/// Runs git with `args` in `cwd`. A git that cannot be started is an internal failure.
+/// Runs a read-only git probe without optional index refreshes. A git that cannot start is an internal failure.
 fn git<A: AsRef<OsStr>>(
     programs: &dyn RunPrograms,
     cwd: &Path,
@@ -411,7 +435,7 @@ fn git<A: AsRef<OsStr>>(
             args: &args,
             cwd,
             timeout: None,
-            env: &[],
+            env: &[(OsStr::new("GIT_OPTIONAL_LOCKS"), OsStr::new("0"))],
             group: Group::Inherit,
             interrupts: None,
         })
