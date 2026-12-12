@@ -10,9 +10,11 @@ terminal` and exit 1. Quit ends with exit 0, and an interrupt with exit 130.
 ## Screens and keys
 
 The footer of each screen shows its main keys. Ctrl+C and Ctrl+Q quit from every screen.
-The action keys below are defaults; `[keybindings]` can change those actions. Fixed screen
-navigation keys take precedence over conflicting single-key action bindings when the screen uses them. Configured
-sequences are matched before screen keys, so a sequence can intercept a fixed key.
+The action keys below are defaults; `[keybindings]` can change those actions. On each screen, a single-key action
+binding is native only when its key occurs nowhere in that screen's resolved multi-key bindings. Screen navigation
+takes precedence over a conflicting native binding when the screen uses that key. If the key occurs anywhere in a
+multi-key binding, including a non-prefix position, the single-key action is instead dispatched before screen navigation.
+Sequence prefixes are also matched before screen keys and can intercept a navigation key.
 
 ### Workspace
 
@@ -50,7 +52,7 @@ The detail of one standalone or source checkout.
 overrides, and a legend. Opening the view and `r` reread the configuration and copies. A load error appears in the view
 and is kept in failure history; a refresh keeps the focused table and row where possible.
 
-These movement keys and `q` are fixed:
+These movement keys and `q` are screen keys, subject to the sequence behavior above:
 
 - Tab and Shift+Tab cycle focus between the body and the three tables; `q` goes back.
 - In a table, Up/Down or `k`/`j` move between rows and cross to the preceding or next nonempty table at an edge.

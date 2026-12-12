@@ -74,13 +74,19 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
         "{stdout}"
     );
     assert!(
-        stdout.contains(
-            "navigation keys take precedence over conflicting single-key action bindings"
-        ),
+        stdout.contains("binding is native only when its key occurs nowhere"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("sequences are matched before screen keys"),
+        stdout.contains("takes precedence over a conflicting native binding"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("including a non-prefix position, the single-key action is instead dispatched before screen navigation"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Sequence prefixes are also matched before screen keys"),
         "{stdout}"
     );
     assert!(
