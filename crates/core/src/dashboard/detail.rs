@@ -15,9 +15,9 @@ use ratatui_widgets::paragraph::Paragraph;
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{
-    EnvState, Environment, Read, TargetFailure, TmuxSetup, TmuxState, cause, environment,
+    self, EnvState, Environment, Read, TargetFailure, TmuxSetup, TmuxState, cause, environment,
 };
-use super::history::{Cause, Failure, HistoryScreen, capture};
+use super::history::{self, Cause, Failure, HistoryScreen, capture};
 use super::keys::ActionId;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
@@ -35,6 +35,226 @@ use crate::trace::roots;
 pub(crate) const MODIFIED_SHOWN: usize = 15;
 /// The commits of the graph drawn from `HEAD`.
 pub(crate) const HEAD_GRAPH: usize = 30;
+
+/// Detail of a repository in the workspace table, using the launch configuration.
+pub(crate) struct StandaloneDetail {
+    id: u64,
+    name: String,
+    launch: Arc<Workspace>,
+    detail: Option<RepoDetail>,
+    scroll: usize,
+    page: usize,
+    poll: Poll,
+}
+
+impl StandaloneDetail {
+    pub(crate) fn new(name: String, launch: Arc<Workspace>) -> Self {
+        Self {
+            id: next_screen_id(),
+            name,
+            launch,
+            detail: None,
+            scroll: 0,
+            page: 1,
+            poll: Poll::new(),
+        }
+    }
+
+    fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        self.poll.started(now);
+        let name = self.name.clone();
+        let launch = Arc::clone(&self.launch);
+        work.start(
+            self.id,
+            WorkKind::Refresh,
+            roots::REFRESH_STANDALONE,
+            move |ports, _| {
+                let target = collect::table_targets(ports.files, &launch)
+                    .into_iter()
+                    .find(|(row, _, _)| row == &name);
+                Outcome::Standalone(target.map(|(_, path, main)| {
+                    read_detail(ports, &name, &path, &main, GraphFrom::Head)
+                }))
+            },
+        );
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.detail
+            .as_ref()
+            .map_or(0, |d| d.graph.len().saturating_sub(self.page))
+    }
+}
+
+fn standalone_takes(key: Key) -> bool {
+    let plain = key.modifiers == Modifiers::default();
+    let ctrl = key.modifiers
+        == (Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        });
+    (plain
+        && matches!(
+            key.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Tab
+                | KeyCode::BackTab
+        ))
+        || (ctrl && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown))
+}
+
+impl Screen for StandaloneDetail {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::Standalone
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
+        let [header, title, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(frame.area());
+        frame.render_widget(
+            Paragraph::new(styled(
+                &session.title,
+                Style::new().add_modifier(Modifier::BOLD),
+            )),
+            header,
+        );
+        if let Some(detail) = &self.detail {
+            let line = Line::from(vec![
+                Span::raw("  "),
+                styled(&self.name, Style::new().add_modifier(Modifier::BOLD)),
+                Span::raw("  "),
+                plain(detail.branch.as_deref().unwrap_or("detached")),
+                Span::raw("  "),
+                styled(
+                    &format!("→ {}", detail.upstream.as_deref().unwrap_or("no upstream")),
+                    Style::new().add_modifier(Modifier::DIM),
+                ),
+            ]);
+            frame.render_widget(Paragraph::new(line), title);
+        }
+        let status = refresh_status(&self.poll, session.clock.monotonic());
+        let width = u16::try_from(status.width())
+            .unwrap_or(u16::MAX)
+            .min(title.width);
+        let status_area = Rect::new(
+            title.right().saturating_sub(width),
+            title.y,
+            width,
+            title.height,
+        );
+        frame.render_widget(Paragraph::new(status), status_area);
+        self.page = self.detail.as_ref().map_or(1, |d| {
+            usize::from(body.height)
+                .saturating_sub(info(d).len())
+                .max(1)
+        });
+        draw(frame, body, self.detail.as_ref(), &mut self.scroll);
+    }
+
+    fn on_action(
+        &mut self,
+        action: ActionId,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        match action.0 {
+            "standalone.refresh" => self.refresh(session.clock.monotonic(), work),
+            "standalone.open_log" => {
+                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
+            }
+            "standalone.back" => return Transition::Pop,
+            _ => {}
+        }
+        Transition::Stay
+    }
+
+    fn on_key(
+        &mut self,
+        key: Key,
+        _: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Option<Transition> {
+        if !standalone_takes(key) {
+            return None;
+        }
+        if !key.modifiers.ctrl {
+            self.scroll = match key.code {
+                KeyCode::Up => self.scroll.saturating_sub(1),
+                KeyCode::Down => self.scroll.saturating_add(1).min(self.max_scroll()),
+                KeyCode::PageUp => self.scroll.saturating_sub(self.page),
+                KeyCode::PageDown => self.scroll.saturating_add(self.page).min(self.max_scroll()),
+                KeyCode::Home => 0,
+                KeyCode::End => self.max_scroll(),
+                _ => self.scroll,
+            };
+        }
+        Some(Transition::Stay)
+    }
+    fn takes(&self, key: Key) -> bool {
+        standalone_takes(key)
+    }
+    fn handles(&self, action: ActionId) -> bool {
+        matches!(
+            action.0,
+            "standalone.refresh" | "standalone.open_log" | "standalone.back"
+        )
+    }
+    fn on_done(
+        &mut self,
+        done: Done,
+        session: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Transition {
+        if let Outcome::Standalone(read) = done.outcome {
+            match read {
+                Some(Ok(detail)) => {
+                    self.detail = Some(detail);
+                    self.scroll = self.scroll.min(self.max_scroll());
+                }
+                Some(Err(cause)) => history::capture(
+                    session,
+                    Failure {
+                        location: format!("StandaloneDetailScreen({}).refresh", self.name),
+                        repository: Some(self.name.clone()),
+                        cause,
+                        title: "git error",
+                    },
+                ),
+                None => {}
+            }
+            self.poll.finished(session.clock.monotonic());
+        }
+        Transition::Stay
+    }
+    fn on_tick(
+        &mut self,
+        now: Duration,
+        _: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        if self.poll.due(now, work.running(self.id, WorkKind::Refresh)) {
+            self.refresh(now, work);
+        }
+        Transition::Stay
+    }
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        Vec::new()
+    }
+}
 
 /// What the repository detail shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -883,6 +1103,232 @@ mod tests {
     use crate::programs::{Call, Exit, Finished, RunPrograms};
     use crate::services::host::MemoryHost;
     use crate::trace::NoTrace;
+
+    #[test]
+    fn standalone_screen_reads_renders_and_handles_actions() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::work::SharedPorts;
+        use crate::dashboard::{Clock, Notices};
+        use std::sync::mpsc;
+        use std::thread;
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default()
+            .with(
+                "/ws/.winter/config.toml",
+                b"main_branch = \"main\"\n[[standalone_repository]]\nname = \"lib\"\n",
+            )
+            .with("/ws/lib/.git", b"gitdir: /elsewhere\n");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let programs = Script::new(|_| None);
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        let mut session = Session {
+            title: "Winter Dashboard".into(),
+            launch: launch.clone(),
+            history: History::default(),
+            notices: Notices::default(),
+            clock: Clock::new(&host, UtcOffset::UTC),
+        };
+        let mut screen = StandaloneDetail::new("lib".into(), Arc::new(launch));
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let mut work = Work::new(
+                scope,
+                tx,
+                &stop,
+                SharedPorts {
+                    files: &files,
+                    programs: &programs,
+                    tracer: &NoTrace,
+                    host: &host,
+                    start: Path::new("/ws"),
+                    env: &env,
+                    log: Log::DEFAULT,
+                },
+            );
+            screen.on_tick(Duration::ZERO, &mut session, &mut work);
+            let done = rx.recv().unwrap();
+            screen.on_done(done, &mut session, &mut work);
+            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            terminal
+                .draw(|frame| screen.render(frame, &session))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            assert!(row(1).contains("lib  topic  → origin/topic"));
+            assert!(row(5).contains("vs origin/main:"));
+            assert!(
+                programs
+                    .calls()
+                    .iter()
+                    .any(|a| a.contains(&"--max-count=30".into()) && a.contains(&"HEAD".into()))
+            );
+            assert!(matches!(
+                screen.on_action(ActionId("standalone.open_log"), &mut session, &mut work),
+                Transition::Push(_)
+            ));
+            assert!(matches!(
+                screen.on_action(ActionId("standalone.back"), &mut session, &mut work),
+                Transition::Pop
+            ));
+            for code in [
+                KeyCode::Up,
+                KeyCode::Down,
+                KeyCode::PageUp,
+                KeyCode::PageDown,
+                KeyCode::Home,
+                KeyCode::End,
+                KeyCode::Left,
+                KeyCode::Right,
+                KeyCode::Tab,
+                KeyCode::BackTab,
+            ] {
+                let key = Key {
+                    code,
+                    modifiers: Modifiers::default(),
+                };
+                assert!(screen.takes(key));
+                assert!(screen.on_key(key, &mut session, &mut work).is_some());
+            }
+            let key = Key {
+                code: KeyCode::Char('x'),
+                modifiers: Modifiers::default(),
+            };
+            assert!(!screen.takes(key));
+            assert!(screen.on_key(key, &mut session, &mut work).is_none());
+            assert!(session.history.entries().is_empty());
+        });
+    }
+
+    #[test]
+    fn standalone_missing_unknown_implicit_and_failed_refreshes() {
+        use crate::config_load;
+        use crate::dashboard::history::History;
+        use crate::dashboard::work::SharedPorts;
+        use crate::dashboard::{Clock, Notices};
+        use std::sync::mpsc;
+        use std::thread;
+        use time::UtcOffset;
+
+        let files = MemoryFiles::default()
+            .with(
+                "/ws/.winter/config.toml",
+                b"main_branch = \"main\"\n[[standalone_repository]]\nname = \"lib\"\n",
+            )
+            .with("/ws/product/.git", b"gitdir: /elsewhere\n")
+            .with("/ws/.git", b"gitdir: /elsewhere\n");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let host = MemoryHost::default();
+        let env = ProcessEnv::from_vars([]);
+        let stop = AtomicBool::new(false);
+        for name in ["lib", "unknown", "product", "ws"] {
+            let programs = Script::new(|_| None);
+            let mut session = Session {
+                title: "Winter Dashboard".into(),
+                launch: launch.clone(),
+                history: History::default(),
+                notices: Notices::default(),
+                clock: Clock::new(&host, UtcOffset::UTC),
+            };
+            let mut screen = StandaloneDetail::new(name.into(), Arc::new(launch.clone()));
+            thread::scope(|scope| {
+                let (tx, rx) = mpsc::channel();
+                let mut work = Work::new(
+                    scope,
+                    tx,
+                    &stop,
+                    SharedPorts {
+                        files: &files,
+                        programs: &programs,
+                        tracer: &NoTrace,
+                        host: &host,
+                        start: Path::new("/ws"),
+                        env: &env,
+                        log: Log::DEFAULT,
+                    },
+                );
+                screen.on_tick(Duration::ZERO, &mut session, &mut work);
+                screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
+                match name {
+                    "unknown" => assert!(screen.detail.is_none()),
+                    "lib" => {
+                        assert_eq!(
+                            screen.detail.as_ref().unwrap(),
+                            &RepoDetail::empty("lib", "main")
+                        );
+                        assert!(programs.calls().is_empty());
+                    }
+                    _ => {
+                        assert_eq!(screen.detail.as_ref().unwrap().main_branch, "");
+                        assert!(
+                            programs
+                                .calls()
+                                .iter()
+                                .any(|a| a.contains(&"--max-count=30".into()))
+                        );
+                    }
+                }
+                assert!(session.history.entries().is_empty());
+            });
+        }
+        for cannot_start in [false, true] {
+            let programs = Script::new(move |args| {
+                (args[0] == "status").then(|| {
+                    if cannot_start {
+                        Err(io::Error::other("no git"))
+                    } else {
+                        Ok(exited(128, "", "bad"))
+                    }
+                })
+            });
+            let mut session = Session {
+                title: "Winter Dashboard".into(),
+                launch: launch.clone(),
+                history: History::default(),
+                notices: Notices::default(),
+                clock: Clock::new(&host, UtcOffset::UTC),
+            };
+            let mut screen = StandaloneDetail::new("product".into(), Arc::new(launch.clone()));
+            screen.detail = Some(RepoDetail::empty("old", ""));
+            thread::scope(|scope| {
+                let (tx, rx) = mpsc::channel();
+                let mut work = Work::new(
+                    scope,
+                    tx,
+                    &stop,
+                    SharedPorts {
+                        files: &files,
+                        programs: &programs,
+                        tracer: &NoTrace,
+                        host: &host,
+                        start: Path::new("/ws"),
+                        env: &env,
+                        log: Log::DEFAULT,
+                    },
+                );
+                screen.on_tick(Duration::ZERO, &mut session, &mut work);
+                screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
+                assert_eq!(screen.detail.as_ref().unwrap().name, "old");
+                assert_eq!(
+                    session.history.entries()[0].location,
+                    "StandaloneDetailScreen(product).refresh"
+                );
+                assert_eq!(
+                    session
+                        .notices
+                        .open(Duration::ZERO)
+                        .next()
+                        .unwrap()
+                        .title
+                        .as_deref(),
+                    Some("git error")
+                );
+            });
+        }
+    }
 
     const PATH: &str = "/ws/alpha/api";
 
