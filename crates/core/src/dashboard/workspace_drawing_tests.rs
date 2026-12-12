@@ -40,6 +40,63 @@ fn locate(buffer: &Buffer, needle: &str) -> (u16, u16) {
     panic!("missing {needle:?}\n{}", lines(buffer).join("\n"));
 }
 
+struct FollowingGit;
+impl RunPrograms for FollowingGit {
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        if call.args.first().is_some_and(|arg| *arg == "status") {
+            let upstream = match call.cwd.to_str() {
+                Some("/ws/alpha/api") => Some("ignored"),
+                Some("/ws/alpha/web") => Some("alpha-branch"),
+                Some("/ws/alpha/docs") => Some("alpha-other"),
+                Some("/ws/beta/api") => Some("ignored"),
+                Some("/ws/beta/web" | "/ws/beta/docs") => Some("beta-branch"),
+                _ => None,
+            };
+            if let Some(upstream) = upstream {
+                return Ok(Finished {
+                    exit: Exit::Code(0),
+                    stdout: format!("# branch.oid abc\0# branch.head topic\0# branch.upstream origin/{upstream}\0# branch.ab +0 -0\0").into_bytes(),
+                    stderr: vec![],
+                });
+            }
+        }
+        Git::default().run(call)
+    }
+}
+
+#[test]
+fn environment_labels_show_following_branches_in_both_grid_layouts() {
+    for layout in ["repos-as-rows", "repos-as-columns"] {
+        let rig = Rig::new(layout);
+        let programs = FollowingGit;
+        thread::scope(|scope| {
+            let session = rig.session();
+            let screen = WorkspaceScreen::new(&session);
+            let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
+            let (sender, done) = mpsc::channel();
+            let mut ports = rig.shared();
+            ports.programs = &programs;
+            let work = Work::new(scope, sender, &rig.stop, ports);
+            let mut run = Run {
+                screen,
+                session,
+                work,
+                done,
+                stack,
+            };
+            run.open();
+            let b = run.buffer();
+            for (label, expected) in [("Alpha", "alpha-branch+1"), ("Beta", "beta-branch")] {
+                let (x, y) = locate(&b, label);
+                let actual: String = (x..x + expected.len() as u16)
+                    .map(|column| b[(column, y + 1)].symbol())
+                    .collect();
+                assert_eq!(actual, expected, "{layout}\n{}", lines(&b).join("\n"));
+            }
+        });
+    }
+}
+
 #[test]
 fn layouts_place_each_environment_project_and_remote_in_its_table() {
     for layout in ["repos-as-rows", "repos-as-columns", "list", "auto"] {

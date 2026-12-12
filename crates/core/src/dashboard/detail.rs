@@ -40,6 +40,7 @@ pub(crate) const HEAD_GRAPH: usize = 30;
 pub(crate) struct StandaloneDetail {
     id: u64,
     name: String,
+    target: TableTarget,
     launch: Arc<Workspace>,
     detail: Option<RepoDetail>,
     scroll: usize,
@@ -47,11 +48,24 @@ pub(crate) struct StandaloneDetail {
     poll: Poll,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TableTarget {
+    Root,
+    Implicit,
+    Standalone,
+    Any,
+}
+
 impl StandaloneDetail {
     pub(crate) fn new(name: String, launch: Arc<Workspace>) -> Self {
+        Self::for_target(name, launch, TableTarget::Any)
+    }
+
+    pub(crate) fn for_target(name: String, launch: Arc<Workspace>, target: TableTarget) -> Self {
         Self {
             id: next_screen_id(),
             name,
+            target,
             launch,
             detail: None,
             scroll: 0,
@@ -64,14 +78,25 @@ impl StandaloneDetail {
         self.poll.started(now);
         let name = self.name.clone();
         let launch = Arc::clone(&self.launch);
+        let kind = self.target;
         work.start(
             self.id,
             WorkKind::Refresh,
             roots::REFRESH_STANDALONE,
             move |ports, _| {
-                let target = collect::table_targets(ports.files, &launch)
-                    .into_iter()
-                    .find(|(row, _, _)| row == &name);
+                let targets = collect::table_targets(ports.files, &launch);
+                let standalone_start = targets
+                    .len()
+                    .saturating_sub(launch.config.standalone_repositories.len());
+                let target = targets.into_iter().enumerate().find_map(|(index, target)| {
+                    let matches_kind = match kind {
+                        TableTarget::Root => index == 0,
+                        TableTarget::Implicit => index > 0 && index < standalone_start,
+                        TableTarget::Standalone => index >= standalone_start,
+                        TableTarget::Any => true,
+                    };
+                    (matches_kind && target.0 == name).then_some(target)
+                });
                 Outcome::Standalone(target.map(|(_, path, main)| {
                     read_detail(ports, &name, &path, &main, GraphFrom::Head)
                 }))
@@ -871,7 +896,13 @@ impl WorktreeDetail {
                 }
                 let mut shown = buffer[(from, y)].clone();
                 // A wide glyph cut by the left edge leaves its trailing half: blank it.
-                if x == 0 && self.table_scroll > 0 && shown.symbol().is_empty() {
+                if x == 0
+                    && self.table_scroll > 0
+                    && Line::from(buffer[(from - 1, y)].symbol()).width() > 1
+                {
+                    shown.set_symbol(" ");
+                }
+                if x + 1 == area.width && Line::from(shown.symbol()).width() > 1 {
                     shown.set_symbol(" ");
                 }
                 target[(area.x + x, area.y + y)] = shown;

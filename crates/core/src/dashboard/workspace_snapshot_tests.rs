@@ -19,6 +19,14 @@ impl Run<'_, '_> {
     }
 
     fn open_detail(&mut self, mut detail: Box<dyn Screen>) -> (String, Option<TmuxState>) {
+        self.open_detail_checking_repo(&mut detail, None)
+    }
+
+    fn open_detail_checking_repo(
+        &mut self,
+        detail: &mut Box<dyn Screen>,
+        selected: Option<&str>,
+    ) -> (String, Option<TmuxState>) {
         let mut tmux = None;
         let id = detail.id();
         self.stack.push(Box::new(Held(id)));
@@ -39,6 +47,13 @@ impl Run<'_, '_> {
             assert_eq!(done.ticket.kind, expected);
             if let Outcome::Environment(_, state, _) = &done.outcome {
                 tmux = *state;
+            }
+            if let Some(selected) = selected.filter(|_| expected == WorkKind::Detail) {
+                let Outcome::RepoDetail { repo, read } = &done.outcome else {
+                    panic!("expected repository detail outcome")
+                };
+                assert_eq!(repo, selected);
+                assert_eq!(read.as_ref().unwrap().name, selected);
             }
             detail.on_done(done, &mut self.session, &mut self.work);
         }
@@ -103,6 +118,47 @@ fn grid_label_and_selected_cells_open_actual_detail_using_launch_config() {
             }
         });
     }
+}
+
+#[test]
+fn list_enter_opens_selected_nonfirst_environment_and_project() {
+    let rig = Rig::new();
+    rig.files.put(
+        "/ws/.winter/config.toml",
+        b"main_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n[[project_repository]]\nname = \"web\"\n[tui.dashboard]\nlayout = \"list\"\n",
+    );
+    rig.files.put(
+        "/ws/.winter/state.toml",
+        b"[env_index]\nalpha = 1\nbeta = 2\n",
+    );
+    for project in ["api", "web"] {
+        rig.files
+            .put(&format!("/ws/beta/{project}/.git"), b"gitdir: /elsewhere\n");
+    }
+    run(&rig, |r| {
+        r.tick(0);
+        assert!(r.next());
+        r.press(KeyCode::Tab);
+        for _ in 0..3 {
+            r.press(KeyCode::Down);
+        }
+        rig.git.calls.lock().unwrap().clear();
+        let Some(Transition::Push(mut detail)) = r.press(KeyCode::Enter) else {
+            panic!("expected selected worktree detail")
+        };
+        let (text, _) = r.open_detail_checking_repo(&mut detail, Some("web"));
+        assert!(text.contains("Beta"), "{text}");
+        assert!(text.lines().any(|line| line.trim() == "web"), "{text}");
+        assert!(
+            rig.git
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| path == Path::new("/ws/beta/web")),
+            "selected worktree was not loaded"
+        );
+    });
 }
 
 #[test]

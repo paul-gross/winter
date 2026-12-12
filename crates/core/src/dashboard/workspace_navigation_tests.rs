@@ -16,6 +16,21 @@ fn selected(buffer: &Buffer, text: &str) -> bool {
     })
 }
 
+fn selected_grid_cell(buffer: &Buffer, row: &str, column: &str) -> bool {
+    let find = |text: &str| {
+        let len = text.chars().count() as u16;
+        (0..buffer.area.height).find_map(|y| {
+            (0..=buffer.area.width.saturating_sub(len)).find_map(|x| {
+                let actual: String = (0..len).map(|dx| buffer[(x + dx, y)].symbol()).collect();
+                (actual == text).then_some((x, y))
+            })
+        })
+    };
+    let (x, _) = find(column).expect("grid column header");
+    let (_, y) = find(row).expect("grid row label");
+    buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+}
+
 fn dispatch(run: &mut Run<'_, '_>, key: Key) -> Option<Transition> {
     let mut keys = DefaultKeys;
     let events = keys.feed(ScreenKind::Workspace, key, Duration::ZERO);
@@ -94,20 +109,41 @@ fn refresh_keeps_then_clamps_coordinates_in_both_tables() {
         run.action("workspace.jump_next");
         run.key(ctrl(KeyCode::End));
         run.key(key(KeyCode::End));
+        assert!(selected_grid_cell(&run.buffer(), "docs", "Beta"));
         run.action("workspace.refresh");
         assert!(run.next().0);
-        assert!(selected(&run.buffer(), "·"));
+        assert!(selected_grid_cell(&run.buffer(), "docs", "Beta"));
+        run.action("workspace.jump_prev");
+        assert!(selected(&run.buffer(), "two"));
+        run.action("workspace.jump_next");
 
         rig.files.put(CONFIG, b"env_aliases = [\"alpha\"]\nmain_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n[tui.dashboard]\nlayout = \"repos-as-rows\"\n");
         run.action("workspace.refresh");
         assert!(run.next().0);
         let buffer = run.buffer();
-        assert!(selected(&buffer, "·"));
-        run.key(key(KeyCode::Home));
-        assert!(selected(&run.buffer(), "api"));
+        assert!(selected_grid_cell(&buffer, "api", "Beta"));
         run.action("workspace.jump_prev");
         // The workspace root is the only remaining standalone row in this fixture.
         assert!(selected(&run.buffer(), "ws"));
+    });
+}
+
+#[test]
+fn refresh_clamps_grid_column_when_projects_shrink() {
+    let rig = Rig::new("repos-as-columns");
+    run(&rig, |run| {
+        run.open();
+        run.action("workspace.jump_next");
+        run.key(ctrl(KeyCode::End));
+        run.key(key(KeyCode::End));
+        assert!(selected_grid_cell(&run.buffer(), "Beta", "docs"));
+        run.action("workspace.refresh");
+        assert!(run.next().0);
+        assert!(selected_grid_cell(&run.buffer(), "Beta", "docs"));
+        rig.files.put(CONFIG, b"main_branch = \"main\"\n[[project_repository]]\nname = \"api\"\n[tui.dashboard]\nlayout = \"repos-as-columns\"\n");
+        run.action("workspace.refresh");
+        assert!(run.next().0);
+        assert!(selected_grid_cell(&run.buffer(), "Beta", "api"));
     });
 }
 
@@ -137,7 +173,13 @@ fn table_and_grid_scroll_to_selected_rows_and_columns() {
         terminal
             .draw(|frame| run.screen.render(frame, &run.session))
             .unwrap();
-        assert!(!selected(terminal.backend().buffer(), "s19"));
+        // At 80x35 the table shows 11 data rows.
+        assert!(selected(terminal.backend().buffer(), "s08"));
+        run.key(key(KeyCode::PageDown));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(selected(terminal.backend().buffer(), "s19"));
         run.key(key(KeyCode::End));
         terminal
             .draw(|frame| run.screen.render(frame, &run.session))
@@ -155,7 +197,13 @@ fn table_and_grid_scroll_to_selected_rows_and_columns() {
         terminal
             .draw(|frame| run.screen.render(frame, &run.session))
             .unwrap();
-        assert!(!selected(terminal.backend().buffer(), "p19"));
+        // At 80x35 the grid shows 8 data rows below its two-line header.
+        assert!(selected(terminal.backend().buffer(), "p11"));
+        run.key(key(KeyCode::PageDown));
+        terminal
+            .draw(|frame| run.screen.render(frame, &run.session))
+            .unwrap();
+        assert!(selected(terminal.backend().buffer(), "p19"));
     });
 }
 

@@ -30,6 +30,8 @@ pub(crate) mod work;
 pub(crate) mod workspace;
 
 #[cfg(test)]
+mod workspace_identity_tests;
+#[cfg(test)]
 mod workspace_recovery_tests;
 #[cfg(test)]
 mod workspace_supersession_tests;
