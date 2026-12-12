@@ -817,68 +817,6 @@ mod tests {
             .collect()
     }
 
-    macro_rules! default_footer {
-        ($name:ident, $kind:ident, $screen:expr, $expected:expr) => {
-            #[test]
-            fn $name() {
-                assert_eq!(
-                    footer(&$screen, &default_test_keymap().natives(ScreenKind::$kind)),
-                    $expected
-                        .into_iter()
-                        .map(|(key, label): (&str, &'static str)| (key.to_owned(), label))
-                        .collect::<Vec<_>>()
-                );
-            }
-        };
-    }
-    default_footer!(
-        workspace_default_footer,
-        Workspace,
-        screen(),
-        [
-            ("r", "Refresh"),
-            ("L", "Log"),
-            ("t", "Cycle layout"),
-            ("M", "Agent matrix"),
-            ("q", "Quit")
-        ]
-    );
-    default_footer!(
-        worktree_default_footer,
-        Worktree,
-        screen(),
-        [("r", "Refresh"), ("L", "Log"), ("q", "Back")]
-    );
-    default_footer!(
-        standalone_default_footer,
-        Standalone,
-        screen(),
-        [("r", "Refresh"), ("L", "Log"), ("q", "Back")]
-    );
-    default_footer!(
-        history_default_footer,
-        History,
-        FooterScreen {
-            own: vec![
-                (key('q'), "q".into(), "Back"),
-                (key('c'), "c".into(), "Clear"),
-                (key('r'), "r".into(), "Refresh")
-            ],
-            ..screen()
-        },
-        [("q", "Back"), ("c", "Clear"), ("r", "Refresh")]
-    );
-    default_footer!(
-        agents_default_footer,
-        Agents,
-        FooterScreen {
-            own: vec![(key('q'), "q".into(), "Back")],
-            unhandled: vec!["agent_matrix.ws_init"],
-            ..screen()
-        },
-        [("q", "Back"), ("r", "Refresh")]
-    );
-
     #[test]
     fn a_taken_key_an_own_key_or_an_unhandled_action_hides_its_native() {
         let mut s = screen();

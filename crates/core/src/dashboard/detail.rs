@@ -1525,6 +1525,19 @@ mod tests {
         };
         let mut screen =
             StandaloneDetail::for_target("lib".into(), Arc::new(launch), TableTarget::Standalone);
+        {
+            use crate::dashboard::keys::KeyDispatch;
+            let map = crate::dashboard::default_test_keymap();
+            assert_eq!(
+                crate::dashboard::footer(&screen, &map.natives(screen.kind())),
+                [
+                    ("r".into(), "Refresh"),
+                    ("L".into(), "Log"),
+                    ("q".into(), "Back")
+                ]
+            );
+        }
+
         thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             let mut work = Work::new(

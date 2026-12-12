@@ -1104,19 +1104,18 @@ mod tests {
         }
         assert!(!screen.takes(ctrl(KeyCode::Char('q'))));
         assert!(!screen.handles(ActionId("workspace.refresh")));
-        let footer: Vec<_> = screen
-            .own_footer()
-            .into_iter()
-            .map(|(_, t, l)| (t, l))
-            .collect();
-        assert_eq!(
-            footer,
-            [
-                ("q".to_owned(), "Back"),
-                ("c".to_owned(), "Clear"),
-                ("r".to_owned(), "Refresh")
-            ]
-        );
+        {
+            use crate::dashboard::keys::KeyDispatch;
+            let map = crate::dashboard::default_test_keymap();
+            assert_eq!(
+                crate::dashboard::footer(&screen, &map.natives(screen.kind())),
+                [
+                    ("q".into(), "Back"),
+                    ("c".into(), "Clear"),
+                    ("r".into(), "Refresh")
+                ]
+            );
+        }
     }
 
     #[test]

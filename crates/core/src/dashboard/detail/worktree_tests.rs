@@ -974,3 +974,18 @@ fn a_done_arriving_after_the_screen_was_popped_is_not_delivered() {
         );
     });
 }
+
+#[test]
+fn default_keymap_preserves_worktree_footer() {
+    use crate::dashboard::keys::KeyDispatch;
+    let screen = Rig::healthy().screen("api");
+    let map = crate::dashboard::default_test_keymap();
+    assert_eq!(
+        crate::dashboard::footer(&screen, &map.natives(screen.kind())),
+        [
+            ("r".into(), "Refresh"),
+            ("L".into(), "Log"),
+            ("q".into(), "Back")
+        ]
+    );
+}
