@@ -147,9 +147,8 @@ A command defers the interrupt, with `cx.interrupts.defer()`, only around work i
 must outlive or, in a domain entry, the provider calls of a dispatch or collection, or a wait that ends on a noted
 interrupt. It calls `release` once that work has ended. While it defers, an interrupt ends nothing and is only noted.
 The command reads `cx.interrupts.pending()` after its `release`, and when it is true ends the invocation: a pending
-interrupt always ends the invocation, and nothing clears `pending` within one. The one reading before the release is
-that of a command whose loop outlives every child: it may read `pending()` while it defers, to end the loop, and reads
-it again after its release. Every other command leaves the interrupt alone, and the handler of the binary ends the
+interrupt always ends the invocation, and nothing clears `pending` within one. A command whose loop outlives every
+child may also read `pending()` while it defers, to end the loop, and reads it again after its release. Every other command leaves the interrupt alone, and the handler of the binary ends the
 process at once. A process that started with SIGINT ignored has no handler, and there `pending` stays false. A
 program-port call given `interrupts` defers and releases around its child on the command's behalf, which is how a
 command defers around a lookup's child; the command still reads `pending()` after the call, and ends the invocation when
@@ -269,8 +268,9 @@ name from `lib.rs`.
 A step that runs a declared hook, probe, or lint script uses the preflight and call of `crates/core/src/scripts.rs`;
 [structure.md](./structure.md#modules) owns that boundary. Its tests use scripts written into the isolated tree.
 
-The function a command file calls, the module's entry, returns a typed value or the module's failure, never a
-`Termination`. The command file maps the failure: `repository_catalog::remove` fails with `RemoveError`, a sum of the
+The function a command file calls, the module's entry, returns a typed value or the module's failure, and no
+`Termination`, except `dashboard::run`, which takes the whole `Context` and answers the ending itself. The command file
+maps the failure: `repository_catalog::remove` fails with `RemoveError`, a sum of the
 module's own that the command file takes apart into `Termination::Command` and `Termination::Config`,
 `repository_catalog::add` fails with `AddError`, whose three variants become `Termination::Command`,
 `Termination::Config`, and `Termination::Internal`, `index_lookup::answer` fails with `ConfigError` alone, which becomes

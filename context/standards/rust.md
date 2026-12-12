@@ -99,6 +99,9 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   its report of the panic to stderr as it happens, or, while the panic hold is on, keeps it and writes it at release.
   `fan_out` joins the worker and, once every other worker has finished, answers `InternalError::Panic` with the
   payload's text and no backtrace, so the error line names no location.
+- A panic of a worker of `crates/core/src/dashboard/work.rs` is not one the hook stores either. It is reported as a
+  `fan_out` worker's is, under the panic hold the dashboard takes. The loop joins the worker, which ends the session,
+  and `dashboard::run` answers `InternalError::Panic` with the payload's text and no backtrace.
 
 The width of `Termination` is checked by its unit test, and the ending of a panic that reaches `conclude` by the unit
 tests of `crates/cli/src/main.rs`. The rest is checked in review, the absence of an unwind catch in library code outside
@@ -107,16 +110,16 @@ a test module included.
 ## Unsafe
 
 In the library and the binary, `unsafe` appears in `crates/cli/src/interrupt.rs`, `crates/cli/src/trace.rs`,
-`crates/cli/src/main.rs`, and `crates/cli/src/terminal.rs` alone. In `interrupt.rs` it is where the disposition of SIGINT is read and the handler is
+`crates/cli/src/main.rs`, `crates/cli/src/terminal.rs`, and `crates/core/src/files.rs` alone. In `interrupt.rs` it is where the disposition of SIGINT is read and the handler is
 installed, where the handler reads its state, writes its notice, and ends the process, and where its tests set the
 disposition and raise the signal. In `trace.rs` it is the one block that removes the generic exporter variables from the
 process environment, which is sound because `main` calls it while the process has one thread, and in its test module the
 fixture that sets the disposition of SIGINT and raises the signal on itself. In `main.rs` it is the `getpwnam_r` call
 that looks up a named user's home and the read of the record it fills, which is sound because the buffer is owned and
-sized for the call, the result pointer is checked before the record is read, and `ERANGE` grows the buffer and retries.
-In `terminal.rs` it is the
-descriptor duplication that points file descriptor 1 at the terminal for one query and gives it back.
-Each block carries a comment that states why it is sound. This is checked in review.
+sized for the call, the result pointer is checked before the record is read, and `ERANGE` grows the buffer and retries;
+it is also the call that asks the operating system for the number of the calling thread, for a held panic report. In
+`terminal.rs` it is the `dup2` that points file descriptor 1 at the terminal for one query and gives it back. In
+`files.rs` it is the `renamex_np` call of macOS. Each block carries a comment that states why it is sound. This is checked in review.
 
 ## Lint attributes
 
