@@ -164,13 +164,14 @@ fn group(body: &str, spec: &str) -> Result<Key, KeySpecError> {
             }
         }
     }
-    // Shift on a letter is its uppercase, which a letter such as ß does not have as one character.
-    if let KeyCode::Char(c) = code
-        && modifiers.shift
-        && is_letter(c)
+    // Shift on a letter is the uppercase of the letter as written: lowering first would change one such as ẞ. A
+    // letter whose uppercase is several characters, such as ß, is kept.
+    if modifiers.shift
+        && let Some(written) = single(base.chars())
+        && is_letter(written)
     {
         modifiers.shift = false;
-        code = KeyCode::Char(single(c.to_uppercase()).unwrap_or(c));
+        code = KeyCode::Char(single(written.to_uppercase()).unwrap_or(written));
     }
     Ok(Key { code, modifiers })
 }
@@ -373,6 +374,7 @@ mod tests {
     fn a_letter_is_what_python_counts_as_one() {
         let cases = [
             ("<S-ß>", char_key('ß')),
+            ("<S-ẞ>", char_key('ẞ')),
             ("<S-é>", char_key('É')),
             ("<É>", char_key('é')),
             ("<Ⅰ>", char_key('Ⅰ')),
