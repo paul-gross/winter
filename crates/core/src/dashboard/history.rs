@@ -885,6 +885,19 @@ mod tests {
     }
 
     #[test]
+    fn a_detail_taller_than_the_screen_leaves_the_footer_row_empty() {
+        let host = MemoryHost::default();
+        let mut session = a_session(&host, UtcOffset::UTC);
+        let mut failing = call(&["origin"]);
+        failing.stderr = Some("fatal: nope\n".repeat(40));
+        record(&mut session, failure(Cause::Repo(Box::new(failing))));
+        let mut screen = HistoryScreen::new(1, &session);
+        let lines = drawn(&mut screen, &session);
+        assert_eq!(lines[22], "fatal: nope");
+        assert_eq!(lines[23], "");
+    }
+
+    #[test]
     fn the_table_lists_failures_newest_first() {
         let host = MemoryHost::default();
         let session = three_failures(&host);

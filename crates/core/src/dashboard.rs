@@ -454,6 +454,8 @@ pub(crate) trait Screen {
 
     fn kind(&self) -> ScreenKind;
 
+    /// Draws the screen on every row of the frame but the last, which it leaves empty: the loop draws the footer
+    /// over that row afterwards, and whatever a screen put there is lost.
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>);
 
     fn on_action(
