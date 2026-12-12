@@ -1282,6 +1282,8 @@ struct GateState {
     waiting: Vec<PathBuf>,
     /// Every path read, in order.
     reads: Vec<PathBuf>,
+    /// Every mutating port call, including failed and no-op calls.
+    writes: Vec<(&'static str, PathBuf)>,
 }
 
 #[cfg(test)]
@@ -1315,6 +1317,15 @@ impl SessionFiles {
     /// The path of every read so far, in order.
     pub(crate) fn reads(&self) -> Vec<PathBuf> {
         self.gated().reads.clone()
+    }
+
+    /// Mutating port calls in order; fixture setup through `put` is not included.
+    pub(crate) fn writes(&self) -> Vec<(&'static str, PathBuf)> {
+        self.gated().writes.clone()
+    }
+
+    fn note_write(&self, operation: &'static str, path: &Path) {
+        self.gated().writes.push((operation, path.to_path_buf()));
     }
 
     /// Lets the reads of `path` through, those waiting and those to come.
@@ -1393,42 +1404,52 @@ impl ReadFiles for SessionFiles {
 #[cfg(test)]
 impl WriteFiles for SessionFiles {
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.note_write("create_dir_all", path);
         self.tree.create_dir_all(path)
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        self.note_write("remove", path);
         self.tree.remove(path)
     }
 
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        self.note_write("remove_empty_dir", path);
         self.tree.remove_empty_dir(path)
     }
 
     fn update(&self, path: &Path, edit: &mut Edit<'_>) -> io::Result<bool> {
+        self.note_write("update", path);
         self.tree.update(path, edit)
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        self.note_write("symlink", link);
         self.tree.symlink(target, link)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.note_write("rename", to);
         self.tree.rename(from, to)
     }
 
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.note_write("rename_new", to);
         self.tree.rename_new(from, to)
     }
 
     fn exchange(&self, first: &Path, second: &Path) -> io::Result<()> {
+        self.note_write("exchange", first);
         self.tree.exchange(first, second)
     }
 
     fn copy_tree(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.note_write("copy_tree", to);
         self.tree.copy_tree(from, to)
     }
 
     fn replace(&self, path: &Path, mode: Option<u32>, content: &[u8]) -> io::Result<()> {
+        self.note_write("replace", path);
         self.tree.replace(path, mode, content)
     }
 
@@ -1456,6 +1477,20 @@ mod tests {
         assert_eq!(
             files.read(Path::new("/ws/a")).expect("read"),
             Some(b"two".to_vec())
+        );
+    }
+
+    #[test]
+    fn session_files_record_mutating_calls_even_when_bytes_do_not_change() {
+        let files = SessionFiles::over(MemoryFiles::default().with("/ws/a", b"one"));
+        files.replace(Path::new("/ws/a"), None, b"one").unwrap();
+        files.replace(Path::new("/ws/other"), None, b"two").unwrap();
+        assert_eq!(
+            files.writes(),
+            [
+                ("replace", PathBuf::from("/ws/a")),
+                ("replace", PathBuf::from("/ws/other"))
+            ]
         );
     }
 

@@ -126,6 +126,7 @@ fn cycle_preserves_selection_and_configuration() {
         run.open();
         let config = rig.files.read(Path::new(CONFIG)).unwrap();
         let state = rig.files.read(Path::new(STATE)).unwrap();
+        let writes = rig.files.writes();
         run.action("workspace.jump_next");
         // Auto resolves to rows in this fixture.
         run.key(key(KeyCode::Down));
@@ -150,6 +151,11 @@ fn cycle_preserves_selection_and_configuration() {
         dispatch(run, key(KeyCode::Char('t')));
         assert!(run.draw().contains("auto→"));
         assert!(selected_grid_cell(&run.buffer(), "web", "Beta"));
+        assert_eq!(
+            rig.files.writes(),
+            writes,
+            "cycling must not write any file"
+        );
         assert_eq!(rig.files.read(Path::new(CONFIG)).unwrap(), config);
         assert_eq!(rig.files.read(Path::new(STATE)).unwrap(), state);
         assert_eq!(
