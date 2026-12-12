@@ -666,7 +666,6 @@ mod tests {
     struct Seen {
         program: Program,
         cwd: PathBuf,
-        args: Vec<String>,
         timeout: Option<Duration>,
     }
 
@@ -751,7 +750,6 @@ mod tests {
             self.seen.lock().expect("seen").push(Seen {
                 program: call.program,
                 cwd: call.cwd.to_path_buf(),
-                args: args.clone(),
                 timeout: call.timeout,
             });
             if let Some(answer) = (self.rule)(call, &args) {

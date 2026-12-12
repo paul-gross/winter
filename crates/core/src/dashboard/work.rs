@@ -40,7 +40,15 @@ pub(crate) struct Ticket {
 pub(crate) enum WorkKind {
     Refresh,
     Detail,
+    #[allow(
+        dead_code,
+        reason = "epic:workspace-dashboard/agent-view loads the matrix or removes it"
+    )]
     Matrix,
+    #[allow(
+        dead_code,
+        reason = "epic:workspace-dashboard/agent-view runs `ws init` or removes it"
+    )]
     Init,
 }
 
@@ -53,9 +61,6 @@ pub(crate) struct Done {
 
 /// One variant per result; each leaf that starts work adds its own.
 pub(crate) enum Outcome {
-    /// A worker with nothing to report beyond its diagnostics. The variant keeps the type inhabited, so the worker's
-    /// path from task to `Done` is reachable code before a leaf adds a real result.
-    Nothing,
     /// One refresh of the workspace overview.
     Overview(Result<Overview, RefreshFailure>),
     /// One read of an environment: its state, its tmux state, and the failed probes.
@@ -74,8 +79,7 @@ impl Outcome {
     /// What a `Done` that `accepts` drops still leaves in the session: nothing.
     pub(crate) fn dropped(self, _session: &mut Session<'_>) {
         match self {
-            Outcome::Nothing
-            | Outcome::Overview(_)
+            Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
             | Outcome::Standalone(_) => {}
@@ -248,6 +252,16 @@ impl<'scope, 'env> Work<'scope, 'env> {
             }
         }
         panics
+    }
+
+    /// Waits for every worker, superseded ones included, and answers the text of each panic, in the order the
+    /// workers started. A start still held never runs.
+    pub(crate) fn finish(self) -> Vec<String> {
+        self.workers
+            .into_iter()
+            .filter_map(|(_, handle)| handle.join().err())
+            .map(|payload| panic_text(payload.as_ref()).to_owned())
+            .collect()
     }
 
     /// Takes the next generation of `key`, cancelling the one it supersedes.
@@ -473,8 +487,7 @@ mod tests {
     fn value(done: &Done) -> u32 {
         match done.outcome {
             Outcome::Test(n) => n,
-            Outcome::Nothing
-            | Outcome::Overview(_)
+            Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
             | Outcome::Standalone(_) => 0,
@@ -717,7 +730,7 @@ mod tests {
                 roots::REFRESH_WORKSPACE,
                 |_, diagnostics| {
                     diagnostics.err.write_all(b"noted\n").expect("a buffer");
-                    Outcome::Nothing
+                    Outcome::Test(0)
                 },
             );
             assert_eq!(done.recv().expect("a done").diagnostics, b"noted\n");
@@ -781,7 +794,7 @@ mod tests {
                 roots::REFRESH_WORKSPACE,
                 |ports, _| {
                     ports.tracer.set_command_attribute("key", "value");
-                    Outcome::Nothing
+                    Outcome::Test(0)
                 },
             );
             done.recv().expect("a done");

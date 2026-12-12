@@ -65,6 +65,36 @@ fn a_text_that_ends_with_a_line_break_is_followed_by_no_second_one() {
 }
 
 #[test]
+fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
+    let stdout = printed(&["dashboard"]);
+
+    assert!(stdout.starts_with("The terminal dashboard\n\n"), "{stdout}");
+    let (_, freshness) = stdout.split_once("## Freshness").expect("the section");
+    let (next, restart) = freshness
+        .split_once("only when the dashboard is started again")
+        .expect("the two lists");
+    assert!(next.contains("take effect at the next refresh"), "{next}");
+    for setting in [
+        "[[project_repository]]",
+        "[[standalone_repository]]",
+        "main_branch",
+        "pinned",
+        "Environments created or destroyed",
+        "service_prefix",
+        "tmux provider",
+    ] {
+        assert!(next.contains(setting), "{setting}: {next}");
+    }
+    for setting in [
+        "[tui.dashboard] layout",
+        "[keybindings]",
+        "environment and repository screens",
+    ] {
+        assert!(restart.contains(setting), "{setting}: {restart}");
+    }
+}
+
+#[test]
 fn json_is_one_document_whose_text_is_the_served_text_and_whose_next_is_the_references_in_order() {
     let document = InProcess::new(&["context", "safety", "--json"])
         .run()
