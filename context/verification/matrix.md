@@ -4406,6 +4406,279 @@ step() {
 **Success.** Every case has the stated exit, streams, and log. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
 outside `$tree` is touched.
 
+### `workspace:manual-dashboard`
+
+Exercises `dashboard` on a real terminal through the built binary: the screens and keys of its footer, the quit keys
+and an interrupt, the restored terminal, the escaped text and the unchanged window title, the tmux state of an
+environment after `service up` and `service down`, the refusals at launch, a paste and a click, and the freshness that
+`context dashboard` states. Use it when changing the session loop of `dashboard.rs`, its screens, keys, footer, or
+notices, `crates/cli/src/terminal.rs`, the panic hold, or the dashboard topic. The unit tests drive the loop over a
+scripted terminal; no automated tier runs the binary on a terminal of its own, since a child of the test harness keeps
+the harness's controlling terminal. It needs tmux, `setsid`, and bash on Linux. Complete the feature environment's
+provision step before building there.
+
+**Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
+`.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run,
+holding two environments, `alpha` and `beta`, a standalone, `lib`, and the tmux provider configured with one service of
+the `project` scope. Set `evidence` to an existing directory outside any workspace, such as one under
+`$BLIZZARD_TMPDIR`, and run the block below from the checkout after bootstrap, in one Bash shell without `set -e`, then
+every step in that shell. The base is the first of `$BLIZZARD_TMPDIR` and `/tmp` whose ancestor check passes; the run
+stops when neither does. The remotes are local bare repositories, and the binary is started by its path, only inside
+the workspace.
+
+Every tmux server of the run is its own: `TMUX_TMPDIR` is inside `$base` and `TMUX` is unset in every shell, the pane's
+included. The real terminal is the pane of session `d` of the server `drive`, started with no configuration file; it
+runs bash with the fixture's environment, and the binary is started there by its path. `service up` and `service down`
+are the built binary's, run from this shell; the provider starts its server `winter` in the same directory. That
+server reads no configuration of the host, since `HOME` is the fixture's. Each observation comes from a server:
+`send-keys` for keys and Ctrl chords, `resize-window`, `capture-pane -p` for the screen, `#{pane_title}` for the title,
+`paste-buffer -p` for a bracketed paste, `send-keys -l` for an SGR mouse press and release, `#{mouse_any_flag}`,
+`#{alternate_on}`, and `#{cursor_flag}` for the modes, and `stty -g` in the pane before and after each launch for echo
+and the line discipline. A person may attach to `drive` with `tmux -L drive attach -t d` from a shell with the same
+`TMUX_TMPDIR` to click and resize by hand; the recorded evidence is the flags and captures below.
+
+The service's launch line runs `winter env alpha --resolve` with the provider's own `PATH`; where that finds no
+`winter`, the pane reports it and the service's command does not start. This method judges only the session, which
+exists either way; `winter` is never the built binary.
+
+```bash
+cargo build --workspace --locked || exit 1
+B=$(realpath target/debug/winter-workspace)
+git_bin=$(command -v git) tmux_bin=$(command -v tmux)
+evidence=$(realpath "${evidence:?set the evidence directory}") || exit 1
+safe() {
+  local p=$1
+  while :; do
+    if test -e "$p/.git" || test -e "$p/.winter/config.toml" ||
+       { test -f "$p/HEAD" && test -d "$p/objects" && test -d "$p/refs"; }; then
+      printf 'Unsafe scratch ancestor: %s\n' "$p" >&2; return 1
+    fi
+    test "$p" = / && return 0
+    p=$(dirname "$p")
+  done
+}
+root=
+for candidate in ${BLIZZARD_TMPDIR:+"$BLIZZARD_TMPDIR"} /tmp; do
+  candidate=$(realpath "$candidate") && safe "$candidate" && { root=$candidate; break; }
+done
+test -n "$root" || exit 1
+base=$(mktemp -d "$root/manual-dashboard.XXXXXX") || exit 1
+ws=$base/workspace
+mkdir -p "$base"/{home,cache,tmp,git-template,remotes,tmux} "$ws/.winter/config/service-tmux" || exit 1
+unset TMUX
+pin=(env -i "PATH=$(dirname "$git_bin"):$(dirname "$tmux_bin"):/usr/bin:/bin"
+  "HOME=$base/home" "XDG_CONFIG_HOME=$base/home/.config" "XDG_CACHE_HOME=$base/cache" "TMPDIR=$base/tmp"
+  "TMUX_TMPDIR=$base/tmux" SHELL=/bin/sh GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+  "GIT_TEMPLATE_DIR=$base/git-template" "GIT_CEILING_DIRECTORIES=$root" GIT_TERMINAL_PROMPT=0
+  "GIT_AUTHOR_NAME=Fixture Author" GIT_AUTHOR_EMAIL=author@fixture.invalid
+  "GIT_COMMITTER_NAME=Fixture Committer" GIT_COMMITTER_EMAIL=committer@fixture.invalid
+  LC_ALL=C.UTF-8 LANG=C.UTF-8 OTEL_SDK_DISABLED=true)
+g() { "${pin[@]}" "$git_bin" "$@"; }
+t() { "${pin[@]}" "$tmux_bin" -L drive -f /dev/null "$@"; }
+w() { "${pin[@]}" "$tmux_bin" -L winter "$@"; }
+run() {
+  local label=$1; shift
+  (cd "$ws" && "${pin[@]}" "$B" "$@") >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
+  printf '%s\n' "$?" >"$evidence/$label.exit"
+}
+# Waits, then keeps the pane's screen and flags under a label.
+shot() {
+  sleep "${2:-1}"
+  t capture-pane -p -t d >"$evidence/screen-$1.txt"
+  t display -p -t d 'title=#{pane_title} alternate=#{alternate_on} mouse=#{mouse_any_flag} cursor=#{cursor_flag}' \
+    >"$evidence/flags-$1.txt"
+}
+# The screen without the refresh status at the end of its lines, which changes every second.
+still() { sed -E 's/([0-9]+s|. refreshing…) *$//' "$evidence/screen-$1.txt"; }
+same() { diff <(still "$1") <(still "$2") && echo same; }
+# Starts the dashboard in the pane; its exit and the terminal modes around it go to files under the label.
+launch() {
+  shot "$1-before" 0
+  t send-keys -t d -l "clear; stty -g >$(printf %q "$evidence/$1.stty-before"); $(printf %q "$B") dashboard; \
+echo \$? >$(printf %q "$evidence/$1.exit"); stty -g >$(printf %q "$evidence/$1.stty-after")"
+  t send-keys -t d Enter
+  sleep 2
+}
+# After the dashboard ended: its exit, whether the modes are as before, and the pane.
+ended() {
+  sleep 1.5
+  printf 'exit=%s\n' "$(cat "$evidence/$1.exit")"
+  cmp "$evidence/$1.stty-before" "$evidence/$1.stty-after" && echo 'stty same'
+  shot "$1-after" 0
+  cat "$evidence/flags-$1-after.txt"
+  grep -v '^ *$' "$evidence/screen-$1-after.txt" | tail -3
+}
+for name in api web lib; do
+  g init -q -b main "$base/seed-$name" && printf 'fixture\n' >"$base/seed-$name/README" &&
+    g -C "$base/seed-$name" add . && g -C "$base/seed-$name" commit -qm "seed $name" &&
+    g clone -q --bare "$base/seed-$name" "$base/remotes/$name.git" || exit 1
+done
+cat >"$ws/.winter/config.toml" <<TOML
+main_branch = "main"
+service_prefix = "md"
+[[project_repository]]
+name = "api"
+url = "$base/remotes/api.git"
+[[project_repository]]
+name = "web"
+url = "$base/remotes/web.git"
+[[standalone_repository]]
+name = "lib"
+url = "$base/remotes/lib.git"
+path = "lib"
+TOML
+cat >"$ws/.winter/config/service-tmux/config.toml" <<'TOML'
+[[service]]
+name = "ticker"
+scope = "project"
+target = "0.0"
+log = "pane"
+cmd = "sh -c 'while :; do date; sleep 5; done'"
+TOML
+cp "$ws/.winter/config.toml" "$base/config.good"
+run init ws init && run init-alpha ws init alpha && run init-beta ws init beta
+cat "$evidence"/init*.exit
+g -C "$ws/lib" commit -q --allow-empty -m "$(printf 'esc \033]0;x\007 end')"
+t new-session -d -s d -x 120 -y 36 \
+  "$(printf '%q ' "${pin[@]}") TERM=tmux-256color PS1='\$ ' bash --norc --noprofile -i"
+sleep 1
+t send-keys -t d -l "cd $(printf %q "$ws")"
+t send-keys -t d Enter
+```
+
+The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each create the worktrees of `api` and `web`.
+
+1. **Screens, keys, and the restored terminal.**
+
+   ```bash
+   launch keys; shot 1-open 0
+   t resize-window -t d -x 140 -y 40; shot 1-resized
+   t send-keys -t d t; shot 1-t1; t send-keys -t d t; shot 1-t2; t send-keys -t d t; shot 1-t3
+   t send-keys -t d t; shot 1-t4
+   t send-keys -t d r; shot 1-r 0.3; shot 1-r-done 1.5
+   t send-keys -t d L; shot 1-history; t send-keys -t d q; shot 1-history-q
+   t send-keys -t d Enter; shot 1-repository; t send-keys -t d q; shot 1-repository-q
+   t send-keys -t d Tab Enter; shot 1-environment; t send-keys -t d q; shot 1-environment-q
+   t send-keys -t d M; shot 1-M; same 1-environment-q 1-M
+   t send-keys -t d q; ended keys
+   ```
+
+   `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace` and `lib`, the grid
+   `Feature Repositories — auto→repos-as-columns` with `Alpha ○` and `Beta ○`, the legend, `Services  ○ alpha  ○ beta`,
+   and on the last row the footer `r Refresh  L Log  t Cycle layout  q Quit`, with a countdown such as `28s` at the end
+   of the legend. Its flags read `alternate=1 mouse=0 cursor=0`. `1-resized` is the same screen drawn 140 columns wide,
+   the footer still on the last row. `t` names the layouts `repos-as-columns`, `repos-as-rows`, `list`, and then
+   `auto→repos-as-columns` again. `r` refreshes at once: the countdown of `1-t4` is below `30s`, and `1-r` shows
+   `refreshing…` while the refresh runs or `30s` once it has ended. `L` opens the failure history,
+   `No errors captured in this session.` over the footer `q Back  c Clear  r Refresh`, and `q` comes back. Enter opens
+   the repository screen of `workspace`, the table's first row, and Tab then Enter the environment screen
+   `Alpha ○`, both over the footer `r Refresh  L Log  q Back`, and `q` comes back from each. `M` prints `same`: it does
+   nothing. After `q` the dashboard ended: `exit=0`, `stty same`, `alternate=0` and `cursor=1`, and the last line of the
+   pane is the prompt `$`.
+
+2. **Quit keys and an interrupt.**
+
+   ```bash
+   launch ctrl-c; t send-keys -t d L; shot 2-history; t send-keys -t d C-c; ended ctrl-c
+   launch ctrl-q; t send-keys -t d Tab Enter; shot 2-environment; t send-keys -t d C-q; ended ctrl-q
+   launch sigint
+   pid=$(pgrep -P "$(t display -p -t d '#{pane_pid}')" -f "^$B dashboard\$"); echo "pid=$pid"
+   test -n "$pid" && kill -INT "$pid"; ended sigint
+   ```
+
+   `2-history` is the failure history and `2-environment` the environment screen. Ctrl+C and Ctrl+Q each end the
+   dashboard from them with `exit=0`. `pid` is one process id, and `kill -INT` of it ends the dashboard with
+   `exit=130`. Each ending reads `stty same`, `alternate=0` and `cursor=1`, and the prompt.
+
+3. **Escaped text and the title.**
+
+   ```bash
+   launch title; shot 3-open
+   grep -F 'esc ^[]0;x^G end' "$evidence/screen-3-open.txt"
+   t send-keys -t d q; ended title
+   cat "$evidence/flags-title-before.txt" "$evidence/flags-3-open.txt"
+   ```
+
+   The row of `lib` shows the latest commit as `esc ^[]0;x^G end`, and `grep` finds it. The `title=` of the three flag
+   lines is the same: before the launch, while the commit is drawn, and after the quit.
+
+4. **Service state.**
+
+   ```bash
+   launch services
+   run up service up alpha; cat "$evidence/up.exit" "$evidence/up.stderr"; w list-sessions
+   shot 4-up; t send-keys -t d r; shot 4-up-r 2
+   run down service down alpha; cat "$evidence/down.exit" "$evidence/down.stderr"; w list-sessions
+   shot 4-down; t send-keys -t d r; shot 4-down-r 2
+   for f in 4-up 4-up-r 4-down 4-down-r; do echo "$f"; grep -e 'Alpha' -e '^Services' "$evidence/screen-$f.txt"; done
+   t send-keys -t d q; ended services
+   ```
+
+   `service up alpha` exits 0, and stderr names the session `md-alpha`; `list-sessions` lists it. `4-up` still shows
+   `Alpha ○` and `○ alpha`: the state is read at a refresh. After `r`, `4-up-r` shows `Alpha ●` in the grid and
+   `● alpha` under Services. `service down alpha` exits 0, `md-alpha` is no longer listed, and after `r`, `4-down-r`
+   shows `Alpha ○` and `○ alpha` again. The dashboard ends with `exit=0` and `stty same`.
+
+5. **Refusals at launch.**
+
+   ```bash
+   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
+   launch malformed; ended malformed; grep -v '^ *$' "$evidence/screen-malformed-after.txt"
+   cp "$base/config.good" "$ws/.winter/config.toml"
+   (cd "$ws" && "${pin[@]}" setsid -w "$B" dashboard </dev/null) >"$evidence/setsid.stdout" 2>"$evidence/setsid.stderr"
+   printf '%s\n' "$?" >"$evidence/setsid.exit"
+   cat "$evidence/setsid.exit" "$evidence/setsid.stderr"; wc -c <"$evidence/setsid.stdout"
+   ```
+
+   The malformed configuration ends the launch with `exit=1`, `stty same`, `alternate=0` and `cursor=1`, and the pane
+   holds the configuration error, naming `.winter/config.toml` and its TOML parse error, and the prompt, with nothing of
+   the dashboard drawn. `setsid -w` exits 1, with stderr `error: the dashboard needs a terminal` and 0 bytes on stdout.
+
+6. **A paste and a click.**
+
+   ```bash
+   launch input; shot 6-open
+   t set-buffer -b input q; t paste-buffer -p -d -b input -t d; shot 6-paste; same 6-open 6-paste
+   t send-keys -t d -l "$(printf '\033[<0;10;5M\033[<0;10;5m')"; shot 6-click; same 6-paste 6-click
+   cat "$evidence"/flags-6-*.txt
+   t send-keys -t d q; ended input
+   ```
+
+   The pasted `q` does not quit, and both `same` lines print: the paste and the click change nothing. Every flag line
+   reads `mouse=0`: mouse reporting is never on, so a click by hand is never reported either. The `q` typed afterwards
+   ends the dashboard with `exit=0`.
+
+7. **Freshness, and the topic.**
+
+   ```bash
+   launch fresh
+   run gamma ws init gamma; cat "$evidence/gamma.exit"
+   shot 7-gamma; t send-keys -t d r; shot 7-gamma-r 2
+   grep -c Gamma "$evidence/screen-7-gamma.txt" "$evidence/screen-7-gamma-r.txt"
+   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
+   t send-keys -t d r; shot 7-broken-r 2; shot 7-broken-later 6
+   cp "$base/config.good" "$ws/.winter/config.toml"
+   t send-keys -t d L; shot 7-history; t send-keys -t d q; t send-keys -t d q; ended fresh
+   run topic context dashboard; cat "$evidence/topic.exit"; sed -n '/^## Freshness/,$p' "$evidence/topic.stdout"
+   ```
+
+   `ws init gamma` exits 0. `Gamma` is absent from `7-gamma` and present in `7-gamma-r`: the new environment appears at
+   the refresh. With the configuration broken, `7-broken-r` shows a notice at the bottom right, headed `config error`,
+   with the parse error, over the footer, which stays on the last row; the grid still shows `Gamma` from the last good
+   configuration. In `7-broken-later` the notice is gone. The failure history lists the failure of
+   `WorkspaceScreen.refresh(config)`. The dashboard ends with `exit=0`. `context dashboard` exits 0, and its Freshness
+   section agrees with what the steps showed: the refresh every 30 seconds and at once on `r`, environments created
+   taking effect at the next refresh, a configuration that a refresh cannot load leaving the last good in use and
+   recorded in the failure history, and one that cannot be loaded at launch ending the command. It claims nothing the
+   run contradicted.
+
+**Success.** Every step ends as stated. In the same shell, `w kill-server` and `t kill-server` end the run's servers;
+"no server running" is acceptable for `w`, whose server exits with its last session. No process of the run remains:
+`pgrep -af "$base"` finds none. Nothing outside `$base` changed but `$evidence`, and no other tmux server of the host
+was reached. Keep each step's commands, exits, captures, and flags under `$evidence`, then remove only the exact fresh
+directory: `cd "$root"`, then
+`case "$base" in "$root"/manual-dashboard.*) rm -rf -- "$base";; *) echo 'Refusing cleanup';; esac`.
+
 ## Tools
 
 | Tool             | Use                                                                                                                |
