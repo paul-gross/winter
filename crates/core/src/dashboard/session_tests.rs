@@ -15,7 +15,7 @@ use ratatui_core::buffer::{Buffer, Cell};
 use ratatui_core::layout::Size;
 use time::UtcOffset;
 
-use super::keys::{DefaultKeys, Fed, KeyDispatch};
+use super::keys::{Fed, KeyDispatch};
 use super::terminal::{
     Key, KeyCode, Modifiers, OpenError, OpenTerminal, ScriptedTerminal, Terminal, TerminalEvent,
 };
@@ -1839,7 +1839,7 @@ fn a_workers_diagnostics_are_written_to_stderr_after_the_terminal_drops_in_the_o
 
     let ran = rig.run_with(
         vec![Step::Wait("a screen that never comes")],
-        &mut DefaultKeys,
+        &mut default_test_keymap(),
         |_| {
             Box::new(Writing {
                 id: next_screen_id(),
@@ -1869,7 +1869,7 @@ impl KeyDispatch for Sequences {
     fn feed(&mut self, screen: ScreenKind, pressed: Key, now: Duration) -> Vec<Fed> {
         let item = |c| Fed::Key {
             key: key(c),
-            native: DefaultKeys.native(screen, key(c)),
+            native: default_test_keymap().native(screen, key(c)),
         };
         match pressed.code {
             // Opens the history, goes back with a key it takes, then presses a key and completes an action.
@@ -1888,7 +1888,7 @@ impl KeyDispatch for Sequences {
                 self.due = vec![ActionId("workspace.open_log")];
                 Vec::new()
             }
-            _ => DefaultKeys.feed(screen, pressed, now),
+            _ => default_test_keymap().feed(screen, pressed, now),
         }
     }
 
@@ -1909,11 +1909,11 @@ impl KeyDispatch for Sequences {
     }
 
     fn natives(&self, screen: ScreenKind) -> Vec<Native> {
-        DefaultKeys.natives(screen)
+        default_test_keymap().natives(screen)
     }
 
     fn native(&self, screen: ScreenKind, pressed: Key) -> Option<ActionId> {
-        DefaultKeys.native(screen, pressed)
+        default_test_keymap().native(screen, pressed)
     }
 }
 
@@ -2106,7 +2106,7 @@ fn superseded_work_and_work_of_a_closed_screen_still_have_their_diagnostics_writ
 
     let ran = rig.run_with(
         vec![Step::Wait("a screen that never comes")],
-        &mut DefaultKeys,
+        &mut default_test_keymap(),
         |_| Box::new(screen),
     );
 

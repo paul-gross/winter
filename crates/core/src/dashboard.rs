@@ -656,8 +656,16 @@ impl<'h> Clock<'h> {
 }
 
 #[cfg(test)]
+fn default_test_keymap() -> Keymap {
+    let files = crate::files::MemoryFiles::default()
+        .with("/ws/.winter/config.toml", b"main_branch = 'main'\n");
+    let launch = config_load::load(&files, std::path::Path::new("/ws")).unwrap();
+    Keymap::build(&launch.config.keybindings).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
-    use super::keys::{DefaultKeys, KeyDispatch};
+    use super::keys::KeyDispatch;
     use super::*;
     use crate::services::host::MemoryHost;
 
@@ -803,19 +811,73 @@ mod tests {
     }
 
     fn texts(screen: &FooterScreen, kind: ScreenKind) -> Vec<String> {
-        footer(screen, &DefaultKeys.natives(kind))
+        footer(screen, &default_test_keymap().natives(kind))
             .into_iter()
             .map(|(t, _)| t)
             .collect()
     }
 
-    #[test]
-    fn the_default_footer_shows_each_screens_natives() {
-        let s = screen();
-        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "M", "q"]);
-        assert_eq!(texts(&s, ScreenKind::Worktree), ["r", "L", "q"]);
-        assert_eq!(texts(&s, ScreenKind::Standalone), ["r", "L", "q"]);
+    macro_rules! default_footer {
+        ($name:ident, $kind:ident, $screen:expr, $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(
+                    footer(&$screen, &default_test_keymap().natives(ScreenKind::$kind)),
+                    $expected
+                        .into_iter()
+                        .map(|(key, label): (&str, &'static str)| (key.to_owned(), label))
+                        .collect::<Vec<_>>()
+                );
+            }
+        };
     }
+    default_footer!(
+        workspace_default_footer,
+        Workspace,
+        screen(),
+        [
+            ("r", "Refresh"),
+            ("L", "Log"),
+            ("t", "Cycle layout"),
+            ("M", "Agent matrix"),
+            ("q", "Quit")
+        ]
+    );
+    default_footer!(
+        worktree_default_footer,
+        Worktree,
+        screen(),
+        [("r", "Refresh"), ("L", "Log"), ("q", "Back")]
+    );
+    default_footer!(
+        standalone_default_footer,
+        Standalone,
+        screen(),
+        [("r", "Refresh"), ("L", "Log"), ("q", "Back")]
+    );
+    default_footer!(
+        history_default_footer,
+        History,
+        FooterScreen {
+            own: vec![
+                (key('q'), "q".into(), "Back"),
+                (key('c'), "c".into(), "Clear"),
+                (key('r'), "r".into(), "Refresh")
+            ],
+            ..screen()
+        },
+        [("q", "Back"), ("c", "Clear"), ("r", "Refresh")]
+    );
+    default_footer!(
+        agents_default_footer,
+        Agents,
+        FooterScreen {
+            own: vec![(key('q'), "q".into(), "Back")],
+            unhandled: vec!["agent_matrix.ws_init"],
+            ..screen()
+        },
+        [("q", "Back"), ("r", "Refresh")]
+    );
 
     #[test]
     fn a_taken_key_an_own_key_or_an_unhandled_action_hides_its_native() {
@@ -826,7 +888,7 @@ mod tests {
         s.own = vec![(key('r'), "r".to_owned(), "Own")];
         assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "M", "q"]);
         assert_eq!(
-            footer(&s, &DefaultKeys.natives(ScreenKind::Workspace))[0].1,
+            footer(&s, &default_test_keymap().natives(ScreenKind::Workspace))[0].1,
             "Own"
         );
         let mut s = screen();

@@ -153,8 +153,5 @@ item its own, with a `reason` that names the epic that uses or removes it:
 | The root `WS_INIT`                              | `epic:workspace-dashboard/agent-view`                                      |
 | `Severity::Information` and `Severity::Warning` | `epic:workspace-dashboard/agent-view` or `epic:workspace-dashboard/keymap` |
 
-`DefaultKeys`, its `DEFAULTS` table and the table's `Default` entries carry the same allowance until
-`retire-default-keys` removes them.
-
 Beyond the items above, no other item of the library carries a lint attribute for code that nothing uses. Such code is
 not written until something uses it, apart from shared seams landing before parallel changes.

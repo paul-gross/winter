@@ -48,7 +48,7 @@ fn selected_list_row(buffer: &Buffer, project: &str, occurrence: usize) -> bool 
 }
 
 fn dispatch(run: &mut Run<'_, '_>, key: Key) -> Option<Transition> {
-    let mut keys = DefaultKeys;
+    let mut keys = crate::dashboard::default_test_keymap();
     let events = keys.feed(ScreenKind::Workspace, key, Duration::ZERO);
     for event in events {
         match event {
