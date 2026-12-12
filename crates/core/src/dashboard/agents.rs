@@ -93,7 +93,11 @@ fn style(style: CellStyle) -> Style {
 
 // Fit by terminal columns, retaining the style of every surviving segment.
 fn fit(parts: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
-    let total: usize = parts.iter().map(Span::width).sum();
+    let total: usize = parts
+        .iter()
+        .flat_map(|part| part.styled_graphemes(Style::default()))
+        .map(|grapheme| Span::raw(grapheme.symbol).width())
+        .sum();
     let limit = if total > width {
         width.saturating_sub(1)
     } else {
@@ -104,21 +108,21 @@ fn fit(parts: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
     let mut stopped = false;
     for part in parts {
         let mut text = String::new();
-        for ch in part.content.chars() {
-            let w = Span::raw(ch.to_string()).width();
+        for grapheme in part.styled_graphemes(Style::default()) {
+            let w = Span::raw(grapheme.symbol).width();
             if used + w > limit {
                 stopped = true;
                 break;
             }
             used += w;
-            text.push(ch);
+            text.push_str(grapheme.symbol);
         }
         out.push(Span::styled(text, part.style));
-        if stopped || used >= limit {
+        if stopped {
             break;
         }
     }
-    if total > width {
+    if total > width && width > 0 {
         out.push(Span::raw("…"));
         used += 1;
     }

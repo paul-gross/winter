@@ -253,15 +253,23 @@ impl Dashboard<'_, '_, '_> {
                 self.buffered.extend_from_slice(&done.diagnostics);
             }
             if !self.work.accepts(&done.ticket, &self.stack) {
+                #[cfg(test)]
+                let ticket = done.ticket;
                 done.outcome.dropped(&mut self.session);
+                #[cfg(test)]
+                session_tests::processed(ticket);
                 continue;
             }
+            #[cfg(test)]
+            let ticket = done.ticket;
             let id = done.ticket.screen;
             let transition = match self.stack.iter_mut().find(|screen| screen.id() == id) {
                 Some(screen) => screen.on_done(done, &mut self.session, &mut self.work),
                 None => Transition::Stay,
             };
             self.apply(transition);
+            #[cfg(test)]
+            session_tests::processed(ticket);
         }
     }
 

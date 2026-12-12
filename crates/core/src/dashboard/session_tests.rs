@@ -3,6 +3,7 @@
 #[path = "agent_session_extra_tests.rs"]
 mod agent_session_extra_tests;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,25 @@ const SIZE: Size = Size {
 const WORKSPACE: &str = "Standalone Repositories";
 const HISTORY: &str = "No errors captured in this session.";
 
+thread_local! {
+    static PROCESSED: RefCell<Vec<work::Ticket>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Called on the session thread only after a completion has been handled.
+pub(super) fn processed(ticket: work::Ticket) {
+    PROCESSED.with_borrow_mut(|tickets| tickets.push(ticket));
+}
+
+fn matrix_processed(count: usize) -> bool {
+    PROCESSED.with_borrow(|tickets| {
+        tickets
+            .iter()
+            .filter(|ticket| ticket.kind == WorkKind::Matrix)
+            .count()
+            >= count
+    })
+}
+
 #[test]
 fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace() {
     let rig = Rig::new();
@@ -56,8 +76,7 @@ fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace()
             files.put("/ws/.winter/config.toml", CONFIG.as_bytes())
         })),
         press('r'),
-        Step::Hold(Box::new(|| rig.roots.ended() >= 4)),
-        Step::Pass(Duration::from_millis(200)),
+        Step::Hold(Box::new(|| matrix_processed(3))),
         Step::Wait("fable"),
         Step::Snap,
         press('i'),
@@ -237,14 +256,7 @@ fn matrix_gated_open_and_two_refreshes_accept_only_newest_and_record_stale_failu
         Step::Do(Box::new(|| files.release(LOCAL))),
         Step::Wait("NEWVALUE"),
         Step::Snap,
-        Step::Hold(Box::new(|| {
-            locked(&rig.roots.opened)
-                .iter()
-                .filter(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
-                .count()
-                == 3
-        })),
-        Step::Pass(Duration::from_millis(200)),
+        Step::Hold(Box::new(|| matrix_processed(3))),
         Step::Snap,
         press('q'),
         press('L'),
@@ -297,14 +309,13 @@ fn popped_matrix_completion(bad: bool) -> Ran {
         press('L'),
         Step::Wait(HISTORY),
         Step::Do(Box::new(|| files.release(LOCAL))),
-        Step::Hold(Box::new(|| {
-            locked(&rig.roots.opened)
-                .iter()
-                .any(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
-        })),
-        Step::Pass(Duration::from_millis(200)),
+        Step::Hold(Box::new(|| matrix_processed(1))),
         press('r'),
-        Step::Pass(Duration::from_millis(100)),
+        Step::Wait(if bad {
+            "AgentMatrixScreen.open"
+        } else {
+            HISTORY
+        }),
         Step::Snap,
         Step::Key(ctrl('q')),
     ]);
@@ -374,14 +385,7 @@ fn matrix_late_success_cannot_replace_newer_displayed_tables() {
         Step::Wait("NEWVALUE"),
         Step::Snap,
         Step::Do(Box::new(|| files.release(AGENT))),
-        Step::Hold(Box::new(|| {
-            locked(&rig.roots.opened)
-                .iter()
-                .filter(|root| root.name == roots::LOAD_AGENT_MATRIX && root.ended)
-                .count()
-                == 2
-        })),
-        Step::Pass(Duration::from_millis(200)),
+        Step::Hold(Box::new(|| matrix_processed(2))),
         Step::Snap,
         Step::Key(ctrl('q')),
     ]);
@@ -942,6 +946,7 @@ impl Rig {
         script: Vec<Step<'r>>,
         dashboard: impl FnOnce(&mut Context<'_>) -> Termination,
     ) -> Ran {
+        PROCESSED.with_borrow_mut(Vec::clear);
         let opener = Opener {
             host: &self.host,
             events: &self.events,

@@ -146,3 +146,49 @@ fn wide_cells_are_sanitized_and_clipped_by_terminal_columns() {
     assert!(row.contains("safe^[model"), "{row}");
     assert!(!row.contains('\u{1b}'));
 }
+
+#[test]
+fn grapheme_fitting_preserves_columns_and_styles() {
+    for text in ["👩‍💻", "🇺🇸", "e\u{301}", "✈️"] {
+        let fitted = fit(vec![Span::styled(text.to_owned(), Color::Green)], 4);
+        assert_eq!(fitted.iter().map(Span::width).sum::<usize>(), 4, "{text}");
+        assert_eq!(fitted[0].content, text);
+        assert_eq!(fitted[0].style.fg, Some(Color::Green));
+        let clipped = fit(vec![Span::raw(format!("{text}abc"))], 2);
+        assert_eq!(clipped.iter().map(Span::width).sum::<usize>(), 2, "{text}");
+        assert!(clipped.iter().any(|span| span.content == "…"));
+    }
+    assert_eq!(
+        fit(vec![Span::raw("x")], 0)
+            .iter()
+            .map(Span::width)
+            .sum::<usize>(),
+        0
+    );
+}
+
+#[test]
+fn every_harness_column_matches_shared_rows() {
+    let tables = fixture();
+    let buffer = draw(fixture(), 210);
+    for (title, rows) in [
+        ("Code defaults", &tables.code_defaults),
+        ("Global overrides", &tables.global_overrides),
+        ("Effective matrix", &tables.effective),
+    ] {
+        let start = find(&buffer, title) + 2;
+        for (index, row) in rows.iter().enumerate() {
+            let y = start + index as u16;
+            assert!(line(&buffer, y).trim_start().starts_with(&row.first));
+            for (x, segments) in [51, 101, 151].into_iter().zip(&row.harnesses) {
+                let expected: String = segments.iter().map(|s| s.text.as_str()).collect();
+                let actual: String = (x..x + 48).map(|col| buffer[(col, y)].symbol()).collect();
+                assert!(
+                    actual.starts_with(&expected),
+                    "{title} {}: {actual:?} != {expected:?}",
+                    row.first
+                );
+            }
+        }
+    }
+}
