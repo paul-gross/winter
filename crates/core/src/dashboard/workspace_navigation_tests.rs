@@ -251,6 +251,39 @@ fn grid_scrolls_to_an_offscreen_column_and_back_to_the_label() {
 }
 
 #[test]
+fn grid_column_stays_in_place_on_idle_redraw() {
+    let rig = Rig::new("repos-as-columns");
+    run(&rig, |run| {
+        run.open();
+        let mut terminal = Terminal::new(TestBackend::new(45, 45)).unwrap();
+        run.action("workspace.jump_next");
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        run.key(key(KeyCode::End));
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        let first = terminal.backend().buffer().clone();
+        terminal
+            .draw(|f| run.screen.render(f, &run.session))
+            .unwrap();
+        let second = terminal.backend().buffer().clone();
+        let position = |b: &Buffer| {
+            (0..b.area.height)
+                .find_map(|y| {
+                    (0..=b.area.width.saturating_sub(4)).find_map(|x| {
+                        let text: String = (0..4).map(|dx| b[(x + dx, y)].symbol()).collect();
+                        (text == "docs").then_some((x, y))
+                    })
+                })
+                .expect("docs header visible")
+        };
+        assert_eq!(position(&first), position(&second));
+    });
+}
+
+#[test]
 fn table_end_scrolls_only_when_columns_do_not_fit() {
     let rig = Rig::new("repos-as-rows");
     run(&rig, |run| {

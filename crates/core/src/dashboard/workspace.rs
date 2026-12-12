@@ -901,9 +901,8 @@ impl Screen for WorkspaceScreen {
                 .copied()
                 .map(usize::from)
                 .unwrap_or(0);
-        let mut grid_start = self
-            .grid_start
-            .min(usize::from(width).saturating_sub(usize::from(grid_area.width)));
+        let max_grid_start = usize::from(width).saturating_sub(usize::from(grid_area.width));
+        let mut grid_start = self.grid_start.min(max_grid_start);
         if self.focus == Focus::Grid {
             if selected_right <= grid_start
                 || selected_left >= grid_start + usize::from(grid_area.width)
@@ -917,6 +916,7 @@ impl Screen for WorkspaceScreen {
                 grid_start = selected_right.saturating_sub(usize::from(grid_area.width));
             }
         }
+        grid_start = grid_start.min(max_grid_start);
         let whole = ratatui_core::layout::Rect::new(0, 0, width, grid_area.height);
         let mut buffer = Buffer::empty(whole);
         StatefulWidget::render(
