@@ -632,7 +632,7 @@ fn session_state(probe: &TmuxProbe<'_>, env: &str) -> (TmuxState, Option<Provide
     }
 }
 
-fn cause(failure: GitFailure) -> Cause {
+pub(super) fn cause(failure: GitFailure) -> Cause {
     match failure {
         GitFailure::Repo(error) => Cause::Repo(error),
         GitFailure::Internal(error) => Cause::Internal(error),

@@ -199,7 +199,7 @@ fn read(
 
 /// The commits behind and ahead of `origin/<main_branch>`, in that order: 0 and 0 for a branch with no commit
 /// and for an empty `main_branch`.
-fn against_main(
+pub(crate) fn against_main(
     programs: &dyn RunPrograms,
     repo: &str,
     path: &Path,

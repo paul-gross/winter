@@ -1592,6 +1592,8 @@ pub enum GitOperation {
     StatusProbe,
     /// The count of the commits a checkout is ahead of and behind the main branch of its remote.
     MainAheadBehindProbe,
+    /// The read of the commit graph a checkout holds.
+    CommitHistoryProbe,
     /// The read of the commit `HEAD` names.
     Head,
     /// The switch of a checkout to a branch or a commit.
@@ -1677,6 +1679,7 @@ impl fmt::Display for GitOperation {
         f.write_str(match self {
             Self::StatusProbe => "status probe",
             Self::MainAheadBehindProbe => "main-branch ahead/behind probe",
+            Self::CommitHistoryProbe => "commit-history probe",
             Self::Head => "head read",
             Self::Checkout => "checkout",
             Self::Fetch => "fetch",
@@ -2278,6 +2281,10 @@ mod tests {
             "main-branch ahead/behind probe failed for web"
         );
         for (operation, text) in [
+            (
+                GitOperation::CommitHistoryProbe,
+                "commit-history probe failed for api",
+            ),
             (
                 GitOperation::ContentTree,
                 "tracked-content tree failed for api",
