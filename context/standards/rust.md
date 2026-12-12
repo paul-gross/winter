@@ -90,10 +90,10 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
   `crates/cli/src/trace.rs` builds the exporter and opens the span is caught there and leaves tracing unavailable; one
   raised on the export thread, which ends and exports the span, is caught on that thread and is a failed export, as is one
   raised while `trace-flush` sends a session's last batch; one raised in an earlier flush of a session is caught on
-  `trace-flush`, writes nothing, and ends that thread; and one raised on the thread that calls the tracer to end the span
-  is caught by `conclude` and dropped. No library code
-  outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into a
-  failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
+  `trace-flush`, writes nothing, and ends that thread, as does one raised while it drops what an abandoned session left;
+  and one raised on the thread that calls the tracer to end the span is caught by `conclude` and dropped. No library
+  code outside a test module catches an unwind. A test module may catch one to turn a panic of the code under test into
+  a failure it reports itself, as the registry consistency check of `crates/core/src/parse.rs` does around the parser's
   debug assertions. The hook also implements the `HoldPanics` port of `crates/core/src/process.rs`, for a command that
   draws full screen: while the hold is on, the report of a panic on a thread the hook does not store for is kept, and is
   written to stderr, in the order raised, when the hold is released.

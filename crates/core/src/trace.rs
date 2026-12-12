@@ -294,13 +294,13 @@ impl TraceLog {
         );
     }
 
-    /// Reports to `err` that a session's last spans were not sent in the time `finish` waits for them, and are
-    /// dropped: a debug record, written only when `-v` or a valid `WINTER_LOG_LEVEL` switched the record format.
-    pub fn final_spans_dropped(self, err: &mut dyn Write) {
+    /// Reports to `err` that a session's last spans were not sent and are dropped, with its `cause`: a debug
+    /// record, written only when `-v` or a valid `WINTER_LOG_LEVEL` switched the record format.
+    pub fn final_spans_dropped(self, err: &mut dyn Write, cause: &dyn Display) {
         self.report(
             err,
             Level::Debug,
-            "the session's last spans were not sent: the export exceeded its time of 100 ms",
+            &format!("the session's last spans were not sent: {cause}"),
         );
     }
 
