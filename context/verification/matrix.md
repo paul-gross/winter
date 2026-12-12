@@ -4774,6 +4774,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    cp "$base/config.good" "$ws/.winter/config.toml"
    agent_snapshot >"$evidence/agent-repaired.before"
    t send-keys -t d r; shot agent-repaired 2
+   shot agent-repaired-later 6
    agent_snapshot >"$evidence/agent-repaired.after"
    cmp "$evidence/agent-repaired.before" "$evidence/agent-repaired.after"
    t send-keys -t d q L; shot agent-history
@@ -4793,8 +4794,9 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    effect: screen comparison and snapshot remain unchanged. The edited command, refresh, and reopen agree on
    `edited-opus` and the now in-sync Codex copy without `[missing]`; OpenCode remains missing.
    Both malformed refreshes show `config error` while retaining those tables; the history names
-   `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error and reproduce the edited tables; reopening
-   agrees. The dashboard topic explains that `M` opens the agent view. All snapshot comparisons
+   `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error lines in the body and reproduce the edited
+   tables; the existing notice may remain briefly, but is gone in `agent-repaired-later`. Reopening agrees. The
+   dashboard topic explains that `M` opens the agent view. All snapshot comparisons
    pass, and both `q` keys restore the terminal with exit 0. Retain commands, outputs, captures, and comparisons.
 
 9. **Session tracing.**
