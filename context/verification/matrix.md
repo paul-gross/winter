@@ -4410,13 +4410,15 @@ outside `$tree` is touched.
 
 Exercises `dashboard` on a real terminal through the built binary: the screens and keys of its footer, the quit keys
 and an interrupt, the restored terminal, the escaped text and the unchanged window title, the tmux state of an
-environment after `service up` and `service down`, the refusals at launch, a paste and a click, and the freshness that
-`context dashboard` states, and the requests the session sends a collector. Use it when changing the session loop of
-`dashboard.rs`, its screens, keys, footer, or notices, `crates/cli/src/terminal.rs`, the panic hold, the dashboard topic,
-or the session export of `crates/cli/src/trace.rs`. The unit tests drive the loop over a
-scripted terminal; no automated tier runs the binary on a terminal of its own, since a child of the test harness keeps
-the harness's controlling terminal. It needs tmux, `setsid`, bash, `perl`, and `jq` on Linux. Complete the feature environment's
-provision step before building there.
+environment after `service up` and `service down`, the refusals at launch, a paste and a click, the freshness that
+`context dashboard` states, the requests the session sends a collector, and the `[keybindings]` keys a legacy and a
+kitty-capable terminal deliver. Use it when changing the session loop of `dashboard.rs`, its screens, keys, footer, or
+notices, the keymap of `dashboard/keymap.rs` and `dashboard/keymap/`, `crates/cli/src/terminal.rs`, the panic hold, the
+dashboard topic, or the session export of `crates/cli/src/trace.rs`. The unit tests drive the loop over a scripted
+terminal; no automated tier runs the binary on a terminal of its own, since a child of the test harness keeps the
+harness's controlling terminal. It needs tmux, `setsid`, bash, `perl`, and `jq` on Linux; step 10's kitty-capable
+terminal also needs `kwin_wayland`, `Xwayland`, `wezterm-gui`, and `wezterm`.
+Complete the feature environment's provision step before building there.
 
 **Setup.** Create a fresh temporary directory outside any real workspace; verify that no ancestor holds
 `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a `.winter/config.toml` made for this run,
@@ -5012,9 +5014,159 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    The run ends with `exit=0` and `stty same`. In the `hang` run the collector never answers, and `hang.ended` is less
    than one second after `hang.q`, with `exit=0` and `stty same`.
 
+10. **Keymap, in a legacy and a kitty-capable terminal.** The legacy terminal is the tmux pane. The fixture's shared
+    configuration gets four bindings; its local file holds no `[keybindings]`, so these apply.
+
+    ```bash
+    cp "$base/config.good" "$ws/.winter/config.toml"
+    cat >>"$ws/.winter/config.toml" <<'TOML'
+    [keybindings.bindings]
+    "workspace.open_log" = "<leader>l"
+    "workspace.refresh" = "<S-A-r>"
+    "workspace.cycle_layout" = "<C-i>"
+    "nope" = "y"
+    TOML
+    t resize-window -t d -x 140 -y 40
+    launch keymap-legacy; shot 10-legacy-open 0
+    t send-keys -t d -l '\'; t send-keys -t d l; shot 10-legacy-log
+    t send-keys -t d q; shot 10-legacy-log-q
+    shot 10-legacy-idle 4; t send-keys -t d M-R; shot 10-legacy-refresh 0.3
+    shot 10-legacy-before-tab; t send-keys -t d C-i; shot 10-legacy-ctrl-i
+    t send-keys -t d Enter; shot 10-legacy-enter; t send-keys -t d q; shot 10-legacy-enter-q
+    t send-keys -t d C-c; ended keymap-legacy
+    ```
+
+    The kitty-capable terminal is `wezterm-gui` on an X display this step starts itself, from a private compositor. Every
+    process of it starts under `env -i` with the fixture's environment, so none sees the host's display or runtime
+    directory. The display number comes only from that `Xwayland`'s `-displayfd`, and with none, nothing further starts
+    and no key is sent. `Xwayland` keeps its socket and lock under `/tmp` and removes them when it stops. The keys are
+    real X key events, sent to that display through XTEST, which `wezterm-gui` encodes itself; the launch line alone is
+    typed as text.
+
+    ```bash
+    xdg=$base/xdg; mkdir -m 700 "$xdg"
+    kpin=("${pin[@]}" "XDG_RUNTIME_DIR=$xdg")
+    kwin= xwayland= wez= disp=
+    cat >"$base/wezterm.lua" <<'LUA'
+    return {
+      enable_wayland = false,
+      enable_kitty_keyboard = true,
+      initial_cols = 140,
+      initial_rows = 40,
+      check_for_updates = false,
+      window_close_confirmation = 'NeverPrompt',
+    }
+    LUA
+    cat >"$base/xkeys.pl" <<'PL'
+    use strict;
+    use warnings;
+    use IO::Socket::UNIX;
+    my ($display, @chords) = @ARGV;
+    my $x = IO::Socket::UNIX->new(Peer => "/tmp/.X11-unix/X$display") or die "no display $display: $!\n";
+    sub take {
+      my ($n) = @_;
+      my $data = '';
+      while (length $data < $n) { sysread($x, $data, $n - length $data, length $data) or die "display closed\n" }
+      return $data;
+    }
+    sub reply {
+      my $head = take(32);
+      # Events, such as the MappingNotify every client gets, precede a reply: type 0 is an error, 1 a reply.
+      $head = take(32) while ord($head) > 1;
+      die "X error " . ord(substr $head, 1) . "\n" unless ord($head) == 1;
+      return $head . take(4 * unpack('x4 V', $head));
+    }
+    # The connection setup, with no authorization: the private server asks for none.
+    syswrite $x, pack('a x v3 x4', 'l', 11, 0, 0);
+    my $setup = take(8);
+    die "display refused the connection\n" unless ord($setup) == 1;
+    $setup = take(4 * unpack('x6 v', $setup));
+    my ($vendor, $formats, $min, $max) = unpack('x16 v x3 C x4 C C', $setup);
+    my $root = unpack('V', substr $setup, 32 + ($vendor + 3 & ~3) + 8 * $formats, 4);
+    syswrite $x, pack('C x v v x2 a8', 98, 4, 5, 'XTEST');
+    my ($present, $xtest) = unpack('x8 C C', reply());
+    die "no XTEST\n" unless $present;
+    syswrite $x, pack('C x v C C x2', 101, 2, $min, $max - $min + 1);
+    my $map = reply();
+    my $per = ord substr $map, 1;
+    my @syms = unpack('x32 V*', $map);
+    my %keycode;
+    $keycode{ $syms[ ($_ - $min) * $per ] } //= $_ for $min .. $max;
+    # A key event, or with type 6 an absolute pointer motion.
+    sub fake {
+      my ($type, $detail, $at) = @_;
+      syswrite $x, pack('C C v C C x2 V V x8 v v x8', $xtest, 2, 9, $type, $detail, 0, $root, $at // 0, $at // 0);
+    }
+    my %named = (Control_L => 0xffe3, Alt_L => 0xffe9, Shift_L => 0xffe1, backslash => 0x5c, Return => 0xff0d);
+    # With no window manager, the keyboard follows the pointer.
+    fake(6, 0, 100);
+    for my $chord (@chords) {
+      my @codes = map { $keycode{ $named{$_} // ord } // die "unknown key $_\n" } split /\+/, $chord;
+      fake(2, $_) for @codes;
+      fake(3, $_) for reverse @codes;
+      # A round trip, so an error in the events is read before the next chord.
+      syswrite $x, pack('C x v', 43, 1);
+      reply();
+      select undef, undef, undef, 0.3;
+    }
+    PL
+    wz() {
+      "${kpin[@]}" "WEZTERM_UNIX_SOCKET=$xdg/wezterm/gui-sock-$wez" \
+        wezterm --config-file "$base/wezterm.lua" cli --no-auto-start "$@"
+    }
+    key() { [[ $disp =~ ^[0-9]+$ ]] && "${pin[@]}" perl "$base/xkeys.pl" "$disp" "$@"; }
+    kshot() { sleep "${2:-1}"; wz get-text --pane-id 0 >"$evidence/screen-$1.txt"; }
+    "${kpin[@]}" kwin_wayland --virtual --no-lockscreen --socket wayland-manual >"$evidence/10-kwin.log" 2>&1 & kwin=$!
+    for i in $(seq 50); do test -S "$xdg/wayland-manual" && break; sleep 0.2; done
+    "${kpin[@]}" WAYLAND_DISPLAY=wayland-manual Xwayland -displayfd 3 \
+      3>"$evidence/10-display" >"$evidence/10-xwayland.log" 2>&1 & xwayland=$!
+    for i in $(seq 50); do test -s "$evidence/10-display" && break; sleep 0.2; done
+    disp=$(cat "$evidence/10-display")
+    if [[ $disp =~ ^[0-9]+$ ]]; then
+      "${kpin[@]}" "DISPLAY=:$disp" wezterm-gui --config-file "$base/wezterm.lua" start --always-new-process \
+        --cwd "$ws" -- bash --norc --noprofile -i >"$evidence/10-wezterm.log" 2>&1 & wez=$!
+      for i in $(seq 50); do wz list >/dev/null 2>&1 && break; sleep 0.2; done
+    else
+      echo 'FAIL: no private display'
+    fi
+    printf 'kwin=%s xwayland=%s wezterm=%s display=%s\n' "$kwin" "$xwayland" "$wez" "$disp" | tee "$evidence/10-processes"
+    ```
+
+    `10-processes` names three process ids and a display number. Then, only if it does:
+
+    ```bash
+    out=$evidence/keymap-kitty
+    wz send-text --pane-id 0 --no-paste "PS1='\\\$ '; cd $(printf %q "$ws") && { clear; stty -g >$(printf %q "$out.stty-before"); \
+    $(printf %q "$B") dashboard; echo \$? >$(printf %q "$out.exit"); stty -g >$(printf %q "$out.stty-after"); }"$'\r'
+    kshot 10-kitty-open 2
+    key backslash l; kshot 10-kitty-log
+    key q; kshot 10-kitty-log-q
+    kshot 10-kitty-idle 4; key Alt_L+Shift_L+r; kshot 10-kitty-refresh 0
+    kshot 10-kitty-before-ctrl-i; key Control_L+i; kshot 10-kitty-ctrl-i
+    key Control_L+c; sleep 1.5
+    printf 'exit=%s\n' "$(cat "$out.exit")"
+    cmp "$out.stty-before" "$out.stty-after" && echo 'stty same'
+    kshot 10-kitty-after 0; grep -v '^ *$' "$evidence/screen-10-kitty-after.txt" | tail -3
+    cp "$base/config.good" "$ws/.winter/config.toml"
+    ```
+
+    In both terminals, `…-open` shows a notice titled `keybindings` that names `nope`. `\` then `l` opens the failure
+    history in `…-log`, and `q` returns to the workspace screen in `…-log-q`. Alt+Shift+R refreshes: the countdown of
+    `…-idle` is below `30s`, and `…-refresh` shows `refreshing…` or `30s`. Ctrl+C ends the dashboard with `exit=0`,
+    `stty same`, and the prompt on the last line; in tmux the flags also read `alternate=0` and `cursor=1`.
+
+    In the kitty-capable terminal, Ctrl+I changes the grid title from `auto→repos-as-columns` to `repos-as-columns`; this
+    also shows that the binary pushed the kitty flag, since `wezterm-gui` encodes Ctrl+I apart from Tab only after that
+    push. In the legacy terminal, Ctrl+I arrives as Tab: `10-legacy-ctrl-i` keeps the title `auto→repos-as-columns`, and
+    the Enter that follows opens the environment screen `Alpha ○` rather than a repository screen, since the focus moved
+    to the grid; `q` comes back. `context dashboard`, as step 7 printed it into `topic.stdout`, has a Keybindings section
+    that claims nothing the run contradicted.
+
 **Success.** Every step ends as stated. In the same shell, `w kill-server` and `t kill-server` end the run's servers;
-"no server running" is acceptable for `w`, whose server exits with its last session. No process of the run remains:
-`pgrep -af "$base"` finds none. Nothing outside `$base` changed but `$evidence`, and no other tmux server of the host
+"no server running" is acceptable for `w`, whose server exits with its last session. Step 10's terminal is stopped by
+`for p in $wez $xwayland $kwin; do kill "$p"; wait "$p"; done`, and
+`for p in $wez $xwayland $kwin; do kill -0 "$p" 2>/dev/null && echo "still running: $p"; done` prints nothing. No
+process of the run remains: `pgrep -af "$base"` finds none. Nothing outside `$base` changed but `$evidence`, and no other tmux server of the host
 was reached. Keep each step's commands, exits, captures, and flags under `$evidence`, then remove only the exact fresh
 directory: `cd "$root"`, then
 `case "$base" in "$root"/manual-dashboard.*) rm -rf -- "$base";; *) echo 'Refusing cleanup';; esac`.
