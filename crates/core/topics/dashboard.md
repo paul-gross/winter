@@ -111,8 +111,8 @@ screen shows for it, where it shows it.
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
 | `agent_matrix.ws_init` | Agent view | `i` | ws init |
 
-`agent_matrix.ws_init` does nothing in this version. An id that starts with `plugin.` is ignored without a report,
-since the dashboard loads no extension.
+`agent_matrix.ws_init` runs `winter-workspace ws init`, as under Agent view. An id that starts with `plugin.` is ignored
+without a report, since the dashboard loads no extension.
 
 ```toml
 [keybindings]
