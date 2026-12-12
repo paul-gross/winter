@@ -8,7 +8,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
-use super::collect::{Overview, RefreshFailure};
+use super::collect::{EnvState, Overview, RefreshFailure, TargetFailure, TmuxState};
+use super::detail::RepoDetail;
+use super::history::Cause;
 use super::{Screen, Session};
 use crate::diagnostics::Diagnostics;
 use crate::files::ReadFiles;
@@ -56,6 +58,13 @@ pub(crate) enum Outcome {
     Nothing,
     /// One refresh of the workspace overview.
     Overview(Result<Overview, RefreshFailure>),
+    /// One read of an environment: its state, its tmux state, and the failed probes.
+    Environment(EnvState, Option<TmuxState>, Vec<TargetFailure>),
+    /// One repository's detail, or why it could not be read.
+    RepoDetail {
+        repo: String,
+        read: Result<RepoDetail, Cause>,
+    },
     #[cfg(test)]
     Test(u32),
 }
@@ -64,7 +73,10 @@ impl Outcome {
     /// What a `Done` that `accepts` drops still leaves in the session: nothing.
     pub(crate) fn dropped(self, _session: &mut Session<'_>) {
         match self {
-            Outcome::Nothing | Outcome::Overview(_) => {}
+            Outcome::Nothing
+            | Outcome::Overview(_)
+            | Outcome::Environment(..)
+            | Outcome::RepoDetail { .. } => {}
             #[cfg(test)]
             Outcome::Test(_) => {}
         }
@@ -168,6 +180,12 @@ impl<'scope, 'env> Work<'scope, 'env> {
         } else {
             self.launch(ticket, cancel, root, task);
         }
+    }
+
+    /// Whether no worker is left to join and no start is held.
+    #[cfg(test)]
+    pub(crate) fn idle(&self) -> bool {
+        self.workers.is_empty() && self.pending.is_empty()
     }
 
     /// Whether the latest work of (`screen`, `kind`) has not yet sent its `Done`.
@@ -453,7 +471,10 @@ mod tests {
     fn value(done: &Done) -> u32 {
         match done.outcome {
             Outcome::Test(n) => n,
-            Outcome::Nothing | Outcome::Overview(_) => 0,
+            Outcome::Nothing
+            | Outcome::Overview(_)
+            | Outcome::Environment(..)
+            | Outcome::RepoDetail { .. } => 0,
         }
     }
 
