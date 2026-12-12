@@ -26,7 +26,7 @@ const ORANGE: Color = Color::Indexed(208);
 /// When the refresh status last changed, as durations on the dashboard's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Poll {
-    /// Whether the first tick has come: it starts a refresh at once and anchors the schedule.
+    /// Whether the first tick has come: it anchors the schedule and starts a refresh if none runs.
     pub begun: bool,
     pub next: Duration,
     pub running_since: Option<Duration>,
@@ -44,13 +44,13 @@ impl Poll {
         }
     }
 
-    /// Whether the tick at `now` starts a refresh, and the schedule moved past it when it does: the first tick
-    /// always, then every [`POLL`] from that tick, never while a refresh of the screen runs (`running`).
+    /// Whether the tick at `now` starts a refresh: the first tick anchors the schedule, then every [`POLL`]
+    /// from that tick, never while a refresh of the screen runs (`running`).
     pub(crate) fn due(&mut self, now: Duration, running: bool) -> bool {
         if !self.begun {
             self.begun = true;
             self.next = now + POLL;
-            return true;
+            return !running;
         }
         if running || now < self.next {
             return false;
