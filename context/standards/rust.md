@@ -155,5 +155,8 @@ item its own, with a `reason` that names the epic that uses or removes it:
 | `Severity::Information` and `Severity::Warning` | `epic:workspace-dashboard/agent-view` or `epic:workspace-dashboard/keymap` |
 | `Fed::Action`                                   | `epic:workspace-dashboard/keymap`                                          |
 
+One module carries the attribute for the whole of itself, on its `mod` line in `dashboard.rs`: `dashboard::keymap`,
+until `session-keymap` of `epic:workspace-dashboard/keymap` builds the keymap into the session and removes it.
+
 Beyond the items above, no other item of the library carries a lint attribute for code that nothing uses. Such code is
 not written until something uses it, apart from shared seams landing before parallel changes.

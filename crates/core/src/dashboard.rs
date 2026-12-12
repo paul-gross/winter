@@ -37,6 +37,11 @@ use workspace::{WorkspaceScreen, wrapped_height};
 pub(crate) mod collect;
 pub(crate) mod detail;
 pub(crate) mod history;
+#[allow(
+    dead_code,
+    reason = "epic:workspace-dashboard/keymap: a seam landed before session-keymap builds the keymap into the session"
+)]
+pub(crate) mod keymap;
 pub(crate) mod keys;
 pub(crate) mod terminal;
 pub(crate) mod text;
