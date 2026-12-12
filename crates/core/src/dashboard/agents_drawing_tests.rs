@@ -596,3 +596,26 @@ fn navigation_focus_and_viewport_rules() {
         assert!(view.table_start(2) + view.table_height(2) <= view.top + view.height);
     });
 }
+
+#[test]
+fn default_keymap_preserves_agent_view_footer() {
+    use crate::dashboard::keys::KeyDispatch;
+    let screen = AgentView {
+        id: 1,
+        tables: None,
+        error: None,
+        focus: Focus::Body,
+        rows: [0; 3],
+        offset: [0; 3],
+        scroll: [0; 3],
+        top: 0,
+        width: 0,
+        height: 0,
+        reveal: false,
+    };
+    let map = crate::dashboard::default_test_keymap();
+    assert_eq!(
+        crate::dashboard::footer(&screen, &map.natives(screen.kind())),
+        [("q".into(), "Back"), ("r".into(), "Refresh")]
+    );
+}
