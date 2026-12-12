@@ -1,13 +1,31 @@
 //! The marks every screen draws for a read repository or environment, and the refresh status beside them.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::{Alignment, Constraint, Layout};
 use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span};
+use ratatui_core::widgets::StatefulWidget;
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
-use super::collect::{Environment, Following, Project, Read, TmuxState};
+use super::collect::{
+    self, EnvState, Environment, Following, Overview, Project, Read, TmuxSetup, TmuxState,
+};
+use super::detail::{StandaloneDetail, WorktreeDetail};
+use super::history::{Cause, Failure, HistoryScreen, capture};
+use super::keys::ActionId;
+use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
+use super::work::{Done, Outcome, Work, WorkKind};
+use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
+use crate::config_model::{DashboardLayout, Workspace};
 use crate::status::Probed;
+use crate::trace::roots;
+use time::OffsetDateTime;
 
 /// How often the workspace screen refreshes on its own.
 pub(crate) const POLL: Duration = Duration::from_secs(30);
@@ -55,9 +73,16 @@ impl Poll {
         if running || now < self.next {
             return false;
         }
-        let missed = (now - self.next).as_nanos() / POLL.as_nanos() + 1;
-        self.next += POLL * u32::try_from(missed).unwrap_or(u32::MAX);
+        self.advance(now);
         true
+    }
+
+    /// Consume all deadlines through `now`, retaining the original interval anchor.
+    fn advance(&mut self, now: Duration) {
+        if now >= self.next {
+            let missed = (now - self.next).as_nanos() / POLL.as_nanos() + 1;
+            self.next += POLL * u32::try_from(missed).unwrap_or(u32::MAX);
+        }
     }
 
     /// A refresh started at `now`, by the schedule or by a key.
@@ -177,7 +202,7 @@ pub(crate) fn source_mark(project: &Project) -> Vec<Span<'static>> {
 /// A project's name as the grid draws it: the pin, the name, then its source-checkout mark.
 pub(crate) fn project_label(project: &Project) -> Line<'static> {
     let pin = if project.pinned { PIN } else { UNPINNED };
-    let mut spans = vec![Span::raw(format!("{pin}{}", safe(&project.name)))];
+    let mut spans = vec![Span::raw(format!("{pin}{}", one_line(&project.name)))];
     spans.extend(source_mark(project));
     Line::from(spans)
 }
@@ -194,7 +219,7 @@ pub(crate) fn tmux_badge(state: TmuxState) -> &'static str {
 /// An environment's title: its name with the first character upper-cased and the rest lower-cased, then its
 /// tmux badge when it has one and `badge` is set.
 pub(crate) fn env_title(environment: &Environment, badge: bool) -> String {
-    let name = safe(&environment.name);
+    let name = one_line(&environment.name);
     let mut chars = name.chars();
     let mut title: String = chars
         .next()
@@ -222,9 +247,9 @@ pub(crate) fn branch_label(following: Option<&Following>) -> String {
             others,
         }) => {
             if *others > 0 {
-                format!("{}+{others}", safe(branch))
+                format!("{}+{others}", one_line(branch))
             } else {
-                safe(branch).into_owned()
+                one_line(branch)
             }
         }
     }
@@ -251,6 +276,876 @@ pub(crate) fn refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
             let left = POLL.saturating_sub(now.saturating_sub(poll.finished_at));
             Line::from(Span::styled(format!("{}s", left.as_secs()), dim()))
         }
+    }
+}
+
+/// The session's overview, refreshed independently of the launch snapshot used by details.
+pub(crate) struct WorkspaceScreen {
+    id: u64,
+    launch: Arc<Workspace>,
+    last_good: Arc<Workspace>,
+    launch_tmux: Option<Option<TmuxSetup>>,
+    chosen: DashboardLayout,
+    view: View,
+    focus: Focus,
+    table_cursor: usize,
+    grid_cursor: (usize, usize),
+    table_scroll: usize,
+    table_offset: usize,
+    grid_offset: usize,
+    grid_start: usize,
+    table_page: usize,
+    grid_page: usize,
+    poll: Poll,
+}
+
+enum View {
+    Loading,
+    Shown {
+        overview: Overview,
+        stale: Option<OffsetDateTime>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Table,
+    Grid,
+}
+
+impl WorkspaceScreen {
+    pub(crate) fn new(session: &Session<'_>) -> Self {
+        let launch = Arc::new(session.launch.clone());
+        Self {
+            id: next_screen_id(),
+            chosen: launch.config.dashboard_layout,
+            last_good: Arc::clone(&launch),
+            launch,
+            launch_tmux: None,
+            view: View::Loading,
+            focus: Focus::Table,
+            table_cursor: 0,
+            grid_cursor: (0, 0),
+            table_scroll: 0,
+            table_offset: 0,
+            grid_offset: 0,
+            grid_start: 0,
+            table_page: 1,
+            grid_page: 1,
+            poll: Poll::new(),
+        }
+    }
+
+    fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        let last_good = Arc::clone(&self.last_good);
+        work.start(
+            self.id,
+            WorkKind::Refresh,
+            roots::REFRESH_WORKSPACE,
+            move |ports, _| Outcome::Overview(collect::overview(ports, last_good)),
+        );
+        self.poll.started(now);
+    }
+
+    fn overview(&self) -> Option<&Overview> {
+        match &self.view {
+            View::Loading => None,
+            View::Shown { overview, .. } => Some(overview),
+        }
+    }
+
+    fn layout(&self, overview: &Overview) -> DashboardLayout {
+        if self.chosen == DashboardLayout::Auto {
+            overview.auto
+        } else {
+            self.chosen
+        }
+    }
+
+    fn dimensions(&self, overview: &Overview) -> (usize, usize) {
+        if overview.environments.is_empty() {
+            return (0, 0);
+        }
+        match self.layout(overview) {
+            DashboardLayout::ReposAsRows => {
+                (overview.projects.len(), overview.environments.len() + 1)
+            }
+            DashboardLayout::ReposAsColumns => {
+                (overview.environments.len(), overview.projects.len() + 1)
+            }
+            DashboardLayout::List => (overview.environments.len() * overview.projects.len(), 5),
+            DashboardLayout::Auto => (0, 0),
+        }
+    }
+
+    fn clamp(&mut self) {
+        if let Some(o) = self.overview() {
+            let table = o.table.len();
+            let (rows, cols) = self.dimensions(o);
+            self.table_cursor = self.table_cursor.min(table.saturating_sub(1));
+            self.grid_cursor.0 = self.grid_cursor.0.min(rows.saturating_sub(1));
+            self.grid_cursor.1 = self.grid_cursor.1.min(cols.saturating_sub(1));
+        }
+    }
+
+    fn open(&self) -> Transition {
+        let Some(o) = self.overview() else {
+            return Transition::Stay;
+        };
+        if self.focus == Focus::Table {
+            return o
+                .table
+                .get(self.table_cursor)
+                .map_or(Transition::Stay, |row| {
+                    Transition::Push(Box::new(StandaloneDetail::new(
+                        row.name.clone(),
+                        Arc::clone(&self.launch),
+                    )))
+                });
+        }
+        let (row, col) = self.grid_cursor;
+        let (env, project) = match self.layout(o) {
+            DashboardLayout::ReposAsRows => (
+                col.checked_sub(1).and_then(|i| o.environments.get(i)),
+                o.projects.get(row),
+            ),
+            DashboardLayout::ReposAsColumns => (
+                o.environments.get(row),
+                col.checked_sub(1).and_then(|i| o.projects.get(i)),
+            ),
+            DashboardLayout::List if !o.projects.is_empty() => (
+                o.environments.get(row / o.projects.len()),
+                o.projects.get(row % o.projects.len()),
+            ),
+            _ => (None, None),
+        };
+        match env {
+            Some(env) => Transition::Push(Box::new(WorktreeDetail::new(
+                next_screen_id(),
+                &env.name,
+                project.map_or("", |p| p.name.as_str()),
+                Arc::clone(&self.launch),
+                self.launch_tmux.clone().flatten(),
+            ))),
+            None => Transition::Stay,
+        }
+    }
+}
+
+fn layout_name(layout: DashboardLayout) -> &'static str {
+    match layout {
+        DashboardLayout::Auto => "auto",
+        DashboardLayout::ReposAsRows => "repos-as-rows",
+        DashboardLayout::ReposAsColumns => "repos-as-columns",
+        DashboardLayout::List => "list",
+    }
+}
+
+fn one_line(value: &str) -> String {
+    safe(value).replace('\n', "^J")
+}
+
+fn workspace_refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
+    if poll.running_since.is_some() {
+        return refresh_status(poll, now);
+    }
+    let elapsed = now.saturating_sub(poll.finished_at).as_secs();
+    Line::from(Span::styled(
+        format!("{}s", POLL.as_secs().saturating_sub(elapsed)),
+        dim(),
+    ))
+}
+
+fn env_cell(env: &Environment, index: usize) -> &Read<Probed> {
+    match &env.state {
+        EnvState::Unreadable => &Read::Unreadable,
+        EnvState::Read { cells, .. } => cells.get(index).unwrap_or(&Read::Absent),
+    }
+}
+
+fn env_branch(env: &Environment) -> String {
+    match &env.state {
+        EnvState::Unreadable => branch_label(None),
+        EnvState::Read { following, .. } => branch_label(Some(following)),
+    }
+}
+
+fn table_status(read: &collect::CheckoutRead) -> Line<'static> {
+    let spans = joined(parts(read.ahead, read.behind, read.dirty));
+    if spans.is_empty() {
+        Line::from(Span::styled("·", dim()))
+    } else {
+        Line::from(spans)
+    }
+}
+
+fn grid_data(
+    o: &Overview,
+    layout: DashboardLayout,
+) -> (Vec<Cell<'static>>, Vec<Row<'static>>, Vec<Constraint>) {
+    if o.environments.is_empty() {
+        return (vec![], vec![], vec![]);
+    }
+    match layout {
+        DashboardLayout::ReposAsRows => {
+            let mut header = vec![Cell::from("Repositories")];
+            header.extend(o.environments.iter().map(|e| {
+                Cell::from(vec![
+                    Line::from(env_title(e, true)),
+                    Line::from(env_branch(e)),
+                ])
+            }));
+            let rows = o
+                .projects
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let mut cells = vec![Cell::from(project_label(p))];
+                    cells.extend(
+                        o.environments
+                            .iter()
+                            .map(|e| Cell::from(cell(env_cell(e, i)))),
+                    );
+                    Row::new(cells)
+                })
+                .collect();
+            let mut widths = vec![Constraint::Length(40)];
+            widths.extend(o.environments.iter().map(|_| Constraint::Length(20)));
+            (header, rows, widths)
+        }
+        DashboardLayout::ReposAsColumns => {
+            let mut header = vec![Cell::from("Environment")];
+            header.extend(o.projects.iter().map(|p| Cell::from(project_label(p))));
+            let rows = o
+                .environments
+                .iter()
+                .map(|e| {
+                    let mut cells = vec![Cell::from(vec![
+                        Line::from(env_title(e, true)),
+                        Line::from(env_branch(e)),
+                    ])];
+                    cells.extend(
+                        o.projects
+                            .iter()
+                            .enumerate()
+                            .map(|(i, _)| Cell::from(cell(env_cell(e, i)))),
+                    );
+                    Row::new(cells).height(2)
+                })
+                .collect();
+            let mut widths = vec![Constraint::Length(20)];
+            widths.extend(o.projects.iter().map(|_| Constraint::Length(20)));
+            (header, rows, widths)
+        }
+        DashboardLayout::List => {
+            let mut rows = Vec::new();
+            for e in &o.environments {
+                for (i, p) in o.projects.iter().enumerate() {
+                    let read = env_cell(e, i);
+                    let remote = match read {
+                        Read::Ok(p) => {
+                            Line::from(one_line(p.row.upstream.as_deref().unwrap_or("—")))
+                        }
+                        Read::Absent => Line::from("—"),
+                        Read::Unreadable => Line::from(magenta_unknown()),
+                    };
+                    rows.push(Row::new(vec![
+                        Cell::from(if i == 0 {
+                            env_title(e, false)
+                        } else {
+                            String::new()
+                        }),
+                        Cell::from(project_label(p)),
+                        Cell::from(remote),
+                        Cell::from(cell(read)),
+                        Cell::from(if i == 0 {
+                            e.tmux.map(tmux_badge).unwrap_or("")
+                        } else {
+                            ""
+                        }),
+                    ]));
+                }
+            }
+            (
+                ["Env", "Project", "Remote", "Git status", "Services"]
+                    .map(Cell::from)
+                    .to_vec(),
+                rows,
+                [12, 20, 30, 20, 20].map(Constraint::Length).to_vec(),
+            )
+        }
+        DashboardLayout::Auto => (vec![], vec![], vec![]),
+    }
+}
+
+fn legend(tmux: bool) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (mark, explanation, style) in [
+        ("+N", " ahead of main  ", Style::new().fg(Color::Green)),
+        ("-N", " behind main  ", Style::new().fg(Color::Yellow)),
+        ("N files", " uncommitted  ", Style::new().fg(Color::Red)),
+        (
+            "[+N, -N]",
+            " ahead/behind tracking  ",
+            Style::new().fg(Color::Cyan),
+        ),
+        ("[+]", " upstream not pushed yet  ", Style::new().fg(ORANGE)),
+        ("·", " clean  ", dim()),
+        ("-", " not held  ", Style::new()),
+        ("?", " cannot be read", Style::new().fg(Color::Magenta)),
+    ] {
+        spans.push(Span::styled(mark, style));
+        spans.push(Span::styled(explanation, dim()));
+    }
+    if tmux {
+        for (mark, explanation) in [
+            ("●", " tmux running"),
+            ("○", " tmux stopped"),
+            ("?", " tmux unknown"),
+        ] {
+            spans.push(Span::raw("  "));
+            spans.push(Span::raw(mark));
+            spans.push(Span::styled(explanation, dim()));
+        }
+    }
+    Line::from(spans)
+}
+
+impl Screen for WorkspaceScreen {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn kind(&self) -> ScreenKind {
+        ScreenKind::Workspace
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
+        let area = frame.area();
+        let [header, body, _footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        frame.render_widget(
+            Paragraph::new(one_line(&session.title))
+                .style(Style::new().add_modifier(Modifier::BOLD)),
+            header,
+        );
+        let Some(o) = self.overview() else {
+            let [_, message, spinner, _] = Layout::vertical([
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(body);
+            frame.render_widget(
+                Paragraph::new("Checking git status...").alignment(Alignment::Center),
+                message,
+            );
+            frame.render_widget(
+                Paragraph::new(
+                    spinner_frame(
+                        self.poll.running_since.unwrap_or(Duration::ZERO),
+                        session.clock.monotonic(),
+                    )
+                    .to_string(),
+                )
+                .alignment(Alignment::Center),
+                spinner,
+            );
+            return;
+        };
+        let layout = self.layout(o);
+        let label = if self.chosen == DashboardLayout::Auto {
+            format!("auto→{}", layout_name(layout))
+        } else {
+            layout_name(layout).to_owned()
+        };
+        let legend_line = legend(o.tmux.is_some());
+        let reserved = if matches!(&self.view, View::Shown { stale: Some(_), .. }) {
+            24
+        } else {
+            4
+        };
+        let legend_width = usize::from(body.width.saturating_sub(reserved).max(1));
+        let legend_height =
+            u16::try_from(legend_line.width().div_ceil(legend_width).max(1)).unwrap_or(u16::MAX);
+        let table_height = (o.table.len() + 1).min(12) as u16;
+        let [label1, table_area, label2, grid_area, status, services] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(table_height),
+            Constraint::Length(4),
+            Constraint::Min(0),
+            Constraint::Length(legend_height),
+            Constraint::Length(2),
+        ])
+        .areas(body);
+        frame.render_widget(
+            Paragraph::new("Standalone Repositories")
+                .alignment(Alignment::Center)
+                .style(Style::new().add_modifier(Modifier::BOLD)),
+            label1.inner(ratatui_core::layout::Margin {
+                vertical: 1,
+                horizontal: 0,
+            }),
+        );
+        let headings = Row::new(
+            ["Repositories", "Branch", "Status", "Latest Commit"]
+                .into_iter()
+                .skip(self.table_scroll),
+        )
+        .style(Style::new().add_modifier(Modifier::BOLD));
+        let rows: Vec<_> = o
+            .table
+            .iter()
+            .map(|r| {
+                let (branch, status, latest) = match &r.state {
+                    Read::Ok(v) => (
+                        Line::from(one_line(v.branch.as_deref().unwrap_or("—"))),
+                        table_status(v),
+                        Line::from(Span::styled(
+                            one_line(v.latest_commit.as_deref().unwrap_or("—")),
+                            dim(),
+                        )),
+                    ),
+                    Read::Absent => (
+                        Line::from("—"),
+                        Line::from("-"),
+                        Line::from(Span::styled("—", dim())),
+                    ),
+                    Read::Unreadable => (
+                        Line::from(magenta_unknown()),
+                        Line::from(magenta_unknown()),
+                        Line::from(Span::styled("—", dim())),
+                    ),
+                };
+                Row::new(
+                    vec![
+                        Cell::from(one_line(&r.name)),
+                        Cell::from(branch),
+                        Cell::from(status),
+                        Cell::from(latest),
+                    ]
+                    .into_iter()
+                    .skip(self.table_scroll),
+                )
+            })
+            .collect();
+        let widths = [40, 20, 20, 30]
+            .into_iter()
+            .skip(self.table_scroll)
+            .map(Constraint::Length)
+            .collect::<Vec<_>>();
+        let mut state = TableState::default().with_offset(self.table_offset);
+        if self.focus == Focus::Table && !o.table.is_empty() {
+            state.select(Some(self.table_cursor));
+        }
+        frame.render_stateful_widget(
+            Table::new(rows, widths)
+                .header(headings)
+                .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+            table_area,
+            &mut state,
+        );
+        frame.render_widget(
+            Paragraph::new(format!("Feature Repositories — {label}"))
+                .alignment(Alignment::Center)
+                .style(Style::new().add_modifier(Modifier::BOLD)),
+            ratatui_core::layout::Rect::new(
+                label2.x,
+                label2.y.saturating_add(2).min(label2.bottom()),
+                label2.width,
+                label2.height.saturating_sub(2).min(1),
+            ),
+        );
+        let (head, rows, widths) = grid_data(o, layout);
+        let mut grid_state = TableState::default().with_offset(self.grid_offset);
+        if self.focus == Focus::Grid && !rows.is_empty() {
+            grid_state.select(Some(self.grid_cursor.0));
+            grid_state.select_column(Some(self.grid_cursor.1));
+        }
+        let header_height = if layout == DashboardLayout::ReposAsRows {
+            2
+        } else {
+            1
+        };
+        let column_widths: Vec<u16> = widths
+            .iter()
+            .map(|w| match w {
+                Constraint::Length(n) => *n,
+                _ => 0,
+            })
+            .collect();
+        let width = column_widths
+            .iter()
+            .fold(0u16, |sum, n| sum.saturating_add(*n).saturating_add(1));
+        let selected_left: usize = column_widths
+            .iter()
+            .take(self.grid_cursor.1)
+            .map(|n| usize::from(*n) + 1)
+            .sum();
+        let selected_right = selected_left
+            + column_widths
+                .get(self.grid_cursor.1)
+                .copied()
+                .map(usize::from)
+                .unwrap_or(0);
+        let mut grid_start = self
+            .grid_start
+            .min(usize::from(width).saturating_sub(usize::from(grid_area.width)));
+        if self.focus == Focus::Grid {
+            if selected_left < grid_start {
+                grid_start = selected_left;
+            }
+            if selected_right > grid_start + usize::from(grid_area.width) {
+                grid_start = selected_right
+                    .saturating_sub(usize::from(grid_area.width))
+                    .min(selected_left);
+            }
+        }
+        let whole = ratatui_core::layout::Rect::new(0, 0, width, grid_area.height);
+        let mut buffer = Buffer::empty(whole);
+        StatefulWidget::render(
+            Table::new(rows, widths)
+                .header(
+                    Row::new(head)
+                        .height(header_height)
+                        .style(Style::new().add_modifier(Modifier::BOLD)),
+                )
+                .cell_highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+            whole,
+            &mut buffer,
+            &mut grid_state,
+        );
+        for y in 0..grid_area.height {
+            for x in 0..grid_area.width {
+                let from = usize::from(x) + grid_start;
+                if from >= usize::from(width) {
+                    break;
+                }
+                let mut shown = buffer[(from as u16, y)].clone();
+                if x == 0 && grid_start > 0 && shown.symbol().is_empty() {
+                    shown.set_symbol(" ");
+                }
+                frame.buffer_mut()[(grid_area.x + x, grid_area.y + y)] = shown;
+            }
+        }
+        let stale = match &self.view {
+            View::Shown { stale: Some(t), .. } => format!(
+                "stale since {:02}:{:02}:{:02} ",
+                t.hour(),
+                t.minute(),
+                t.second()
+            ),
+            _ => String::new(),
+        };
+        let mut status_line = vec![Span::styled(
+            stale,
+            Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+        )];
+        status_line.extend(workspace_refresh_status(&self.poll, session.clock.monotonic()).spans);
+        let status_line = Line::from(status_line);
+        let status_width = u16::try_from(status_line.width())
+            .unwrap_or(u16::MAX)
+            .min(status.width);
+        let [legend_area, refresh_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(status_width)])
+                .areas(status);
+        frame.render_widget(
+            Paragraph::new(legend_line)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: false }),
+            legend_area,
+        );
+        frame.render_widget(
+            Paragraph::new(status_line).alignment(Alignment::Right),
+            refresh_area,
+        );
+        let mut service = vec![Span::styled(
+            "Services  ",
+            Style::new().add_modifier(Modifier::BOLD),
+        )];
+        if o.environments.is_empty() {
+            service.push(Span::styled("No worktrees", dim()));
+        }
+        for e in &o.environments {
+            if let Some(badge) = e.tmux {
+                service.push(Span::raw(format!("{} ", tmux_badge(badge))));
+            }
+            service.push(Span::raw(format!("{}  ", one_line(&e.name))));
+        }
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from("─".repeat(usize::from(services.width))),
+                Line::from(service),
+            ]),
+            services,
+        );
+        self.table_offset = state.offset();
+        self.grid_offset = grid_state.offset();
+        self.grid_start = grid_start;
+        self.table_page = usize::from(table_area.height).saturating_sub(1).max(1);
+        self.grid_page = (usize::from(grid_area.height).saturating_sub(usize::from(header_height))
+            / if layout == DashboardLayout::ReposAsColumns {
+                2
+            } else {
+                1
+            })
+        .max(1);
+    }
+
+    fn on_action(
+        &mut self,
+        action: ActionId,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        match action.0 {
+            "workspace.refresh" => self.refresh(session.clock.monotonic(), work),
+            "workspace.open_log" => {
+                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
+            }
+            "app.quit" => return Transition::Quit,
+            "worktree.open_detail" => return self.open(),
+            "workspace.jump_prev" if self.overview().is_some() => self.focus = Focus::Table,
+            "workspace.jump_next" if self.overview().is_some() => self.focus = Focus::Grid,
+            _ => {}
+        }
+        Transition::Stay
+    }
+
+    fn takes(&self, key: Key) -> bool {
+        let plain = key.modifiers == Modifiers::default();
+        let ctrl = key.modifiers
+            == (Modifiers {
+                ctrl: true,
+                ..Modifiers::default()
+            });
+        (plain && matches!(key.code, KeyCode::Tab | KeyCode::BackTab))
+            || (self.overview().is_some()
+                && ((plain
+                    && matches!(
+                        key.code,
+                        KeyCode::Enter
+                            | KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::Left
+                            | KeyCode::Right
+                            | KeyCode::PageUp
+                            | KeyCode::PageDown
+                            | KeyCode::Home
+                            | KeyCode::End
+                            | KeyCode::Char('h' | 'j' | 'k' | 'l')
+                    ))
+                    || (ctrl && matches!(key.code, KeyCode::Home | KeyCode::End))))
+    }
+
+    fn on_key(
+        &mut self,
+        key: Key,
+        _: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Option<Transition> {
+        if !self.takes(key) {
+            return None;
+        }
+        if self.overview().is_none() {
+            return Some(Transition::Stay);
+        }
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.focus = if self.focus == Focus::Table {
+                Focus::Grid
+            } else {
+                Focus::Table
+            };
+            return Some(Transition::Stay);
+        }
+        if key.code == KeyCode::Enter {
+            return Some(self.open());
+        }
+        let o = self.overview()?;
+        let table_last = o.table.len().saturating_sub(1);
+        let (rows, cols) = self.dimensions(o);
+        let (last, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+        let ctrl = key.modifiers.ctrl;
+        match (self.focus, ctrl, key.code) {
+            (Focus::Table, false, KeyCode::Up | KeyCode::Char('k')) => {
+                self.table_cursor = self.table_cursor.saturating_sub(1)
+            }
+            (Focus::Table, false, KeyCode::Down | KeyCode::Char('j')) => {
+                if self.table_cursor >= table_last {
+                    self.focus = Focus::Grid
+                } else {
+                    self.table_cursor += 1
+                }
+            }
+            (Focus::Table, false, KeyCode::PageUp) => {
+                self.table_cursor = self.table_cursor.saturating_sub(self.table_page)
+            }
+            (Focus::Table, false, KeyCode::PageDown) => {
+                self.table_cursor = self
+                    .table_cursor
+                    .saturating_add(self.table_page)
+                    .min(table_last)
+            }
+            (Focus::Table, true, KeyCode::Home) => self.table_cursor = 0,
+            (Focus::Table, true, KeyCode::End) => self.table_cursor = table_last,
+            (Focus::Table, false, KeyCode::Left | KeyCode::Char('h')) => {
+                self.table_scroll = self.table_scroll.saturating_sub(1)
+            }
+            (Focus::Table, false, KeyCode::Right | KeyCode::Char('l')) => {
+                self.table_scroll = (self.table_scroll + 1).min(3)
+            }
+            (Focus::Table, false, KeyCode::Home) => self.table_scroll = 0,
+            (Focus::Table, false, KeyCode::End) => self.table_scroll = 3,
+            (Focus::Grid, false, KeyCode::Up | KeyCode::Char('k')) => {
+                if self.grid_cursor.0 == 0 {
+                    self.focus = Focus::Table
+                } else {
+                    self.grid_cursor.0 -= 1
+                }
+            }
+            (Focus::Grid, false, KeyCode::Down | KeyCode::Char('j')) => {
+                self.grid_cursor.0 = (self.grid_cursor.0 + 1).min(last)
+            }
+            (Focus::Grid, false, KeyCode::Left | KeyCode::Char('h')) => {
+                self.grid_cursor.1 = self.grid_cursor.1.saturating_sub(1)
+            }
+            (Focus::Grid, false, KeyCode::Right | KeyCode::Char('l')) => {
+                self.grid_cursor.1 = (self.grid_cursor.1 + 1).min(last_col)
+            }
+            (Focus::Grid, false, KeyCode::PageUp) => {
+                self.grid_cursor.0 = self.grid_cursor.0.saturating_sub(self.grid_page)
+            }
+            (Focus::Grid, false, KeyCode::PageDown) => {
+                self.grid_cursor.0 = self.grid_cursor.0.saturating_add(self.grid_page).min(last)
+            }
+            (Focus::Grid, true, KeyCode::Home) => self.grid_cursor.0 = 0,
+            (Focus::Grid, true, KeyCode::End) => self.grid_cursor.0 = last,
+            (Focus::Grid, false, KeyCode::Home) => self.grid_cursor.1 = 0,
+            (Focus::Grid, false, KeyCode::End) => self.grid_cursor.1 = last_col,
+            _ => {}
+        }
+        Some(Transition::Stay)
+    }
+
+    fn handles(&self, action: ActionId) -> bool {
+        matches!(
+            action.0,
+            "workspace.refresh"
+                | "workspace.open_log"
+                | "app.quit"
+                | "worktree.open_detail"
+                | "workspace.jump_prev"
+                | "workspace.jump_next"
+        )
+    }
+
+    fn on_done(
+        &mut self,
+        done: Done,
+        session: &mut Session<'_>,
+        _: &mut Work<'_, '_>,
+    ) -> Transition {
+        let Outcome::Overview(result) = done.outcome else {
+            done.outcome.dropped(session);
+            return Transition::Stay;
+        };
+        let (config, result) = match result {
+            Ok(mut o) => (o.config_failure.take(), Ok(o)),
+            Err(mut e) => (e.config_failure.take(), Err(e.cause)),
+        };
+        if let Some(error) = config {
+            capture(
+                session,
+                Failure {
+                    location: "WorkspaceScreen.refresh(config)".into(),
+                    repository: None,
+                    cause: Cause::Config(error),
+                    title: "config error",
+                },
+            );
+        }
+        match result {
+            Ok(mut o) => {
+                for f in o.failures.drain(..) {
+                    capture(
+                        session,
+                        Failure {
+                            location: format!("WorkspaceScreen.refresh({})", f.target),
+                            repository: f.repository,
+                            title: f.cause.title(),
+                            cause: f.cause,
+                        },
+                    );
+                }
+                self.last_good = Arc::clone(&o.workspace);
+                if self.launch_tmux.is_none() {
+                    self.launch_tmux = Some(o.tmux.clone());
+                }
+                if matches!(self.view, View::Loading) {
+                    self.focus = Focus::Table;
+                }
+                self.view = View::Shown {
+                    overview: o,
+                    stale: None,
+                };
+            }
+            Err(cause) => {
+                capture(
+                    session,
+                    Failure {
+                        location: "WorkspaceScreen.refresh".into(),
+                        repository: None,
+                        title: cause.title(),
+                        cause,
+                    },
+                );
+                let now = session.clock.now_local();
+                match &mut self.view {
+                    View::Shown { stale, .. } => *stale = Some(now),
+                    View::Loading => {
+                        self.view = View::Shown {
+                            overview: Overview {
+                                workspace: Arc::clone(&self.last_good),
+                                config_failure: None,
+                                table: vec![],
+                                projects: vec![],
+                                environments: vec![],
+                                tmux: None,
+                                auto: DashboardLayout::ReposAsColumns,
+                                failures: vec![],
+                            },
+                            stale: Some(now),
+                        }
+                    }
+                }
+            }
+        }
+        self.clamp();
+        self.poll.finished(session.clock.monotonic());
+        Transition::Stay
+    }
+    fn on_tick(
+        &mut self,
+        now: Duration,
+        _: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) -> Transition {
+        // Workspace polls skip deadlines reached while busy; details retain their existing Poll policy.
+        let running = work.running(self.id, WorkKind::Refresh);
+        if running && self.poll.begun && now >= self.poll.next {
+            self.poll.advance(now);
+        }
+        if self.poll.due(now, running) {
+            self.refresh(now, work);
+        }
+        Transition::Stay
+    }
+    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
+        Vec::new()
     }
 }
 

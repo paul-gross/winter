@@ -29,6 +29,13 @@ pub(crate) mod text;
 pub(crate) mod work;
 pub(crate) mod workspace;
 
+#[cfg(test)]
+mod workspace_recovery_tests;
+#[cfg(test)]
+mod workspace_tests;
+#[cfg(test)]
+mod workspace_trace_tests;
+
 /// What every screen of the dashboard implements.
 pub(crate) trait Screen {
     /// The instance id drawn when the screen was built (`Work`, `Ticket`); never `SESSION`.
