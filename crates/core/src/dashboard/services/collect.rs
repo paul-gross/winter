@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Problem, Row, Snapshot, Update};
+use super::{Problem, Row, Snapshot, Update, inventory::Selection};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::dashboard::work::{Outcome, WorkerPorts};
@@ -109,6 +109,42 @@ pub(super) fn status(worker: &WorkerPorts<'_>, _: &mut Diagnostics<'_>) -> Outco
     Outcome::Services(Update::Status(snapshot))
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum VerificationError {
+    #[error("Workspace, declaration or observed service changed; refresh and try again")]
+    Changed,
+    #[error("Could not verify the current service and its owner")]
+    Unverified,
+}
+
+/// Re-read configuration and status for exactly one selection before acting or following.
+pub(super) fn verify(
+    worker: &WorkerPorts<'_>,
+    selection: &Selection,
+) -> Result<(Workspace, Row), VerificationError> {
+    let workspace =
+        config_load::load(worker.files, worker.start).map_err(|_| VerificationError::Unverified)?;
+    if workspace.root != selection.root || (worker.cancelled)() {
+        return Err(VerificationError::Changed);
+    }
+    let mut fresh = Snapshot::default();
+    read(
+        worker,
+        &workspace,
+        &[selection.address.pattern()],
+        &mut Vec::new(),
+        &mut fresh,
+    )
+    .map_err(|_| VerificationError::Unverified)?;
+    if (worker.cancelled)() || selection.verify(&fresh).is_none() {
+        return Err(VerificationError::Changed);
+    }
+    match fresh.rows.pop() {
+        Some(row) => Ok((workspace, row)),
+        None => Err(VerificationError::Unverified),
+    }
+}
+
 pub(super) fn read(
     worker: &WorkerPorts<'_>,
     workspace: &Workspace,
@@ -136,7 +172,14 @@ pub(super) fn read(
         .then(|| tmux::declarations::load(worker.files, &workspace.root, diagnostics).ok())
         .flatten();
     let processes = services::configured(worker.files, &workspace.root, Backend::ProcessCompose)
-        .then(|| services::process_compose::declarations::load(worker.files, &workspace.root, diagnostics).ok())
+        .then(|| {
+            services::process_compose::declarations::load(
+                worker.files,
+                &workspace.root,
+                diagnostics,
+            )
+            .ok()
+        })
         .flatten();
     let utility = |backend, scope: &str, name: &str| {
         backend == Backend::Tmux
@@ -175,9 +218,13 @@ pub(super) fn read(
                             services.iter().find(|s| s.name == status.name)
                         });
                         let health = declaration.and_then(|s| s.health.as_ref());
-                        config = declaration.map(|s| super::detail::Config::new(
-                            s.cwd.as_deref(), &s.cmd, health.map(|h| h.kind),
-                        ));
+                        config = declaration.map(|s| {
+                            super::detail::Config::new(
+                                s.cwd.as_deref(),
+                                &s.cmd,
+                                health.map(|h| h.kind),
+                            )
+                        });
                         if status.state == State::Running
                             && health.is_none_or(|probe| probe.kind == HealthKind::Cmd)
                         {
@@ -191,7 +238,9 @@ pub(super) fn read(
                         {
                             inferred.push((snapshot.rows.len(), port));
                         }
-                    } else if backend == Backend::ProcessCompose && let Some(decl) = &processes {
+                    } else if backend == Backend::ProcessCompose
+                        && let Some(decl) = &processes
+                    {
                         let list = if scope.env == WORKSPACE_SCOPE {
                             &decl.workspace_services
                         } else {
@@ -199,7 +248,9 @@ pub(super) fn read(
                         };
                         config = list.iter().find(|s| s.name == status.name).map(|s| {
                             super::detail::Config::new(
-                                s.cwd.as_deref(), &s.cmd, s.health.as_ref().map(|h| h.kind),
+                                s.cwd.as_deref(),
+                                &s.cmd,
+                                s.health.as_ref().map(|h| h.kind),
                             )
                         });
                     }

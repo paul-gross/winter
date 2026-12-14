@@ -5,11 +5,13 @@ mod charts;
 mod view;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use super::{Backend, KeyCode, Outcome, Row, Snapshot, State, Update, Work, WorkKind, actions, clean, logs, metrics};
+use super::inventory::{Instance, Selection};
+use super::{
+    Backend, KeyCode, Outcome, Row, Snapshot, State, Update, Work, WorkKind, clean, logs, metrics,
+};
 use crate::services::declarations::HealthKind;
 
 pub(super) struct Config {
@@ -24,13 +26,23 @@ impl Config {
         // log patterns or health scripts into the dashboard.
         let directory = match cwd {
             None | Some("") => ".".to_owned(),
-            Some(path) if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._- ".contains(c)) => clean(path),
+            Some(path)
+                if path
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._- ".contains(c)) =>
+            {
+                clean(path)
+            }
             _ => "[redacted]".to_owned(),
         };
         let mut words = cmd.split_whitespace();
         let command = match words.next() {
             None => "interactive".to_owned(),
-            Some(word) if word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) => {
+            Some(word)
+                if word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) =>
+            {
                 let program = word.rsplit('/').next().unwrap_or_default();
                 if words.next().is_some() {
                     format!("{program} …")
@@ -47,25 +59,10 @@ impl Config {
             Some(HealthKind::Uptime) => "uptime",
             None => "none",
         };
-        Self { directory, command, check }
-    }
-}
-
-#[derive(PartialEq, Eq)]
-struct Instance {
-    handle: Option<String>,
-    since: Option<String>,
-    session: Option<String>,
-    state: State,
-}
-
-impl From<&Row> for Instance {
-    fn from(row: &Row) -> Self {
         Self {
-            handle: row.status.handle.clone(),
-            since: row.status.since.clone(),
-            session: row.session.clone(),
-            state: row.status.state,
+            directory,
+            command,
+            check,
         }
     }
 }
@@ -115,34 +112,27 @@ struct Reading {
 }
 
 pub(super) struct Detail {
-    root: PathBuf,
-    scope: String,
-    backend: Backend,
-    name: String,
+    selection: Selection,
     replica: bool,
-    instance: Instance,
     tail: Tail,
     reading: Reading,
 }
 
 impl Detail {
     pub(super) fn new(data: &Snapshot, row: &Row) -> Self {
-        let mut detail = Self {
-            root: data.root.clone(),
-            scope: row.scope.clone(),
-            backend: row.backend,
-            name: row.status.name.clone(),
-            replica: false,
-            instance: row.into(),
+        let selection = Selection::new(data, row);
+        let replica = data
+            .rows
+            .iter()
+            .filter(|r| selection.address.matches(r))
+            .count()
+            > 1;
+        Self {
+            selection,
+            replica,
             tail: Tail::default(),
             reading: Reading::default(),
-        };
-        detail.replica = data.rows.iter().filter(|r| detail.matches(r)).count() > 1;
-        detail
-    }
-
-    fn matches(&self, row: &Row) -> bool {
-        self.scope == row.scope && self.backend == row.backend && self.name == row.status.name
+        }
     }
 
     pub(super) fn changed(
@@ -158,7 +148,9 @@ impl Detail {
         let reading = Reading {
             pid: row.pid,
             usage: row.usage.clone(),
-            peak: metrics.history(row).and_then(|history| history.points.back().copied()),
+            peak: metrics
+                .history(row)
+                .and_then(|history| history.points.back().copied()),
         };
         // Time shifts the chart even if the latest value stays constant.
         let advancing = last.as_secs() != now.as_secs()
@@ -170,16 +162,17 @@ impl Detail {
     }
 
     fn can_stream(&self, row: &Row) -> bool {
-        !self.replica && row.declared && !row.foreign && row.unavailable.is_none()
-            && actions::literal(&self.scope) && actions::literal(&self.name)
+        !self.replica && row.can_target() && row.sample
     }
 
     pub(super) fn row<'a>(&self, data: &'a Snapshot) -> Option<&'a Row> {
-        if data.root != self.root {
+        if data.root != self.selection.root {
             return None;
         }
-        let mut matches = data.rows.iter().filter(|row| self.matches(row)
-            && (!self.replica || row.status.handle == self.instance.handle));
+        let mut matches = data.rows.iter().filter(|row| {
+            self.selection.address.matches(row)
+                && (!self.replica || row.status.handle == self.selection.instance.handle)
+        });
         let row = matches.next()?;
         matches.next().is_none().then_some(row)
     }
@@ -193,40 +186,50 @@ impl Detail {
         }
     }
 
-    pub(super) fn reconcile(&mut self, id: u64, data: &Snapshot, stale: bool, work: &mut Work<'_, '_>) {
-        let Some(row) = self.row(data).filter(|r| !stale && !r.foreign && r.unavailable.is_none()) else {
+    pub(super) fn reconcile(
+        &mut self,
+        id: u64,
+        data: &Snapshot,
+        stale: bool,
+        work: &mut Work<'_, '_>,
+    ) {
+        let Some(row) = self
+            .row(data)
+            .filter(|r| !stale && !r.foreign && r.unavailable.is_none())
+        else {
             self.stop(id, work);
             return;
         };
         let instance = Instance::from(row);
-        if self.instance != instance || (!row.declared && self.tail.started) {
+        if self.selection.instance != instance || (!self.can_stream(row) && self.tail.started) {
             self.stop(id, work);
-            self.instance = instance;
+            self.selection.instance = instance;
         }
     }
 
     pub(super) fn tick(&mut self, id: u64, data: &Snapshot, work: &mut Work<'_, '_>) {
-        let Some(row) = self.row(data).filter(|r| !r.foreign && r.unavailable.is_none()) else {
+        let Some(row) = self
+            .row(data)
+            .filter(|r| !r.foreign && r.unavailable.is_none())
+        else {
             return;
         };
-        if let Ok(mut output) = self.tail.output.try_lock() {
-            let excess = output.len().saturating_sub(1000);
-            output.drain(..excess);
-        }
         // The stream API selects a service, not an individual replica.
         if !self.can_stream(row) || self.tail.started || !work.vacant(id, WorkKind::ServiceLogs) {
             return;
         }
         self.tail.started = true;
         let output = self.tail.output.clone();
-        let root = self.root.clone();
-        let scope = self.scope.clone();
-        let backend = self.backend;
-        let name = self.name.clone();
-        work.start(id, WorkKind::ServiceLogs, "dashboard service logs", move |ports, _| {
-            logs::stream(ports, &root, &scope, backend, &name, &output);
-            Outcome::Services(Update::ObserverEnded)
-        });
+        let selection = self.selection.clone();
+        work.start(
+            id,
+            WorkKind::ServiceLogs,
+            "dashboard service logs",
+            move |ports, _| {
+                logs::stream(ports, &selection, &output);
+                Outcome::Services(Update::ObserverEnded)
+            },
+        );
     }
 
     pub(super) fn navigate(&mut self, key: KeyCode) {
@@ -235,15 +238,24 @@ impl Detail {
             KeyCode::Left => tail.horizontal = tail.horizontal.saturating_sub(8),
             KeyCode::Right => tail.horizontal = tail.horizontal.saturating_add(8),
             KeyCode::End | KeyCode::Char('f') => tail.paused = None,
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp | KeyCode::Home
-            | KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => {
+            KeyCode::Up
+            | KeyCode::Char('k')
+            | KeyCode::PageUp
+            | KeyCode::Home
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::PageDown => {
                 let page = tail.page.max(1);
                 if tail.paused.is_none() {
                     let lines = tail.output.lock().unwrap_or_else(PoisonError::into_inner);
                     tail.top = lines.len().saturating_sub(page);
                     tail.paused = Some(lines.clone());
                 }
-                let last = tail.paused.as_ref().map_or(0, Lines::len).saturating_sub(page);
+                let last = tail
+                    .paused
+                    .as_ref()
+                    .map_or(0, Lines::len)
+                    .saturating_sub(page);
                 tail.top = match key {
                     KeyCode::Home => 0,
                     KeyCode::PageUp => tail.top.saturating_sub(page),

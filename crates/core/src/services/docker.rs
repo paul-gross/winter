@@ -489,7 +489,8 @@ fn check_ownership(
         interrupts: None,
     };
     let stdout = captured(call.programs.run(&docker), call.interrupts)?;
-    let Ok(ownership) = project_ownership(&String::from_utf8_lossy(&stdout), compose, call.host) else {
+    let Ok(ownership) = project_ownership(&String::from_utf8_lossy(&stdout), compose, call.host)
+    else {
         let message = format!(
             "docker ps project check output could not be read for project {}",
             compose.project

@@ -7,7 +7,7 @@ use ratatui_core::text::{Line, Span};
 use ratatui_widgets::paragraph::Paragraph;
 
 use super::super::PALETTE;
-use super::super::workspace::{content_rail, heading};
+use super::super::widgets::{content_rail, heading};
 use super::{Pane, RepoDetail, UPSTREAM_PENDING, one_line, plain, styled};
 
 const SIDE_BY_SIDE: u16 = 76;

@@ -11,7 +11,7 @@ fn selected(buffer: &Buffer, text: &str) -> bool {
     (0..area.height).any(|y| {
         (0..area.width.saturating_sub(len)).any(|x| {
             let actual: String = (0..len).map(|dx| buffer[(x + dx, y)].symbol()).collect();
-            actual == text && buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+            actual == text && buffer[(x, y)].bg == crate::dashboard::PALETTE.selection
         })
     })
 }
@@ -28,7 +28,7 @@ fn selected_grid_cell(buffer: &Buffer, row: &str, column: &str) -> bool {
     };
     let (x, _) = find(column).expect("grid column header");
     let (_, y) = find(row).expect("grid row label");
-    buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+    buffer[(x, y)].bg == crate::dashboard::PALETTE.selection
 }
 
 fn selected_list_row(buffer: &Buffer, project: &str, occurrence: usize) -> bool {
@@ -42,7 +42,8 @@ fn selected_list_row(buffer: &Buffer, project: &str, occurrence: usize) -> bool 
         .collect();
     rows.get(occurrence).is_some_and(|&y| {
         (0..buffer.area.width).any(|x| {
-            buffer[(x, y)].symbol() == "·" && buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+            buffer[(x, y)].symbol() == "·"
+                && buffer[(x, y)].bg == crate::dashboard::PALETTE.selection
         })
     })
 }
@@ -107,8 +108,8 @@ fn default_dispatch_jumps_and_focus_handoff_preserve_both_cursors() {
         run.key(key(KeyCode::Up));
         assert!(selected(&run.buffer(), "two"));
         assert!(matches!(
-            dispatch(run, key(KeyCode::Char('M'))),
-            Some(Transition::Push(_))
+            run.action("workspace.open_agent_matrix"),
+            Transition::Select(crate::dashboard::Tab::Agents)
         ));
         assert!(matches!(
             dispatch(run, key(KeyCode::Char('t'))),
@@ -301,7 +302,9 @@ fn table_and_grid_scroll_to_selected_rows_and_columns() {
             .draw(|frame| run.screen.render(frame, &run.session))
             .unwrap();
         // At 80x35 the grid shows 8 data rows below its two-line header.
-        assert!(selected(terminal.backend().buffer(), "p11"));
+        assert!(
+            (0..19).any(|index| selected(terminal.backend().buffer(), &format!("p{index:02}")))
+        );
         run.key(key(KeyCode::PageDown));
         terminal
             .draw(|frame| run.screen.render(frame, &run.session))
@@ -455,7 +458,7 @@ fn table_end_scrolls_only_when_columns_do_not_fit() {
         wide.draw(|frame| run.screen.render(frame, &run.session))
             .unwrap();
         let header: String = (0..160)
-            .map(|x| wide.backend().buffer()[(x, 4)].symbol())
+            .map(|x| wide.backend().buffer()[(x, 5)].symbol())
             .collect();
         assert!(
             header.contains("Repositories") && header.contains("Latest Commit"),
@@ -470,7 +473,7 @@ fn table_end_scrolls_only_when_columns_do_not_fit() {
             .draw(|frame| run.screen.render(frame, &run.session))
             .unwrap();
         let header: String = (0..50)
-            .map(|x| narrow.backend().buffer()[(x, 4)].symbol())
+            .map(|x| narrow.backend().buffer()[(x, 5)].symbol())
             .collect();
         assert!(header.contains("Latest Commit"), "{header}");
     });

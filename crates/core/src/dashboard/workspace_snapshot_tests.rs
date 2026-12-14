@@ -1,7 +1,6 @@
 //! Snapshot transitions driven through pushed detail screens and their workers.
 
 use super::*;
-use crate::dashboard::collect::TmuxState;
 use crate::dashboard::terminal::KeyCode;
 use crate::dashboard::work::Outcome;
 
@@ -18,7 +17,7 @@ impl Run<'_, '_> {
             .on_key(key(code), &mut self.session, &mut self.work)
     }
 
-    fn open_detail(&mut self, mut detail: Box<dyn Screen>) -> (String, Option<TmuxState>) {
+    fn open_detail(&mut self, mut detail: Box<dyn Screen>) -> String {
         self.open_detail_checking_repo(&mut detail, None)
     }
 
@@ -26,8 +25,7 @@ impl Run<'_, '_> {
         &mut self,
         detail: &mut Box<dyn Screen>,
         selected: Option<&str>,
-    ) -> (String, Option<TmuxState>) {
-        let mut tmux = None;
+    ) -> String {
         let id = detail.id();
         self.stack.push(Box::new(Held(id)));
         detail.on_tick(Duration::ZERO, &mut self.session, &mut self.work);
@@ -45,9 +43,6 @@ impl Run<'_, '_> {
             let done = received.expect("detail worker completed within the test bound");
             assert!(self.work.accepts(&done.ticket, &self.stack));
             assert_eq!(done.ticket.kind, expected);
-            if let Outcome::Environment(_, state, _) = &done.outcome {
-                tmux = *state;
-            }
             if let Some(selected) = selected.filter(|_| expected == WorkKind::Detail) {
                 let Outcome::RepoDetail { repo, read } = &done.outcome else {
                     panic!("expected repository detail outcome")
@@ -65,7 +60,7 @@ impl Run<'_, '_> {
             .collect::<Vec<_>>()
             .join("\n");
         self.stack.pop();
-        (text, tmux)
+        text
     }
 }
 
@@ -95,9 +90,8 @@ fn grid_label_and_selected_cells_open_actual_detail_using_launch_config() {
                 panic!("expected worktree detail")
             };
             assert_eq!(detail.kind(), ScreenKind::Worktree);
-            let (text, tmux) = r.open_detail(detail);
+            let text = r.open_detail(detail);
             assert!(text.contains("Alpha"), "{layout}: {text}");
-            assert!(tmux.is_none());
             assert!(
                 text.contains("api") && text.contains("web"),
                 "launch projects missing: {text}"
@@ -107,14 +101,21 @@ fn grid_label_and_selected_cells_open_actual_detail_using_launch_config() {
             } else {
                 "api"
             };
-            assert!(text.lines().any(|line| line.trim() == selected), "{text}");
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(&format!("Overview  {selected}"))),
+                "{text}"
+            );
             if layout == "repos-as-columns" {
                 r.press(KeyCode::Right);
                 let Some(Transition::Push(detail)) = r.press(KeyCode::Enter) else {
                     panic!("expected selected worktree detail")
                 };
-                let (text, _) = r.open_detail(detail);
-                assert!(text.lines().any(|line| line.trim() == "web"), "{text}");
+                let text = r.open_detail(detail);
+                assert!(
+                    text.lines().any(|line| line.contains("Overview  web")),
+                    "{text}"
+                );
             }
         });
     }
@@ -146,9 +147,12 @@ fn list_enter_opens_selected_nonfirst_environment_and_project() {
         let Some(Transition::Push(mut detail)) = r.press(KeyCode::Enter) else {
             panic!("expected selected worktree detail")
         };
-        let (text, _) = r.open_detail_checking_repo(&mut detail, Some("web"));
+        let text = r.open_detail_checking_repo(&mut detail, Some("web"));
         assert!(text.contains("Beta"), "{text}");
-        assert!(text.lines().any(|line| line.trim() == "web"), "{text}");
+        assert!(
+            text.lines().any(|line| line.contains("Overview  web")),
+            "{text}"
+        );
         assert!(
             rig.git
                 .calls
@@ -158,58 +162,5 @@ fn list_enter_opens_selected_nonfirst_environment_and_project() {
                 .any(|path| path == Path::new("/ws/beta/web")),
             "selected worktree was not loaded"
         );
-    });
-}
-
-#[test]
-fn detail_retains_first_accepted_inactive_tmux_setup_after_activation() {
-    let rig = Rig::new();
-    run(&rig, |r| {
-        r.tick(0);
-        assert!(r.next());
-        // A malformed declaration makes activation observable if detail wrongly reloads it.
-        rig.files
-            .put("/ws/.winter/config/service-tmux/config.toml", b"invalid [");
-        r.refresh();
-        assert!(r.next());
-        let before = r.locations().len();
-        r.press(KeyCode::Tab);
-        r.press(KeyCode::Right);
-        let Some(Transition::Push(detail)) = r.press(KeyCode::Enter) else {
-            panic!("expected detail")
-        };
-        let (text, tmux) = r.open_detail(detail);
-        assert!(text.contains("Alpha"), "{text}");
-        assert!(tmux.is_none());
-        assert_eq!(
-            r.locations().len(),
-            before,
-            "detail must keep inactive tmux setup"
-        );
-    });
-}
-
-#[test]
-fn detail_retains_first_accepted_failed_tmux_setup_after_repair() {
-    let rig = Rig::new();
-    rig.files
-        .put("/ws/.winter/config/service-tmux/config.toml", b"invalid [");
-    run(&rig, |r| {
-        r.tick(0);
-        assert!(r.next());
-        rig.files
-            .put("/ws/.winter/config/service-tmux/config.toml", b"");
-        r.refresh();
-        assert!(r.next());
-        let before = r.locations().len();
-        r.press(KeyCode::Tab);
-        r.press(KeyCode::Right);
-        let Some(Transition::Push(detail)) = r.press(KeyCode::Enter) else {
-            panic!("expected detail")
-        };
-        let (text, tmux) = r.open_detail(detail);
-        assert!(text.contains("Alpha"), "{text}");
-        assert!(matches!(tmux, Some(TmuxState::Unknown)));
-        assert_eq!(r.locations().len(), before);
     });
 }

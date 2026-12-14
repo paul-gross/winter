@@ -32,7 +32,12 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("workspace.ws_fetch_all", Workspace, "F", Some("Fetch all")),
     action("workspace.ws_init_all", Workspace, "I", Some("Init all")),
     action("workspace.ws_pull_all", Workspace, "P", Some("Pull all")),
-    action("workspace.ws_merge_all", Workspace, "M", Some("Merge {main}")),
+    action(
+        "workspace.ws_merge_all",
+        Workspace,
+        "M",
+        Some("Merge {main}"),
+    ),
     action("workspace.open_log", Workspace, "", None),
     action(
         "workspace.cycle_layout",
@@ -68,32 +73,36 @@ mod tests {
     fn registry_has_the_ordered_actions_and_parseable_defaults() {
         let expected = [
             ("workspace.refresh", Workspace, "r", Some("Refresh")),
-            ("workspace.open_log", Workspace, "L", Some("Log")),
+            ("workspace.ws_fetch_all", Workspace, "F", Some("Fetch all")),
+            ("workspace.ws_init_all", Workspace, "I", Some("Init all")),
+            ("workspace.ws_pull_all", Workspace, "P", Some("Pull all")),
+            (
+                "workspace.ws_merge_all",
+                Workspace,
+                "M",
+                Some("Merge {main}"),
+            ),
+            ("workspace.open_log", Workspace, "", None),
             (
                 "workspace.cycle_layout",
                 Workspace,
                 "t",
                 Some("Cycle layout"),
             ),
-            (
-                "workspace.open_agent_matrix",
-                Workspace,
-                "M",
-                Some("Agent matrix"),
-            ),
+            ("workspace.open_agent_matrix", Workspace, "", None),
             ("app.quit", Workspace, "q", Some("Quit")),
             ("worktree.open_detail", Workspace, "<enter>", None),
             ("workspace.jump_prev", Workspace, "<C-k>", None),
             ("workspace.jump_next", Workspace, "<C-j>", None),
             ("worktree.refresh", Worktree, "r", Some("Refresh")),
-            ("worktree.open_log", Worktree, "L", Some("Log")),
+            ("worktree.open_log", Worktree, "", None),
             ("worktree.back", Worktree, "q", Some("Back")),
             ("worktree.cursor_left", Worktree, "h", None),
             ("worktree.cursor_down", Worktree, "j", None),
             ("worktree.cursor_up", Worktree, "k", None),
             ("worktree.cursor_right", Worktree, "l", None),
             ("standalone.refresh", Standalone, "r", Some("Refresh")),
-            ("standalone.open_log", Standalone, "L", Some("Log")),
+            ("standalone.open_log", Standalone, "", None),
             ("standalone.back", Standalone, "q", Some("Back")),
             ("agent_matrix.refresh", Agents, "r", Some("Refresh")),
             ("agent_matrix.ws_init", Agents, "i", Some("ws init")),
@@ -105,7 +114,11 @@ mod tests {
         assert_eq!(actual, expected);
         let leader = parse_leader("\\").unwrap();
         for action in ACTIONS {
-            assert!(parse(action.default, &leader).is_ok(), "{}", action.id.0);
+            assert!(
+                action.default.is_empty() || parse(action.default, &leader).is_ok(),
+                "{}",
+                action.id.0
+            );
         }
     }
 
@@ -131,7 +144,9 @@ mod tests {
                     Worktree => "Environment",
                     Standalone => "Repository",
                     Agents => "Agent view",
-                    crate::dashboard::ScreenKind::History => {
+                    crate::dashboard::ScreenKind::History
+                    | crate::dashboard::ScreenKind::Services
+                    | crate::dashboard::ScreenKind::Winter => {
                         unreachable!("no action is bound there")
                     }
                 };

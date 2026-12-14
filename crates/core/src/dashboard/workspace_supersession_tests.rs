@@ -120,6 +120,7 @@ impl Rig {
     }
     fn session(&self) -> Session<'_> {
         Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: config_load::load(&self.files, Path::new("/ws")).unwrap(),
@@ -210,6 +211,12 @@ impl Run<'_, '_> {
         self.work.join();
         (generation, accepted)
     }
+    fn countdown(&self) -> String {
+        self.screen
+            .refresh_countdown(self.session.clock.monotonic())
+            .unwrap()
+            .to_string()
+    }
     fn text(&mut self) -> String {
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal
@@ -252,10 +259,12 @@ fn run(rig: &Rig, body: impl FnOnce(&mut Run<'_, '_>)) {
 fn old_failure_finishing_after_new_success_changes_nothing() {
     let rig = Rig::new();
     run(&rig, |r| {
+        r.tick(0);
+        assert_eq!(r.next(), (1, true));
         let (tx, rx) = mpsc::channel();
         *rig.git.entered.lock().unwrap() = Some(tx);
         rig.git.hold.store(true, Ordering::SeqCst);
-        r.tick(0);
+        r.refresh();
         rx.recv_timeout(Duration::from_secs(5))
             .expect("old refresh reached gate");
         rig.files.put(
@@ -263,16 +272,16 @@ fn old_failure_finishing_after_new_success_changes_nothing() {
             b"main_branch = \"main\"\n[[project_repository]]\nname = \"web\"\n",
         );
         r.refresh();
-        assert_eq!(r.next(), (2, true));
+        assert_eq!(r.next(), (3, true));
         let shown = r.text();
         assert!(shown.contains("web"), "{shown}");
         assert!(!shown.contains("api"), "{shown}");
         rig.host.sleep(Duration::from_millis(2_500));
         let before = r.text();
-        assert!(before.contains("28s"), "{before}");
+        assert_eq!(r.countdown(), "28s");
         let history = r.session.history.entries().len();
         rig.git.release();
-        assert_eq!(r.next(), (1, false));
+        assert_eq!(r.next(), (2, false));
         assert_eq!(r.text(), before);
         assert_eq!(r.session.history.entries().len(), history);
     });
@@ -305,11 +314,11 @@ fn failed_refresh_resets_countdown_at_fractional_completion() {
         rig.files.put(STATE, b"invalid [");
         r.refresh();
         assert_eq!(r.next(), (2, true));
-        assert!(r.text().contains("30s"));
+        assert_eq!(r.countdown(), "30s");
         rig.host.sleep(Duration::from_millis(999));
-        assert!(r.text().contains("30s"));
+        assert_eq!(r.countdown(), "30s");
         rig.host.sleep(Duration::from_millis(1));
-        assert!(r.text().contains("29s"));
+        assert_eq!(r.countdown(), "29s");
         assert_eq!(r.session.history.entries().len(), 1);
     });
 }

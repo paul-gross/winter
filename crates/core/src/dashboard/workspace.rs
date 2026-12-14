@@ -9,10 +9,13 @@ use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span, Text};
 use ratatui_core::widgets::StatefulWidget;
-use ratatui_widgets::block::Block;
-use ratatui_widgets::borders::{BorderType, Borders};
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
-use ratatui_widgets::scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui_widgets::scrollbar::{ScrollbarOrientation, ScrollbarState};
+
+use super::widgets::{
+    content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
+    wrapped_height,
+};
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
@@ -326,7 +329,7 @@ impl WorkspaceScreen {
     }
 
     fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
-        work.observe_services = true;
+        work.request_service_refresh();
         let last_good = Arc::clone(&self.last_good);
         work.start(
             self.id,
@@ -556,20 +559,6 @@ fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
     Cell::from(text)
 }
 
-pub(super) fn content_rail(frame: &mut Frame<'_>, area: Rect, focused: bool) -> Rect {
-    let rail = Block::new()
-        .borders(Borders::LEFT)
-        .border_type(if focused {
-            BorderType::Thick
-        } else {
-            BorderType::Plain
-        })
-        .border_style(Style::new().fg(super::PALETTE.primary));
-    let inner = rail.inner(area);
-    frame.render_widget(rail, area);
-    inner
-}
-
 /// Both repository lists scroll by whole columns. The last width is a scroll threshold, not a cap.
 pub(super) fn repo_table(
     area: Rect,
@@ -611,72 +600,12 @@ pub(super) fn repo_table(
     (table, max)
 }
 
-pub(super) fn heading<'a>(title: &'a str, suffix: Option<Span<'a>>, focused: bool) -> Line<'a> {
-    let (marker, style) = if focused {
-        ("› ", super::PALETTE.accent())
-    } else {
-        ("  ", super::PALETTE.section())
-    };
-    let mut line = Line::from(vec![Span::raw(marker), Span::raw(title)]).style(style);
-    if let Some(suffix) = suffix {
-        line.push_span("  ");
-        line.push_span(suffix);
-    }
-    line.push_span("  ");
-    line.centered()
-}
-
 fn section_title(frame: &mut Frame<'_>, area: Rect, title: &str, focused: bool) {
     let row = area.inner(Margin {
         vertical: 1,
         horizontal: 0,
     });
     frame.render_widget(heading(title, None, focused), row);
-}
-
-/// Reserve the track before sizing columns, then use the table's final row offset.
-pub(super) fn reserve_scrollbar(
-    area: &mut Rect,
-    header: u16,
-    total: usize,
-    visible: usize,
-) -> Option<(Rect, ScrollbarState)> {
-    if visible == 0 || total <= visible || area.width < 2 {
-        return None;
-    }
-    area.width -= 1;
-    let track = Rect::new(area.right(), area.y + header, 1, area.height - header);
-    // Ratatui takes the number of possible viewport starts, including the last.
-    let state = ScrollbarState::new(total - visible + 1).viewport_content_length(visible);
-    Some((track, state))
-}
-
-fn scrollbar(orientation: ScrollbarOrientation) -> Scrollbar<'static> {
-    let (track, thumb) = match orientation {
-        ScrollbarOrientation::HorizontalBottom => ("─", "━"),
-        _ => ("│", "┃"),
-    };
-    Scrollbar::new(orientation)
-        .begin_symbol(None)
-        .end_symbol(None)
-        .track_symbol(Some(track))
-        .track_style(dim().fg(super::PALETTE.secondary))
-        .thumb_symbol(thumb)
-        .thumb_style(super::PALETTE.accent())
-}
-
-pub(super) fn draw_scrollbar(
-    frame: &mut Frame<'_>,
-    bar: Option<(Rect, ScrollbarState)>,
-    offset: usize,
-) {
-    if let Some((track, state)) = bar {
-        frame.render_stateful_widget(
-            scrollbar(ScrollbarOrientation::VerticalRight),
-            track,
-            &mut state.position(offset),
-        );
-    }
 }
 
 fn grid_data(
@@ -699,7 +628,7 @@ fn grid_data(
             branch.spans.insert(0, Span::raw("  "));
         }
         let title = Line::from(vec![
-            badges.get(&e.name),
+            badges.get(&e.name).span(),
             Span::raw(format!(" {}", env_title(e))),
         ]);
         padded(vec![title, branch], 22)
@@ -773,7 +702,7 @@ fn grid_data(
                         padded(cell(read), widths[3]),
                         padded(
                             if i == 0 {
-                                badges.get(&e.name)
+                                badges.get(&e.name).span()
                             } else {
                                 Span::default()
                             },
@@ -818,27 +747,6 @@ fn legend() -> Line<'static> {
     Line::from(spans)
 }
 
-/// Measure using the same word wrapping and cell widths as the paragraph that will be drawn.
-pub(crate) fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
-    if width == 0 || limit == 0 {
-        return 0;
-    }
-    let height = u16::try_from(line.width().saturating_add(1))
-        .unwrap_or(u16::MAX)
-        .min(limit);
-    let area = ratatui_core::layout::Rect::new(0, 0, width, height);
-    let mut buffer = Buffer::empty(area);
-    ratatui_core::widgets::Widget::render(
-        Paragraph::new(line.clone()).wrap(Wrap { trim: false }),
-        area,
-        &mut buffer,
-    );
-    (0..height)
-        .rev()
-        .find(|&y| (0..width).any(|x| buffer[(x, y)].symbol() != " "))
-        .map_or(1, |y| y + 1)
-}
-
 impl Screen for WorkspaceScreen {
     fn id(&self) -> u64 {
         self.id
@@ -857,7 +765,10 @@ impl Screen for WorkspaceScreen {
         new: &super::services::badges::Badges,
     ) -> bool {
         self.overview().is_some_and(|overview| {
-            overview.environments.iter().any(|env| old.get(&env.name) != new.get(&env.name))
+            overview
+                .environments
+                .iter()
+                .any(|env| old.get(&env.name) != new.get(&env.name))
         })
     }
 
@@ -1064,25 +975,7 @@ impl Screen for WorkspaceScreen {
             &mut grid_state,
         );
         draw_scrollbar(frame, grid_bar, grid_state.offset());
-        for y in 0..grid_area.height {
-            for x in 0..grid_area.width {
-                let from = usize::from(x) + grid_start;
-                if from >= usize::from(width) {
-                    break;
-                }
-                let mut shown = buffer[(from as u16, y)].clone();
-                if x == 0
-                    && grid_start > 0
-                    && Line::from(buffer[((from - 1) as u16, y)].symbol()).width() > 1
-                {
-                    shown.set_symbol(" ");
-                }
-                if x + 1 == grid_area.width && Line::from(shown.symbol()).width() > 1 {
-                    shown.set_symbol(" ");
-                }
-                frame.buffer_mut()[(grid_area.x + x, grid_area.y + y)] = shown;
-            }
-        }
+        paint_columns(frame, grid_area, &buffer, grid_start as u16);
         let [legend_area, refresh_area] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(status_width)])
                 .areas(status);
@@ -1537,40 +1430,20 @@ mod tests {
     }
 
     #[test]
-    fn a_project_label_pads_the_unpinned_and_pins_the_pinned() {
+    fn a_project_label_marks_only_pinned_repositories() {
         let mut p = project(Read::Absent);
-        assert_eq!(text(&project_label(&p)), "   p");
+        assert_eq!(text(&project_label(&p)), "p");
         p.pinned = true;
         assert_eq!(text(&project_label(&p)), format!("{PIN}p"));
     }
 
-    fn env(name: &str, tmux: Option<TmuxState>) -> Environment {
-        Environment {
-            name: name.into(),
-            state: super::super::collect::EnvState::Unreadable,
-            tmux,
-        }
-    }
-
     #[test]
-    fn the_env_title_is_capitalised_with_its_badge() {
-        assert_eq!(
-            env_title(&env("ALPHA", Some(TmuxState::Running)), true),
-            "Alpha ●"
-        );
-        assert_eq!(
-            env_title(&env("ALPHA", Some(TmuxState::Stopped)), true),
-            "Alpha ○"
-        );
-        assert_eq!(
-            env_title(&env("ALPHA", Some(TmuxState::Unknown)), true),
-            "Alpha ?"
-        );
-        assert_eq!(env_title(&env("ALPHA", None), true), "Alpha");
-        assert_eq!(
-            env_title(&env("ALPHA", Some(TmuxState::Running)), false),
-            "Alpha"
-        );
+    fn the_env_title_is_capitalised() {
+        let env = Environment {
+            name: "ALPHA".into(),
+            state: super::super::collect::EnvState::Unreadable,
+        };
+        assert_eq!(env_title(&env), "Alpha");
     }
 
     #[test]
@@ -1592,18 +1465,17 @@ mod tests {
     }
 
     #[test]
-    fn a_running_refresh_shows_the_spinner_frame_and_refreshing() {
+    fn a_running_refresh_reserves_the_footer_spinner_slot() {
         let poll = Poll {
             begun: true,
             next: Duration::ZERO,
             running_since: Some(Duration::from_secs(10)),
             finished_at: Duration::ZERO,
         };
-        let line = refresh_status(&poll, Duration::from_millis(10_250));
-        assert_eq!(line.spans[0].content, "⠹");
-        assert_eq!(fg(&line.spans[0]), Some(Color::Cyan));
-        assert_eq!(line.spans[1].content, " refreshing…");
-        assert!(line.spans[1].style.add_modifier.contains(Modifier::DIM));
+        assert_eq!(
+            refresh_status(&poll, Duration::from_millis(10_250)),
+            Line::default()
+        );
     }
 
     #[test]

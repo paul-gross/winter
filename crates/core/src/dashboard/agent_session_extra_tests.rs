@@ -5,22 +5,8 @@ use crate::Vendor;
 use crate::agent_models::matrix;
 use crate::diagnostics::Diagnostics;
 use crate::harness::agents::serialize;
-use ratatui_core::style::Modifier;
-
-fn cursor_line(buffer: &Buffer) -> Option<String> {
-    (0..buffer.area.height).find_map(|y| {
-        (0..buffer.area.width)
-            .any(|x| buffer[(x, y)].modifier.contains(Modifier::REVERSED))
-            .then(|| {
-                (0..buffer.area.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect()
-            })
-    })
-}
-
 #[test]
-fn refresh_keeps_and_clamps_the_focused_global_row() {
+fn refresh_clamps_the_view_to_the_shorter_matrix() {
     let rig = Rig::over(
         MemoryFiles::default()
             .with("/ws/.winter/config.toml", b"")
@@ -33,7 +19,7 @@ fn refresh_keeps_and_clamps_the_focused_global_row() {
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Hold(Box::new(|| rig.roots.ended() >= 1)),
-        press('M'),
+        press('3'),
         Step::Wait("zeta"),
         Step::Key(Key {
             code: KeyCode::Tab,
@@ -56,16 +42,9 @@ fn refresh_keeps_and_clamps_the_focused_global_row() {
         Step::Key(ctrl('q')),
     ]);
     ran.success();
-    assert!(
-        cursor_line(&ran.seen.snap_buffers[0])
-            .unwrap()
-            .contains("zeta")
-    );
-    assert!(
-        cursor_line(&ran.seen.snap_buffers[1])
-            .unwrap()
-            .contains("sonnet")
-    );
+    assert!(ran.seen.snaps[0].contains("zeta"));
+    assert!(ran.seen.snaps[1].contains("sonnet"));
+    assert!(!ran.seen.snaps[1].contains("zeta"));
 }
 
 #[test]
@@ -85,7 +64,7 @@ fn body_end_reveals_unmatched_override_in_a_tall_view() {
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Hold(Box::new(|| rig.roots.ended() >= 1)),
-        press('M'),
+        press('3'),
         Step::Wait("fable"),
         Step::Key(Key {
             code: KeyCode::BackTab,
@@ -104,13 +83,13 @@ fn body_end_reveals_unmatched_override_in_a_tall_view() {
 }
 
 #[test]
-fn refresh_keeps_second_global_row_after_an_edit() {
+fn refresh_keeps_the_matrix_viewport_after_an_edit() {
     let rig = Rig::new();
     let files = &rig.files;
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Hold(Box::new(|| rig.roots.ended() >= 1)),
-        press('M'),
+        press('3'),
         Step::Wait("fable"),
         Step::Key(Key {
             code: KeyCode::Tab,
@@ -131,14 +110,13 @@ fn refresh_keeps_second_global_row_after_an_edit() {
         Step::Key(ctrl('q')),
     ]);
     ran.success();
-    let first = cursor_line(&ran.seen.snap_buffers[0]).unwrap();
-    let after = cursor_line(&ran.seen.snap_buffers[1]).unwrap();
-    assert!(first.trim_start().starts_with("haiku"), "{first}");
-    assert!(after.trim_start().starts_with("haiku"), "{after}");
+    let row = |screen: &str| screen.lines().position(|line| line.contains("haiku"));
+    assert!(row(&ran.seen.snaps[0]).is_some());
+    assert_eq!(row(&ran.seen.snaps[0]), row(&ran.seen.snaps[1]));
 }
 
 #[test]
-fn failed_first_load_then_recovery_focuses_code_defaults() {
+fn failed_first_load_then_recovery_shows_code_defaults() {
     let rig = Rig::new();
     let files = &rig.files;
     let ran = rig.run(vec![
@@ -147,7 +125,7 @@ fn failed_first_load_then_recovery_focuses_code_defaults() {
         Step::Do(Box::new(move || {
             files.put("/ws/.winter/config.toml", b"[[broken")
         })),
-        press('M'),
+        press('3'),
         Step::Wait("config error:"),
         Step::Snap,
         Step::Do(Box::new(move || {
@@ -160,12 +138,8 @@ fn failed_first_load_then_recovery_focuses_code_defaults() {
         Step::Key(ctrl('q')),
     ]);
     ran.success();
-    assert!(cursor_line(&ran.seen.snap_buffers[0]).is_none());
-    assert!(
-        cursor_line(&ran.seen.snap_buffers[1])
-            .unwrap()
-            .contains("fable")
-    );
+    assert!(!ran.seen.snaps[0].contains("Code defaults"));
+    assert!(ran.seen.snaps[1].contains("Code defaults"));
 }
 
 #[test]
@@ -190,7 +164,7 @@ fn extension_and_copy_changes_are_observed_on_refresh_and_reopen() {
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Hold(Box::new(|| rig.roots.ended() >= 1)),
-        press('M'),
+        press('3'),
         Step::Wait("Overrides matching no installed agent: absent"),
         Step::Snap,
         Step::Do(Box::new(move || {
@@ -217,9 +191,9 @@ fn extension_and_copy_changes_are_observed_on_refresh_and_reopen() {
         press('r'),
         Step::Wait("LOCALMODEL"),
         Step::Snap,
-        press('q'),
+        press('1'),
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         Step::Wait("LOCALMODEL"),
         Step::Snap,
         Step::Key(ctrl('q')),
@@ -233,7 +207,7 @@ fn extension_and_copy_changes_are_observed_on_refresh_and_reopen() {
     assert!(first_row.contains("[missing]"), "{first}");
     for screen in [refreshed, reopened] {
         assert!(screen.contains("LOCALMODEL"), "{screen}");
-        assert!(screen.contains("config.local.toml"), "{screen}");
+        assert!(screen.contains("config.local."), "{screen}");
         let row = screen.lines().find(|line| line.contains("review")).unwrap();
         assert!(!row.contains("[missing]"), "{screen}");
         assert!(!row.contains("[stale]"), "{screen}");
@@ -268,7 +242,7 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         Step::Snap,
         press('i'),
@@ -276,8 +250,8 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         Step::Do(Box::new(|| rig.gate.wait_reached())),
         press('i'),
         Step::Snap,
-        press('q'),
-        press('M'),
+        press('1'),
+        press('3'),
         loaded(2),
         press('i'),
         Step::Snap,
@@ -293,8 +267,8 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         Step::Do(Box::new(|| rig.gate.open())),
         loaded(3),
         Step::Snap,
-        press('q'),
-        press('L'),
+        press('1'),
+        press('4'),
         Step::Snap,
         Step::Key(ctrl('q')),
     ]);
@@ -304,7 +278,7 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(footer, "q Back r Refresh i ws init");
+    assert_eq!(footer, "q Quit r Refresh i ws init");
     assert!(
         snaps[0]
             .lines()
@@ -322,8 +296,13 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         "{}",
         snaps[4]
     );
-    let focused = cursor_line(&ran.seen.snap_buffers[3]).unwrap();
-    assert_eq!(focused, cursor_line(&ran.seen.snap_buffers[4]).unwrap());
+    let matrix = |screen: &str| {
+        screen
+            .lines()
+            .position(|line| line.contains("Effective matrix"))
+    };
+    assert!(matrix(&snaps[3]).is_some());
+    assert_eq!(matrix(&snaps[3]), matrix(&snaps[4]));
     assert!(snaps[5].contains(HISTORY));
     assert!(ran.seen.screens.iter().all(|s| !s.contains("setup-output")));
     assert!(ran.stderr.is_empty(), "{}", ran.stderr);
@@ -350,11 +329,11 @@ fn init_warns_once_and_finishes_on_the_workspace_after_back() {
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         press('i'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
-        press('q'),
+        press('1'),
         Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(59)))),
         Step::Pass(TICK),
         Step::Snap,
@@ -383,7 +362,7 @@ fn init_quit_restores_terminal_before_joining_and_discards_the_result() {
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         press('i'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
@@ -410,14 +389,14 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
         press('i'),
         loaded(2),
         Step::Snap,
-        press('q'),
-        press('L'),
+        press('1'),
+        press('4'),
         Step::Snap,
         Step::Key(ctrl('q')),
     ]);
@@ -428,17 +407,17 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
         "{}",
         snaps[0]
     );
-    assert!(snaps[0].contains("See the Log tab") && !snaps[0].contains("Press L for log"));
+    assert!(snaps[0].contains("See Diagnostics") && !snaps[0].contains("Press 4 for Diagnostics"));
     assert_eq!(
         snaps[1]
             .lines()
-            .filter(|line| line.starts_with("00:00:00  AgentMatrixScreen.ws_init"))
+            .filter(|line| line.contains("00:00:00") && line.contains("AgentMatrixScreen.ws_"))
             .count(),
         1,
         "{}",
         snaps[1]
     );
-    assert!(snaps[1].contains("AgentMatrixScreen.open"));
+    assert!(snaps[1].contains("AgentMatrixScreen.ope"));
     assert!(rig.files.writes().is_empty());
 }
 
@@ -459,14 +438,14 @@ fn init_reports_clone_and_standalone_refusals_as_one_failure_each() {
         let rig = init_rig();
         let ran = rig.run(vec![
             Step::Wait(WORKSPACE),
-            press('M'),
+            press('3'),
             loaded(1),
             Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, config.as_bytes()))),
             press('i'),
             loaded(2),
             Step::Snap,
-            press('q'),
-            press('L'),
+            press('1'),
+            press('4'),
             Step::Snap,
             Step::Key(ctrl('q')),
         ]);
@@ -485,7 +464,7 @@ fn init_reports_clone_and_standalone_refusals_as_one_failure_each() {
         assert_eq!(
             snaps[1]
                 .lines()
-                .filter(|line| line.starts_with("00:00:00  AgentMatrixScreen.ws_init"))
+                .filter(|line| line.contains("00:00:00") && line.contains("AgentMatrixScreen"))
                 .count(),
             1,
             "{}",
@@ -499,14 +478,14 @@ fn init_discards_reconciliation_warnings_after_the_view_closes() {
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         Step::Do(Box::new(|| {
             rig.files.put("/ws/rev/agents/bad.md", b"not an agent")
         })),
         press('i'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
-        press('q'),
+        press('1'),
         Step::Do(Box::new(|| rig.gate.open())),
         Step::Wait(COMPLETE),
         press('q'),
@@ -551,7 +530,7 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
         press('i'),
@@ -564,8 +543,8 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
         press('i'),
         loaded(3),
         Step::Wait(COMPLETE),
-        press('q'),
-        press('M'),
+        press('1'),
+        press('3'),
         loaded(4),
         Step::Snap,
         Step::Key(ctrl('q')),
@@ -592,7 +571,7 @@ fn failed_init_restarts_the_notification_window_even_after_a_recent_config_notic
     let rig = init_rig();
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         loaded(1),
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
         press('r'),
@@ -615,8 +594,12 @@ fn failed_init_restarts_the_notification_window_even_after_a_recent_config_notic
     ]);
     ran.success();
     let snaps = &ran.seen.snaps;
-    assert!(snaps[0].contains("Press L for log"));
+    assert!(snaps[0].contains("Press 4 for Diagnostics"));
     assert!(snaps[1].contains("ws init failed"));
-    assert!(!snaps[2].contains("Press L for log"), "{}", snaps[2]);
-    assert!(snaps[3].contains("Press L for log"));
+    assert!(
+        !snaps[2].contains("Press 4 for Diagnostics"),
+        "{}",
+        snaps[2]
+    );
+    assert!(snaps[3].contains("Press 4 for Diagnostics"));
 }

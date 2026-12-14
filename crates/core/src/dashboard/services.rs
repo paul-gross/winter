@@ -4,6 +4,7 @@ mod actions;
 pub(super) mod badges;
 mod collect;
 mod detail;
+mod inventory;
 mod logs;
 mod metrics;
 mod table;
@@ -28,14 +29,7 @@ use table::Section;
 
 const INTERVAL: Duration = Duration::from_secs(5);
 const HEADERS: [&str; 8] = [
-    "",
-    "Service",
-    "Provider",
-    "State",
-    "Health",
-    "Ports",
-    "CPU",
-    "RAM",
+    "", "Service", "Provider", "State", "Health", "Ports", "CPU", "RAM",
 ];
 const STATES: [(&str, &str, Color); 4] = [
     ("running", "run", Color::Green),
@@ -268,7 +262,9 @@ impl Services {
         } else if !self.data.rows.is_empty() || self.metrics.active() {
             self.inventory_dirty |= self.metrics.tick(self.id, now, &mut self.data, work);
         }
-        if matches!(self.phase, Phase::Idle) && now >= self.due {
+        if matches!(self.phase, Phase::Idle)
+            && (work.take_service_refresh_request() || now >= self.due)
+        {
             self.phase = Phase::Reading;
             work.start(
                 self.id,
@@ -296,7 +292,10 @@ impl Screen for Services {
     }
 
     fn needs_redraw(&mut self, last: Duration, now: Duration) -> bool {
-        let expired = self.feedback.as_ref().is_some_and(|(until, _)| now >= *until);
+        let expired = self
+            .feedback
+            .as_ref()
+            .is_some_and(|(until, _)| now >= *until);
         if expired {
             self.feedback = None;
         }
@@ -333,19 +332,26 @@ impl Screen for Services {
         let now = session.clock.monotonic();
         let feedback = match &self.phase {
             Phase::Acting(text) => Some(Line::styled(text.clone(), PALETTE.accent())),
-            _ => self.feedback.as_ref().filter(|(until, _)| now < *until)
+            _ => self
+                .feedback
+                .as_ref()
+                .filter(|(until, _)| now < *until)
                 .map(|(_, line)| line.clone()),
         };
         if let Some(detail) = &mut self.detail {
-            detail.draw(frame, area, session, &self.data, &self.metrics, self.stale, feedback);
+            detail.draw(
+                frame,
+                area,
+                session,
+                (!self.stale).then_some(&self.data),
+                &self.metrics,
+                feedback,
+            );
             return;
         }
         let legend = legend();
-        let legend_height = super::workspace::wrapped_height(
-            &legend,
-            area.width,
-            area.height.saturating_sub(3),
-        );
+        let legend_height =
+            super::widgets::wrapped_height(&legend, area.width, area.height.saturating_sub(3));
         let [area, legend_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(legend_height)]).areas(area);
         frame.render_widget(
@@ -380,10 +386,10 @@ impl Screen for Services {
             let [label, body] =
                 Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
             frame.render_widget(
-                super::workspace::heading("Services", None, true),
+                super::widgets::heading("Services", None, true),
                 label.inner(Margin::new(0, height / 2)),
             );
-            let inner = super::workspace::content_rail(frame, body, true);
+            let inner = super::widgets::content_rail(frame, body, true);
             frame.render_widget(message, inner);
             return;
         }
@@ -436,7 +442,6 @@ impl Screen for Services {
                 self.feedback =
                     Some((session.clock.monotonic() + INTERVAL, result.report(session)));
                 self.due = Duration::ZERO;
-                work.observe_services = true;
             }
             Outcome::Services(Update::ObserverEnded) => return Transition::Stay,
             other => other.dropped(session),
@@ -458,13 +463,14 @@ impl Screen for Services {
         _: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        work.observe_services = false;
         self.poll(now, work);
         if self.inventory_dirty && self.detail.is_none() {
             self.table_changed = true;
             self.rebuild();
         }
-        if !self.stale && !self.due.is_zero() && !matches!(self.phase, Phase::Acting(_))
+        if !self.stale
+            && !self.due.is_zero()
+            && !matches!(self.phase, Phase::Acting(_))
             && let Some(detail) = &mut self.detail
         {
             detail.tick(self.id, &self.data, work);
@@ -472,21 +478,7 @@ impl Screen for Services {
         Transition::Stay
     }
 
-    fn on_action(
-        &mut self,
-        action: ActionId,
-        _: &mut Session<'_>,
-        work: &mut Work<'_, '_>,
-    ) -> Transition {
-        if action.0 == "services.observe" && matches!(self.phase, Phase::Idle) {
-            self.phase = Phase::Reading;
-            work.start(
-                self.id,
-                WorkKind::Refresh,
-                "dashboard service status",
-                collect::status,
-            );
-        }
+    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
         Transition::Stay
     }
 
@@ -573,7 +565,11 @@ impl Screen for Services {
                     && let Some(row) = self.selected()
                 {
                     let progress = action.start(self.id, &self.data, row, work);
-                    let index = self.data.rows.iter().position(|item| std::ptr::eq(item, row));
+                    let index = self
+                        .data
+                        .rows
+                        .iter()
+                        .position(|item| std::ptr::eq(item, row));
                     self.phase = Phase::Acting(progress);
                     if let Some(detail) = &mut self.detail {
                         detail.stop(self.id, work);
@@ -594,7 +590,10 @@ impl Screen for Services {
                             if busy {
                                 " Wait for the current workspace operation to finish".to_owned()
                             } else {
-                                format!(" {} unavailable · check service state and selection", action.label())
+                                format!(
+                                    " {} unavailable · check service state and selection",
+                                    action.label()
+                                )
                             },
                             Style::new().fg(Color::Yellow),
                         ),
@@ -628,7 +627,11 @@ impl Screen for Services {
                 (plain(KeyCode::Enter), "Enter".into(), "Details"),
             ]
         };
-        for action in [actions::Action::Start, actions::Action::Stop, actions::Action::Restart] {
+        for action in [
+            actions::Action::Start,
+            actions::Action::Stop,
+            actions::Action::Restart,
+        ] {
             entries.push((
                 plain(KeyCode::Char(action.key())),
                 action.key().to_string(),

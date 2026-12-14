@@ -9,7 +9,9 @@ terminal` and exit 1. Quit ends with exit 0, and an interrupt with exit 130.
 
 ## Screens and keys
 
-The footer of each screen shows its main keys. Ctrl+C and Ctrl+Q quit from every screen.
+Use `1` for Repositories, `2` for Services, `3` for Agent Matrix, `4` for Diagnostics, and `5` for Winter.
+Ctrl+1 through Ctrl+5 also switch tabs on terminals that report those chords. The footer shows the current screen's
+main keys. Ctrl+C and Ctrl+Q quit from every screen.
 The action keys below are defaults; `[keybindings]` can change those actions. On each screen, a single-key action
 binding is native only when its key occurs nowhere in that screen's resolved multi-key bindings. Screen navigation
 takes precedence over a conflicting native binding when the screen uses that key. If the key occurs anywhere in a
@@ -22,9 +24,9 @@ The screen the dashboard opens on: a table of the standalone repositories, a gri
 environment, a legend, and the services of each environment.
 
 - `r`: refresh now.
-- `L`: open the failure history.
+- `F`, `I`, `P`, `M`: fetch all, initialize all, pull all, or fast-forward worktrees toward their configured main branches.
+  These requests run in the background and can change repositories or run workspace setup.
 - `t`: change the grid layout, until the dashboard ends; the configuration is not written.
-- `M`: open the agent matrix.
 - `q`: quit.
 - Enter: open the repository of the table's row, or the environment of the grid's cell.
 - Tab, or Ctrl+K and Ctrl+J: move between the table and the grid.
@@ -34,7 +36,7 @@ environment, a legend, and the services of each environment.
 
 The worktrees of one environment, and the detail of the repository under the cursor.
 
-- `r`: refresh now. `L`: open the failure history. `q`: go back.
+- `r`: refresh now. `q`: go back.
 - `j` and `k`: move down and up the repositories. `h` and `l`: scroll the table left and right.
 - Tab: move between the table and the commit graph; the arrows, PageUp, PageDown, Home, and End then move or scroll the
   one that has the focus.
@@ -43,16 +45,26 @@ The worktrees of one environment, and the detail of the repository under the cur
 
 The detail of one standalone or source checkout.
 
-- `r`: refresh now. `L`: open the failure history. `q`: go back.
+- `r`: refresh now. `q`: go back.
 - Up, Down, PageUp, PageDown, Home, and End: scroll.
+
+### Services
+
+The service inventory shows workspace and feature services. Tab changes section, the arrows select a service,
+and Enter opens its details. `u` starts, `d` stops, and `R` restarts one selected service when the observed state
+allows it. The dashboard checks the selection again before acting.
+
+Details show the service's available CPU and memory history, provider information, and a bounded stream of logs
+when the service can be followed. Scroll to pause the log view, press `f` to resume following, or Esc to return
+to the inventory. `r` refreshes service status.
 
 ### Agent view
 
-`M` on the workspace opens the same three tables as `winter-workspace agents`: code defaults, global overrides, and
+Agent Matrix shows the same three tables as `winter-workspace agents`: code defaults, global overrides, and
 the effective agent matrix. It shows `[stale]` or `[missing]` beside affected copies, any overrides matching no
 installed agent, and the legend. Opening the view and `r` reread the configuration and copies without writing them.
 A load error appears in the view
-and is kept in failure history; a refresh keeps the focused table and row where possible.
+and is kept in Diagnostics; a refresh keeps the viewport where possible.
 
 `i` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
 and run setup commands. Only one run at a time is allowed per session. The run is non-interactive: the dashboard hides
@@ -60,24 +72,21 @@ its output and gives every child empty stdin and `GIT_TERMINAL_PROMPT=0`. This d
 `ssh` from opening the terminal itself.
 
 You can keep navigating. After 60 seconds the dashboard warns if the run is still going. It reports the outcome once,
-keeps failures in the history, and reloads the open agent view. Going back leaves the run active. Quitting restores
+keeps failures in Diagnostics, and reloads the agent view. Switching tabs leaves the run active. Quitting restores
 the terminal immediately, then waits for the run to finish without printing its outcome. Ctrl+C during that wait
 interrupts the run and exits with status 130.
 
 These movement keys and `q` are fixed screen keys, subject to the sequence behavior above:
 
-- Tab and Shift+Tab cycle focus between the body and the three tables; `q` goes back.
-- In a table, Up/Down or `k`/`j` move between rows and cross to the preceding or next nonempty table at an edge.
-  PageUp/PageDown and Ctrl+Home/Ctrl+End move within the table.
-- In a table wider than the terminal, Left/Right or `h`/`l` scroll horizontally; Home/End jump to either edge and
-  Ctrl+PageUp/Ctrl+PageDown move a screen width.
-- On the body, Up/Down, PageUp/PageDown, and Home/End scroll vertically when its contents do not fit.
+- Up/Down, `k`/`j`, PageUp/PageDown, and Home/End scroll the page vertically. `q` quits.
+- When the tables are wider than the terminal, Left/Right or `h`/`l` pan them horizontally.
+  Ctrl+PageUp/Ctrl+PageDown pan by a screen width.
 
-### Failure history
+### Diagnostics
 
-Every failure of the session, newest first, with the detail of the selected one.
+Session failures appear newest first. Enter opens the selected failure; Esc or `q` closes its details.
 
-- `q`: go back. `c`: clear the history. `r`: read it again.
+- `q`: quit from the list. `c`: clear the history. `r`: reread it.
 - Arrows, PageUp, PageDown, Home, End, Ctrl+Home, and Ctrl+End: move and scroll.
 
 An active screen's new failure may also be shown for a few seconds at the bottom right. A matrix load failure discarded
@@ -91,28 +100,33 @@ screen shows for it, where it shows it.
 | Action | Screen | Default | Footer |
 | ------ | ------ | ------- | ------ |
 | `workspace.refresh` | Workspace | `r` | Refresh |
-| `workspace.open_log` | Workspace | `L` | Log |
+| `workspace.ws_fetch_all` | Workspace | `F` | Fetch all |
+| `workspace.ws_init_all` | Workspace | `I` | Init all |
+| `workspace.ws_pull_all` | Workspace | `P` | Pull all |
+| `workspace.ws_merge_all` | Workspace | `M` | Merge {main} |
+| `workspace.open_log` | Workspace | `` | none |
 | `workspace.cycle_layout` | Workspace | `t` | Cycle layout |
-| `workspace.open_agent_matrix` | Workspace | `M` | Agent matrix |
+| `workspace.open_agent_matrix` | Workspace | `` | none |
 | `app.quit` | Workspace | `q` | Quit |
 | `worktree.open_detail` | Workspace | `<enter>` | none |
 | `workspace.jump_prev` | Workspace | `<C-k>` | none |
 | `workspace.jump_next` | Workspace | `<C-j>` | none |
 | `worktree.refresh` | Environment | `r` | Refresh |
-| `worktree.open_log` | Environment | `L` | Log |
+| `worktree.open_log` | Environment | `` | none |
 | `worktree.back` | Environment | `q` | Back |
 | `worktree.cursor_left` | Environment | `h` | none |
 | `worktree.cursor_down` | Environment | `j` | none |
 | `worktree.cursor_up` | Environment | `k` | none |
 | `worktree.cursor_right` | Environment | `l` | none |
 | `standalone.refresh` | Repository | `r` | Refresh |
-| `standalone.open_log` | Repository | `L` | Log |
+| `standalone.open_log` | Repository | `` | none |
 | `standalone.back` | Repository | `q` | Back |
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
 | `agent_matrix.ws_init` | Agent view | `i` | ws init |
 
 `agent_matrix.ws_init` runs `winter-workspace ws init`, which can change the workspace. An id that starts with `plugin.`
 is ignored without a report, since the dashboard loads no extension.
+An empty default means there is no binding until you configure one.
 
 ```toml
 [keybindings]
@@ -181,7 +195,7 @@ the configured and the resolved layout in its `dashboard` block, without the das
 - `[+N, -N]`: ahead of and behind the tracked branch, where that is not the main branch.
 - `[+]`: the tracked branch is not pushed yet.
 - `·`: clean. `-`: the environment does not hold the repository. `?`: it cannot be read.
-- `●`, `○`, and `?` beside an environment: its tmux session is running, stopped, or unknown.
+- The badge beside an environment summarizes the latest service inventory for that scope.
 
 ## Freshness
 
@@ -189,7 +203,9 @@ The workspace screen refreshes every 30 seconds, and at once on `r`. These take 
 
 - The `[[project_repository]]` and `[[standalone_repository]]` entries, with their `main_branch` and `pinned`.
 - Environments created or destroyed.
-- `service_prefix`, and the configuration and declarations of the tmux provider.
+
+Service status and repository badges refresh independently, about every five seconds. Observation does not run shell
+health checks; unobserved health is shown as unknown.
 
 A configuration file that a refresh cannot load leaves the last good configuration in use, and the failure is recorded in
 the failure history. One that cannot be loaded at launch ends the command with its error.
@@ -198,5 +214,4 @@ These take effect only when the dashboard is started again:
 
 - `[tui.dashboard] layout`.
 - `[keybindings]`: the keymap is loaded at launch, not rebuilt by a refresh.
-- The configuration and tmux declarations that the environment and repository screens read. Their `r` reads git again,
-  and an environment screen's the state of its tmux session, but neither reads these again.
+- The launch configuration used by environment and repository drilldowns. Their `r` reads Git again.

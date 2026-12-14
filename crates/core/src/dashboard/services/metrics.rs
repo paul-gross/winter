@@ -11,15 +11,32 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Row, Update};
+use super::Update;
 use crate::dashboard::work::{Outcome, WorkerPorts};
 use crate::programs::{Call, Exit, Group, Program, Stdin};
 use crate::services::tmux::{MARK_SCOPE, MARK_WORKSPACE, SOCKET};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Usage {
     pub cpu: String,
     pub ram: String,
+    cpu_percent: Option<f64>,
+    memory_bytes: f64,
+}
+
+impl Usage {
+    fn process(cpu_percent: Option<f64>, kib: u64) -> Option<Self> {
+        (kib > 0).then(|| Self {
+            cpu: cpu_percent.map_or_else(|| "—".to_owned(), |cpu| format!("{cpu:.1}%")),
+            ram: if kib < 1024 {
+                format!("{kib} KiB")
+            } else {
+                format!("{:.1} MiB", kib as f64 / 1024.0)
+            },
+            cpu_percent,
+            memory_bytes: kib as f64 * 1024.0,
+        })
+    }
 }
 
 /// The inventory and detail read the same provider observations. Retain only
@@ -32,22 +49,25 @@ pub(super) struct History {
 }
 
 impl History {
-    fn record(&mut self, now: Duration, row: &Row) {
-        if row.pid.is_some() && row.pid != self.pid {
+    fn record(&mut self, now: Duration, pid: Option<u32>, sample: Option<(Duration, &Usage)>) {
+        if pid.is_some() && pid != self.pid {
             self.points.clear();
             self.latest = None;
-            self.pid = row.pid;
+            self.pid = pid;
         }
-        while self.points.front().is_some_and(|(sec, _)| now.as_secs().saturating_sub(*sec) >= 60) {
+        while self
+            .points
+            .front()
+            .is_some_and(|(sec, _)| now.as_secs().saturating_sub(*sec) >= 60)
+        {
             self.points.pop_front();
         }
-        let (Some(at), Some(usage)) = (row.sample_at, &row.usage) else { return };
+        let Some((at, usage)) = sample else { return };
         if self.latest.is_some_and(|previous| at <= previous) {
             return;
         }
         self.latest = Some(at);
-        let cpu = usage.cpu.strip_suffix('%').and_then(percent);
-        let values = [cpu, bytes(&usage.ram)];
+        let values = [usage.cpu_percent, Some(usage.memory_bytes)];
         if let Some((sec, peak)) = self.points.back_mut()
             && *sec == at.as_secs()
         {
@@ -80,7 +100,8 @@ fn bytes(value: &str) -> Option<f64> {
         "TB" => 1e12,
         _ => return None,
     };
-    Some(n * factor)
+    let bytes = n * factor;
+    (bytes.is_finite() && bytes > 0.0).then_some(bytes)
 }
 
 fn ended() -> Outcome {
@@ -106,12 +127,17 @@ fn run(ports: &WorkerPorts<'_>, root: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     let args: Vec<_> = args.iter().map(OsStr::new).collect();
-    let result = ports.programs.run(&Call {
-        env: &[("LC_ALL".as_ref(), "C".as_ref())],
-        timeout: Some(Duration::from_secs(2)),
-        ..call(&args, root)
-    }).ok()?;
-    (result.exit == Exit::Code(0)).then(|| String::from_utf8(result.stdout).ok()).flatten()
+    let result = ports
+        .programs
+        .run(&Call {
+            env: &[("LC_ALL".as_ref(), "C".as_ref())],
+            timeout: Some(Duration::from_secs(2)),
+            ..call(&args, root)
+        })
+        .ok()?;
+    (result.exit == Exit::Code(0))
+        .then(|| String::from_utf8(result.stdout).ok())
+        .flatten()
 }
 
 fn panes(ports: &WorkerPorts<'_>, root: &Path) -> HashMap<(String, String), u32> {
@@ -137,18 +163,15 @@ fn panes(ports: &WorkerPorts<'_>, root: &Path) -> HashMap<(String, String), u32>
 
 fn docker(json: &serde_json::Value) -> Option<Usage> {
     let cpu = json["CPUPerc"].as_str()?;
-    percent(cpu.strip_suffix('%')?)?;
+    let cpu_percent = percent(cpu.strip_suffix('%')?)?;
     let ram = json["MemUsage"].as_str()?.split_once('/')?.0.trim();
-    let units = ram.find(char::is_alphabetic)?;
-    let bytes = ram[..units].trim().parse::<f64>().ok()?;
     // A stopped container may still yield Docker's placeholder `0B / 0B`.
-    if !bytes.is_finite() || bytes <= 0.0 || !ram[units..].chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return None;
-    }
+    let memory_bytes = bytes(ram)?;
     Some(Usage {
         cpu: cpu.to_owned(),
         ram: ram.to_owned(),
+        cpu_percent: Some(cpu_percent),
+        memory_bytes,
     })
 }
 
@@ -202,13 +225,32 @@ impl Processes {
                 stack.extend(children);
             }
         }
-        (rss > 0).then(|| Usage {
-            cpu: format!("{cpu:.1}%"),
-            ram: if rss < 1024 {
-                format!("{rss} KiB")
-            } else {
-                format!("{:.1} MiB", rss as f64 / 1024.0)
-            },
-        })
+        Usage::process(Some(cpu), rss)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charts_use_the_sample_value_without_round_tripping_through_display_text() {
+        let mut history = History::default();
+        let at = Duration::from_secs(1);
+        let reading = Usage::process(None, 1030).unwrap();
+        assert_eq!(
+            (reading.cpu.as_str(), reading.ram.as_str()),
+            ("—", "1.0 MiB")
+        );
+        history.record(at, Some(42), Some((at, &reading)));
+        assert_eq!(history.points[0], (1, [None, Some(1_054_720.0)]));
+
+        let later = at + Duration::from_millis(200);
+        let reading = Usage::process(Some(2.78), 1024).unwrap();
+        history.record(later, Some(42), Some((later, &reading)));
+        assert_eq!(history.points[0], (1, [Some(2.78), Some(1_054_720.0)]));
+
+        history.record(later, Some(43), None);
+        assert!(history.points.is_empty());
     }
 }

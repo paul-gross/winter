@@ -65,6 +65,7 @@ fn workspace_refresh_uses_the_dashboard_workspace_root() {
     let tracer = Recorder::default();
     let stop = AtomicBool::new(false);
     let mut session = Session {
+        badges: Default::default(),
         init: Default::default(),
         title: "Winter Dashboard".into(),
         launch: config_load::load(&files, Path::new("/ws")).expect("workspace"),

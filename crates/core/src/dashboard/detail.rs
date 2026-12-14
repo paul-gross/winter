@@ -18,10 +18,10 @@ use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
+use super::widgets::{draw_scrollbar, reserve_scrollbar};
 use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
 use super::workspace::{
-    Poll, branch_label, cell, draw_scrollbar, env_title, refresh_status, repo_table,
-    reserve_scrollbar, spinner_frame,
+    Poll, branch_label, cell, env_title, refresh_status, repo_table, spinner_frame,
 };
 use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
 use crate::config_model::Workspace;
@@ -587,7 +587,7 @@ impl WorktreeDetail {
     /// Starts a refresh, superseding one that runs.
     fn start_refresh(&mut self, work: &mut Work<'_, '_>, now: Duration) {
         let launch = Arc::clone(&self.launch);
-        work.observe_services = true;
+        work.request_service_refresh();
         let env = self.env.clone();
         work.start(
             self.id,
@@ -900,7 +900,7 @@ impl Screen for WorktreeDetail {
         let height = panels::table_height(body, count);
         let [table, area] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
-        self.draw_table(frame, table, session.badges.get(&self.env));
+        self.draw_table(frame, table, session.badges.get(&self.env).span());
         if let Some(detail) = &self.detail
             && Some(&detail.name) == self.focused.as_ref()
         {
@@ -1123,6 +1123,7 @@ mod tests {
         let launch = config_load::load(&files, Path::new("/ws")).unwrap();
         let host = MemoryHost::default();
         let session = Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
@@ -1140,7 +1141,7 @@ mod tests {
             .expect("a draw");
 
         let buffer = terminal.backend().buffer();
-        assert!(row(buffer, HEIGHT - 2).starts_with("line "));
+        assert!(row(buffer, HEIGHT - 2).contains("line "));
         assert_eq!(row(buffer, HEIGHT - 1), "");
     }
 
@@ -1176,6 +1177,7 @@ mod tests {
             None
         });
         let mut session = Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
@@ -1262,6 +1264,7 @@ mod tests {
             None
         });
         let mut session = Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
@@ -1310,14 +1313,16 @@ mod tests {
             let stale = rx.recv().unwrap();
             assert_eq!(stale.ticket.generation, 1);
             assert!(!work.accepts(&stale.ticket, &stack));
-            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
             terminal
                 .draw(|frame| stack[0].render(frame, &session))
                 .unwrap();
-            let row: String = (0..80)
-                .map(|x| terminal.backend().buffer()[(x, 1)].symbol())
-                .collect();
-            assert!(row.contains("product  topic"));
+            let buffer = terminal.backend().buffer();
+            let text = (0..30)
+                .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("Branch    topic"), "{text}");
             assert!(session.history.entries().is_empty());
         });
     }
@@ -1355,6 +1360,7 @@ mod tests {
             })
         });
         let mut session = Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: launch.clone(),
@@ -1389,15 +1395,15 @@ mod tests {
             terminal
                 .draw(|frame| screen.render(frame, &session))
                 .unwrap();
-            assert_eq!(screen.page, 7);
+            let page = screen.page;
             for (code, expected) in [
                 (KeyCode::Down, 1),
-                (KeyCode::PageDown, 8),
-                (KeyCode::Up, 7),
+                (KeyCode::PageDown, 1 + page),
+                (KeyCode::Up, page),
                 (KeyCode::PageUp, 0),
-                (KeyCode::End, 23),
+                (KeyCode::End, 30 - page),
                 (KeyCode::Home, 0),
-                (KeyCode::PageDown, 7),
+                (KeyCode::PageDown, page),
             ] {
                 let key = Key {
                     code,
@@ -1447,7 +1453,7 @@ mod tests {
                     screen.on_key(key, &mut session, &mut work),
                     Some(Transition::Stay)
                 ));
-                assert_eq!(screen.scroll, 7);
+                assert_eq!(screen.scroll, page);
             }
             for key in [
                 Key {
@@ -1467,7 +1473,7 @@ mod tests {
             }
             screen.on_action(ActionId("standalone.refresh"), &mut session, &mut work);
             screen.on_done(rx.recv().unwrap(), &mut session, &mut work);
-            assert_eq!(screen.scroll, 7);
+            assert_eq!(screen.scroll, page);
             screen.on_action(ActionId("standalone.refresh"), &mut session, &mut work);
             let done = loop {
                 assert!(work.join().is_empty());
@@ -1477,14 +1483,13 @@ mod tests {
                 thread::yield_now();
             };
             screen.on_done(done, &mut session, &mut work);
-            assert_eq!(screen.scroll, 1);
+            assert_eq!(screen.scroll, page.min(8 - page));
             terminal
                 .draw(|frame| screen.render(frame, &session))
                 .unwrap();
-            let row: String = (0..80)
-                .map(|x| terminal.backend().buffer()[(x, 5)].symbol())
-                .collect();
-            assert!(row.contains("line 1"), "{row}");
+            let buffer = terminal.backend().buffer();
+            let row: String = (0..80).map(|x| buffer[(x, 11)].symbol()).collect();
+            assert!(row.contains(&format!("line {}", screen.scroll)), "{row}");
         });
     }
 
@@ -1510,6 +1515,7 @@ mod tests {
         let env = ProcessEnv::from_vars([]);
         let stop = AtomicBool::new(false);
         let mut session = Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".into(),
             launch: launch.clone(),
@@ -1524,11 +1530,7 @@ mod tests {
             let map = crate::dashboard::default_test_keymap();
             assert_eq!(
                 crate::dashboard::footer(&screen, &map.natives(screen.kind())),
-                [
-                    ("r".into(), "Refresh"),
-                    ("L".into(), "Log"),
-                    ("q".into(), "Back")
-                ]
+                [("r".into(), "Refresh"), ("q".into(), "Back")]
             );
         }
 
@@ -1554,14 +1556,15 @@ mod tests {
             screen.on_tick(Duration::ZERO, &mut session, &mut work);
             let done = rx.recv().unwrap();
             screen.on_done(done, &mut session, &mut work);
-            let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(80, 28)).unwrap();
             terminal
                 .draw(|frame| screen.render(frame, &session))
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-            assert!(row(1).contains("lib  topic  → origin/topic"));
-            assert!(row(5).contains("vs origin/main:"));
+            let text = (0..28).map(row).collect::<Vec<_>>().join("\n");
+            assert!(text.contains("Overview  lib"), "{text}");
+            assert!(text.contains("vs main   origin/main"), "{text}");
             assert!(
                 programs
                     .calls()
@@ -1570,7 +1573,7 @@ mod tests {
             );
             assert!(matches!(
                 screen.on_action(ActionId("standalone.open_log"), &mut session, &mut work),
-                Transition::Push(_)
+                Transition::Select(crate::dashboard::Tab::Diagnostics)
             ));
             assert!(matches!(
                 screen.on_action(ActionId("standalone.back"), &mut session, &mut work),
@@ -1629,6 +1632,7 @@ mod tests {
         for name in ["lib", "unknown", "product", "ws"] {
             let programs = Script::new(|_| None);
             let mut session = Session {
+                badges: Default::default(),
                 init: Default::default(),
                 title: "Winter Dashboard".into(),
                 launch: launch.clone(),
@@ -1697,6 +1701,7 @@ mod tests {
                 })
             });
             let mut session = Session {
+                badges: Default::default(),
                 init: Default::default(),
                 title: "Winter Dashboard".into(),
                 launch: launch.clone(),
@@ -2168,6 +2173,16 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    fn drawn_panels(detail: &RepoDetail, height: u16) -> ratatui_core::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                panels::draw(frame, frame.area(), detail, &mut 0, None, None);
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
     fn row(buffer: &ratatui_core::buffer::Buffer, y: u16) -> String {
         (0..WIDTH)
             .map(|x| buffer[(x, y)].symbol())
@@ -2191,21 +2206,18 @@ mod tests {
 
     #[test]
     fn the_info_block_names_the_repository_branch_upstream_and_main_counts() {
-        let buffer = drawn(Some(&detail()), &mut 0);
-        let lines = rows(&buffer);
-
-        assert_eq!(lines[0], "api");
-        assert!(buffer[(0, 0)].modifier.contains(Modifier::BOLD));
-        assert_eq!(lines[1], "Branch:   topic");
-        assert_eq!(
-            lines[2],
-            "Upstream: tracking origin/topic — ahead 1, behind 2"
-        );
-        assert_eq!(lines[3], "vs origin/main: ahead 3, behind 4");
-        assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
-        assert!(!buffer[(17, 3)].modifier.contains(Modifier::DIM));
-        assert_eq!(lines[4], "No commits beyond origin/main.");
-        assert!(buffer[(0, 4)].modifier.contains(Modifier::DIM));
+        let lines = rows(&drawn_panels(&detail(), 32));
+        for field in [
+            "Overview  api",
+            "Branch    topic",
+            "Upstream  origin/topic  +1  -2",
+            "vs main   origin/main  +3  -4",
+        ] {
+            assert!(
+                lines.iter().any(|line| line.contains(field)),
+                "{field}: {lines:?}"
+            );
+        }
     }
 
     #[test]
@@ -2214,57 +2226,46 @@ mod tests {
         none.upstream = None;
         none.tracking = None;
         none.branch = None;
-        let buffer = drawn(Some(&none), &mut 0);
-        assert_eq!(row(&buffer, 1), "Branch:   —");
-        assert_eq!(row(&buffer, 2), "Upstream: none");
-        assert!(buffer[(10, 2)].modifier.contains(Modifier::DIM));
-        assert!(!buffer[(0, 2)].modifier.contains(Modifier::DIM));
+        let lines = rows(&drawn_panels(&none, 32));
+        assert!(lines.iter().any(|line| line.contains("Branch    detached")));
+        assert!(lines.iter().any(|line| line.contains("Upstream  none")));
 
         let mut pending = detail();
         pending.tracking = None;
-        let buffer = drawn(Some(&pending), &mut 0);
-        assert_eq!(
-            row(&buffer, 2),
-            "Upstream: origin/topic configured, not yet pushed/fetched"
-        );
-        assert_eq!(buffer[(10, 2)].fg, Color::Indexed(208));
-        assert_ne!(buffer[(0, 2)].fg, Color::Indexed(208));
+        let buffer = drawn_panels(&pending, 32);
+        let lines = rows(&buffer);
+        let y = lines
+            .iter()
+            .position(|line| line.contains("not pushed/fetched"))
+            .unwrap();
+        let x = lines[y].find("not pushed/fetched").unwrap();
+        assert_eq!(buffer[(x as u16, y as u16)].fg, Color::Indexed(208));
     }
 
     #[test]
     fn no_main_branch_draws_no_main_line_and_the_history_message() {
         let mut none = detail();
         none.main_branch = String::new();
-
-        let lines = rows(&drawn(Some(&none), &mut 0));
-
-        assert_eq!(lines[3], "No commit history.");
+        let buffer = drawn_panels(&none, 32);
+        let text = (0..32)
+            .map(|y| row(&buffer, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("vs main"));
+        assert!(text.contains("No commit history."));
     }
 
     #[test]
-    fn seventeen_paths_show_fifteen_and_the_rest_counted() {
+    fn a_working_tree_that_does_not_fit_counts_all_paths() {
         let mut many = detail();
         many.paths = (1..=17).map(|n| format!("p{n}.rs")).collect();
-        let mut terminal = Terminal::new(TestBackend::new(WIDTH, 30)).expect("a terminal");
-        terminal
-            .draw(|frame| draw(frame, frame.area(), Some(&many), &mut 0))
-            .expect("a draw");
-        let buffer = terminal.backend().buffer();
-        let text = |y: u16| {
-            (0..WIDTH)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
-                .trim_end()
-                .to_owned()
-        };
-
-        assert_eq!(text(4), "");
-        assert_eq!(text(5), "Modified (17):");
-        assert!(buffer[(0, 5)].modifier.contains(Modifier::BOLD));
-        assert_eq!(text(6), "  p1.rs");
-        assert_eq!(text(20), "  p15.rs");
-        assert_eq!(text(21), "  ... and 2 more");
-        assert_eq!(text(22), "No commits beyond origin/main.");
+        let buffer = drawn_panels(&many, 30);
+        let text = (0..30)
+            .map(|y| row(&buffer, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("of 17 files"), "{text}");
+        assert!(text.contains("p1.rs") && !text.contains("p17.rs"), "{text}");
     }
 
     #[test]
@@ -2279,7 +2280,7 @@ mod tests {
         ];
         let buffer = drawn(Some(&graphed), &mut 0);
 
-        let first = 4;
+        let first = 0;
         assert_eq!(buffer[(2, first)].fg, Color::Yellow);
         assert_eq!(buffer[(8, first)].fg, Color::Yellow);
         assert_ne!(buffer[(9, first)].fg, Color::Yellow);
@@ -2299,19 +2300,19 @@ mod tests {
 
     #[test]
     fn a_scroll_past_the_end_of_a_shorter_graph_is_clamped_to_its_last_line() {
-        // 4 info rows, so the graph has 8 rows.
+        // All twelve rows belong to the graph viewport.
         let mut scroll = 0;
         drawn(Some(&numbered(40)), &mut scroll);
         assert_eq!(scroll, 0);
         scroll = 30;
         let buffer = drawn(Some(&numbered(40)), &mut scroll);
-        assert_eq!(scroll, 30);
-        assert_eq!(row(&buffer, 4), "line 30");
+        assert_eq!(scroll, 28);
+        assert_eq!(row(&buffer, 0), "line 28");
 
         let buffer = drawn(Some(&numbered(10)), &mut scroll);
-        assert_eq!(scroll, 2);
-        assert_eq!(row(&buffer, 4), "line 2");
-        assert_eq!(row(&buffer, 11), "line 9");
+        assert_eq!(scroll, 0);
+        assert_eq!(row(&buffer, 0), "line 0");
+        assert_eq!(row(&buffer, 9), "line 9");
 
         drawn(Some(&numbered(3)), &mut scroll);
         assert_eq!(scroll, 0);
@@ -2324,14 +2325,16 @@ mod tests {
         graphed.branch = Some("x\u{7}y".to_owned());
         graphed.paths = vec!["p\nq\u{1b}".to_owned()];
         graphed.graph = vec!["* abc1234 \u{1b}]0;x\u{7} subject".to_owned()];
-        let mut terminal = Terminal::new(TestBackend::new(WIDTH, 20)).expect("a terminal");
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, 32)).expect("a terminal");
         terminal
-            .draw(|frame| draw(frame, frame.area(), Some(&graphed), &mut 0))
+            .draw(|frame| {
+                panels::draw(frame, frame.area(), &graphed, &mut 0, None, None);
+            })
             .expect("a draw");
         let buffer = terminal.backend().buffer();
 
         let mut all = String::new();
-        for y in 0..20 {
+        for y in 0..32 {
             for x in 0..WIDTH {
                 let symbol = buffer[(x, y)].symbol();
                 assert!(

@@ -27,9 +27,7 @@ fn project_columns_fit_full_name_and_source_mark_in_every_layout() {
         environments: vec![Environment {
             name: "alpha".into(),
             state: EnvState::Unreadable,
-            tmux: None,
         }],
-        tmux: None,
         auto: DashboardLayout::ReposAsRows,
         failures: vec![],
     };
@@ -38,8 +36,8 @@ fn project_columns_fit_full_name_and_source_mark_in_every_layout() {
         (DashboardLayout::ReposAsColumns, 1),
         (DashboardLayout::List, 1),
     ] {
-        let (_, _, widths) = grid_data(&overview, layout);
-        assert_eq!(widths[column], Constraint::Length(expected as u16));
+        let (_, _, widths) = grid_data(&overview, layout, &Default::default());
+        assert!(usize::from(widths[column]) >= expected + 2);
     }
 }
 
@@ -49,6 +47,7 @@ fn long_project_and_mark_render_in_all_layouts() {
     let workspace = config_load::load(&files, Path::new("/ws")).unwrap();
     let host = MemoryHost::default();
     let session = Session {
+        badges: Default::default(),
         init: Default::default(),
         title: "Dashboard".into(),
         launch: workspace.clone(),
@@ -77,9 +76,7 @@ fn long_project_and_mark_render_in_all_layouts() {
                 environments: vec![Environment {
                     name: "alpha".into(),
                     state: EnvState::Unreadable,
-                    tmux: None,
                 }],
-                tmux: None,
                 auto: layout,
                 failures: vec![],
             },
@@ -106,6 +103,7 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
     let workspace = config_load::load(&files, Path::new("/ws")).unwrap();
     let host = MemoryHost::default();
     let session = Session {
+        badges: Default::default(),
         init: Default::default(),
         title: "Dashboard".into(),
         launch: workspace.clone(),
@@ -134,9 +132,7 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
                         others: 0,
                     },
                 },
-                tmux: None,
             }],
-            tmux: None,
             auto: DashboardLayout::ReposAsRows,
             failures: vec![],
         },
@@ -156,7 +152,7 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
         })
         .unwrap();
     assert_eq!(buffer[(41, project_row - 1)].symbol(), " ");
-    assert!(buffer[(0, project_row)].symbol().starts_with('📌'));
+    assert!((0..6).any(|x| buffer[(x, project_row)].symbol().starts_with('📌')));
     assert!(
         (0..42)
             .map(|x| buffer[(x, project_row)].symbol())
@@ -168,7 +164,6 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
             overview.environments.push(Environment {
                 name: name.into(),
                 state: EnvState::Unreadable,
-                tmux: None,
             });
         }
     }

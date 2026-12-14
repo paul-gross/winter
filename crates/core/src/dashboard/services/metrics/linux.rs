@@ -51,7 +51,9 @@ fn stat(host: &dyn ProviderHost, pid: u32) -> Option<Stat> {
     let raw = host.read(Path::new(&format!("/proc/{pid}/stat"))).ok()?;
     // comm can contain parentheses, newlines and non-UTF-8 bytes.
     let end = raw.iter().rposition(|&b| b == b')')?;
-    let mut fields = std::str::from_utf8(&raw[end + 1..]).ok()?.split_ascii_whitespace();
+    let mut fields = std::str::from_utf8(&raw[end + 1..])
+        .ok()?
+        .split_ascii_whitespace();
     let parent = fields.nth(1)?.parse().ok()?; // field 4 after state
     let user: u64 = fields.nth(9)?.parse().ok()?; // 14
     let system = fields.next()?.parse().ok()?;
@@ -74,7 +76,13 @@ pub(super) struct History {
 }
 
 impl History {
-    pub fn sample(&mut self, ports: &WorkerPorts<'_>, units: &Units, pid: u32, include: bool) -> Option<Usage> {
+    pub fn sample(
+        &mut self,
+        ports: &WorkerPorts<'_>,
+        units: &Units,
+        pid: u32,
+        include: bool,
+    ) -> Option<Usage> {
         let host = ports.host;
         let root = stat(host, pid)?;
         if self.root.is_some_and(|(old, _)| old != pid) {
@@ -94,7 +102,10 @@ impl History {
             if (ports.cancelled)() {
                 return None;
             }
-            if current.insert(id, (process.started, process.ticks)).is_some() {
+            if current
+                .insert(id, (process.started, process.ticks))
+                .is_some()
+            {
                 continue;
             }
             if include || id != pid {
@@ -116,7 +127,8 @@ impl History {
                 for child in std::str::from_utf8(&bytes).ok()?.split_ascii_whitespace() {
                     let child = child.parse().ok()?;
                     if let Some(info) = stat(host, child)
-                        && info.parent == id && info.started >= process.started
+                        && info.parent == id
+                        && info.started >= process.started
                     {
                         stack.push((child, info));
                     }
@@ -128,7 +140,9 @@ impl History {
         }
         self.previous = current;
         if let Some(elapsed) = self.at.replace(now).and_then(|last| now.checked_sub(last))
-            && !elapsed.is_zero() && elapsed <= Duration::from_secs(1) && pages > 0
+            && !elapsed.is_zero()
+            && elapsed <= Duration::from_secs(1)
+            && pages > 0
         {
             self.window.push_back((elapsed, ticks));
             if self.window.len() > 5 {
@@ -142,19 +156,10 @@ impl History {
             return None;
         }
         let seconds: f64 = self.window.iter().map(|(dt, _)| dt.as_secs_f64()).sum();
-        let cpu = if seconds > 0.0 {
+        let cpu = (seconds > 0.0).then(|| {
             let total: f64 = self.window.iter().map(|(_, delta)| *delta as f64).sum();
-            format!("{:.1}%", 100.0 * total / units.ticks as f64 / seconds)
-        } else {
-            "—".to_owned()
-        };
-        Some(Usage {
-            cpu,
-            ram: if kib < 1024 {
-                format!("{kib} KiB")
-            } else {
-                format!("{:.1} MiB", kib as f64 / 1024.0)
-            },
-        })
+            100.0 * total / units.ticks as f64 / seconds
+        });
+        Usage::process(cpu, kib)
     }
 }

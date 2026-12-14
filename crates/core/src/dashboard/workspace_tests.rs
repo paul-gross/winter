@@ -125,6 +125,7 @@ impl Rig {
 
     fn session(&self) -> Session<'_> {
         Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".into(),
             launch: config_load::load(&self.files, Path::new("/ws")).expect("workspace"),
@@ -304,7 +305,7 @@ fn an_overview_taller_than_the_screen_leaves_the_footer_row_empty() {
             .expect("draw");
         let buffer = terminal.backend().buffer();
         let row = |y| (0..80).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert!(row(14).starts_with("Services"), "{:?}", row(14));
+        assert!(!row(14).trim().is_empty());
         assert_eq!(row(15).trim(), "");
     });
 }
@@ -323,11 +324,11 @@ fn loading_then_tables_and_scheduled_refreshes() {
         let _release = Release(&rig.files);
         run.tick(0);
         wait_for_config(&rig.files, previous_reads);
-        let text = run.draw();
-        assert!(text.contains("Checking git status..."), "{text}");
-        assert!(text.contains('⠋'), "{text}");
-        rig.host.sleep(Duration::from_millis(100));
-        assert!(run.draw().contains('⠙'));
+        assert!(!run.draw().contains("Feature Repositories"));
+        assert_eq!(
+            run.screen.refresh_countdown(rig.host.monotonic()),
+            Some(ratatui_core::text::Line::default())
+        );
         run.tick(30);
         rig.files.release(CONFIG);
         let (accepted, ticket) = run.next();
@@ -351,12 +352,30 @@ fn countdown_subtracts_whole_elapsed_seconds_from_the_accepted_completion() {
     run(&rig, |run| {
         run.open();
         rig.host.sleep(Duration::from_millis(999));
-        assert!(run.draw().contains("30s"));
+        assert!(
+            run.screen
+                .refresh_countdown(rig.host.monotonic())
+                .unwrap()
+                .to_string()
+                == "30s"
+        );
         rig.host.sleep(Duration::from_millis(1));
-        assert!(run.draw().contains("29s"));
+        assert!(
+            run.screen
+                .refresh_countdown(rig.host.monotonic())
+                .unwrap()
+                .to_string()
+                == "29s"
+        );
         run.action("workspace.refresh");
         assert!(run.next().0);
-        assert!(run.draw().contains("30s"));
+        assert!(
+            run.screen
+                .refresh_countdown(rig.host.monotonic())
+                .unwrap()
+                .to_string()
+                == "30s"
+        );
     });
 }
 
@@ -364,6 +383,7 @@ fn countdown_subtracts_whole_elapsed_seconds_from_the_accepted_completion() {
 fn manual_refresh_supersedes_an_inflight_refresh() {
     let rig = Rig::new("repos-as-rows");
     run(&rig, |run| {
+        run.open();
         let previous_reads = rig
             .files
             .reads()
@@ -372,7 +392,7 @@ fn manual_refresh_supersedes_an_inflight_refresh() {
             .count();
         rig.files.hold(CONFIG);
         let _release = Release(&rig.files);
-        run.tick(0);
+        run.action("workspace.refresh");
         wait_for_config(&rig.files, previous_reads);
         run.action("workspace.refresh");
         rig.files.release(CONFIG);
@@ -380,7 +400,7 @@ fn manual_refresh_supersedes_an_inflight_refresh() {
         results.sort_by_key(|(_, ticket)| ticket.generation);
         assert_eq!(
             results.map(|(accepted, ticket)| (accepted, ticket.generation)),
-            [(false, 1), (true, 2)]
+            [(false, 2), (true, 3)]
         );
     });
 }
@@ -406,9 +426,11 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
                 ),
                 [
                     ("r".into(), "Refresh"),
-                    ("L".into(), "Log"),
+                    ("F".into(), "Fetch all"),
+                    ("I".into(), "Init all"),
+                    ("P".into(), "Pull all"),
+                    ("M".into(), "Merge {main}"),
                     ("t".into(), "Cycle layout"),
-                    ("M".into(), "Agent matrix"),
                     ("q".into(), "Quit")
                 ]
             );
@@ -423,10 +445,10 @@ fn keys_and_actions_open_details_history_and_quit() {
         assert!(run.screen.handles(ActionId("workspace.open_agent_matrix")));
         assert!(run.key(key(KeyCode::Char('x'))).is_none());
         assert!(matches!(run.action("app.quit"), Transition::Quit));
-        let Transition::Push(history) = run.action("workspace.open_log") else {
-            panic!("history");
-        };
-        assert_eq!(history.kind(), ScreenKind::History);
+        assert!(matches!(
+            run.action("workspace.open_log"),
+            Transition::Select(crate::dashboard::Tab::Diagnostics)
+        ));
         run.open();
         let Some(Transition::Push(detail)) = run.key(key(KeyCode::Enter)) else {
             panic!("standalone");

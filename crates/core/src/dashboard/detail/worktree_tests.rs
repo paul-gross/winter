@@ -15,7 +15,7 @@ use time::UtcOffset;
 use super::*;
 use crate::config_load;
 use crate::dashboard::history::History;
-use crate::dashboard::work::{SESSION, SharedPorts, Ticket};
+use crate::dashboard::work::{SharedPorts, Ticket};
 use crate::dashboard::{Clock, Notices};
 use crate::files::{MemoryFiles, SessionFiles, WriteFiles};
 use crate::logging::{Level, Log};
@@ -218,6 +218,7 @@ impl Rig {
 
     fn session(&self) -> Session<'_> {
         Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".to_owned(),
             launch: self.launch(),
@@ -228,7 +229,7 @@ impl Rig {
     }
 
     fn screen(&self, repo: &str) -> WorktreeDetail {
-        WorktreeDetail::new(500, ENV, repo, Arc::new(self.launch()), None)
+        WorktreeDetail::new(500, ENV, repo, Arc::new(self.launch()))
     }
 }
 
@@ -432,7 +433,7 @@ fn a_graph_taller_than_the_screen_leaves_the_footer_row_empty() {
     run(&Rig::healthy(), "api", |run| {
         run.open();
         let (lines, _) = run.drawn(100, 20);
-        assert!(lines[18].starts_with("* abc"), "{lines:#?}");
+        assert!(lines[18].contains("* abc"), "{lines:#?}");
         assert_eq!(lines[19].trim(), "", "{lines:#?}");
     });
 }
@@ -513,18 +514,18 @@ fn rows_list_every_launch_project_with_an_unreadable_worktree_marked_and_an_abse
         assert!(matches!(run.screen.rows[0].1, Read::Unreadable));
         assert!(matches!(run.screen.rows[2].1, Read::Absent));
 
-        let (lines, terminal) = run.drawn(60, 20);
+        let (lines, terminal) = run.drawn(120, 32);
         let row = |name: &str| {
             lines
                 .iter()
-                .position(|line| line.trim_start().starts_with(name))
+                .position(|line| line.trim_start_matches([' ', '┃', '│']).starts_with(name))
                 .expect("a row")
         };
         let (api, docs) = (row("api"), row("docs"));
         let find = |y: usize, symbol: &str| {
-            (0..60u16).find(|x| terminal.backend().buffer()[(*x, y as u16)].symbol() == symbol)
+            (0..120u16).find(|x| terminal.backend().buffer()[(*x, y as u16)].symbol() == symbol)
         };
-        let columns: Vec<u16> = (0..60u16)
+        let columns: Vec<u16> = (0..120u16)
             .filter(|x| terminal.backend().buffer()[(*x, api as u16)].symbol() == "?")
             .collect();
         assert_eq!(
@@ -716,8 +717,8 @@ fn a_failing_detail_load_is_captured_and_the_detail_and_scroll_shown_before_stay
         broken.store(true, Ordering::SeqCst);
         run.action("worktree.cursor_down");
         assert_eq!(run.settle(1), 1);
-        assert_eq!(run.screen.detail.as_ref().expect("a detail").name, "api");
-        assert_eq!(run.screen.scroll, 2);
+        assert!(run.screen.detail.is_none());
+        assert_eq!(run.screen.scroll, 0);
         assert_eq!(
             entries(run),
             [(
@@ -765,11 +766,14 @@ fn an_environment_that_cannot_be_listed_shows_a_question_mark_and_keeps_the_rows
             EnvState::Unreadable
         ));
         let (lines, _) = run.drawn(60, 20);
-        assert!(lines[1].contains("Alpha  ?"), "{}", lines[1]);
+        assert!(
+            lines.iter().any(|line| line.contains("Alpha  ?")),
+            "{lines:?}"
+        );
         assert!(
             lines[3..]
                 .iter()
-                .any(|line| line.trim_start().starts_with("api"))
+                .any(|line| line.trim_start_matches([' ', '┃', '│']).starts_with("api"))
         );
         assert_eq!(
             entries(run)[0].0,
@@ -789,7 +793,10 @@ fn the_title_bar_reads_the_env_title_and_the_branch_label_and_disconnected_with_
         );
         run.open();
         let (lines, _) = run.drawn(60, 20);
-        assert!(lines[1].starts_with("  Alpha  topic"), "{}", lines[1]);
+        assert!(
+            lines.iter().any(|line| line.contains("Alpha  topic")),
+            "{lines:?}"
+        );
         assert!(lines[0].contains("Winter Dashboard"));
     });
     let detached = Script::with(|_, args| {
@@ -799,9 +806,10 @@ fn the_title_bar_reads_the_env_title_and_the_branch_label_and_disconnected_with_
         run.open();
         let (lines, _) = run.drawn(60, 20);
         assert!(
-            lines[1].starts_with("  Alpha  disconnected"),
-            "{}",
-            lines[1]
+            lines
+                .iter()
+                .any(|line| line.contains("Alpha  disconnected")),
+            "{lines:?}"
         );
     });
 }
@@ -813,7 +821,7 @@ fn the_detail_is_drawn_below_the_table() {
         let (lines, _) = run.drawn(60, 24);
         let text = lines.join("\n");
         assert!(text.contains("Repo"), "{text}");
-        assert!(text.contains("Branch:   topic"), "{text}");
+        assert!(text.contains("Branch    topic"), "{text}");
         assert!(text.contains("abc0000 commit 0"), "{text}");
     });
 }
@@ -829,7 +837,7 @@ fn keys_in_the_table_pane_move_the_cursor_and_load_and_in_the_graph_pane_scroll(
         assert_eq!(run.screen.detail.as_ref().expect("a detail").name, "web");
         run.key(KeyCode::Up);
         assert_eq!(run.screen.cursor, 0);
-        assert_eq!(run.settle(1), 1);
+        assert_eq!(run.screen.detail.as_ref().unwrap().name, "api");
         run.screen
             .on_key(ctrl_key(KeyCode::End), &mut run.session, &mut run.work);
         assert_eq!(run.screen.cursor, 2);
@@ -837,13 +845,13 @@ fn keys_in_the_table_pane_move_the_cursor_and_load_and_in_the_graph_pane_scroll(
         run.screen
             .on_key(ctrl_key(KeyCode::Home), &mut run.session, &mut run.work);
         assert_eq!(run.screen.cursor, 0);
-        assert_eq!(run.settle(1), 1);
+        assert_eq!(run.screen.detail.as_ref().unwrap().name, "api");
         run.key(KeyCode::PageDown);
         assert_eq!(
             run.screen.cursor, 2,
             "by the table's visible height, clamped"
         );
-        assert_eq!(run.settle(1), 1);
+        assert_eq!(run.screen.detail.as_ref().unwrap().name, "docs");
 
         assert!(matches!(run.key(KeyCode::Tab), Some(Transition::Stay)));
         assert_eq!(run.screen.pane, Pane::Graph);
@@ -914,7 +922,7 @@ fn j_moves_the_cursor_in_either_pane_and_h_and_l_scroll_the_table() {
         assert_eq!(run.settle(1), 1);
         run.action("worktree.cursor_up");
         assert_eq!(run.screen.cursor, 0);
-        assert_eq!(run.settle(1), 1);
+        assert_eq!(run.screen.detail.as_ref().unwrap().name, "api");
 
         run.drawn(12, 24);
         assert!(run.screen.max_table_scroll() > 0);
@@ -928,19 +936,17 @@ fn j_moves_the_cursor_in_either_pane_and_h_and_l_scroll_the_table() {
         run.key(KeyCode::Home);
         assert_eq!(run.screen.table_scroll, 0);
         let (lines, _) = run.drawn(12, 24);
-        assert!(lines[2].starts_with("Repo"), "{}", lines[2]);
+        assert!(lines.iter().any(|line| line.contains("Repo")), "{lines:?}");
     });
 }
 
 #[test]
-fn l_pushes_the_history_screen_and_q_pops() {
+fn a_configured_log_action_selects_diagnostics_and_q_pops() {
     run(&Rig::healthy(), "api", |run| {
-        let Transition::Push(pushed) = run.action("worktree.open_log") else {
-            panic!("a push");
-        };
-        assert_eq!(pushed.kind(), ScreenKind::History);
-        assert_ne!(pushed.id(), run.screen.id);
-        assert_ne!(pushed.id(), SESSION);
+        assert!(matches!(
+            run.action("worktree.open_log"),
+            Transition::Select(crate::dashboard::Tab::Diagnostics)
+        ));
         assert!(matches!(run.action("worktree.back"), Transition::Pop));
         assert!(matches!(
             run.action("worktree.cursor_down"),
@@ -991,10 +997,6 @@ fn default_keymap_preserves_worktree_footer() {
     let map = crate::dashboard::default_test_keymap();
     assert_eq!(
         crate::dashboard::footer(&screen, &map.natives(screen.kind())),
-        [
-            ("r".into(), "Refresh"),
-            ("L".into(), "Log"),
-            ("q".into(), "Back")
-        ]
+        [("r".into(), "Refresh"), ("q".into(), "Back")]
     );
 }

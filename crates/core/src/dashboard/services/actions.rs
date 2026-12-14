@@ -1,23 +1,20 @@
 //! Exactly one explicit, literal service target. No implicit workspace start.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use ratatui_core::style::{Color, Style};
 use ratatui_core::text::Line;
 
+use super::inventory::Selection;
 use super::{Row, Session, Snapshot, State, Update, clean, collect};
-use crate::config_load;
-use crate::dashboard::agents::init::NonInteractive;
 use crate::dashboard::history;
+use crate::dashboard::programs::NonInteractive;
 use crate::dashboard::work::{Outcome, Work, WorkKind, WorkerPorts};
 use crate::diagnostics::Diagnostics;
-use crate::pattern_match::is_glob;
 use crate::process::Interrupts;
 use crate::services::dispatch::{
     CellResult, DispatchPorts, Dispatched, Verb, declared_scope, dispatch,
 };
-use crate::services::provider::Backend;
 use crate::services::restart::{Restarted, restart};
 use crate::services::{self, ReadDeclared};
 
@@ -28,24 +25,9 @@ pub(super) enum Action {
     Stop,
 }
 
-pub(super) fn literal(value: &str) -> bool {
-    !value.is_empty()
-        && !is_glob(value)
-        && value.trim() == value
-        && !matches!(value, "." | "..")
-        && !value.starts_with('-')
-        && !value.contains(['/', '\\', ']'])
-        && !value.chars().any(char::is_control)
-}
-
 impl Action {
     pub fn available(snapshot: &Snapshot, row: &Row) -> Option<Self> {
-        if !row.declared
-            || row.foreign
-            || row.utility
-            || row.unavailable.is_some()
-            || !literal(&row.scope)
-            || !literal(&row.status.name)
+        if !row.can_target()
             || snapshot
                 .rows
                 .iter()
@@ -55,7 +37,11 @@ impl Action {
         {
             return None;
         }
-        match row.status.state {
+        Self::for_state(row.status.state)
+    }
+
+    fn for_state(state: State) -> Option<Self> {
+        match state {
             State::Stopped => Some(Self::Start),
             State::Running => Some(Self::Restart),
             State::Unknown => None,
@@ -85,15 +71,9 @@ impl Action {
     pub fn start(self, id: u64, data: &Snapshot, row: &Row, work: &mut Work<'_, '_>) -> String {
         let request = Request {
             action: self,
-            root: data.root.clone(),
-            backend: row.backend,
-            scope: row.scope.clone(),
-            name: row.status.name.clone(),
-            handle: row.status.handle.clone(),
-            since: row.status.since.clone(),
-            session: row.session.clone(),
+            selection: Selection::new(data, row),
         };
-        let target = format!("{}/{}", request.scope, request.name);
+        let target = request.selection.address.pattern();
         let verb = match self {
             Self::Start => "Starting",
             Self::Stop => "Stopping",
@@ -119,17 +99,13 @@ impl Action {
 
 struct Request {
     action: Action,
-    root: PathBuf,
-    backend: Backend,
-    scope: String,
-    name: String,
-    handle: Option<String>,
-    since: Option<String>,
-    session: Option<String>,
+    selection: Selection,
 }
 
 #[derive(Debug, thiserror::Error)]
 enum Failure {
+    #[error(transparent)]
+    Verification(#[from] collect::VerificationError),
     #[error("Workspace, declaration or observed service changed; refresh and try again")]
     Changed,
     #[error("Could not verify the current service and its owner")]
@@ -146,34 +122,17 @@ enum Failure {
 
 impl Request {
     fn execute(&self, worker: &WorkerPorts<'_>, target: &str) -> Result<(), Failure> {
-        let workspace =
-            config_load::load(worker.files, worker.start).map_err(|_| Failure::Unverified)?;
-        if workspace.root != self.root || (worker.cancelled)() {
-            return Err(Failure::Changed);
-        }
+        let address = &self.selection.address;
+        let (workspace, row) = collect::verify(worker, &self.selection)?;
         let patterns = [target.to_owned()];
-        let mut fresh = Snapshot::default();
-        collect::read(worker, &workspace, &patterns, &mut Vec::new(), &mut fresh)
-            .map_err(|_| Failure::Unverified)?;
-        let [row] = fresh.rows.as_slice() else {
-            return Err(Failure::Changed);
-        };
-        if !fresh.problems.is_empty()
-            || row.backend != self.backend
-            || row.scope != self.scope
-            || row.status.name != self.name
-            || row.status.handle != self.handle
-            || row.status.since != self.since
-            || row.session != self.session
-            || !Action::available(&fresh, row).is_some_and(|a| a.permits(self.action))
-        {
+        if !Action::for_state(row.status.state).is_some_and(|a| a.permits(self.action)) {
             return Err(Failure::Changed);
         }
 
         // Limit even a provider re-resolution inside restart to the captured backend.
         let providers: Vec<_> = services::builtin()
             .into_iter()
-            .filter(|provider| provider.backend() == self.backend)
+            .filter(|provider| provider.backend() == address.backend)
             .collect();
         let ports = DispatchPorts {
             providers: &providers,
@@ -201,7 +160,7 @@ impl Request {
         };
         if declared
             .iter()
-            .filter(|d| d.scope == declared_scope(&self.scope) && d.name == self.name)
+            .filter(|d| d.scope == declared_scope(&address.scope) && d.name == address.name)
             .count()
             != 1
             || (worker.cancelled)()
@@ -213,7 +172,9 @@ impl Request {
                 let verb = if self.action == Action::Stop {
                     Verb::Down
                 } else {
-                    Verb::Up { budget: Duration::from_secs(120) }
+                    Verb::Up {
+                        budget: Duration::from_secs(120),
+                    }
                 };
                 let Dispatched::Ran {
                     cells,
@@ -226,9 +187,9 @@ impl Request {
                 let [cell] = cells.as_slice() else {
                     return Err(Failure::Refused);
                 };
-                if cell.backend != self.backend
-                    || cell.target.scope != self.scope
-                    || cell.target.service.as_deref() != Some(&self.name)
+                if cell.backend != address.backend
+                    || cell.target.scope != address.scope
+                    || cell.target.service.as_deref() != Some(&address.name)
                 {
                     return Err(Failure::Refused);
                 }
@@ -237,7 +198,7 @@ impl Request {
                     CellResult::NotMade => return Err(Failure::Refused),
                     CellResult::Scope(_) => return Err(Failure::Environment),
                     CellResult::Failed(error) => {
-                        return Err(Failure::Provider(self.backend.name(), error.exit));
+                        return Err(Failure::Provider(address.backend.name(), error.exit));
                     }
                 }
             }
@@ -252,11 +213,11 @@ impl Request {
                 let [call] = calls.as_slice() else {
                     return Err(Failure::Refused);
                 };
-                if call.backend != self.backend || call.patterns != patterns {
+                if call.backend != address.backend || call.patterns != patterns {
                     return Err(Failure::Refused);
                 }
                 if let Err(error) = &call.result {
-                    return Err(Failure::Provider(self.backend.name(), error.exit));
+                    return Err(Failure::Provider(address.backend.name(), error.exit));
                 }
             }
         }
@@ -268,7 +229,7 @@ impl Request {
                 || line.ends_with("nothing stopped")
                 || line.ends_with(", nothing restarted")
                 || line.ends_with(", nothing started")
-                || (self.backend == Backend::Tmux
+                || (address.backend == super::Backend::Tmux
                     && line.starts_with("session ")
                     && line.contains(" is already running"))
         }) {

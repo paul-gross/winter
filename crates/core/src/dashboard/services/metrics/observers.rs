@@ -24,7 +24,9 @@ struct Target {
 impl Target {
     fn from_row(row: &Row) -> Option<Self> {
         let handle = row.status.handle.as_ref().filter(|h| !h.is_empty())?;
-        if row.status.state != State::Running || row.foreign || !row.sample
+        if row.status.state != State::Running
+            || row.foreign
+            || !row.sample
             || row.unavailable.is_some()
             || (row.backend == Backend::ProcessCompose && !matches!(handle.parse::<u32>(), Ok(1..)))
         {
@@ -134,7 +136,10 @@ impl Observers {
                     }
                 }
                 // A handle shared with a newly admitted identity needs a fresh reading.
-                for target in containers.keys().filter(|t| !self.containers.contains_key(*t)) {
+                for target in containers
+                    .keys()
+                    .filter(|t| !self.containers.contains_key(*t))
+                {
                     retained.remove(&target.handle);
                 }
             }
@@ -180,16 +185,24 @@ impl Observers {
         if !self.active || self.changed {
             self.reconcile(id, data, work);
         }
-        if !self.containers.is_empty() && now >= self.retry && work.vacant(id, WorkKind::DockerStats) {
+        if !self.containers.is_empty()
+            && now >= self.retry
+            && work.vacant(id, WorkKind::DockerStats)
+        {
             let root = self.root.clone();
             let handles = self.containers.keys().map(|t| t.handle.clone()).collect();
             let stats = self.stats.clone();
             self.retry = now + INTERVAL;
-            work.start(id, WorkKind::DockerStats, "dashboard docker stats", move |ports, _| {
-                stream(ports, &root, handles, &stats);
-                lock(&stats).clear();
-                ended()
-            });
+            work.start(
+                id,
+                WorkKind::DockerStats,
+                "dashboard docker stats",
+                move |ports, _| {
+                    stream(ports, &root, handles, &stats);
+                    lock(&stats).clear();
+                    ended()
+                },
+            );
         }
         if !self.local.rows.is_empty() {
             self.local.schedule(id, now, &self.root, &self.units, work);
@@ -197,7 +210,8 @@ impl Observers {
         let mut changed = false;
         let stats = lock(&self.stats);
         for (target, &i) in &self.containers {
-            let sample = stats.get(&target.handle)
+            let sample = stats
+                .get(&target.handle)
                 .filter(|(at, _)| now.saturating_sub(*at) < INTERVAL);
             data.rows[i].sample_at = sample.map(|(at, _)| *at);
             changed |= apply(&mut data.rows[i].usage, sample.map(|(_, usage)| usage));
@@ -220,7 +234,8 @@ impl Observers {
         // timestamp, not a repaint or a change in magnitude, advances history.
         for (target, &i) in self.local.rows.iter().chain(&self.containers) {
             if let Some(chart) = self.charts.get_mut(target) {
-                chart.record(now, &data.rows[i]);
+                let row = &data.rows[i];
+                chart.record(now, row.pid, row.sample_at.zip(row.usage.as_ref()));
             }
         }
         changed
@@ -228,11 +243,13 @@ impl Observers {
 }
 
 fn apply(slot: &mut Option<Usage>, usage: Option<&Usage>) -> bool {
-    if slot.as_ref() == usage {
-        return false;
-    }
+    let changed = match (slot.as_ref(), usage) {
+        (Some(old), Some(new)) => old.cpu != new.cpu || old.ram != new.ram,
+        (None, None) => false,
+        _ => true,
+    };
     *slot = usage.cloned();
-    true
+    changed
 }
 
 fn stream(ports: &WorkerPorts<'_>, root: &Path, mut handles: Vec<String>, stats: &Mutex<Samples>) {
@@ -241,33 +258,47 @@ fn stream(ports: &WorkerPorts<'_>, root: &Path, mut handles: Vec<String>, stats:
     }
     handles.sort_unstable();
     handles.dedup();
-    let mut args: Vec<_> = ["docker", "stats", "--no-trunc", "--format", "{{json .}}", "--"]
-        .iter().map(OsStr::new).collect();
+    let mut args: Vec<_> = [
+        "docker",
+        "stats",
+        "--no-trunc",
+        "--format",
+        "{{json .}}",
+        "--",
+    ]
+    .iter()
+    .map(OsStr::new)
+    .collect();
     args.extend(handles.iter().map(OsStr::new));
-    let _ = ports.programs.stream_until(&call(&args, root), ports.cancelled, &mut |line| {
-        // Docker can wrap each JSON row in terminal cursor and erase sequences.
-        let row = line.iter().position(|&b| b == b'{').and_then(|start| {
-            let end = line.iter().rposition(|&b| b == b'}')?;
-            line.get(start..=end)
+    let _ = ports
+        .programs
+        .stream_until(&call(&args, root), ports.cancelled, &mut |line| {
+            // Docker can wrap each JSON row in terminal cursor and erase sequences.
+            let row = line.iter().position(|&b| b == b'{').and_then(|start| {
+                let end = line.iter().rposition(|&b| b == b'}')?;
+                line.get(start..=end)
+            });
+            let Some(row) = row else {
+                return;
+            };
+            let Ok(json) = serde_json::from_slice::<serde_json::Value>(row) else {
+                return;
+            };
+            let Some(handle) = ["Container", "Name", "ID"].iter().find_map(|key| {
+                let value = json.get(*key)?.as_str()?;
+                handles
+                    .binary_search_by(|h| h.as_str().cmp(value))
+                    .ok()
+                    .map(|i| &handles[i])
+            }) else {
+                return;
+            };
+            if let Some(usage) = docker(&json) {
+                lock(stats).insert(handle.clone(), (ports.host.monotonic(), usage));
+            } else {
+                lock(stats).remove(handle);
+            }
         });
-        let Some(row) = row else {
-            return;
-        };
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(row) else {
-            return;
-        };
-        let Some(handle) = ["Container", "Name", "ID"].iter().find_map(|key| {
-            let value = json.get(*key)?.as_str()?;
-            handles.binary_search_by(|h| h.as_str().cmp(value)).ok().map(|i| &handles[i])
-        }) else {
-            return;
-        };
-        if let Some(usage) = docker(&json) {
-            lock(stats).insert(handle.clone(), (ports.host.monotonic(), usage));
-        } else {
-            lock(stats).remove(handle);
-        }
-    });
 }
 
 impl Local {
@@ -279,28 +310,46 @@ impl Local {
         units: &Arc<linux::Settings>,
         work: &mut Work<'_, '_>,
     ) {
-        if now >= self.discovery && work.vacant(id, WorkKind::ServiceDiscovery)
+        if now >= self.discovery
+            && work.vacant(id, WorkKind::ServiceDiscovery)
             && self.rows.keys().any(|t| t.backend == Backend::Tmux)
         {
             self.discovery = now + INTERVAL;
             let root = root.to_owned();
-            let targets: Vec<_> = self.rows.keys().filter(|t| t.backend == Backend::Tmux).cloned().collect();
+            let targets: Vec<_> = self
+                .rows
+                .keys()
+                .filter(|t| t.backend == Backend::Tmux)
+                .cloned()
+                .collect();
             let found = self.panes.clone();
-            work.start(id, WorkKind::ServiceDiscovery, "dashboard pane discovery", move |ports, _| {
-                let panes = panes(ports, &root);
-                let roots = targets.into_iter().filter_map(|t| {
-                    let pid = panes.get(&(t.scope.clone(), t.handle.clone()))?;
-                    Some((t, *pid))
-                }).collect();
-                *lock(&found) = roots;
-                ended()
-            });
+            work.start(
+                id,
+                WorkKind::ServiceDiscovery,
+                "dashboard pane discovery",
+                move |ports, _| {
+                    let panes = panes(ports, &root);
+                    let roots = targets
+                        .into_iter()
+                        .filter_map(|t| {
+                            let pid = panes.get(&(t.scope.clone(), t.handle.clone()))?;
+                            Some((t, *pid))
+                        })
+                        .collect();
+                    *lock(&found) = roots;
+                    ended()
+                },
+            );
         }
         if now < self.due || !work.vacant(id, WorkKind::ServiceUsage) {
             return;
         }
         let mut roots = lock(&self.panes).clone();
-        for target in self.rows.keys().filter(|t| t.backend == Backend::ProcessCompose) {
+        for target in self
+            .rows
+            .keys()
+            .filter(|t| t.backend == Backend::ProcessCompose)
+        {
             if let Ok(pid) = target.handle.parse() {
                 roots.insert(target.clone(), pid);
             }
@@ -321,30 +370,44 @@ impl Local {
         let units = units.clone();
         let latest = self.latest.clone();
         let history = self.history.clone();
-        work.start(id, WorkKind::ServiceUsage, "dashboard service usage", move |ports, _| {
-            let mut samples = BTreeMap::new();
-            if !linux {
-                if let Some(output) = run(ports, &root, &["ps", "-A", "-o", "pid=,ppid=,pcpu=,rss="]) {
-                    let table = Processes::parse(&output);
+        work.start(
+            id,
+            WorkKind::ServiceUsage,
+            "dashboard service usage",
+            move |ports, _| {
+                let mut samples = BTreeMap::new();
+                if !linux {
+                    if let Some(output) =
+                        run(ports, &root, &["ps", "-A", "-o", "pid=,ppid=,pcpu=,rss="])
+                    {
+                        let table = Processes::parse(&output);
+                        for (target, &pid) in &roots {
+                            if let Some(usage) =
+                                table.tree(pid, target.backend == Backend::ProcessCompose)
+                            {
+                                samples.insert(target.clone(), (pid, now, usage));
+                            }
+                        }
+                    }
+                } else if let Some(units) = units.load(ports, &root) {
                     for (target, &pid) in &roots {
-                        if let Some(usage) = table.tree(pid, target.backend == Backend::ProcessCompose) {
+                        let Some(tree) = history.get(target) else {
+                            continue;
+                        };
+                        let mut tree = lock(tree);
+                        if let Some(usage) = tree.sample(
+                            ports,
+                            &units,
+                            pid,
+                            target.backend == Backend::ProcessCompose,
+                        ) {
                             samples.insert(target.clone(), (pid, now, usage));
                         }
                     }
                 }
-            } else if let Some(units) = units.load(ports, &root) {
-                for (target, &pid) in &roots {
-                    let Some(tree) = history.get(target) else {
-                        continue;
-                    };
-                    let mut tree = lock(tree);
-                    if let Some(usage) = tree.sample(ports, &units, pid, target.backend == Backend::ProcessCompose) {
-                        samples.insert(target.clone(), (pid, now, usage));
-                    }
-                }
-            }
-            *lock(&latest) = samples;
-            ended()
-        });
+                *lock(&latest) = samples;
+                ended()
+            },
+        );
     }
 }

@@ -114,9 +114,14 @@ impl WorkspaceScreen {
             operation,
             since: session.clock.monotonic(),
         });
-        work.start_mutating(self.id, WorkKind::Repository, root, move |ports, diagnostics| {
-            Outcome::Repository(run::execute(operation, ports, diagnostics))
-        });
+        work.start_mutating(
+            self.id,
+            WorkKind::Repository,
+            root,
+            move |ports, diagnostics| {
+                Outcome::Repository(run::execute(operation, ports, diagnostics))
+            },
+        );
     }
 
     pub(super) fn finish_operation(

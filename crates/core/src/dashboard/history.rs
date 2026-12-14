@@ -11,14 +11,16 @@ use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::Line;
 use ratatui_core::widgets::Widget;
-use ratatui_widgets::scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui_widgets::scrollbar::{ScrollbarOrientation, ScrollbarState};
 use time::OffsetDateTime;
 
 use crate::dashboard::keys::ActionId;
 use crate::dashboard::terminal::{Key, KeyCode, Modifiers};
 use crate::dashboard::text::safe;
+use crate::dashboard::widgets::{
+    content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
+};
 use crate::dashboard::work::{Done, Work};
-use crate::dashboard::workspace::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
 use crate::dashboard::{Notice, PALETTE, Screen, ScreenKind, Session, Severity, Transition};
 use crate::termination::{ConfigError, InternalError, RepoError};
 
@@ -465,17 +467,7 @@ impl HistoryScreen {
                 .viewport_content_length(self.view)
                 .position(self.scroll);
             frame.render_stateful_widget(
-                Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
-                    .begin_symbol(None)
-                    .end_symbol(None)
-                    .track_symbol(Some("─"))
-                    .thumb_symbol("━")
-                    .track_style(
-                        Style::new()
-                            .fg(PALETTE.secondary)
-                            .add_modifier(Modifier::DIM),
-                    )
-                    .thumb_style(PALETTE.accent()),
+                scrollbar(ScrollbarOrientation::HorizontalBottom),
                 track,
                 &mut state,
             );
@@ -505,17 +497,8 @@ impl HistoryScreen {
                 line.render(Rect::new(left + 1, y, size - 2, 1), &mut buffer);
                 left += size;
             }
-            for x in 0..area.width {
-                let from = x + self.scroll as u16;
-                let mut cell = buffer[(from, y)].clone();
-                if (x == 0 && from > 0 && Line::from(buffer[(from - 1, y)].symbol()).width() > 1)
-                    || (x + 1 == area.width && Line::from(cell.symbol()).width() > 1)
-                {
-                    cell.set_symbol(" ");
-                }
-                frame.buffer_mut()[(area.x + x, area.y + y)] = cell;
-            }
         }
+        paint_columns(frame, area, &buffer, self.scroll as u16);
     }
 }
 
@@ -745,6 +728,7 @@ mod tests {
     fn a_session(host: &MemoryHost, offset: UtcOffset) -> Session<'_> {
         let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
         Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".to_owned(),
             launch: config_load::load(&files, Path::new("/ws")).expect("a workspace"),
@@ -805,7 +789,7 @@ mod tests {
         assert_eq!(notices[0].title.as_deref(), Some("git error"));
         assert_eq!(
             notices[0].text,
-            "no `url` declared in config; cannot clone\nPress L for log"
+            "no `url` declared in config; cannot clone\nPress 4 for Diagnostics"
         );
         host.sleep(Duration::from_millis(5999));
         assert_eq!(open_notices(&session).len(), 1);
@@ -821,7 +805,7 @@ mod tests {
         assert_eq!(session.history.entries()[0].message, "bad \u{1b}[31m");
         assert_eq!(
             open_notices(&session)[0].text,
-            "bad ^[[31m\nPress L for log"
+            "bad ^[[31m\nPress 4 for Diagnostics"
         );
     }
 
@@ -857,13 +841,7 @@ mod tests {
         let mut session = a_session(&host, UtcOffset::UTC);
         capture(&mut session, other("one"));
         host.sleep(Duration::from_secs(5));
-        capture(
-            &mut session,
-            failure(Cause::Tmux(ProviderFailure {
-                exit: 2,
-                message: "two".to_owned(),
-            })),
-        );
+        capture(&mut session, other("two"));
         assert_eq!(session.history.entries().len(), 2);
         assert_eq!(session.notices.open(Duration::ZERO).count(), 1);
     }
@@ -920,16 +898,11 @@ mod tests {
             Cause::Config(Box::new(ConfigError::RootNotFound {
                 start: PathBuf::from("/x"),
             })),
-            Cause::Tmux(ProviderFailure {
-                exit: 3,
-                message: "no server".to_owned(),
-            }),
             Cause::Internal(Box::new(InternalError::unexpected("lost"))),
             Cause::Other("mine".to_owned()),
         ];
         let messages = [
             "no workspace found: no .winter/config.toml at or above /x",
-            "no server",
             "lost",
             "mine",
         ];
@@ -952,12 +925,7 @@ mod tests {
         let config = Cause::Config(Box::new(ConfigError::RootNotFound {
             start: PathBuf::from("/x"),
         }));
-        let tmux = Cause::Tmux(ProviderFailure {
-            exit: 1,
-            message: String::new(),
-        });
         assert_eq!(config.title(), "config error");
-        assert_eq!(tmux.title(), "tmux error");
         assert_eq!(Cause::Repo(Box::new(call(&[]))).title(), "git error");
         assert_eq!(
             Cause::Internal(Box::new(InternalError::unexpected("x"))).title(),
@@ -1038,7 +1006,7 @@ mod tests {
                     covered = Line::from(symbol).width().saturating_sub(1);
                     row.push_str(symbol);
                 }
-                row.trim_end().to_owned()
+                row.trim().trim_start_matches(['┃', '│']).trim().to_owned()
             })
             .collect()
     }
@@ -1080,8 +1048,9 @@ mod tests {
         failing.stderr = Some("fatal: nope\n".repeat(40));
         record(&mut session, failure(Cause::Repo(Box::new(failing))));
         let mut screen = HistoryScreen::new(1, &session);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
         let lines = drawn(&mut screen, &session);
-        assert_eq!(lines[22], "fatal: nope");
+        assert!(lines[22].starts_with("fatal: nope"), "{lines:?}");
         assert_eq!(lines[23], "");
     }
 
@@ -1092,13 +1061,13 @@ mod tests {
         let mut screen = HistoryScreen::new(5, &session);
         let lines = drawn(&mut screen, &session);
         assert_eq!(lines[0], "Winter Dashboard");
-        assert!(lines[1].starts_with("Time"), "{}", lines[1]);
-        assert!(lines[2].starts_with("00:00:02"), "{}", lines[2]);
-        assert!(lines[2].contains("no workspace found"), "{}", lines[2]);
-        assert!(lines[3].starts_with("00:00:01"), "{}", lines[3]);
-        assert!(lines[4].starts_with("00:00:00"), "{}", lines[4]);
+        assert!(find(&lines, "Time").starts_with("Time"));
+        assert!(lines[6].starts_with("00:00:02"), "{lines:?}");
+        assert!(lines[6].contains("no workspace found"), "{}", lines[6]);
+        assert!(lines[7].starts_with("00:00:01"), "{lines:?}");
+        assert!(lines[8].starts_with("00:00:00"), "{lines:?}");
         let git = find(&lines, "00:00:00");
-        assert!(git.contains("fetch origin main"), "{git}");
+        assert!(git.contains("git fetch"), "{git}");
         assert!(git.contains("128"), "{git}");
         assert!(git.contains("no `url` declared"), "{git}");
         let none = find(&lines, "00:00:01");
@@ -1113,6 +1082,7 @@ mod tests {
         failing.stderr = Some("\n fatal: first\nsecond \n\n".to_owned());
         record(&mut session, failure(Cause::Repo(Box::new(failing))));
         let mut screen = HistoryScreen::new(1, &session);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
         let lines = drawn(&mut screen, &session);
         let from = lines
             .iter()
@@ -1120,20 +1090,23 @@ mod tests {
             .expect("the message row");
         let detail: Vec<&str> = lines[from..].iter().map(String::as_str).collect();
         assert_eq!(
-            detail[..8],
+            detail[..11],
             [
                 "no `url` declared in config; cannot clone",
-                "when:   1970-01-01T00:00:00",
-                "where:  WorkspaceScreen.refresh(alpha/api)",
-                "repo:   alpha/api",
-                "cmd:    $ git fetch origin main",
-                "cwd:    /ws/api",
-                "exit:   128",
-                "stderr:",
+                "",
+                "Timestamp    1970-01-01T00:00:00",
+                "Location     WorkspaceScreen.refresh(alpha/api)",
+                "Repository   alpha/api",
+                "Command      git fetch",
+                "Arguments    origin main",
+                "Directory    /ws/api",
+                "Exit code    128",
+                "",
+                "Standard error",
             ]
         );
-        assert_eq!(detail[8..10], ["fatal: first", "second"]);
-        assert_eq!(detail[10], "");
+        assert!(detail.contains(&"fatal: first"));
+        assert!(detail.contains(&"second"));
     }
 
     #[test]
@@ -1147,12 +1120,13 @@ mod tests {
         entry.repository = None;
         record(&mut session, entry);
         let mut screen = HistoryScreen::new(1, &session);
+        press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
         let lines = drawn(&mut screen, &session);
         let from = lines
             .iter()
-            .position(|l| l.starts_with("when:"))
+            .position(|l| l.starts_with("Timestamp"))
             .expect("when");
-        assert!(lines[from + 1].starts_with("where:"));
+        assert!(lines[from + 1].starts_with("Location"));
         assert_eq!(lines[from + 2], "");
     }
 
@@ -1164,6 +1138,8 @@ mod tests {
         let mut screen = HistoryScreen::new(1, &session);
         let lines = drawn(&mut screen, &session);
         assert!(find(&lines, "00:00:00").ends_with("top"));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
+        let lines = drawn(&mut screen, &session);
         assert!(lines.iter().any(|l| l == "bottom"));
     }
 
@@ -1180,16 +1156,21 @@ mod tests {
         let lines = drawn(&mut screen, &session);
         assert_eq!(lines[2], "");
         let y = lines.iter().position(|l| l == EMPTY).expect("empty text");
-        assert!(buffer[(0, y as u16)].modifier.contains(Modifier::DIM));
+        assert!((0..120).any(|x| buffer[(x, y as u16)].symbol() == "N"
+            && buffer[(x, y as u16)].modifier.contains(Modifier::DIM)));
     }
 
     #[test]
-    fn a_failure_shows_only_after_r_and_c_clears_the_history() {
+    fn new_failures_appear_without_refresh_and_clear_removes_them() {
         let host = MemoryHost::default();
         let mut session = a_session(&host, UtcOffset::UTC);
         let mut screen = HistoryScreen::new(1, &session);
         capture(&mut session, other("late"));
-        assert!(drawn(&mut screen, &session).iter().any(|l| l == EMPTY));
+        assert!(
+            drawn(&mut screen, &session)
+                .iter()
+                .any(|l| l.contains("late"))
+        );
         press(&mut screen, &mut session, &host, plain(KeyCode::Char('r')));
         let lines = drawn(&mut screen, &session);
         assert!(lines.iter().any(|l| l.contains("late")));
@@ -1208,10 +1189,8 @@ mod tests {
         let host = MemoryHost::default();
         let mut session = three_failures(&host);
         let mut screen = HistoryScreen::new(1, &session);
-        let detail_of = |screen: &mut HistoryScreen, session: &Session<'_>| {
-            find(&drawn(screen, session), "when:").to_owned()
-        };
-        assert!(detail_of(&mut screen, &session).ends_with("00:00:02"));
+        drawn(&mut screen, &session);
+        assert_eq!(clock(&screen.rows[screen.cursor].time), "00:00:02");
         for (key, time) in [
             (plain(KeyCode::Down), "00:00:01"),
             (plain(KeyCode::Down), "00:00:00"),
@@ -1226,7 +1205,12 @@ mod tests {
                 press(&mut screen, &mut session, &host, key).map(|t| matches!(t, Transition::Stay)),
                 Some(true)
             );
-            assert!(detail_of(&mut screen, &session).ends_with(time), "{key:?}");
+            press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
+            assert!(
+                find(&drawn(&mut screen, &session), "Timestamp").ends_with(time),
+                "{key:?}"
+            );
+            press(&mut screen, &mut session, &host, plain(KeyCode::Esc));
         }
     }
 
@@ -1235,28 +1219,31 @@ mod tests {
         let host = MemoryHost::default();
         let mut session = three_failures(&host);
         let mut screen = HistoryScreen::new(1, &session);
-        press(&mut screen, &mut session, &host, plain(KeyCode::Right));
-        let lines = drawn(&mut screen, &session);
-        assert!(lines[1].starts_with("ime"), "{}", lines[1]);
-        press(&mut screen, &mut session, &host, plain(KeyCode::Left));
-        press(&mut screen, &mut session, &host, plain(KeyCode::Left));
-        assert!(drawn(&mut screen, &session)[1].starts_with("Time"));
-        press(&mut screen, &mut session, &host, plain(KeyCode::End));
-        let lines = drawn(&mut screen, &session);
-        assert!(!lines[1].contains("Time"));
-        assert!(find(&lines, "when:").ends_with("00:00:02"));
-        press(&mut screen, &mut session, &host, plain(KeyCode::Home));
-        assert!(drawn(&mut screen, &session)[1].starts_with("Time"));
+        let mut terminal = Terminal::new(TestBackend::new(50, 20)).unwrap();
+        terminal
+            .draw(|frame| screen.render(frame, &session))
+            .unwrap();
+        assert!(screen.max_scroll() > 0);
+        for (code, offset) in [
+            (KeyCode::Right, 1),
+            (KeyCode::Left, 0),
+            (KeyCode::End, screen.max_scroll()),
+            (KeyCode::Home, 0),
+        ] {
+            press(&mut screen, &mut session, &host, plain(code));
+            assert_eq!(screen.scroll, offset);
+            assert_eq!(screen.cursor, 0);
+        }
     }
 
     #[test]
-    fn q_pops_and_the_rest_of_the_keys_are_taken_or_refused_together() {
+    fn q_quits_and_the_rest_of_the_keys_are_taken_or_refused_together() {
         let host = MemoryHost::default();
         let mut session = three_failures(&host);
         let mut screen = HistoryScreen::new(1, &session);
         assert!(matches!(
             press(&mut screen, &mut session, &host, plain(KeyCode::Char('q'))),
-            Some(Transition::Pop)
+            Some(Transition::Quit)
         ));
         for code in [KeyCode::Tab, KeyCode::BackTab, KeyCode::Enter] {
             assert!(matches!(
@@ -1294,10 +1281,11 @@ mod tests {
         {
             use crate::dashboard::keys::KeyDispatch;
             let map = crate::dashboard::default_test_keymap();
+            press(&mut screen, &mut session, &host, plain(KeyCode::Esc));
             assert_eq!(
                 crate::dashboard::footer(&screen, &map.natives(screen.kind())),
                 [
-                    ("q".into(), "Back"),
+                    ("q".into(), "Quit"),
                     ("c".into(), "Clear"),
                     ("r".into(), "Refresh")
                 ]
@@ -1313,6 +1301,8 @@ mod tests {
         let mut screen = HistoryScreen::new(1, &session);
         let lines = drawn(&mut screen, &session);
         assert!(find(&lines, "00:00:00").ends_with("bad ^[[31m"));
+        press(&mut screen, &mut session, &host, plain(KeyCode::Enter));
+        let lines = drawn(&mut screen, &session);
         assert!(lines.iter().any(|l| l == "bad ^[[31m"));
         assert!(!lines.iter().any(|l| l.contains('\u{1b}')));
     }

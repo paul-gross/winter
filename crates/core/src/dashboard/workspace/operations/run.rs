@@ -1,7 +1,7 @@
 use super::{Operation, Report};
 use crate::bootstrap::InitEvent;
-use crate::dashboard::agents::init::NonInteractive;
 use crate::dashboard::history::Cause;
+use crate::dashboard::programs::NonInteractive;
 use crate::dashboard::work::MutatingPorts;
 use crate::diagnostics::Diagnostics;
 use crate::env_create;
@@ -210,7 +210,10 @@ impl Report {
                     _ => {}
                 }
                 let reason = sync.result.wire_name().replace('_', " ");
-                self.issue(Some(&sync.repo), Cause::Other(format!("{}: {reason}", sync.scope)));
+                self.issue(
+                    Some(&sync.repo),
+                    Cause::Other(format!("{}: {reason}", sync.scope)),
+                );
             }
             _ => {}
         }

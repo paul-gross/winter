@@ -8,12 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use super::{Snapshot, clean, collect};
-use crate::config_load;
+use super::inventory::Selection;
+use super::{clean, collect};
 use crate::dashboard::work::WorkerPorts;
 use crate::diagnostics::Diagnostics;
 use crate::files::LockGuard;
-use crate::pattern_match::is_glob;
 use crate::process::Interrupts;
 use crate::programs::{Call, Ended, Finished, Program, RunPrograms, Stdin};
 use crate::services::dispatch::{DispatchPorts, declared_scope};
@@ -22,7 +21,7 @@ use crate::services::host::{
 };
 use crate::services::process_compose::instance;
 use crate::services::provider::{
-    Backend, Closed, Invocation, LogOptions, LogRecord, LogSink, State, Tail,
+    Backend, Closed, Invocation, LogOptions, LogRecord, LogSink, Tail,
 };
 use crate::services::{self, ReadDeclared, tmux};
 
@@ -74,24 +73,18 @@ impl LogSink for Sink<'_> {
     }
 }
 
-fn literal(value: &str) -> bool {
-    !value.is_empty()
-        && !is_glob(value)
-        && value.trim() == value
-        && !matches!(value, "." | "..")
-        && !value.starts_with('-')
-        && !value.contains(['/', '\\', ']'])
-        && !value.chars().any(char::is_control)
-}
-
 pub(super) fn stream(
     ports: &WorkerPorts<'_>,
-    root: &Path,
-    scope: &str,
-    backend: Backend,
-    name: &str,
+    selection: &Selection,
     output: &Mutex<VecDeque<String>>,
 ) {
+    let root = selection.root.as_path();
+    let address = &selection.address;
+    let (scope, backend, name) = (
+        address.scope.as_str(),
+        address.backend,
+        address.name.as_str(),
+    );
     let remaining = AtomicUsize::new(BACKLOG_BYTES);
     let mut sink = Sink {
         scope,
@@ -103,35 +96,12 @@ pub(super) fn stream(
     if (ports.cancelled)() {
         return;
     }
-    if !literal(scope) || !literal(name) {
-        return sink.push("Logs unavailable: select one literal scope and service");
-    }
-    let Ok(workspace) = config_load::load(ports.files, ports.start) else {
-        return sink.push("Logs unavailable: could not load the workspace");
+    let patterns = [address.pattern()];
+    let (workspace, row) = match collect::verify(ports, selection) {
+        Ok(verified) => verified,
+        Err(error) => return sink.push(&format!("Logs unavailable: {error}")),
     };
-    if workspace.root != root || (ports.cancelled)() {
-        return sink.push("Logs unavailable: workspace changed; refresh services");
-    }
-    let patterns = [format!("{scope}/{name}")];
-    let mut fresh = Snapshot::default();
-    if collect::read(ports, &workspace, &patterns, &mut Vec::new(), &mut fresh).is_err() {
-        return sink.push(UNVERIFIED);
-    }
-    let [row] = fresh.rows.as_slice() else {
-        return sink.push(UNVERIFIED);
-    };
-    if !fresh.problems.is_empty()
-        || row.scope != scope
-        || row.backend != backend
-        || row.status.name != name
-        || !row.declared
-        || row.foreign
-        || row.utility
-        || row.unavailable.is_some()
-        || row.status.state == State::Unknown
-        || !row.sample
-        || (ports.cancelled)()
-    {
+    if !row.sample || (ports.cancelled)() {
         return sink.push(UNVERIFIED);
     }
 
@@ -155,7 +125,8 @@ pub(super) fn stream(
     let Ok(active) = services::active(&dispatch) else {
         return sink.push(UNVERIFIED);
     };
-    let index = services::declared_index(&dispatch, &mut diagnostics, &active, ReadDeclared::Always);
+    let index =
+        services::declared_index(&dispatch, &mut diagnostics, &active, ReadDeclared::Always);
     let mut owner = None;
     for entry in index.entries {
         let Some(Ok(declared)) = entry.declared else {
@@ -215,7 +186,7 @@ pub(super) fn stream(
         }) && matches.next().is_none()
     };
     if (ports.cancelled)() || !owned() {
-        return sink.push(UNVERIFIED);
+        return sink.push("Logs unavailable: provider could not confirm session ownership");
     }
     let host = FollowHost {
         reader: &reader,

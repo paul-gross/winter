@@ -36,12 +36,17 @@ impl History {
         if area.is_empty() {
             return;
         }
-        let values = row.usage.as_ref().map_or(["—", "—"], |u| [u.cpu.as_str(), u.ram.as_str()]);
+        let values = row
+            .usage
+            .as_ref()
+            .map_or(["—", "—"], |u| [u.cpu.as_str(), u.ram.as_str()]);
         let compact = area.height <= 2;
         let panels: [Rect; 2] = if compact {
             Layout::vertical([Constraint::Length(1); 2]).areas(area)
         } else {
-            Layout::horizontal([Constraint::Ratio(1, 2); 2]).spacing(2).areas(area)
+            Layout::horizontal([Constraint::Ratio(1, 2); 2])
+                .spacing(2)
+                .areas(area)
         };
         for (index, panel) in panels.into_iter().enumerate() {
             let name = ["CPU", "RAM"][index];
@@ -52,11 +57,17 @@ impl History {
                 Span::styled(values[index].to_owned(), bold),
             ]);
             let width = usize::from(panel.width);
-            let left = if compact { title.width().max(17) + 1 } else { 12 };
+            let left = if compact {
+                title.width().max(17) + 1
+            } else {
+                12
+            };
             let count = width.saturating_sub(left + if compact { 5 } else { 1 });
             let bins = self.bins(now, index, count);
             let peak = bins.iter().flatten().copied().reduce(f64::max);
-            let scale = peak.unwrap_or_default().max(if index == 0 { 0.1 } else { 1.0 });
+            let scale = peak
+                .unwrap_or_default()
+                .max(if index == 0 { 0.1 } else { 1.0 });
             if compact {
                 if count > 0 {
                     title.push_span(" ".repeat(left - title.width()));
@@ -102,7 +113,11 @@ impl History {
 
 fn units(index: usize, value: f64) -> String {
     if index == 0 {
-        return if value < 1.0 { format!("{value:.2}%") } else { format!("{value:.1}%") };
+        return if value < 1.0 {
+            format!("{value:.2}%")
+        } else {
+            format!("{value:.1}%")
+        };
     }
     let mut size = value;
     for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
@@ -116,12 +131,14 @@ fn units(index: usize, value: f64) -> String {
 
 fn bars(bins: &[Option<f64>], scale: f64, height: usize, level: usize) -> String {
     const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    bins.iter().map(|bin| match bin {
-        None => ' ',
-        Some(0.) if level == 0 => '·',
-        Some(value) => {
-            let eighths = (value / scale * (height * 8) as f64).ceil() as usize;
-            BLOCKS[eighths.saturating_sub(level * 8).min(8)]
-        }
-    }).collect()
+    bins.iter()
+        .map(|bin| match bin {
+            None => ' ',
+            Some(0.) if level == 0 => '·',
+            Some(value) => {
+                let eighths = (value / scale * (height * 8) as f64).ceil() as usize;
+                BLOCKS[eighths.saturating_sub(level * 8).min(8)]
+            }
+        })
+        .collect()
 }

@@ -6,7 +6,7 @@ use ratatui_core::text::{Line, Span};
 use ratatui_widgets::paragraph::Paragraph;
 
 use super::{HEADERS, KeyCode, PALETTE, Row, WORKSPACE_SCOPE};
-use crate::dashboard::workspace::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
+use crate::dashboard::widgets::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
 use crate::services::provider::Backend;
 
 type ServiceKey = (Backend, String, Option<String>);
@@ -113,7 +113,11 @@ impl Section {
             self.items.push(Item {
                 index,
                 scope: row.scope.clone(),
-                service: (row.backend, row.status.name.clone(), row.status.handle.clone()),
+                service: (
+                    row.backend,
+                    row.status.name.clone(),
+                    row.status.handle.clone(),
+                ),
                 cells: row.cells(),
             });
         }
@@ -170,10 +174,7 @@ impl Section {
     pub fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, focused: bool, height: u16) {
         let [label, body] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
-        frame.render_widget(
-            self.title(focused),
-            label.inner(Margin::new(0, height / 2)),
-        );
+        frame.render_widget(self.title(focused), label.inner(Margin::new(0, height / 2)));
         let area = content_rail(frame, body, focused);
         if area.is_empty() {
             return;

@@ -95,6 +95,7 @@ impl Rig {
     }
     fn session(&self) -> Session<'_> {
         Session {
+            badges: Default::default(),
             init: Default::default(),
             title: "Dashboard".into(),
             launch: config_load::load(&self.files, Path::new("/ws")).unwrap(),
@@ -316,7 +317,7 @@ fn first_refresh_failure_shows_empty_stale_panels() {
         assert!(r.next());
         let text = r.text();
         assert!(text.contains("stale since 05:30:00"), "{text}");
-        assert!(text.contains("No worktrees"), "{text}");
+        assert!(text.contains("Feature Repositories"), "{text}");
         assert!(!text.contains("api"), "{text}");
         assert_eq!(r.locations(), ["WorkspaceScreen.refresh"]);
     });

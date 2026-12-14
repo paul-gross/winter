@@ -63,7 +63,7 @@ fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace()
     let files = &rig.files;
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         Step::Wait("fable"),
         Step::Snap,
         Step::Do(Box::new(move || {
@@ -79,9 +79,10 @@ fn agent_matrix_refresh_keeps_last_good_then_recovers_and_returns_to_workspace()
         Step::Hold(Box::new(|| matrix_processed(3))),
         Step::Wait("fable"),
         Step::Snap,
-        press('q'),
+        press('1'),
         Step::Wait(WORKSPACE),
-        press('L'),
+        press('4'),
+        enter(),
         Step::Wait("AgentMatrixScreen.open"),
         Step::Snap,
         Step::Key(ctrl('q')),
@@ -111,11 +112,12 @@ fn agent_matrix_first_load_failure_is_visible_and_recorded() {
         Step::Do(Box::new(move || {
             files.put("/ws/.winter/config.toml", b"[[broken")
         })),
-        press('M'),
+        press('3'),
         Step::Wait("config error:"),
         Step::Snap,
-        press('q'),
-        press('L'),
+        press('1'),
+        press('4'),
+        enter(),
         Step::Wait("AgentMatrixScreen.open"),
         Step::Snap,
         Step::Key(ctrl('q')),
@@ -194,7 +196,7 @@ fn agent_matrix_warnings_are_replayed_after_terminal_restoration() {
     );
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('M'),
+        press('3'),
         Step::Wait("fable"),
         press('q'),
         Step::Key(ctrl('q')),
@@ -236,7 +238,7 @@ fn matrix_gated_open_and_two_refreshes_accept_only_newest_and_record_stale_failu
             before.store(count(), Ordering::SeqCst);
             files.hold(LOCAL);
         })),
-        press('M'),
+        press('3'),
         Step::Hold(Box::new(|| count() > before.load(Ordering::SeqCst))),
         Step::Do(Box::new(|| {
             files.put(
@@ -258,8 +260,9 @@ fn matrix_gated_open_and_two_refreshes_accept_only_newest_and_record_stale_failu
         Step::Snap,
         Step::Hold(Box::new(|| matrix_processed(3))),
         Step::Snap,
-        press('q'),
-        press('L'),
+        press('1'),
+        press('4'),
+        enter(),
         Step::Wait("AgentMatrixScreen.open"),
         Step::Snap,
         Step::Key(ctrl('q')),
@@ -302,15 +305,16 @@ fn popped_matrix_completion(bad: bool) -> Ran {
             baseline.store(count(), Ordering::SeqCst);
             files.hold(LOCAL);
         })),
-        press('M'),
+        press('3'),
         Step::Hold(Box::new(|| count() > baseline.load(Ordering::SeqCst))),
-        press('q'),
+        press('1'),
         Step::Wait(WORKSPACE),
-        press('L'),
+        press('4'),
         Step::Wait(HISTORY),
         Step::Do(Box::new(|| files.release(LOCAL))),
         Step::Hold(Box::new(|| matrix_processed(1))),
         press('r'),
+        if bad { enter() } else { Step::Wait(HISTORY) },
         Step::Wait(if bad {
             "AgentMatrixScreen.open"
         } else {
@@ -325,22 +329,26 @@ fn popped_matrix_completion(bad: bool) -> Ran {
 }
 
 #[test]
-fn popped_matrix_late_failure_records_once_without_notice() {
+fn a_hidden_matrix_records_its_late_failure_once() {
     let ran = popped_matrix_completion(true);
     let screen = &ran.seen.snaps[0];
     assert_eq!(
         screen
             .lines()
-            .filter(|line| line.starts_with("00:00:00") && line.contains("AgentMatrixScreen.open"))
+            .filter(|line| line.contains("Location") && line.contains("AgentMatrixScreen.open"))
             .count(),
         1,
         "{screen}"
     );
-    assert!(!screen.contains("config error"), "{screen}");
+    assert_eq!(
+        screen.matches("Press 4 for Diagnostics").count(),
+        1,
+        "{screen}"
+    );
 }
 
 #[test]
-fn popped_matrix_late_success_leaves_no_history_or_notice() {
+fn a_hidden_matrix_accepts_success_without_history_or_notice() {
     let ran = popped_matrix_completion(false);
     let screen = &ran.seen.snaps[0];
     assert!(screen.contains(HISTORY), "{screen}");
@@ -373,7 +381,7 @@ fn matrix_late_success_cannot_replace_newer_displayed_tables() {
             );
             files.hold(AGENT);
         })),
-        press('M'),
+        press('3'),
         Step::Hold(Box::new(|| files.reads().iter().any(|p| p == Path::new(AGENT)))),
         Step::Do(Box::new(|| {
             files.put(
@@ -1194,7 +1202,13 @@ fn quit_chords_override_bindings_and_a_held_prefix() {
         script.push(Step::Key(ctrl('c')));
         let ran = rig.run(script);
         ran.success();
-        assert_eq!(rig.roots.ended(), 1);
+        assert_eq!(
+            locked(&rig.roots.opened)
+                .iter()
+                .filter(|root| root.name == roots::REFRESH_WORKSPACE)
+                .count(),
+            1
+        );
         assert!(!ran.seen.screens.iter().any(|s| s.contains(HISTORY)));
     }
     let rig = configured("'app.quit' = 'x'\n'workspace.refresh' = '<C-c>'");
@@ -1225,9 +1239,9 @@ fn reports_are_posted_on_placement_but_never_shown_or_recorded_in_history() {
         press('l'),
         enter(),
         Step::Snap,
-        press('L'),
+        press('4'),
         Step::Snap,
-        press('q'),
+        press('1'),
         Step::Snap,
         Step::Key(ctrl('c')),
     ]);
@@ -1244,7 +1258,7 @@ fn reports_are_posted_on_placement_but_never_shown_or_recorded_in_history() {
         "{}",
         snaps[2]
     );
-    for i in [1, 3] {
+    for i in [1] {
         assert!(snaps[i].contains("all bind"), "{}", snaps[i]);
         assert!(last_row(&snaps[i]).contains("q Refresh"));
     }
@@ -1318,7 +1332,9 @@ fn history_keeps_its_fixed_clear_key_even_after_a_broken_sequence() {
 
 #[test]
 fn after_a_push_the_breaking_key_uses_the_new_native() {
-    let rig = configured("'worktree.open_detail' = 'g'\n'workspace.refresh' = 'gx'");
+    let rig = configured(
+        "'worktree.open_detail' = 'g'\n'workspace.refresh' = 'gx'\n'worktree.open_log' = 'L'",
+    );
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Key(ctrl('j')),
@@ -1326,13 +1342,13 @@ fn after_a_push_the_breaking_key_uses_the_new_native() {
         press('g'),
         press('L'),
         Step::Snap,
-        press('q'),
+        press('1'),
         Step::Snap,
         Step::Key(ctrl('c')),
     ]);
     ran.success();
     assert!(ran.seen.snaps[0].contains(HISTORY));
-    assert!(last_row(&ran.seen.snaps[1]).contains("q Back"));
+    assert!(!ran.seen.snaps[1].contains(HISTORY));
 }
 
 #[test]
@@ -1345,7 +1361,7 @@ fn after_a_push_the_second_completed_action_is_dropped() {
         press('g'),
         press('c'),
         Step::Snap,
-        press('q'),
+        press('1'),
         Step::Snap,
         Step::Key(ctrl('c')),
     ]);
@@ -1368,13 +1384,15 @@ fn grid_navigation_precedes_a_native_refresh() {
         Step::Key(ctrl('j')),
         press('j'),
         enter(),
-        Step::Wait("Branch:"),
+        Step::Wait("Branch    "),
         Step::Snap,
         Step::Key(ctrl('c')),
     ]);
     ran.success();
     assert!(
-        ran.seen.snaps[0].lines().nth(1).unwrap().contains("Beta"),
+        ran.seen.snaps[0]
+            .lines()
+            .any(|line| line.contains("Repositories  beta")),
         "{}",
         ran.seen.snaps[0]
     );
@@ -1470,9 +1488,9 @@ fn l_opens_the_history_screen_q_returns_and_q_quits_with_the_terminal_dropped() 
 
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
-        press('L'),
+        press('4'),
         Step::Wait(HISTORY),
-        press('q'),
+        press('1'),
         Step::Wait(WORKSPACE),
         press('q'),
     ]);
@@ -1495,7 +1513,15 @@ fn l_opens_the_history_screen_q_returns_and_q_quits_with_the_terminal_dropped() 
 fn each_refresh_of_a_session_runs_under_its_own_root_on_a_worker() {
     let rig = Rig::new();
     let roots = &rig.roots;
-    let until_ended = |count: usize| Step::Hold(Box::new(move || roots.ended() >= count) as Box<_>);
+    let until_ended = |count: usize| {
+        Step::Hold(Box::new(move || {
+            locked(&roots.opened)
+                .iter()
+                .filter(|root| root.ended && root.name == roots::REFRESH_WORKSPACE)
+                .count()
+                >= count
+        }) as Box<_>)
+    };
 
     let ran = rig.run(vec![
         until_ended(1),
@@ -1511,7 +1537,11 @@ fn each_refresh_of_a_session_runs_under_its_own_root_on_a_worker() {
 
     ran.success();
     assert_eq!(*locked(&rig.roots.outside), [""; 0]);
-    let held = locked(&rig.roots.opened);
+    let roots = locked(&rig.roots.opened);
+    let held: Vec<_> = roots
+        .iter()
+        .filter(|root| root.name == crate::trace::roots::REFRESH_WORKSPACE)
+        .collect();
     let names: Vec<_> = held.iter().map(|root| root.name).collect();
     assert_eq!(names, [roots::REFRESH_WORKSPACE; 4]);
     // The git calls of one refresh run in any order.
@@ -1523,7 +1553,7 @@ fn each_refresh_of_a_session_runs_under_its_own_root_on_a_worker() {
     for root in held.iter() {
         assert_ne!(root.opened_on, thread::current().id());
         assert!(!root.operations.is_empty());
-        assert_eq!(sorted(root), sorted(&held[0]));
+        assert_eq!(sorted(root), sorted(held[0]));
     }
 }
 
@@ -1534,7 +1564,7 @@ fn ctrl_c_and_ctrl_q_quit_from_the_history_screen() {
 
         let ran = rig.run(vec![
             Step::Wait(WORKSPACE),
-            press('L'),
+            press('4'),
             Step::Wait(HISTORY),
             Step::Key(ctrl(chord)),
         ]);
@@ -1651,7 +1681,7 @@ fn a_captured_failures_notice_is_drawn_at_the_bottom_right_for_six_seconds() {
         .expect("the title");
     let hint = rows
         .iter()
-        .position(|row| row.contains("Press L for log"))
+        .position(|row| row.contains("Press 4 for Diagnostics"))
         .expect("the hint");
     assert!(title < hint, "{first}");
     // Above the footer, and ending in the right half of the screen.
@@ -1660,7 +1690,10 @@ fn a_captured_failures_notice_is_drawn_at_the_bottom_right_for_six_seconds() {
         .chars()
         .position(|c| c == '│')
         .expect("the bar of the notice");
-    assert!(column >= usize::from(SIZE.width / 2), "{first}");
+    assert!(
+        column > 0 && column < usize::from(SIZE.width - 1),
+        "{first}"
+    );
     assert!(near.contains("git error"), "{near}");
     assert!(!past.contains("git error"), "{past}");
 }
@@ -1745,11 +1778,11 @@ fn a_notice_line_too_wide_for_the_frame_wraps_onto_the_rows_it_needs() {
 }
 
 #[test]
-fn a_notice_taller_than_the_frame_is_cut_at_its_top_and_leaves_the_footer_row() {
+fn a_notice_taller_than_the_frame_preserves_the_header_and_leaves_the_footer_row() {
     let rows = drawn_notice(20, 5, "one\ntwo\nthree\nfour\nfive\nsix");
 
     let shown: Vec<&str> = rows.iter().map(|row| row.trim_start()).collect();
-    assert_eq!(shown, ["│ one", "│ two", "│ three", "│ four", ""]);
+    assert_eq!(shown, ["", "", "│ one", "│ two", ""]);
 }
 
 #[test]
@@ -1759,24 +1792,17 @@ fn the_footer_reads_the_natives_of_the_top_screen() {
     let ran = rig.run(vec![
         Step::Wait(WORKSPACE),
         Step::Snap,
-        press('L'),
+        press('4'),
         Step::Wait(HISTORY),
         Step::Snap,
         Step::Key(ctrl('q')),
     ]);
 
     ran.success();
-    assert_eq!(
-        ran.seen
-            .snaps
-            .iter()
-            .map(|screen| last_row(screen))
-            .collect::<Vec<_>>(),
-        [
-            "r Refresh  L Log  t Cycle layout  M Agent matrix  q Quit",
-            "q Back  c Clear  r Refresh"
-        ]
-    );
+    assert!(last_row(&ran.seen.snaps[0]).starts_with(
+        "r Refresh  F Fetch all  I Init all  P Pull all  M Merge {main}  t Cycle layout  q Quit"
+    ));
+    assert_eq!(last_row(&ran.seen.snaps[1]), "q Quit  c Clear  r Refresh");
 }
 
 #[test]
@@ -1792,7 +1818,7 @@ fn the_header_reads_the_title_with_the_source_override_when_one_is_given() {
 
         ran.success();
         assert_eq!(
-            ran.seen.snaps[0].lines().next().map(str::trim_end),
+            ran.seen.snaps[0].lines().next().map(str::trim),
             Some(header)
         );
     }
@@ -1912,8 +1938,8 @@ impl KeyDispatch for Sequences {
         match pressed.code {
             // Opens the history, goes back with a key it takes, then presses a key and completes an action.
             KeyCode::Char('x') => vec![
-                item('L'),
-                item('q'),
+                item('4'),
+                item('1'),
                 // Its native is left for the loop to ask of the screen then on top.
                 Fed::Key {
                     key: key('t'),

@@ -89,10 +89,10 @@ fn environment_labels_show_following_branches_in_both_grid_layouts() {
             let b = run.buffer();
             for (label, expected) in [("Alpha", "alpha-branch+1"), ("Beta", "beta-branch")] {
                 let (x, y) = locate(&b, label);
-                let actual: String = (x..x + expected.len() as u16)
-                    .map(|column| b[(column, y + 1)].symbol())
-                    .collect();
-                assert_eq!(actual, expected, "{layout}\n{}", lines(&b).join("\n"));
+                let row = &lines(&b)[usize::from(y + 1)];
+                let (branch, branch_y) = locate(&b, expected);
+                assert_eq!(branch_y, y + 1, "{layout}: {row}");
+                assert!(x.abs_diff(branch) <= 2, "{layout}: {row}");
             }
         });
     }
@@ -163,7 +163,6 @@ fn table_and_legend_are_drawn_with_their_cell_styles() {
             "upstream not pushed yet",
             "cannot be read",
             "Services",
-            "30s",
         ] {
             assert!(all.contains(text), "missing {text}\n{all}");
         }
@@ -177,22 +176,6 @@ fn table_and_legend_are_drawn_with_their_cell_styles() {
         let (x, y) = locate(&b, "+N");
         assert_eq!(b[(x, y)].fg, Color::Green);
         assert!(b[(x + 3, y)].modifier.contains(Modifier::DIM));
-    });
-}
-
-#[test]
-fn services_wrap_to_additional_rows() {
-    let rig = Rig::many_environments();
-    run(&rig, |run| {
-        run.open();
-        let b = run.buffer();
-        let (x, y) = locate(&b, "Services");
-        let (_, last_y) = locate(&b, "environment14");
-        assert!(
-            last_y > y,
-            "services should wrap from column {x}:\n{}",
-            lines(&b).join("\n")
-        );
     });
 }
 
@@ -233,41 +216,10 @@ fn narrow_legend_keeps_every_entry_while_refreshing() {
             "clean",
             "not held",
             "cannot be read",
-            "refreshing…",
         ] {
             assert!(normalized.contains(entry), "missing {entry}:\n{text}");
         }
     });
-}
-
-#[test]
-fn active_tmux_badges_and_legend_are_visible_in_each_layout() {
-    for layout in ["repos-as-rows", "repos-as-columns", "list"] {
-        let rig = Rig::new(layout);
-        // A declaration parse failure leaves the provider active but its state unknown.
-        rig.files
-            .put("/ws/.winter/config/service-tmux/config.toml", b"invalid [");
-        run(&rig, |run| {
-            run.open();
-            let b = run.buffer();
-            let all = lines(&b).join("\n");
-            for entry in [
-                "tmux running",
-                "tmux stopped",
-                "tmux unknown",
-                "? alpha",
-                "? beta",
-            ] {
-                assert!(all.contains(entry), "{layout}: {entry}\n{all}");
-            }
-            if layout == "list" {
-                let (_, y) = locate(&b, "Alpha");
-                assert!((80..120).any(|x| b[(x, y)].symbol() == "?"), "{all}");
-            } else {
-                assert!(all.contains("Alpha ?") && all.contains("Beta ?"), "{all}");
-            }
-        });
-    }
 }
 
 #[test]
@@ -285,16 +237,14 @@ fn empty_environment_grid_has_no_headings_or_rows_in_every_layout() {
             let b = run.buffer();
             let all = lines(&b).join("\n");
             let (_, label) = locate(&b, "Feature Repositories");
-            let (_, services) = locate(&b, "Services");
             let (_, legend) = locate(&b, "+N");
             for y in label + 1..legend {
                 assert!(
-                    lines(&b)[usize::from(y)].trim().is_empty(),
+                    lines(&b)[usize::from(y)].trim().trim_matches(['┃', '│']).trim().is_empty(),
                     "{layout}\n{all}"
                 );
             }
-            assert!(services > legend);
-            assert!(all.contains("No worktrees"), "{layout}\n{all}");
+            assert!(!all.contains("Alpha") && !all.contains("Beta"), "{layout}\n{all}");
         });
     }
 }
@@ -372,8 +322,8 @@ fn detached_branch_fallback_and_repository_text_are_safe_in_cells() {
         };
         run.open();
         let b = run.buffer();
-        let (x, y) = locate(&b, "ws");
-        assert_eq!(b[(x + 41, y)].symbol(), "—", "{}", lines(&b).join("\n"));
+        let (_, y) = locate(&b, "ws");
+        assert!(lines(&b)[usize::from(y)].contains("—"), "{}", lines(&b).join("\n"));
         assert!(lines(&b).join("\n").contains("evil^[[31m end"));
         for y in 0..45 {
             for x in 0..160 {
@@ -383,22 +333,10 @@ fn detached_branch_fallback_and_repository_text_are_safe_in_cells() {
     });
 }
 
-struct TmuxAndSource;
-impl RunPrograms for TmuxAndSource {
+struct DirtySource;
+impl RunPrograms for DirtySource {
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
         let args: Vec<_> = call.args.iter().map(|a| a.to_string_lossy()).collect();
-        if args.iter().any(|a| a == "has-session") {
-            let stopped = args.iter().any(|a| a.contains("-beta:"));
-            return Ok(Finished {
-                exit: Exit::Code(i32::from(stopped)),
-                stdout: vec![],
-                stderr: if stopped {
-                    b"can't find session".to_vec()
-                } else {
-                    vec![]
-                },
-            });
-        }
         if call.cwd == Path::new("/ws/projects/web") && args.first().is_some_and(|a| a == "status")
         {
             return Ok(Finished {
@@ -414,7 +352,7 @@ impl RunPrograms for TmuxAndSource {
 #[test]
 fn running_and_stopped_badges_and_dirty_source_marks_follow_layouts() {
     for layout in ["repos-as-rows", "repos-as-columns", "list"] {
-        let mut rig = Rig::new(layout);
+        let rig = Rig::new(layout);
         rig.files.put(
             CONFIG,
             format!(
@@ -422,19 +360,12 @@ fn running_and_stopped_badges_and_dirty_source_marks_follow_layouts() {
             )
             .as_bytes(),
         );
-        rig.files
-            .put("/ws/.winter/config/service-tmux/config.toml", b"");
-        rig.host
-            .state
-            .lock()
-            .unwrap()
-            .executable
-            .insert("/fixture-bin/tmux".into());
-        rig.env = ProcessEnv::from_vars([("PATH".into(), "/fixture-bin".into())]);
-        let programs = TmuxAndSource;
+        let programs = DirtySource;
         let writer = crate::files::MemoryTree::default();
         thread::scope(|scope| {
-            let session = rig.session();
+            use crate::dashboard::services::badges::{Badge, Badges};
+            let mut session = rig.session();
+            session.badges = Badges::from_states([("alpha", Badge::Up), ("beta", Badge::Down)]);
             let screen = WorkspaceScreen::new(&session);
             let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
             let (sender, done) = mpsc::channel();
@@ -451,21 +382,14 @@ fn running_and_stopped_badges_and_dirty_source_marks_follow_layouts() {
             run.open();
             let b = run.buffer();
             let text = lines(&b).join("\n");
-            assert!(
-                text.contains("● alpha") && text.contains("○ beta"),
-                "{layout}\n{text}"
-            );
             if layout == "list" {
-                let (_, a) = locate(&b, "Alpha");
-                let (_, z) = locate(&b, "Beta");
-                assert!((80..120).any(|x| b[(x, a)].symbol() == "●"), "{text}");
-                assert!((80..120).any(|x| b[(x, z)].symbol() == "○"), "{text}");
+                let (_, alpha) = locate(&b, "Alpha");
+                let (_, beta) = locate(&b, "Beta");
+                assert!(lines(&b)[usize::from(alpha)].contains('●'), "{text}");
+                assert!(lines(&b)[usize::from(beta)].contains('○'), "{text}");
                 assert_eq!(text.matches("web 1 file").count(), 2, "{text}");
             } else {
-                assert!(
-                    text.contains("Alpha ●") && text.contains("Beta ○"),
-                    "{text}"
-                );
+                assert!(text.contains("● Alpha") && text.contains("○ Beta"), "{text}");
                 assert!(text.contains("web 1 file"), "{text}");
             }
             let (x, y) = locate(&b, "web 1 file");

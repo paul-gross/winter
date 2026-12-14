@@ -534,9 +534,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("r", "Refresh"),
-                ("L", "Log"),
+                ("F", "Fetch all"),
+                ("I", "Init all"),
+                ("P", "Pull all"),
+                ("M", "Merge {main}"),
                 ("t", "Cycle layout"),
-                ("M", "Agent matrix"),
                 ("q", "Quit")
             ]
         );
@@ -600,6 +602,15 @@ mod tests {
         assert_eq!(map.timeout, Duration::from_millis(1000));
         assert!(map.held.is_none());
         for action in ACTIONS {
+            if action.default.is_empty() {
+                assert!(
+                    !bound(&map, action.screen)
+                        .natives
+                        .iter()
+                        .any(|(_, id)| *id == action.id)
+                );
+                continue;
+            }
             let parsed = keys(action.default);
             assert_eq!(parsed.len(), 1);
             assert!(
@@ -614,7 +625,7 @@ mod tests {
                 .iter()
                 .any(|(screen, _)| *screen == ScreenKind::History)
         );
-        assert_eq!(ACTIONS.len(), 20);
+        assert_eq!(ACTIONS.len(), 24);
     }
 
     #[test]

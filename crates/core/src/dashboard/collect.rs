@@ -488,6 +488,7 @@ mod tests {
     use std::io;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
 
     use super::*;
     use crate::files::{Edit, MemoryFiles, WriteFiles};
@@ -502,15 +503,12 @@ mod tests {
         [[project_repository]]\nname = \"api\"\n\n\
         [[project_repository]]\nname = \"web\"\npinned = true\n\n\
         [[standalone_repository]]\nname = \"lib\"\n";
-    const TMUX: &str = "/usr/bin/tmux";
-    const TMUX_CONFIG: &str = "/ws/.winter/config/service-tmux/config.toml";
 
     /// One call a scripted program port saw.
     #[derive(Clone, Debug)]
     struct Seen {
         program: Program,
         cwd: PathBuf,
-        timeout: Option<Duration>,
     }
 
     type Rule = dyn Fn(&Call<'_>, &[String]) -> Option<io::Result<Finished>> + Sync;
@@ -594,7 +592,6 @@ mod tests {
             self.seen.lock().expect("seen").push(Seen {
                 program: call.program,
                 cwd: call.cwd.to_path_buf(),
-                timeout: call.timeout,
             });
             if let Some(answer) = (self.rule)(call, &args) {
                 return answer;
@@ -637,13 +634,7 @@ mod tests {
     }
 
     fn host() -> MemoryHost {
-        let host = MemoryHost::default();
-        host.state
-            .lock()
-            .expect("state")
-            .executable
-            .insert(TMUX.into());
-        host
+        MemoryHost::default()
     }
 
     fn env() -> ProcessEnv {
@@ -738,7 +729,6 @@ mod tests {
                 .all(|env| cells(env).iter().all(|cell| matches!(cell, Read::Ok(_))))
         );
         assert!(seen.failures.is_empty());
-        assert!(seen.tmux.is_none() && seen.environments.iter().all(|env| env.tmux.is_none()));
         assert!(seen.config_failure.is_none());
         assert_eq!(seen.workspace.root, Path::new("/ws"));
         assert_eq!(seen.auto, DashboardLayout::ReposAsColumns);
@@ -996,146 +986,32 @@ mod tests {
         );
     }
 
-    fn with_tmux(files: MemoryFiles) -> MemoryFiles {
-        files.with(TMUX_CONFIG, b"")
-    }
-
-    fn tmux_answer(
-        beta: Finished,
-    ) -> impl Fn(&Call<'_>, &[String]) -> Option<io::Result<Finished>> + Sync + 'static {
-        move |call, args| {
-            if call.program != Program::Argv {
-                return None;
-            }
-            assert!(args.iter().any(|arg| arg == "has-session"));
-            if args.iter().any(|arg| arg == "=winter-beta:") {
-                Some(Ok(beta.clone()))
-            } else {
-                Some(Ok(finished("")))
-            }
-        }
-    }
-
-    #[test]
-    fn tmux_reads_running_stopped_and_unknown_per_environment_with_an_exact_target() {
-        let programs = Script::with(tmux_answer(exited(1, "can't find session: winter-beta")));
-        let seen = overview_of(&with_tmux(workspace()), &programs).expect("an overview");
-
-        assert!(seen.tmux.is_some());
-        let states: Vec<_> = seen.environments.iter().map(|env| env.tmux).collect();
-        assert_eq!(states, [Some(TmuxState::Running), Some(TmuxState::Stopped)]);
-        let calls: Vec<_> = programs
-            .seen()
-            .into_iter()
-            .filter(|seen| seen.program == Program::Argv)
-            .collect();
-        assert_eq!(calls.len(), 2);
-        assert!(calls.iter().all(|call| call.timeout == Some(TMUX_ANSWER)));
-        assert!(seen.failures.is_empty());
-    }
-
-    #[test]
-    fn a_server_that_is_not_running_is_stopped() {
-        let programs = Script::with(tmux_answer(exited(
-            1,
-            "no server running on /tmp/tmux-1000/winter",
-        )));
-        let seen = overview_of(&with_tmux(workspace()), &programs).expect("an overview");
-
-        assert_eq!(seen.environments[1].tmux, Some(TmuxState::Stopped));
-    }
-
-    #[test]
-    fn a_has_session_that_gives_no_answer_in_time_or_fails_otherwise_is_unknown_and_named() {
-        let timed_out = |call: &Call<'_>| Finished {
-            exit: Exit::Signal(9),
-            stdout: Vec::new(),
-            stderr: crate::programs::timeout_line(call, TMUX_ANSWER).into_bytes(),
-        };
-        let programs = Script::with(move |call, args| {
-            if call.program != Program::Argv {
-                return None;
-            }
-            if args.iter().any(|arg| arg == "=winter-beta:") {
-                Some(Ok(timed_out(call)))
-            } else {
-                Some(Ok(exited(2, "boom")))
-            }
-        });
-        let seen = overview_of(&with_tmux(workspace()), &programs).expect("an overview");
-
-        let states: Vec<_> = seen.environments.iter().map(|env| env.tmux).collect();
-        assert_eq!(states, [Some(TmuxState::Unknown), Some(TmuxState::Unknown)]);
-        assert_eq!(targets(&seen), ["alpha/tmux", "beta/tmux"]);
-        assert!(
-            matches!(&seen.failures[1].cause, Cause::Tmux(failure) if failure.message.contains("no answer within 2 s"))
-        );
-    }
-
-    #[test]
-    fn declarations_that_do_not_load_make_every_environment_unknown_with_one_setup_failure() {
-        let files = workspace().with(TMUX_CONFIG, b"this is = not [toml");
-        let programs = Script::healthy();
-        let seen = overview_of(&files, &programs).expect("an overview");
-
-        assert!(matches!(seen.tmux.as_deref(), Some(Err(_))));
-        assert!(
-            seen.environments
-                .iter()
-                .all(|env| env.tmux == Some(TmuxState::Unknown))
-        );
-        assert_eq!(targets(&seen), ["tmux"]);
-        assert!(matches!(seen.failures[0].cause, Cause::Tmux(_)));
-        assert!(
-            programs
-                .seen()
-                .iter()
-                .all(|seen| seen.program != Program::Argv)
-        );
-    }
-
-    #[test]
-    fn a_missing_tmux_is_unknown_with_one_setup_failure() {
-        let files = with_tmux(workspace());
-        let programs = Script::healthy();
-        let host = MemoryHost::default();
-        let env = ProcessEnv::from_vars([("PATH".into(), "/usr/bin".into())]);
-        let never = || false;
-        let seen = overview(
-            &WorkerPorts {
-                files: &files,
-                programs: &programs,
-                tracer: &NoTrace,
-                host: &host,
-                cancelled: &never,
-                start: Path::new("/ws"),
-                env: &env,
-                log: Log::DEFAULT,
-            },
-            last_good(),
-        )
-        .expect("an overview");
-
-        assert!(
-            seen.environments
-                .iter()
-                .all(|env| env.tmux == Some(TmuxState::Unknown))
-        );
-        assert_eq!(targets(&seen), ["tmux"]);
-    }
-
     #[test]
     fn the_environment_read_matches_the_overview_for_that_environment() {
-        let files = with_tmux(workspace());
-        let programs = Script::with(tmux_answer(exited(1, "can't find session: winter-beta")));
+        let files = workspace();
+        let programs = Script::healthy();
         let whole = overview_of(&files, &programs).expect("an overview");
-        let (state, tmux, failures) =
-            refresh(&files, &programs, &AtomicBool::new(false), |ports| {
-                environment(ports, &whole.workspace, "beta", whole.tmux.as_ref())
-            });
+        let (state, failures) = refresh(&files, &programs, &AtomicBool::new(false), |ports| {
+            environment(ports, &whole.workspace, "beta")
+        });
 
-        assert_eq!(state, whole.environments[1].state);
-        assert_eq!(tmux, Some(TmuxState::Stopped));
+        let EnvState::Read {
+            mut cells,
+            following,
+        } = state
+        else {
+            panic!("readable")
+        };
+        for cell in &mut cells {
+            if let Read::Ok(probed) = cell {
+                assert_eq!(probed.row.last_commit_subject.as_deref(), Some("a subject"));
+                probed.row.last_commit_subject = None;
+            }
+        }
+        assert_eq!(
+            EnvState::Read { cells, following },
+            whole.environments[1].state
+        );
         assert!(failures.is_empty());
     }
 
@@ -1143,15 +1019,14 @@ mod tests {
     fn the_environment_read_of_an_unlistable_directory_is_unreadable_with_its_failure() {
         let files = workspace().failing_dir("/ws/alpha", io::ErrorKind::PermissionDenied);
         let whole = overview_of(&workspace(), &Script::healthy()).expect("an overview");
-        let (state, tmux, failures) = refresh(
+        let (state, failures) = refresh(
             &files,
             &Script::healthy(),
             &AtomicBool::new(false),
-            |ports| environment(ports, &whole.workspace, "alpha", None),
+            |ports| environment(ports, &whole.workspace, "alpha"),
         );
 
         assert_eq!(state, EnvState::Unreadable);
-        assert_eq!(tmux, None);
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].target, "alpha");
     }

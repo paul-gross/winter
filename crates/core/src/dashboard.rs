@@ -33,8 +33,9 @@ use keys::{ActionId, Fed, KeyDispatch, Native};
 use tabs::Tab;
 use terminal::{Key, KeyCode, Modifiers, OpenError, PortBackend, Terminal, TerminalEvent};
 use text::safe;
+use widgets::wrapped_height;
 use work::{Done, SESSION, SharedPorts, Work, WorkKind};
-use workspace::{WorkspaceScreen, wrapped_height};
+use workspace::WorkspaceScreen;
 
 pub(crate) mod agents;
 pub(crate) mod collect;
@@ -42,10 +43,12 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
+mod programs;
 mod services;
 mod tabs;
 pub(crate) mod terminal;
 pub(crate) mod text;
+mod widgets;
 mod winter;
 pub(crate) mod work;
 pub(crate) mod workspace;
@@ -269,9 +272,10 @@ impl Dashboard<'_, '_, '_> {
             let start = self.session.clock.monotonic();
             dirty |= active != top.id();
             // Retire expired overlays even while Winter hides them.
-            dirty |= !winter && self.session.notices.held[notices..]
-                .iter()
-                .any(|(expiry, notice)| start <= *expiry && notice.hidden_on != Some(kind));
+            dirty |= !winter
+                && self.session.notices.held[notices..]
+                    .iter()
+                    .any(|(expiry, notice)| start <= *expiry && notice.hidden_on != Some(kind));
             self.session.notices.held.retain(|(expiry, notice)| {
                 let open = start <= *expiry;
                 dirty |= !winter && !open && notice.hidden_on != Some(kind);
@@ -283,7 +287,8 @@ impl Dashboard<'_, '_, '_> {
                     next_frame = start + winter_frame;
                 }
             } else {
-                dirty |= kind == ScreenKind::History && history != self.session.history.entries().len();
+                dirty |=
+                    kind == ScreenKind::History && history != self.session.history.entries().len();
                 dirty |= top.needs_redraw(last_draw, start);
                 let refresh = self.refresh(start);
                 if dirty || refresh != last_refresh {
@@ -345,9 +350,15 @@ impl Dashboard<'_, '_, '_> {
             // Observer mailboxes are consumed on tick; completion alone changes no cells.
             let top = &self.stack[self.active];
             dirty |= id == top.id()
-                && !matches!(&done.outcome, work::Outcome::Services(services::Update::ObserverEnded));
-            let badges = matches!(&done.outcome, work::Outcome::Services(services::Update::Status(_)))
-                .then(|| std::mem::take(&mut self.session.badges));
+                && !matches!(
+                    &done.outcome,
+                    work::Outcome::Services(services::Update::ObserverEnded)
+                );
+            let badges = matches!(
+                &done.outcome,
+                work::Outcome::Services(services::Update::Status(_))
+            )
+            .then(|| std::mem::take(&mut self.session.badges));
             let transition = if id == SESSION && done.ticket.kind == WorkKind::Init {
                 if let work::Outcome::Init(end) = done.outcome {
                     agents::init::finish(end, &mut self.session);
@@ -406,13 +417,6 @@ impl Dashboard<'_, '_, '_> {
             };
             if index != self.active && screen.kind() == ScreenKind::Services {
                 screen.hidden(now, &mut self.work);
-                if std::mem::take(&mut self.work.observe_services) {
-                    screen.on_action(
-                        ActionId("services.observe"),
-                        &mut self.session,
-                        &mut self.work,
-                    );
-                }
                 continue;
             }
             let transition = screen.on_tick(now, &mut self.session, &mut self.work);
@@ -455,7 +459,9 @@ impl Dashboard<'_, '_, '_> {
                     match top.on_key(key, &mut self.session, &mut self.work) {
                         Some(transition) => transition,
                         None => match native {
-                            Some(action) => top.on_action(action, &mut self.session, &mut self.work),
+                            Some(action) => {
+                                top.on_action(action, &mut self.session, &mut self.work)
+                            }
                             None => Tab::shortcut(key).map_or(Transition::Stay, Transition::Select),
                         },
                     }
@@ -721,7 +727,11 @@ pub(crate) trait Screen {
         false
     }
 
-    fn badges_changed(&self, _old: &services::badges::Badges, _new: &services::badges::Badges) -> bool {
+    fn badges_changed(
+        &self,
+        _old: &services::badges::Badges,
+        _new: &services::badges::Badges,
+    ) -> bool {
         false
     }
 
@@ -1088,17 +1098,26 @@ mod tests {
     fn a_taken_key_an_own_key_or_an_unhandled_action_hides_its_native() {
         let mut s = screen();
         s.taken = vec![key('r')];
-        assert_eq!(texts(&s, ScreenKind::Workspace), ["L", "t", "M", "q"]);
+        assert_eq!(
+            texts(&s, ScreenKind::Workspace),
+            ["F", "I", "P", "M", "t", "q"]
+        );
         let mut s = screen();
         s.own = vec![(key('r'), "r".to_owned(), "Own")];
-        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "M", "q"]);
+        assert_eq!(
+            texts(&s, ScreenKind::Workspace),
+            ["r", "F", "I", "P", "M", "t", "q"]
+        );
         assert_eq!(
             footer(&s, &default_test_keymap().natives(ScreenKind::Workspace))[0].1,
             "Own"
         );
         let mut s = screen();
-        s.unhandled = vec!["workspace.open_agent_matrix"];
-        assert_eq!(texts(&s, ScreenKind::Workspace), ["r", "L", "t", "q"]);
+        s.unhandled = vec!["workspace.ws_merge_all"];
+        assert_eq!(
+            texts(&s, ScreenKind::Workspace),
+            ["r", "F", "I", "P", "t", "q"]
+        );
     }
 
     #[test]

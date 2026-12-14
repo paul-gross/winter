@@ -10,7 +10,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::{Backend, Detail, Row, Snapshot, State, Tail, clean};
 use crate::dashboard::services::metrics;
-use crate::dashboard::workspace::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
+use crate::dashboard::widgets::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
 use crate::dashboard::{PALETTE, Session};
 
 fn label(text: &'static str) -> Span<'static> {
@@ -35,8 +35,14 @@ fn uptime(row: &Row, session: &Session<'_>) -> Option<String> {
 fn overview(row: &Row, session: &Session<'_>) -> [Line<'static>; 2] {
     let [_, _, provider, state, health, ports, _, _] = row.cells();
     let mut summary = Line::from(vec![
-        Span::raw(" "), state, Span::raw("  "), health, Span::raw("  "), provider,
-        label("   Ports "), ports,
+        Span::raw(" "),
+        state,
+        Span::raw("  "),
+        health,
+        Span::raw("  "),
+        provider,
+        label("   Ports "),
+        ports,
     ]);
     if let Some(elapsed) = uptime(row, session) {
         summary.push_span(label("   Uptime "));
@@ -46,12 +52,20 @@ fn overview(row: &Row, session: &Session<'_>) -> [Line<'static>; 2] {
     let identity = match row.backend {
         Backend::Tmux => {
             let session = row.session.as_deref().unwrap_or("—");
-            let pane = handle.strip_prefix(session).and_then(|h| h.strip_prefix(':')).unwrap_or(handle);
-            let pid = row.pid.map_or_else(|| "—".to_owned(), |pid| pid.to_string());
+            let pane = handle
+                .strip_prefix(session)
+                .and_then(|h| h.strip_prefix(':'))
+                .unwrap_or(handle);
+            let pid = row
+                .pid
+                .map_or_else(|| "—".to_owned(), |pid| pid.to_string());
             Line::from(vec![
-                label(" Session "), Span::raw(clean(session)),
-                label("   Pane "), Span::raw(clean(pane)),
-                label("   Pane PID "), Span::raw(pid),
+                label(" Session "),
+                Span::raw(clean(session)),
+                label("   Pane "),
+                Span::raw(clean(pane)),
+                label("   Pane PID "),
+                Span::raw(pid),
             ])
         }
         Backend::Docker => Line::from(vec![label(" Container "), Span::raw(clean(handle))]),
@@ -66,20 +80,28 @@ impl Detail {
         frame: &mut Frame<'_>,
         area: Rect,
         session: &Session<'_>,
-        data: &Snapshot,
+        data: Option<&Snapshot>,
         metrics: &metrics::Observers,
-        stale: bool,
         feedback: Option<Line<'static>>,
     ) {
-        let title = format!("{}/{}", clean(&self.scope), clean(&self.name));
-        let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        let title = clean(&self.selection.address.pattern());
+        let [header, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         frame.render_widget(heading(&title, None, true), header);
-        let Some(row) = self.row(data).filter(|_| !stale) else {
-            let message = if stale { "Status unavailable" } else { "Service missing or ambiguous" };
-            frame.render_widget(Paragraph::new(vec![
-                Line::styled(format!("{message} · Esc to return"), PALETTE.columns()).centered(),
-                feedback.unwrap_or_default(),
-            ]), body);
+        let Some(row) = data.and_then(|snapshot| self.row(snapshot)) else {
+            let message = if data.is_none() {
+                "Status unavailable"
+            } else {
+                "Service missing or ambiguous"
+            };
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::styled(format!("{message} · Esc to return"), PALETTE.columns())
+                        .centered(),
+                    feedback.unwrap_or_default(),
+                ]),
+                body,
+            );
             return;
         };
         let mut lines = Vec::new();
@@ -91,8 +113,13 @@ impl Detail {
             lines.push(identity);
         }
         let overview = lines.len();
-        if body.height >= 12 && let Some(config) = &row.config {
-            let mut directory = Line::from(vec![label(" Directory "), Span::raw(config.directory.clone())]);
+        if body.height >= 12
+            && let Some(config) = &row.config
+        {
+            let mut directory = Line::from(vec![
+                label(" Directory "),
+                Span::raw(config.directory.clone()),
+            ]);
             let command = Line::from(vec![label(" Command "), Span::raw(config.command.clone())]);
             let probe = Line::from(vec![label(" Health check "), Span::raw(config.check)]);
             if directory.width() + command.width() + probe.width() + 4 <= usize::from(body.width) {
@@ -123,10 +150,14 @@ impl Detail {
             Constraint::Length(chart_height),
             Constraint::Length(config.len() as u16),
             Constraint::Min(0),
-        ]).areas(body);
+        ])
+        .areas(body);
         frame.render_widget(Paragraph::new(lines), metadata);
         let empty = metrics::History::default();
-        metrics.history(row).unwrap_or(&empty).draw(frame, charts, session.clock.monotonic(), row);
+        metrics
+            .history(row)
+            .unwrap_or(&empty)
+            .draw(frame, charts, session.clock.monotonic(), row);
         frame.render_widget(Paragraph::new(config), configuration);
         let unavailable = !self.can_stream(row);
         self.tail.draw(frame, logs, unavailable);
@@ -138,7 +169,8 @@ impl Tail {
         if area.is_empty() {
             return;
         }
-        let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        let [header, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         let ended = self.started && Arc::strong_count(&self.output) == 1;
         let (mode, color) = if unavailable {
             ("unavailable", Color::Yellow)
@@ -162,11 +194,24 @@ impl Tail {
         let lines = self.paused.as_ref().unwrap_or(&live);
         let total = lines.len();
         let last = total.saturating_sub(self.page);
-        self.top = if self.paused.is_some() { self.top.min(last) } else { last };
-        let visible: Vec<_> = lines.iter().skip(self.top).take(self.page).cloned().collect();
+        self.top = if self.paused.is_some() {
+            self.top.min(last)
+        } else {
+            last
+        };
+        let visible: Vec<_> = lines
+            .iter()
+            .skip(self.top)
+            .take(self.page)
+            .cloned()
+            .collect();
         drop(live);
         if total == 0 {
-            let message = if ended { " No log output" } else { " Waiting for log output…" };
+            let message = if ended {
+                " No log output"
+            } else {
+                " Waiting for log output…"
+            };
             frame.render_widget(Line::styled(message, PALETTE.columns()), body);
             return;
         }

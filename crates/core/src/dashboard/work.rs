@@ -152,8 +152,7 @@ type Held<'scope, 'env> = Box<dyn FnOnce(&mut Work<'scope, 'env>) + 'scope>;
 
 /// The scoped workers of the dashboard, on the loop's thread.
 pub(crate) struct Work<'scope, 'env> {
-    /// Repository refreshes coalesce into one independent provider observation.
-    pub(super) observe_services: bool,
+    service_refresh_requested: bool,
     scope: &'scope thread::Scope<'scope, 'env>,
     writer: &'env dyn WriteFiles,
     homes: &'env Homes,
@@ -182,7 +181,7 @@ impl<'scope, 'env> Work<'scope, 'env> {
         ports: SharedPorts<'env>,
     ) -> Self {
         Self {
-            observe_services: false,
+            service_refresh_requested: false,
             scope,
             writer,
             homes,
@@ -230,6 +229,14 @@ impl<'scope, 'env> Work<'scope, 'env> {
     pub(super) fn mutation_running(&self) -> bool {
         self.workers.iter().any(|(ticket, _)| ticket.kind.mutates())
             || self.pending.keys().any(|(_, kind)| kind.mutates())
+    }
+
+    pub(super) fn request_service_refresh(&mut self) {
+        self.service_refresh_requested = true;
+    }
+
+    pub(super) fn take_service_refresh_request(&mut self) -> bool {
+        std::mem::take(&mut self.service_refresh_requested)
     }
 
     /// Explicit repository and reconciliation actions may hand a worker the write side.
@@ -574,7 +581,9 @@ mod tests {
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
             | Outcome::Standalone(_)
-            | Outcome::Matrix(_) => 0,
+            | Outcome::Matrix(_)
+            | Outcome::Repository(_)
+            | Outcome::Services(_) => 0,
         }
     }
 

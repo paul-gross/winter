@@ -180,9 +180,11 @@ mod tests {
             shown(ScreenKind::Workspace),
             pairs(&[
                 ("r", "Refresh"),
-                ("L", "Log"),
+                ("F", "Fetch all"),
+                ("I", "Init all"),
+                ("P", "Pull all"),
+                ("M", "Merge {main}"),
                 ("t", "Cycle layout"),
-                ("M", "Agent matrix"),
                 ("q", "Quit")
             ])
         );
@@ -196,7 +198,7 @@ mod tests {
     #[test]
     fn a_native_carries_its_action_and_key() {
         let natives = default_test_keymap().natives(ScreenKind::Worktree);
-        assert_eq!(natives[2].action, ActionId("worktree.back"));
-        assert_eq!(natives[2].key, plain('q'));
+        assert_eq!(natives[1].action, ActionId("worktree.back"));
+        assert_eq!(natives[1].key, plain('q'));
     }
 }
