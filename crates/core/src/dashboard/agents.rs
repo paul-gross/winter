@@ -352,7 +352,7 @@ impl Screen for AgentView {
             .enumerate()
         {
             frame.render_widget(
-                line,
+                line.centered(),
                 Rect::new(area.x, body.bottom() + y as u16, area.width, 1),
             );
         }

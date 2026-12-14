@@ -1,144 +1,141 @@
-//! One process-table snapshot and one Docker sample per refresh, keyed only by provider handles.
+//! Session-wide observers. Each target set owns its mailbox, so a draining worker
+//! cannot publish into a replacement even if the same handle reappears.
 
-use std::collections::{HashMap, HashSet};
+mod linux;
+mod observers;
+
+pub(super) use observers::Observers;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Snapshot, Update};
+use super::{Row, Update};
 use crate::dashboard::work::{Outcome, WorkerPorts};
 use crate::programs::{Call, Exit, Group, Program, Stdin};
-use crate::services::provider::{Backend, State};
 use crate::services::tmux::{MARK_SCOPE, MARK_WORKSPACE, SOCKET};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Usage {
     pub cpu: String,
     pub ram: String,
 }
 
-pub(super) struct Batch {
-    docker: HashMap<String, usize>,
-    panes: HashMap<(String, String), usize>,
-    processes: Vec<(usize, u32, bool)>,
+/// The inventory and detail read the same provider observations. Retain only
+/// per-second peaks, and never treat an absent CPU baseline as zero.
+#[derive(Default)]
+pub(super) struct History {
+    pub(super) points: VecDeque<(u64, [Option<f64>; 2])>,
+    pid: Option<u32>,
+    latest: Option<Duration>,
 }
 
-impl Batch {
-    pub fn new(snapshot: &Snapshot) -> Option<Self> {
-        let mut batch = Self {
-            docker: HashMap::new(),
-            panes: HashMap::new(),
-            processes: Vec::new(),
-        };
-        for (i, row) in snapshot.rows.iter().enumerate() {
-            let Some(handle) = &row.status.handle else {
-                continue;
-            };
-            if row.status.state != State::Running || row.foreign || !row.sample || handle.is_empty()
-            {
-                continue;
-            }
-            match row.backend {
-                Backend::Docker => {
-                    batch.docker.insert(handle.clone(), i);
-                }
-                Backend::Tmux => {
-                    batch.panes.insert((row.scope.clone(), handle.clone()), i);
-                }
-                Backend::ProcessCompose => {
-                    if let Ok(pid @ 1..) = handle.parse() {
-                        batch.processes.push((i, pid, true));
-                    }
-                }
-            }
+impl History {
+    fn record(&mut self, now: Duration, row: &Row) {
+        if row.pid.is_some() && row.pid != self.pid {
+            self.points.clear();
+            self.latest = None;
+            self.pid = row.pid;
         }
-        (!batch.docker.is_empty() || !batch.panes.is_empty() || !batch.processes.is_empty())
-            .then_some(batch)
-    }
-
-    pub fn sample(self, ports: &WorkerPorts<'_>, root: &Path) -> Outcome {
-        let mut samples = Vec::new();
-        let run = |args: &[&str], seconds| {
-            if (ports.cancelled)() {
-                return None;
-            }
-            let result = ports
-                .programs
-                .run(&Call {
-                    program: Program::Argv,
-                    args: &args.iter().map(OsStr::new).collect::<Vec<_>>(),
-                    cwd: root,
-                    timeout: Some(Duration::from_secs(seconds)),
-                    env: &[("LC_ALL".as_ref(), "C".as_ref())],
-                    remove: &[],
-                    stdin: Stdin::Null,
-                    group: Group::Own,
-                    interrupts: None,
-                })
-                .ok()?;
-            (result.exit == Exit::Code(0))
-                .then(|| String::from_utf8(result.stdout).ok())
-                .flatten()
-        };
-        let mut roots = self.processes;
-        if !self.panes.is_empty() {
-            // tmux replaces literal tabs under LC_ALL=C. Split printable separators from
-            // the right so an owner path containing a pipe still has to match in full.
-            let format = format!(
-                "#{{{MARK_WORKSPACE}}}|#{{{MARK_SCOPE}}}|#{{session_name}}:#{{window_index}}.#{{pane_index}}|#{{pane_pid}}"
-            );
-            let workspace = ports.files.resolve(root);
-            if let Some(output) = run(
-                &["tmux", "-L", SOCKET, "list-panes", "-a", "-F", &format],
-                1,
-            ) {
-                for line in output.lines() {
-                    let mut fields = line.rsplitn(4, '|');
-                    if let (Some(pid), Some(handle), Some(scope), Some(owner)) =
-                        (fields.next(), fields.next(), fields.next(), fields.next())
-                        && workspace.to_str() == Some(owner)
-                        && let Some(&i) = self.panes.get(&(scope.to_string(), handle.to_string()))
-                        && let Ok(pid @ 1..) = pid.parse()
-                    {
-                        roots.push((i, pid, false));
-                    }
-                }
-            }
+        while self.points.front().is_some_and(|(sec, _)| now.as_secs().saturating_sub(*sec) >= 60) {
+            self.points.pop_front();
         }
-        if !roots.is_empty()
-            && let Some(output) = run(&["ps", "-A", "-o", "pid=,ppid=,pcpu=,rss="], 2)
+        let (Some(at), Some(usage)) = (row.sample_at, &row.usage) else { return };
+        if self.latest.is_some_and(|previous| at <= previous) {
+            return;
+        }
+        self.latest = Some(at);
+        let cpu = usage.cpu.strip_suffix('%').and_then(percent);
+        let values = [cpu, bytes(&usage.ram)];
+        if let Some((sec, peak)) = self.points.back_mut()
+            && *sec == at.as_secs()
         {
-            let table = Processes::parse(&output);
-            for (index, pid, include_root) in roots {
-                if let Some(usage) = table.tree(pid, include_root) {
-                    samples.push((index, usage));
+            for (slot, value) in peak.iter_mut().zip(values) {
+                if let Some(n) = value {
+                    *slot = Some(slot.unwrap_or_default().max(n));
                 }
             }
-        }
-        if !self.docker.is_empty() {
-            let mut args = vec![
-                "docker",
-                "stats",
-                "--no-stream",
-                "--no-trunc",
-                "--format",
-                "{{json .}}",
-                "--",
-            ];
-            args.extend(self.docker.keys().map(String::as_str));
-            if let Some(output) = run(&args, 4) {
-                samples.extend(output.lines().filter_map(|line| docker(line, &self.docker)));
+        } else {
+            if self.points.len() == 60 {
+                self.points.pop_front();
             }
+            self.points.push_back((at.as_secs(), values));
         }
-        Outcome::Services(Update::Metrics(samples))
     }
 }
 
-fn docker(line: &str, handles: &HashMap<String, usize>) -> Option<(usize, Usage)> {
-    let json: serde_json::Value = serde_json::from_str(line).ok()?;
-    let index = ["Container", "Name", "ID"]
-        .iter()
-        .find_map(|key| handles.get(json.get(key)?.as_str()?))?;
+fn bytes(value: &str) -> Option<f64> {
+    let i = value.find(char::is_alphabetic)?;
+    let n = value[..i].trim().parse::<f64>().ok()?;
+    let factor = match &value[i..] {
+        "B" => 1.,
+        "KiB" => 1024.,
+        "MiB" => 1024_f64.powi(2),
+        "GiB" => 1024_f64.powi(3),
+        "TiB" => 1024_f64.powi(4),
+        "kB" | "KB" => 1000.,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    Some(n * factor)
+}
+
+fn ended() -> Outcome {
+    Outcome::Services(Update::ObserverEnded)
+}
+
+fn call<'a>(args: &'a [&'a OsStr], root: &'a Path) -> Call<'a> {
+    Call {
+        program: Program::Argv,
+        args,
+        cwd: root,
+        timeout: None,
+        env: &[],
+        remove: &[],
+        stdin: Stdin::Null,
+        group: Group::Own,
+        interrupts: None,
+    }
+}
+
+fn run(ports: &WorkerPorts<'_>, root: &Path, args: &[&str]) -> Option<String> {
+    if (ports.cancelled)() {
+        return None;
+    }
+    let args: Vec<_> = args.iter().map(OsStr::new).collect();
+    let result = ports.programs.run(&Call {
+        env: &[("LC_ALL".as_ref(), "C".as_ref())],
+        timeout: Some(Duration::from_secs(2)),
+        ..call(&args, root)
+    }).ok()?;
+    (result.exit == Exit::Code(0)).then(|| String::from_utf8(result.stdout).ok()).flatten()
+}
+
+fn panes(ports: &WorkerPorts<'_>, root: &Path) -> HashMap<(String, String), u32> {
+    let mut panes = HashMap::new();
+    let format = format!(
+        "#{{{MARK_WORKSPACE}}}|#{{{MARK_SCOPE}}}|#{{session_name}}:#{{window_index}}.#{{pane_index}}|#{{pane_pid}}"
+    );
+    let workspace = ports.files.resolve(root);
+    let args = ["tmux", "-L", SOCKET, "list-panes", "-a", "-F", &format];
+    for line in run(ports, root, &args).unwrap_or_default().lines() {
+        // Split from the right so a workspace path containing a pipe must match in full.
+        let mut fields = line.rsplitn(4, '|');
+        if let (Some(pid), Some(handle), Some(scope), Some(owner)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+            && workspace.to_str() == Some(owner)
+            && let Ok(pid @ 1..) = pid.parse()
+        {
+            panes.insert((scope.to_owned(), handle.to_owned()), pid);
+        }
+    }
+    panes
+}
+
+fn docker(json: &serde_json::Value) -> Option<Usage> {
     let cpu = json["CPUPerc"].as_str()?;
     percent(cpu.strip_suffix('%')?)?;
     let ram = json["MemUsage"].as_str()?.split_once('/')?.0.trim();
@@ -149,13 +146,10 @@ fn docker(line: &str, handles: &HashMap<String, usize>) -> Option<(usize, Usage)
     {
         return None;
     }
-    Some((
-        *index,
-        Usage {
-            cpu: cpu.to_owned(),
-            ram: ram.to_owned(),
-        },
-    ))
+    Some(Usage {
+        cpu: cpu.to_owned(),
+        ram: ram.to_owned(),
+    })
 }
 
 fn percent(text: &str) -> Option<f64> {

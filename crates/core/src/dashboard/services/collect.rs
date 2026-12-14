@@ -135,6 +135,9 @@ pub(super) fn read(
     let declarations = services::configured(worker.files, &workspace.root, Backend::Tmux)
         .then(|| tmux::declarations::load(worker.files, &workspace.root, diagnostics).ok())
         .flatten();
+    let processes = services::configured(worker.files, &workspace.root, Backend::ProcessCompose)
+        .then(|| services::process_compose::declarations::load(worker.files, &workspace.root, diagnostics).ok())
+        .flatten();
     let utility = |backend, scope: &str, name: &str| {
         backend == Backend::Tmux
             && declarations.as_ref().is_some_and(|decl| {
@@ -161,6 +164,7 @@ pub(super) fn read(
             for scope in &doc.envs {
                 for service in &scope.services {
                     let mut status = service.clone();
+                    let mut config = None;
                     if backend == Backend::Tmux {
                         let declaration = declarations.as_ref().and_then(|decl| {
                             let services = if scope.env == WORKSPACE_SCOPE {
@@ -171,6 +175,9 @@ pub(super) fn read(
                             services.iter().find(|s| s.name == status.name)
                         });
                         let health = declaration.and_then(|s| s.health.as_ref());
+                        config = declaration.map(|s| super::detail::Config::new(
+                            s.cwd.as_deref(), &s.cmd, health.map(|h| h.kind),
+                        ));
                         if status.state == State::Running
                             && health.is_none_or(|probe| probe.kind == HealthKind::Cmd)
                         {
@@ -184,8 +191,22 @@ pub(super) fn read(
                         {
                             inferred.push((snapshot.rows.len(), port));
                         }
+                    } else if backend == Backend::ProcessCompose && let Some(decl) = &processes {
+                        let list = if scope.env == WORKSPACE_SCOPE {
+                            &decl.workspace_services
+                        } else {
+                            &decl.services
+                        };
+                        config = list.iter().find(|s| s.name == status.name).map(|s| {
+                            super::detail::Config::new(
+                                s.cwd.as_deref(), &s.cmd, s.health.as_ref().map(|h| h.kind),
+                            )
+                        });
                     }
                     snapshot.rows.push(Row {
+                        config,
+                        sample_at: None,
+                        pid: None,
                         scope: scope.env.clone(),
                         backend,
                         utility: utility(backend, &scope.env, &status.name),
@@ -263,6 +284,9 @@ pub(super) fn read(
                     None => message.clone(),
                 };
                 snapshot.rows.push(Row {
+                    config: None,
+                    sample_at: None,
+                    pid: None,
                     scope: cell.target.scope.clone(),
                     backend: cell.backend,
                     utility: utility(cell.backend, &cell.target.scope, &declaration.name),

@@ -155,16 +155,43 @@ pub(crate) enum Ownership {
     },
 }
 
-/// The ownership of the containers whose `com.docker.compose.project.config_files` labels, one JSON string per
-/// non-empty line of `stdout`, are given: a container is this workspace's exactly when its label, split at `,`,
-/// holds the scope's compose file as an identical string. `Err` for a line that is no JSON string.
+/// Check exact spellings first so an exact match needs no filesystem lookup.
 fn ownership_of(stdout: &str, compose: &ComposeScope) -> Result<Ownership, ()> {
-    let file = compose.file.to_string_lossy();
+    ownership_with(stdout, compose, |_| false)
+}
+
+fn project_ownership(
+    stdout: &str,
+    compose: &ComposeScope,
+    host: &dyn ProviderHost,
+) -> Result<Ownership, ()> {
+    let exact = ownership_of(stdout, compose)?;
+    if exact == Ownership::Owned || !compose.file.is_absolute() {
+        return Ok(exact);
+    }
+    let Some(expected) = host.file_id(&compose.file) else {
+        return Ok(exact);
+    };
+    ownership_with(stdout, compose, |path| {
+        host.file_id(path)
+            .is_some_and(|held| (held.dev, held.ino) == (expected.dev, expected.ino))
+    })
+}
+
+/// Each container's JSON label must include the compose file among its comma-separated paths.
+fn ownership_with(
+    stdout: &str,
+    compose: &ComposeScope,
+    alias: impl Fn(&Path) -> bool,
+) -> Result<Ownership, ()> {
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
         let Ok(label) = serde_json::from_str::<String>(line.trim()) else {
             return Err(());
         };
-        if !label.split(',').any(|held| held == file) {
+        if !label.split(',').any(|held| {
+            let path = Path::new(held);
+            path.is_absolute() && (path.as_os_str() == compose.file.as_os_str() || alias(path))
+        }) {
             return Ok(Ownership::Foreign {
                 project: compose.project.clone(),
                 config_files: label,
@@ -462,7 +489,7 @@ fn check_ownership(
         interrupts: None,
     };
     let stdout = captured(call.programs.run(&docker), call.interrupts)?;
-    let Ok(ownership) = ownership_of(&String::from_utf8_lossy(&stdout), compose) else {
+    let Ok(ownership) = project_ownership(&String::from_utf8_lossy(&stdout), compose, call.host) else {
         let message = format!(
             "docker ps project check output could not be read for project {}",
             compose.project
@@ -1355,7 +1382,8 @@ fn collect_pairs(
     for (_, _, compose, found) in &collected {
         let labels: Vec<&str> = found.iter().map(|c| c.label.as_str()).collect();
         // Every label was read as a JSON string when the line was.
-        if let Ok(Ownership::Foreign { project, .. }) = ownership_of(&labels.join("\n"), compose)
+        if let Ok(Ownership::Foreign { project, .. }) =
+            project_ownership(&labels.join("\n"), compose, call.host)
             && !foreign.contains(&project)
         {
             foreign.push(project);

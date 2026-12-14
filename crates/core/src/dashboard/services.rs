@@ -3,16 +3,19 @@
 mod actions;
 pub(super) mod badges;
 mod collect;
+mod detail;
+mod logs;
 mod metrics;
 mod table;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ratatui_core::layout::{Constraint, Layout, Margin};
+use ratatui_core::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span};
+use ratatui_widgets::paragraph::{Paragraph, Wrap};
 
 use super::work::{Done, Outcome, Work, WorkKind};
 use super::{
@@ -25,7 +28,7 @@ use table::Section;
 
 const INTERVAL: Duration = Duration::from_secs(5);
 const HEADERS: [&str; 8] = [
-    "Environment",
+    "",
     "Service",
     "Provider",
     "State",
@@ -41,9 +44,20 @@ const STATES: [(&str, &str, Color); 4] = [
     ("unavailable", "n/a", Color::LightRed),
 ];
 
+fn legend() -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, (name, _, color)) in STATES.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(name, Style::new().fg(color)));
+    }
+    Line::from(spans)
+}
+
 pub(crate) enum Update {
     Status(Snapshot),
-    Metrics(Vec<(usize, metrics::Usage)>),
+    ObserverEnded,
     Action(actions::Completion),
 }
 
@@ -61,45 +75,6 @@ struct Problem {
     project: Option<String>,
 }
 
-impl Problem {
-    fn summary(&self, label: &str, more: usize, width: u16) -> Line<'static> {
-        let count = if more == 0 {
-            String::new()
-        } else {
-            format!(" +{more}")
-        };
-        let (summary, short, compact) = match &self.project {
-            Some(project) => (
-                format!("Docker: {} uses a different Compose file", clean(project)),
-                "Docker: Compose mismatch".to_owned(),
-                "Compose mismatch",
-            ),
-            None => {
-                let message = clean(&self.message);
-                let source = message
-                    .split_once(": ")
-                    .map_or("Service error", |(source, _)| source);
-                (message.clone(), source.to_owned(), "Service error")
-            }
-        };
-        let choices = [
-            format!(" {label} · {summary}{count} · 4 Diagnostics"),
-            format!(" {label} · {short}{count} · 4 Diagnostics"),
-            format!(" {label} · {short}{count} · 4 Diag"),
-            format!("{label} · {compact}{count} · 4 Diag"),
-            format!(" {label}{count} · 4 Diagnostics"),
-            format!("{label} · 4 Diag"),
-            "4 Diag".to_owned(),
-        ];
-        choices
-            .into_iter()
-            .map(Line::from)
-            .find(|line| line.width() <= usize::from(width))
-            .unwrap_or_else(|| Line::from("4"))
-            .style(Style::new().fg(Color::Yellow))
-    }
-}
-
 struct Row {
     scope: String,
     backend: Backend,
@@ -111,6 +86,9 @@ struct Row {
     session: Option<String>,
     sample: bool,
     usage: Option<metrics::Usage>,
+    sample_at: Option<Duration>,
+    pid: Option<u32>,
+    config: Option<detail::Config>,
 }
 
 fn clean(text: &str) -> String {
@@ -127,48 +105,6 @@ impl Row {
             State::Stopped => 1,
             State::Unknown => 2,
         }
-    }
-
-    fn context(&self) -> String {
-        if let Some(reason) = &self.unavailable {
-            return clean(reason);
-        }
-        if self.foreign {
-            return "tmux session belongs to another workspace".to_owned();
-        }
-        let mut parts = Vec::new();
-        let handle = self.status.handle.as_deref();
-        match (self.backend, self.status.state, handle) {
-            (Backend::Tmux, State::Unknown, _) => {
-                // The tmux provider reports unknown for an unmarked session.
-                parts.push("tmux ownership unverified".to_owned());
-                if let Some(session) = &self.session {
-                    parts.push(clean(session));
-                }
-            }
-            (Backend::Tmux, State::Stopped, None) => parts.push("No owned tmux pane".to_owned()),
-            (Backend::Tmux, _, Some(pane)) => {
-                parts.push(format!("Pane {}", clean(pane)));
-                if self.status.state == State::Stopped {
-                    parts.push("no child process".to_owned());
-                }
-            }
-            (Backend::ProcessCompose, _, Some(pid)) => parts.push(format!("PID {}", clean(pid))),
-            (Backend::Docker, _, Some(name)) => parts.push(format!("Container {}", clean(name))),
-            (Backend::Docker, State::Stopped, None) => parts.push("No container".to_owned()),
-            (_, State::Stopped, _) => parts.push("Inactive".to_owned()),
-            _ => parts.push("No process handle reported".to_owned()),
-        }
-        if self.utility {
-            parts.push("interactive pane".to_owned());
-        }
-        if let Some(since) = &self.status.since {
-            parts.push(format!("since {}", clean(since)));
-        }
-        if let Some(path) = &self.status.log_path {
-            parts.push(format!("log {}", clean(path)));
-        }
-        parts.join(" · ")
     }
 
     fn key(&self) -> (bool, &str, &str, Backend, Option<&str>) {
@@ -214,9 +150,18 @@ impl Row {
             Some(usage) => (Span::raw(usage.cpu.clone()), Span::raw(usage.ram.clone())),
             None => (Span::styled("—", muted), Span::styled("—", muted)),
         };
+        let name = clean(&self.status.name);
+        let (prefix, service) = if self.scope == WORKSPACE_SCOPE {
+            (Span::default(), Span::raw(name))
+        } else {
+            (
+                Span::styled(format!("{}/", clean(&self.scope)), muted),
+                Span::styled(name, Style::new().add_modifier(Modifier::BOLD)),
+            )
+        };
         [
-            Span::styled(clean(&self.scope), PALETTE.section()),
-            Span::raw(clean(&self.status.name)),
+            prefix,
+            service,
             Span::raw(provider),
             state,
             health,
@@ -230,8 +175,6 @@ impl Row {
 enum Phase {
     Idle,
     Reading,
-    Pending(metrics::Batch),
-    Sampling,
     Acting(String),
 }
 
@@ -241,6 +184,10 @@ pub(super) struct Services {
     sections: [Section; 2],
     focus: usize,
     phase: Phase,
+    metrics: metrics::Observers,
+    inventory_dirty: bool,
+    table_changed: bool,
+    detail: Option<detail::Detail>,
     due: Duration,
     stale: bool,
     feedback: Option<(Duration, Line<'static>)>,
@@ -254,13 +201,17 @@ impl Services {
             sections: [Section::new(true), Section::new(false)],
             focus: 0,
             phase: Phase::Idle,
+            metrics: metrics::Observers::default(),
+            inventory_dirty: false,
+            table_changed: false,
+            detail: None,
             due: Duration::ZERO,
             stale: false,
             feedback: None,
         }
     }
 
-    fn replace(&mut self, mut data: Snapshot, session: &mut Session<'_>) {
+    fn replace(&mut self, data: Snapshot, session: &mut Session<'_>) {
         for problem in data.problems.iter().rev() {
             if !self.data.problems.contains(problem) {
                 super::history::service_problem(session, &problem.message);
@@ -272,20 +223,6 @@ impl Services {
             self.data.problems = data.problems;
             return;
         }
-        let previous = &self.data.rows;
-        // Keep the last sample visible until its replacement arrives, only for the same instance.
-        for row in &mut data.rows {
-            if row.status.state == State::Running
-                && row.sample
-                && let Ok(i) = previous.binary_search_by(|old| old.key().cmp(&row.key()))
-                && previous[i].status.since == row.status.since
-            {
-                row.usage = previous[i].usage.clone();
-            }
-        }
-        if let Some(batch) = metrics::Batch::new(&data) {
-            self.phase = Phase::Pending(batch);
-        }
         self.data = data;
     }
 
@@ -296,7 +233,50 @@ impl Services {
     }
 
     fn selected(&self) -> Option<&Row> {
+        if let Some(detail) = &self.detail {
+            return detail.row(&self.data);
+        }
         self.sections[self.focus].selected(&self.data.rows)
+    }
+
+    fn rebuild(&mut self) {
+        // Keep the original cursor and viewport frozen until Esc. Rebuild once
+        // against the latest inventory using the section's identity restoration.
+        if self.detail.is_none() {
+            self.inventory_dirty = false;
+            for section in &mut self.sections {
+                section.rebuild(&self.data.rows);
+            }
+            if self.sections[self.focus].is_empty() {
+                self.switch();
+            }
+        }
+    }
+
+    // The inventory owns the sole status poll and sampler for the session.
+    // Background samples need no table formatting until the next visible tick.
+    fn poll(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        if self.stale {
+            if self.metrics.stop(self.id, work) {
+                for row in &mut self.data.rows {
+                    row.usage = None;
+                    row.pid = None;
+                    row.sample_at = None;
+                }
+                self.inventory_dirty = true;
+            }
+        } else if !self.data.rows.is_empty() || self.metrics.active() {
+            self.inventory_dirty |= self.metrics.tick(self.id, now, &mut self.data, work);
+        }
+        if matches!(self.phase, Phase::Idle) && now >= self.due {
+            self.phase = Phase::Reading;
+            work.start(
+                self.id,
+                WorkKind::Refresh,
+                "dashboard service status",
+                collect::status,
+            );
+        }
     }
 
     fn action(&self) -> Option<actions::Action> {
@@ -315,6 +295,18 @@ impl Screen for Services {
         ScreenKind::Services
     }
 
+    fn needs_redraw(&mut self, last: Duration, now: Duration) -> bool {
+        let expired = self.feedback.as_ref().is_some_and(|(until, _)| now >= *until);
+        if expired {
+            self.feedback = None;
+        }
+        let changed = match &mut self.detail {
+            Some(detail) => !self.stale && detail.changed(&self.data, &self.metrics, last, now),
+            None => std::mem::take(&mut self.table_changed),
+        };
+        changed || (expired && !matches!(self.phase, Phase::Acting(_)))
+    }
+
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
         if !matches!(self.phase, Phase::Idle) || now >= self.due {
             return Some(Line::default());
@@ -327,40 +319,59 @@ impl Screen for Services {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let area = session.content(frame, self.kind()).inner(Margin::new(1, 0));
+        let area = session.content(frame, self.kind());
+        // Match the Agent Matrix: up to 160 content cells plus the left rail.
+        let width = (area.width.saturating_sub(3).min(160) + 1).min(area.width);
+        let area = Rect {
+            x: area.x + (area.width - width) / 2,
+            width,
+            ..area
+        };
         if area.is_empty() {
             return;
         }
-        let rows = &self.data.rows;
         let now = session.clock.monotonic();
-        let message = if let Some(problem) = self.data.problems.first() {
-            let label = if self.stale {
-                "Last snapshot"
-            } else if rows.iter().all(|row| row.unavailable.is_some()) {
-                "Unavailable"
-            } else {
-                "Partial"
-            };
-            problem.summary(label, self.data.problems.len() - 1, area.width)
-        } else if let Some(warning) = &self.data.warning {
+        let feedback = match &self.phase {
+            Phase::Acting(text) => Some(Line::styled(text.clone(), PALETTE.accent())),
+            _ => self.feedback.as_ref().filter(|(until, _)| now < *until)
+                .map(|(_, line)| line.clone()),
+        };
+        if let Some(detail) = &mut self.detail {
+            detail.draw(frame, area, session, &self.data, &self.metrics, self.stale, feedback);
+            return;
+        }
+        let legend = legend();
+        let legend_height = super::workspace::wrapped_height(
+            &legend,
+            area.width,
+            area.height.saturating_sub(3),
+        );
+        let [area, legend_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(legend_height)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(legend)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: false }),
+            legend_area,
+        );
+        let rows = &self.data.rows;
+        let warning = self.data.warning.as_ref().map(|warning| {
             Line::styled(
                 format!(" {}", clean(warning)),
                 Style::new().fg(Color::Yellow),
             )
-        } else if rows.is_empty() {
-            let text = if matches!(self.phase, Phase::Reading) {
-                "Reading service status…"
-            } else {
-                "No services configured"
-            };
-            Line::styled(text, PALETTE.columns()).centered()
-        } else {
-            Line::styled(
-                " Docker: sample  ·  Local trees: ps %CPU, summed RSS  ·  — unavailable",
-                Style::new().add_modifier(Modifier::DIM),
-            )
-        };
+        });
         if rows.is_empty() {
+            let message = feedback.or(warning).unwrap_or_else(|| {
+                let text = if !self.data.problems.is_empty() {
+                    "Service status unavailable"
+                } else if matches!(self.phase, Phase::Reading) {
+                    "Reading service status…"
+                } else {
+                    "No services configured"
+                };
+                Line::styled(text, PALETTE.columns()).centered()
+            });
             let height = if area.height >= 5 {
                 3
             } else {
@@ -376,11 +387,14 @@ impl Screen for Services {
             frame.render_widget(message, inner);
             return;
         }
-        let notes = if area.height >= 8 {
-            2
+        let message = warning.filter(|_| self.data.problems.is_empty());
+        let lines: Vec<_> = if area.height < 8 {
+            feedback.or(message).into_iter().collect()
         } else {
-            u16::from(area.height >= 5)
+            feedback.into_iter().chain(message).collect()
         };
+        let notes = u16::from(area.height >= 5 && !lines.is_empty())
+            + u16::from(area.height >= 8 && lines.len() == 2);
         let [body, info] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(notes)]).areas(area);
         let height = if body.height >= 13 {
@@ -397,34 +411,7 @@ impl Screen for Services {
         self.sections[0].draw(frame, workspace, self.focus == 0, height);
         self.sections[1].draw(frame, features, self.focus == 1, height);
 
-        let feedback = match &self.phase {
-            Phase::Acting(text) => Some(Line::styled(text.clone(), PALETTE.accent())),
-            _ => self
-                .feedback
-                .as_ref()
-                .filter(|(until, _)| now < *until)
-                .map(|(_, line)| line.clone()),
-        };
-        let context = match self.selected() {
-            Some(row) if row.unavailable.is_some() && self.data.problems.len() == 1 => {
-                format!("{} · provider status unavailable", clean(&row.status.name))
-            }
-            Some(row) => row.context(),
-            None => "All services stopped · Enter to expand".to_owned(),
-        };
-        let context = Line::styled(format!(" {context}"), PALETTE.columns());
-        let lines = if notes == 2 {
-            vec![feedback.unwrap_or(context), message]
-        } else {
-            vec![feedback.unwrap_or({
-                if self.data.problems.is_empty() {
-                    context
-                } else {
-                    message
-                }
-            })]
-        };
-        frame.render_widget(ratatui_widgets::paragraph::Paragraph::new(lines), info);
+        frame.render_widget(Paragraph::new(lines), info);
     }
 
     fn on_done(
@@ -433,36 +420,36 @@ impl Screen for Services {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        self.phase = Phase::Idle;
-        self.due = session.clock.monotonic() + INTERVAL;
         match done.outcome {
             Outcome::Services(Update::Status(data)) => {
+                self.phase = Phase::Idle;
+                self.due = session.clock.monotonic() + INTERVAL;
                 session.badges = badges::Badges::from_snapshot(&data);
                 self.replace(data, session);
+                if let Some(detail) = &mut self.detail {
+                    detail.reconcile(self.id, &self.data, self.stale, work);
+                }
+                self.metrics.changed();
             }
             Outcome::Services(Update::Action(result)) => {
+                self.phase = Phase::Idle;
                 self.feedback =
                     Some((session.clock.monotonic() + INTERVAL, result.report(session)));
                 self.due = Duration::ZERO;
                 work.observe_services = true;
             }
-            Outcome::Services(Update::Metrics(samples)) => {
-                for row in &mut self.data.rows {
-                    row.usage = None;
-                }
-                for (index, usage) in samples {
-                    self.data.rows[index].usage = Some(usage);
-                }
-            }
+            Outcome::Services(Update::ObserverEnded) => return Transition::Stay,
             other => other.dropped(session),
         }
-        for section in &mut self.sections {
-            section.rebuild(&self.data.rows);
-        }
-        if self.sections[self.focus].is_empty() {
-            self.switch();
-        }
+        self.rebuild();
         Transition::Stay
+    }
+
+    fn hidden(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        if let Some(detail) = &mut self.detail {
+            detail.stop(self.id, work);
+        }
+        self.poll(now, work);
     }
 
     fn on_tick(
@@ -472,24 +459,15 @@ impl Screen for Services {
         work: &mut Work<'_, '_>,
     ) -> Transition {
         work.observe_services = false;
-        if matches!(self.phase, Phase::Idle | Phase::Pending(_)) && now >= self.due {
-            self.phase = Phase::Reading;
-            work.start(
-                self.id,
-                WorkKind::Refresh,
-                "dashboard service status",
-                collect::status,
-            );
-        } else if matches!(self.phase, Phase::Pending(_))
-            && let Phase::Pending(batch) = std::mem::replace(&mut self.phase, Phase::Sampling)
+        self.poll(now, work);
+        if self.inventory_dirty && self.detail.is_none() {
+            self.table_changed = true;
+            self.rebuild();
+        }
+        if !self.stale && !self.due.is_zero() && !matches!(self.phase, Phase::Acting(_))
+            && let Some(detail) = &mut self.detail
         {
-            let root = self.data.root.clone();
-            work.start(
-                self.id,
-                WorkKind::Refresh,
-                "dashboard service metrics",
-                move |ports, _| batch.sample(ports, &root),
-            );
+            detail.tick(self.id, &self.data, work);
         }
         Transition::Stay
     }
@@ -500,7 +478,7 @@ impl Screen for Services {
         _: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        if action.0 == "services.observe" && matches!(self.phase, Phase::Idle | Phase::Pending(_)) {
+        if action.0 == "services.observe" && matches!(self.phase, Phase::Idle) {
             self.phase = Phase::Reading;
             work.start(
                 self.id,
@@ -517,6 +495,13 @@ impl Screen for Services {
     }
 
     fn takes(&self, key: Key) -> bool {
+        if key.modifiers == Modifiers::default() {
+            match key.code {
+                KeyCode::Enter => return self.detail.is_none(),
+                KeyCode::Esc | KeyCode::Char('f') => return self.detail.is_some(),
+                _ => {}
+            }
+        }
         let ctrl = Modifiers {
             ctrl: true,
             ..Modifiers::default()
@@ -530,12 +515,11 @@ impl Screen for Services {
             || key.modifiers == Modifiers::default()
                 && matches!(
                     key.code,
-                    KeyCode::Char('q' | 'r' | 'j' | 'k' | 's' | 'R')
+                    KeyCode::Char('q' | 'r' | 'j' | 'k' | 'u' | 'd' | 'R')
                         | KeyCode::Up
                         | KeyCode::Down
                         | KeyCode::Tab
                         | KeyCode::BackTab
-                        | KeyCode::Enter
                         | KeyCode::PageUp
                         | KeyCode::PageDown
                         | KeyCode::Home
@@ -555,25 +539,63 @@ impl Screen for Services {
             return None;
         }
         match key.code {
-            KeyCode::Char('q') => return Some(Transition::Quit),
+            KeyCode::Char('q') if self.detail.is_none() => return Some(Transition::Quit),
             KeyCode::Char('r') => self.due = Duration::ZERO,
+            KeyCode::Enter => {
+                if let Some(row) = self.selected() {
+                    self.detail = Some(detail::Detail::new(&self.data, row));
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if let Some(mut detail) = self.detail.take() {
+                    detail.stop(self.id, work);
+                }
+                self.rebuild();
+            }
+            code if self.detail.is_some() && !matches!(code, KeyCode::Char('u' | 'R' | 'd')) => {
+                if let Some(detail) = &mut self.detail {
+                    detail.navigate(code);
+                }
+            }
             KeyCode::Tab | KeyCode::BackTab => self.switch(),
             KeyCode::Char('j' | 'k') if key.modifiers.ctrl => self.switch(),
-            KeyCode::Enter => self.sections[self.focus].toggle(&self.data.rows),
-            KeyCode::Char(key @ ('s' | 'R')) => {
+            KeyCode::Char(key @ ('u' | 'R' | 'd')) => {
                 let now = session.clock.monotonic();
-                if let Some(action) = self.action()
-                    && action.key() == key
+                let action = match key {
+                    'd' => actions::Action::Stop,
+                    'R' => actions::Action::Restart,
+                    _ => actions::Action::Start,
+                };
+                let busy = session.init.is_running() || work.mutation_running();
+                if self.action().is_some_and(|a| a.permits(action))
                     && now < self.due
-                    && !session.init.is_running()
+                    && !busy
                     && let Some(row) = self.selected()
                 {
-                    self.phase = Phase::Acting(action.start(self.id, &self.data, row, work));
+                    let progress = action.start(self.id, &self.data, row, work);
+                    let index = self.data.rows.iter().position(|item| std::ptr::eq(item, row));
+                    self.phase = Phase::Acting(progress);
+                    if let Some(detail) = &mut self.detail {
+                        detail.stop(self.id, work);
+                    }
+                    if let Some(index) = index {
+                        // Only a fresh status can re-admit this instance, even if its handle survives.
+                        self.data.rows[index].sample = false;
+                        self.data.rows[index].usage = None;
+                        self.data.rows[index].sample_at = None;
+                        self.data.rows[index].pid = None;
+                        self.metrics.reconcile(self.id, &self.data, work);
+                        self.rebuild();
+                    }
                 } else if !matches!(self.phase, Phase::Acting(_)) {
                     self.feedback = Some((
                         now + Duration::from_secs(2),
                         Line::styled(
-                            " Action unavailable · select a current individual service",
+                            if busy {
+                                " Wait for the current workspace operation to finish".to_owned()
+                            } else {
+                                format!(" {} unavailable · check service state and selection", action.label())
+                            },
                             Style::new().fg(Color::Yellow),
                         ),
                     ));
@@ -593,24 +615,30 @@ impl Screen for Services {
             code,
             modifiers: Modifiers::default(),
         };
-        let mut entries = vec![
-            (plain(KeyCode::Tab), "Tab".into(), "Focus"),
-            (plain(KeyCode::Char('j')), "j/k".into(), "Select"),
-        ];
-        if let Some(label) = self.sections[self.focus].toggle_label() {
-            entries.push((plain(KeyCode::Enter), "Enter".into(), label));
-        }
-        if let Some(action) = self.action() {
+        let mut entries = if self.detail.is_some() {
+            vec![
+                (plain(KeyCode::Esc), "Esc/q".into(), "Back"),
+                (plain(KeyCode::Char('j')), "j/k".into(), "Scroll"),
+                (plain(KeyCode::Char('f')), "f".into(), "Follow"),
+            ]
+        } else {
+            vec![
+                (plain(KeyCode::Tab), "Tab".into(), "Focus"),
+                (plain(KeyCode::Char('j')), "j/k".into(), "Select"),
+                (plain(KeyCode::Enter), "Enter".into(), "Details"),
+            ]
+        };
+        for action in [actions::Action::Start, actions::Action::Stop, actions::Action::Restart] {
             entries.push((
                 plain(KeyCode::Char(action.key())),
                 action.key().to_string(),
                 action.label(),
             ));
         }
-        entries.extend([
-            (plain(KeyCode::Char('r')), "r".into(), "Refresh"),
-            (plain(KeyCode::Char('q')), "q".into(), "Quit"),
-        ]);
+        entries.push((plain(KeyCode::Char('r')), "r".into(), "Refresh"));
+        if self.detail.is_none() {
+            entries.push((plain(KeyCode::Char('q')), "q".into(), "Quit"));
+        }
         entries
     }
 }

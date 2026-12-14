@@ -610,6 +610,13 @@ impl Screen for HistoryScreen {
         if area.is_empty() {
             return;
         }
+        // Match Agent Matrix and Services: 160 content cells plus the left rail.
+        let width = area.width.min(160 + 1);
+        let area = Rect {
+            x: area.x + (area.width - width) / 2,
+            width,
+            ..area
+        };
         let height = if area.height >= 6 {
             3
         } else {

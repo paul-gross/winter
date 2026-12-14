@@ -627,6 +627,11 @@ impl WorktreeDetail {
         );
     }
 
+    fn waiting(&self) -> bool {
+        self.header.is_none()
+            || self.pending.as_deref() == Some(self.focused.as_deref().unwrap_or_default())
+    }
+
     fn refreshed(
         &mut self,
         (state, failures): (EnvState, Vec<TargetFailure>),
@@ -864,6 +869,22 @@ impl Screen for WorktreeDetail {
         ScreenKind::Worktree
     }
 
+    fn badges_changed(
+        &self,
+        old: &super::services::badges::Badges,
+        new: &super::services::badges::Badges,
+    ) -> bool {
+        old.get(&self.env) != new.get(&self.env)
+    }
+
+    fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
+        let showing_detail = self
+            .detail
+            .as_ref()
+            .is_some_and(|d| Some(&d.name) == self.focused.as_ref());
+        !showing_detail && self.waiting()
+    }
+
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
         Some(refresh_status(&self.poll, now))
     }
@@ -903,10 +924,9 @@ impl Screen for WorktreeDetail {
                 }
                 _ => None,
             };
-            let waiting = self.header.is_none() || self.pending.as_deref() == Some(name);
             let partial = panels::Partial {
                 dirty,
-                spinner: waiting.then(|| spinner_frame(Duration::ZERO, now)),
+                spinner: self.waiting().then(|| spinner_frame(Duration::ZERO, now)),
             };
             self.graph_page = panels::draw(
                 frame,

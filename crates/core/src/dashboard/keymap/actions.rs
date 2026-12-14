@@ -29,6 +29,10 @@ const fn action(
 use ScreenKind::{Agents, Standalone, Workspace, Worktree};
 pub(crate) const ACTIONS: &[Action] = &[
     action("workspace.refresh", Workspace, "r", Some("Refresh")),
+    action("workspace.ws_fetch_all", Workspace, "F", Some("Fetch all")),
+    action("workspace.ws_init_all", Workspace, "I", Some("Init all")),
+    action("workspace.ws_pull_all", Workspace, "P", Some("Pull all")),
+    action("workspace.ws_merge_all", Workspace, "M", Some("Merge {main}")),
     action("workspace.open_log", Workspace, "", None),
     action(
         "workspace.cycle_layout",

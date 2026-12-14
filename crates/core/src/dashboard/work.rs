@@ -49,7 +49,18 @@ pub(crate) enum WorkKind {
     Detail,
     Matrix,
     ServiceAction,
+    ServiceDiscovery,
+    ServiceUsage,
+    ServiceLogs,
+    DockerStats,
     Init,
+    Repository,
+}
+
+impl WorkKind {
+    fn mutates(self) -> bool {
+        matches!(self, Self::Repository | Self::Init | Self::ServiceAction)
+    }
 }
 
 /// A finished piece of work: its ticket, what it produced, and what its worker's diagnostics wrote.
@@ -71,6 +82,7 @@ pub(crate) enum Outcome {
         read: Result<RepoDetail, Cause>,
     },
     Init(super::agents::init::InitEnd),
+    Repository(super::workspace::operations::Report),
     Standalone(Option<Result<RepoDetail, Cause>>),
     /// A matrix load, or `None` when cancelled before reading.
     Matrix(Option<Result<crate::agent_cells::Tables, crate::termination::ConfigError>>),
@@ -88,6 +100,7 @@ impl Outcome {
             }
             Outcome::Matrix(_) | Outcome::Services(_) => {}
             Outcome::Init(_)
+            | Outcome::Repository(_)
             | Outcome::Overview(_)
             | Outcome::Environment(..)
             | Outcome::RepoDetail { .. }
@@ -213,7 +226,13 @@ impl<'scope, 'env> Work<'scope, 'env> {
         }
     }
 
-    /// Only the explicit reconciliation action may hand a worker the write side.
+    /// The event loop admits one mutation across all tabs, including held and draining workers.
+    pub(super) fn mutation_running(&self) -> bool {
+        self.workers.iter().any(|(ticket, _)| ticket.kind.mutates())
+            || self.pending.keys().any(|(_, kind)| kind.mutates())
+    }
+
+    /// Explicit repository and reconciliation actions may hand a worker the write side.
     pub(crate) fn start_mutating(
         &mut self,
         screen: u64,
@@ -238,6 +257,23 @@ impl<'scope, 'env> Work<'scope, 'env> {
     #[cfg(test)]
     pub(crate) fn idle(&self) -> bool {
         self.workers.is_empty() && self.pending.is_empty()
+    }
+
+    pub(super) fn linux(&self) -> bool {
+        self.ports.host.os() == "linux"
+    }
+
+    /// Long-lived observers must drain completely before their replacement starts.
+    pub(super) fn vacant(&self, screen: u64, kind: WorkKind) -> bool {
+        self.alive((screen, kind)) == 0 && !self.pending.contains_key(&(screen, kind))
+    }
+
+    pub(super) fn cancel(&mut self, screen: u64, kind: WorkKind) {
+        let key = (screen, kind);
+        self.pending.remove(&key);
+        if let Some((_, flag)) = self.latest.get(&key) {
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Whether the latest work of (`screen`, `kind`) has not yet sent its `Done`.

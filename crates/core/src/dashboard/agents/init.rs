@@ -34,6 +34,10 @@ impl InitRun {
     pub(crate) fn finished(&self) -> u64 {
         self.finished
     }
+
+    pub(crate) fn reconciled(&mut self) {
+        self.finished += 1;
+    }
 }
 
 pub(crate) enum InitEnd {
@@ -98,6 +102,16 @@ pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
             Severity::Warning,
             "ws init",
             "winter ws init is still running",
+            5,
+        );
+        return;
+    }
+    if work.mutation_running() {
+        notify(
+            session,
+            Severity::Warning,
+            "ws init",
+            "Wait for the current workspace operation to finish",
             5,
         );
         return;
@@ -175,7 +189,7 @@ pub(crate) fn tick(now: Duration, session: &mut Session<'_>) {
 
 pub(crate) fn finish(end: InitEnd, session: &mut Session<'_>) {
     session.init.running = None;
-    session.init.finished += 1;
+    session.init.reconciled();
     match end {
         InitEnd::Complete => notify(
             session,

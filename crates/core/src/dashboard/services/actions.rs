@@ -25,9 +25,10 @@ use crate::services::{self, ReadDeclared};
 pub(super) enum Action {
     Start,
     Restart,
+    Stop,
 }
 
-fn literal(value: &str) -> bool {
+pub(super) fn literal(value: &str) -> bool {
     !value.is_empty()
         && !is_glob(value)
         && value.trim() == value
@@ -61,17 +62,23 @@ impl Action {
         }
     }
 
+    pub fn permits(self, requested: Self) -> bool {
+        self == requested || (self == Self::Restart && requested == Self::Stop)
+    }
+
     pub fn key(self) -> char {
         match self {
-            Self::Start => 's',
+            Self::Start => 'u',
             Self::Restart => 'R',
+            Self::Stop => 'd',
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Start => "Start",
+            Self::Start => "Up",
             Self::Restart => "Restart",
+            Self::Stop => "Down",
         }
     }
 
@@ -87,7 +94,12 @@ impl Action {
             session: row.session.clone(),
         };
         let target = format!("{}/{}", request.scope, request.name);
-        let progress = format!(" {}ing {}…", self.label(), clean(&target));
+        let verb = match self {
+            Self::Start => "Starting",
+            Self::Stop => "Stopping",
+            Self::Restart => "Restarting",
+        };
+        let progress = format!(" {verb} {}…", clean(&target));
         work.start(
             id,
             WorkKind::ServiceAction,
@@ -153,7 +165,7 @@ impl Request {
             || row.status.handle != self.handle
             || row.status.since != self.since
             || row.session != self.session
-            || Action::available(&fresh, row) != Some(self.action)
+            || !Action::available(&fresh, row).is_some_and(|a| a.permits(self.action))
         {
             return Err(Failure::Changed);
         }
@@ -197,9 +209,11 @@ impl Request {
             return Err(Failure::Changed);
         }
         match self.action {
-            Action::Start => {
-                let verb = Verb::Up {
-                    budget: Duration::from_secs(120),
+            Action::Start | Action::Stop => {
+                let verb = if self.action == Action::Stop {
+                    Verb::Down
+                } else {
+                    Verb::Up { budget: Duration::from_secs(120) }
                 };
                 let Dispatched::Ran {
                     cells,
@@ -248,6 +262,10 @@ impl Request {
         }
         if String::from_utf8_lossy(&output).lines().any(|line| {
             line.starts_with("nothing to start in session ")
+                || line.starts_with("nothing to stop in session ")
+                || line.starts_with("no running session ")
+                || line.ends_with("nothing was stopped")
+                || line.ends_with("nothing stopped")
                 || line.ends_with(", nothing restarted")
                 || line.ends_with(", nothing started")
                 || (self.backend == Backend::Tmux

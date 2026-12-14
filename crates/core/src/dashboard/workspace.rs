@@ -28,6 +28,7 @@ use crate::status::Probed;
 use crate::trace::roots;
 use time::OffsetDateTime;
 
+pub(super) mod operations;
 mod snow;
 pub(super) use snow::Snow;
 
@@ -283,6 +284,7 @@ pub(crate) struct WorkspaceScreen {
     table_page: usize,
     grid_page: usize,
     poll: Poll,
+    operation: Option<operations::Running>,
 }
 
 enum View {
@@ -319,6 +321,7 @@ impl WorkspaceScreen {
             table_page: 1,
             grid_page: 1,
             poll: Poll::new(),
+            operation: None,
         }
     }
 
@@ -815,23 +818,6 @@ fn legend() -> Line<'static> {
     Line::from(spans)
 }
 
-fn service_legend() -> Line<'static> {
-    use super::services::badges::Badge;
-
-    let mut spans = vec![Span::styled("Services:", super::PALETTE.section())];
-    for (badge, explanation) in [
-        (Badge::Down, " down"),
-        (Badge::Partial, " partial"),
-        (Badge::Up, " up"),
-        (Badge::Unknown, " unknown"),
-    ] {
-        spans.push(Span::raw(" "));
-        spans.push(badge.span());
-        spans.push(Span::styled(explanation, dim()));
-    }
-    Line::from(spans)
-}
-
 /// Measure using the same word wrapping and cell widths as the paragraph that will be drawn.
 pub(crate) fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
     if width == 0 || limit == 0 {
@@ -861,7 +847,24 @@ impl Screen for WorkspaceScreen {
         ScreenKind::Workspace
     }
 
+    fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
+        self.overview().is_none()
+    }
+
+    fn badges_changed(
+        &self,
+        old: &super::services::badges::Badges,
+        new: &super::services::badges::Badges,
+    ) -> bool {
+        self.overview().is_some_and(|overview| {
+            overview.environments.iter().any(|env| old.get(&env.name) != new.get(&env.name))
+        })
+    }
+
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
+        if let Some(operation) = &self.operation {
+            return Some(operation.status(now));
+        }
         Some(workspace_refresh_status(&self.poll, now))
     }
 
@@ -881,10 +884,6 @@ impl Screen for WorkspaceScreen {
             layout_name(layout).to_owned()
         };
         let legend_line = legend();
-        let service_key = (!o.environments.is_empty()).then(service_legend);
-        let key_height = service_key
-            .as_ref()
-            .map_or(0, |line| wrapped_height(line, body.width, body.height));
         let stale = match &self.view {
             View::Shown { stale: Some(t), .. } => format!(
                 "stale since {:02}:{:02}:{:02} ",
@@ -906,34 +905,14 @@ impl Screen for WorkspaceScreen {
             body.width.saturating_sub(status_width),
             body.height,
         );
-        let mut service = vec![Span::styled("Services  ", super::PALETTE.section())];
-        if o.environments.is_empty() {
-            service.push(Span::styled("No worktrees", dim()));
-        }
-        for e in &o.environments {
-            service.push(session.badges.get(&e.name));
-            service.push(Span::raw(format!(" {}  ", one_line(&e.name))));
-        }
-        let service = Line::from(service);
-        let services_height = wrapped_height(&service, body.width, 6).saturating_add(1);
         let max_rows = usize::from(self.launch.config.standalone_max_rows);
         let table_height = (o.table.len().min(max_rows) as u16).saturating_add(1);
-        let [
-            label1,
-            table_area,
-            label2,
-            grid_area,
-            status,
-            key_area,
-            services,
-        ] = Layout::vertical([
+        let [label1, table_area, label2, grid_area, status] = Layout::vertical([
             Constraint::Length(3),
             Constraint::Length(table_height),
             Constraint::Length(3),
             Constraint::Min(0),
             Constraint::Length(legend_height),
-            Constraint::Length(key_height),
-            Constraint::Length(services_height),
         ])
         .areas(body);
         let margin = ratatui_core::layout::Margin {
@@ -1117,22 +1096,6 @@ impl Screen for WorkspaceScreen {
             Paragraph::new(status_line).alignment(Alignment::Right),
             refresh_area,
         );
-        if let Some(key) = service_key {
-            frame.render_widget(
-                Paragraph::new(key)
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: false }),
-                key_area,
-            );
-        }
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from("─".repeat(usize::from(services.width))),
-                service,
-            ])
-            .wrap(Wrap { trim: false }),
-            services,
-        );
         self.table_scroll = table_scroll;
         self.table_scroll_max = table_scroll_max;
         self.table_offset = state.offset();
@@ -1151,8 +1114,12 @@ impl Screen for WorkspaceScreen {
         if let Some(key) = action.focus_key() {
             return self.on_key(key, session, work).unwrap_or(Transition::Stay);
         }
+        if let Some(operation) = operations::Operation::from_action(action) {
+            self.start_operation(operation, session, work);
+            return Transition::Stay;
+        }
         match action.0 {
-            "workspace.refresh" => {
+            "workspace.refresh" if self.operation.is_none() => {
                 // Keep the first fetch single-flight while the loading view is visible.
                 if self.overview().is_some() || !work.running(self.id, WorkKind::Refresh) {
                     self.refresh(session.clock.monotonic(), work);
@@ -1284,6 +1251,9 @@ impl Screen for WorkspaceScreen {
     }
 
     fn handles(&self, action: ActionId) -> bool {
+        if operations::Operation::from_action(action).is_some() {
+            return true;
+        }
         matches!(
             action.0,
             "workspace.refresh"
@@ -1301,11 +1271,18 @@ impl Screen for WorkspaceScreen {
         &mut self,
         done: Done,
         session: &mut Session<'_>,
-        _: &mut Work<'_, '_>,
+        work: &mut Work<'_, '_>,
     ) -> Transition {
-        let Outcome::Overview(result) = done.outcome else {
-            done.outcome.dropped(session);
-            return Transition::Stay;
+        let result = match done.outcome {
+            Outcome::Overview(result) => result,
+            Outcome::Repository(report) => {
+                self.finish_operation(report, session, work);
+                return Transition::Stay;
+            }
+            other => {
+                other.dropped(session);
+                return Transition::Stay;
+            }
         };
         let (config, result) = match result {
             Ok(mut o) => (o.config_failure.take(), Ok(o)),
@@ -1384,6 +1361,9 @@ impl Screen for WorkspaceScreen {
         _: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
+        if self.operation.is_some() {
+            return Transition::Stay;
+        }
         // Workspace polls skip deadlines reached while busy; details retain their existing Poll policy.
         let running = work.running(self.id, WorkKind::Refresh);
         if running && self.poll.begun && now >= self.poll.next {

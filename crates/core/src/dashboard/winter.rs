@@ -21,7 +21,8 @@ impl Screen for Winter {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let body = session.content(frame, self.kind());
+        let mut body = session.content(frame, self.kind());
+        body.height = body.height.saturating_sub(1);
         session
             .clock
             .snow
@@ -75,6 +76,15 @@ impl Screen for Winter {
     }
 
     fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        Vec::new()
+        let plain = |ch| Key {
+            code: KeyCode::Char(ch),
+            modifiers: Modifiers::default(),
+        };
+        vec![
+            (plain('h'), "h/l".into(), "Direction"),
+            (plain('j'), "j".into(), "Slower"),
+            (plain('k'), "k".into(), "Faster"),
+            (plain('q'), "q".into(), "Quit"),
+        ]
     }
 }
