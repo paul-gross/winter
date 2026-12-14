@@ -297,11 +297,10 @@ mod tests {
         let failures = exits
             .iter()
             .map(|&exit| {
-                let failure = ProviderFailure {
-                    exit,
-                    message: "it failed".to_owned(),
-                };
-                (Backend::Tmux, failure)
+                (
+                    Backend::Tmux,
+                    ProviderFailure::new(exit, "it failed".to_owned()),
+                )
             })
             .collect();
         ending(Ok(LogsEnd::Ran {

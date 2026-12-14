@@ -101,6 +101,7 @@ impl PcDeclarationError {
             }
         };
         ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: format!("{file}{self}"),
         }

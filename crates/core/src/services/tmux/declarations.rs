@@ -155,6 +155,7 @@ impl DeclarationError {
             }
         };
         ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: format!("{file}{self}\nFix the named key; `{LIST_SESSIONS}` shows what runs."),
         }

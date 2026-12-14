@@ -40,9 +40,24 @@ impl Address {
     }
 }
 
+impl ClientRoute {
+    pub fn observed(backend: Backend, launch: &crate::scope_env::LaunchEnvironment) -> Self {
+        if backend == Backend::Docker
+            && launch.env.iter().any(|(key, _)| {
+                key.starts_with("DOCKER_") || matches!(key.as_str(), "PATH" | "HOME")
+            })
+        {
+            Self::ScopedDocker
+        } else {
+            Self::Invocation
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Instance {
     pub handle: Option<String>,
+    pub runtime_id: Option<String>,
     since: Option<String>,
     session: Option<String>,
     state: State,
@@ -53,6 +68,7 @@ impl From<&Row> for Instance {
     fn from(row: &Row) -> Self {
         Self {
             handle: row.status.handle.clone(),
+            runtime_id: row.status.runtime_id.clone(),
             since: row.status.since.clone(),
             session: row.session.clone(),
             state: row.status.state,
@@ -134,6 +150,7 @@ mod tests {
             foreign: false,
             utility: false,
             status: ServiceStatus {
+                runtime_id: None,
                 name: "api".into(),
                 state: State::Running,
                 health: Health::Unknown,
@@ -168,6 +185,15 @@ mod tests {
         assert!(selected.verify(&snapshot).is_none());
 
         snapshot.rows[0] = running();
+        snapshot.rows[0].status.since = None;
+        snapshot.rows[0].status.runtime_id = Some("a".repeat(64));
+        let selected = Selection::new(&snapshot, &snapshot.rows[0]);
+        snapshot.rows[0].status.runtime_id = Some("b".repeat(64));
+        assert!(selected.address.matches(&snapshot.rows[0]));
+        assert!(selected.verify(&snapshot).is_none());
+
+        snapshot.rows[0] = running();
+        let selected = Selection::new(&snapshot, &snapshot.rows[0]);
         snapshot.rows.push(running());
         assert!(selected.verify(&snapshot).is_none());
 

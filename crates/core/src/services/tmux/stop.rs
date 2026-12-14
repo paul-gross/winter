@@ -39,6 +39,7 @@ pub(super) fn down(call: &mut Invocation<'_, '_>, target: &Target) -> Result<(),
             Ok(())
         }
         Ownership::Unmarked => Err(ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: format!(
                 "{0}: a session of that name carries no workspace mark, so its owner is unproven and nothing was \
@@ -88,7 +89,7 @@ fn whole(
             if let Err(kill) = killed {
                 message = format!("{message}; {}", kill.message);
             }
-            Err(ProviderFailure { exit: 1, message })
+            Err(ProviderFailure::new(1, message))
         }
         Ok(terminated) => {
             warn(call, &terminated);
@@ -143,6 +144,7 @@ fn services_only(
         Ok(())
     } else {
         Err(ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: failed.join("; "),
         })
@@ -159,6 +161,7 @@ fn warn(call: &mut Invocation<'_, '_>, terminated: &Terminated) {
 /// The failure of a stop on a system that is not Linux: nothing was signalled and the session is left.
 fn unsupported(name: &SessionName, failure: &TerminationFailure) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!(
             "{failure}; the session {0} was left as it is: stop the panes' processes by hand, then \

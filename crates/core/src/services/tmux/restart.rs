@@ -51,6 +51,7 @@ pub(super) fn run(
     }
     if !refused.is_empty() {
         return Err(ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: refused.join("; "),
         });
@@ -65,6 +66,7 @@ pub(super) fn run(
         Ok(())
     } else {
         Err(ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: failed.join("; "),
         })
@@ -173,6 +175,7 @@ fn relaunch(
 
 fn refusal(message: String, scope: &str) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!("{scope}: {message}"),
     }

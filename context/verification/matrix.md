@@ -4594,8 +4594,8 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 
    Use `t send-keys -t d 2` through `5`, taking a capture after each key. Verify Services, Agent Matrix, Diagnostics, and
    Winter respectively; `1` returns to Repositories. Press Enter on the standalone selection and Tab then Enter on a
-   feature selection; capture each drilldown and use `q` to return. In Diagnostics, Enter opens a selected failure, and
-   Esc closes details. On Winter, `h`/`l` steer the snow and `j`/`k` set its speed. Observe across multiple frames.
+   feature selection; capture each drilldown and use `q` to return. On Winter, `h`/`l` steer the snow and `j`/`k` set its
+   speed. Observe across multiple frames.
    At a narrow width, check Agent Matrix horizontal panning and vertical scrolling; the legend remains visible.
 
    Press `q` from Repositories. `ended tabs` shows exit 0 and identical terminal settings; `alternate=0` and `cursor=1`.
@@ -4604,14 +4604,17 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    Repeat with Ctrl+C from Diagnostics. For SIGINT, launch again and identify the owned dashboard child of `#{pane_pid}`;
    confirm its executable is `$B` before sending SIGINT to that child only. Expect exit 130 and the same restoration.
 
-2. **Input isolation, escaped text, and launch refusals.** In Repositories check that `lib`'s commit shows
-   `esc ^[]0;x^G end` and `#{pane_title}` is unchanged across launch and quit. Paste `q` through `t paste-buffer -p` and
+2. **Input isolation, escaped text, and launch refusals.** Start a fresh `launch input`. In Repositories check that
+   `lib`'s commit shows `esc ^[]0;x^G end` and `#{pane_title}` is unchanged across launch and quit.
+   Paste `q` through `t paste-buffer -p` and
    send one SGR mouse click; compare the pane captures and require `mouse=0` and a still-open dashboard. A typed `q`
    quits. Run outside the fixture without a workspace or controlling terminal using separate scratch directories,
-   capturing exit and diagnostics; also check a malformed configuration in the fixture, then restore `config.good`.
+   capturing exit and diagnostics. With no dashboard running, temporarily corrupt the fixture configuration and verify
+   launch refusal, then restore `config.good`.
 
-3. **Service inventory and detail.** Start `alpha` through `run up service up alpha`, and confirm the marked session
-   through `w list-sessions`. Inspect the `2` tab and the matching `1` badge after the service poll. Stop the session
+3. **Service inventory and detail.** Start a fresh `launch inventory`. Start `alpha` through `run up service up alpha`
+   and confirm the marked session through `w list-sessions`. Inspect the `2` tab and the matching `1` badge after the
+   service poll. Stop the session
    with `run down service down alpha`; collect the same observations after refresh. A feature pane needs `winter env`
    on its shell path to start its workload. For a self-contained follow exercise, first stop the feature sessions, save
    the provider declaration, and change the ticker's `scope` from `project` to `workspace` in the fixture. Use
@@ -4621,28 +4624,54 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    Try `d` and `R` on the running tmux row and verify they refuse without stopping the workload. Stop it through
    `run stop-workspace service down workspace`, refresh, and use `u` on the stopped row. Capture feedback and the
    observed service state separately. Stop the workspace service again and restore the saved fixture declaration.
+   Quit with Ctrl+Q and retain `ended inventory`.
 
-4. **Repository operations, only in the disposable fixture.** From Repositories send `F`, `I`, `P`, and `M` one at a
-   time, waiting for and recording each completion. On `M`, first cancel with Esc and compare refs, then reopen the
-   confirmation and press Enter. Use the fixture's bare repositories, never a live remote.
-   Capture the refs, checkout state, and generated agent copies before and after. `F` refreshes remotes; `I` reconciles
-   the fixture; `P` and `M` are fast-forward only. Record skipped or refused targets through Diagnostics. All four
-   commands leave the terminal responsive and cannot both mutate the workspace at the same time. For a refusal case,
-   make one selected repository diverge locally and verify an operation reports the refusal without overwriting it.
+4. **Repository operations, only in the disposable fixture.** Use the fixture's bare repositories, never a live
+   remote. Seed an empty commit in `$base/seed-api` and push it to `$base/remotes/api.git` on `main`. Record its exact
+   object id and the heads of the source and feature checkouts. Start `launch repository-actions` and send `F`: check
+   that `projects/api` advances to that id and both feature worktrees stay at their previous heads. Confirm that `I`
+   reconciles the staged fixture copies. For `P`, branch from the seeded main commit in `seed-api`, add a second
+   commit, and push only that new branch. Fetch it in the source checkout and configure only `alpha/api` to track
+   it; record that `P` advances that worktree and leaves `beta/api` unchanged. Restore its previous tracking
+   configuration after the case.
 
-5. **Repository freshness and settings.** In the fixture add or remove a declared project, refresh with `r`, and verify
-   the overview changes while an existing drilldown still uses the launch configuration. Break configuration and verify
-   the last good overview and a new diagnostic; restore it and refresh. Relaunch with `standalone_max_rows = 1` under
+   On `M`, first cancel with Esc and compare refs, then reopen the confirmation and press Enter. The merge uses local
+   `main` from the source checkout, so verify it is at the seeded id before pressing `M`. Check that `beta/api` reaches
+   that id, that unchanged `web` worktrees retain their heads, and that no remote advances. Make a fixture worktree
+   diverge from local `main` for a refusal case and keep its before/after head and the Diagnostics detail.
+
+   To verify admission, relaunch with a test-only `git` wrapper first in the pane's `PATH`. Have it delegate to
+   `$git_bin` except for `fetch` in `$ws/projects/api`: there, create a readiness marker outside the workspace and
+   bound a wait for a second marker to ten seconds before delegating. Press `F`, wait for readiness, then press `I`
+   and capture the busy notice. Check that no reconciliation files changed while the fetch is held. Release the
+   wrapper, observe completion, and quit before removing the wrapper from the pane's `PATH`.
+
+5. **Repository freshness and settings.** Start `launch freshness`. In the fixture add or remove a declared project,
+   refresh with `r`, and verify the overview changes while an existing drilldown still uses the launch configuration.
+   Break configuration and verify the last good overview and a new diagnostic. Use `4`, capture `shot diagnostics-list`,
+   then Enter and capture `shot diagnostics-detail`: the reason and location of the failed refresh are visible. Esc
+   returns to the list; go back to Repositories with `1`, restore the fixture configuration, and refresh. Quit before
+   relaunching with `standalone_max_rows = 1` under
    `[tui.dashboard]` and verify the standalone table shows at most one data row even on a tall terminal. Change it back
    and verify the cap changes only after reopening. Check `winter_fps` with 1 then 60 across launches while the Winter
-   tab is visible. Check `run topic context dashboard` against these observations.
+   tab is visible. Check `run topic context dashboard` against these observations and quit.
 
-6. **Agent Matrix and reconciliation.** Use `3`, not `M`. Check code defaults, local overrides, the effective matrix,
-   unmatched overrides, and `[missing]`/`[stale]` with the staged copies from setup. Edit the fixture's local model,
+6. **Agent Matrix and reconciliation.** Start `launch reconciliation`. Use `3`, not `M`. Check code defaults, local
+   overrides, the effective matrix, unmatched overrides, and `[missing]`/`[stale]` with the staged copies from setup.
+   Edit the fixture's local model,
    refresh with `r`, and verify the value appears; corrupt the config, ensure the last good matrix remains, and verify
    the error in Diagnostics. Restore config and recover. Use `i` to reconcile the fixture, observe progress while
    switching tabs, and verify the copies and refreshed matrix. Keep snapshots of the staged copies and the generated
-   copies, and record reconciliation notices and any diagnostics.
+   copies, and record reconciliation notices and any diagnostics. Quit before the next case.
+
+   Exercise shutdown with a held reconciliation. Add a declared project pointing at a fresh local bare fixture repo;
+   in the pane's `PATH` put a `git` wrapper that gates only the clone of that repo. Write a readiness marker, wait for
+   a release marker for at most ten seconds, emit a unique stdout and stderr marker, then delegate to `$git_bin`.
+   Start a fresh dashboard, use `3` then `i`, and wait for readiness before pressing `q`. Capture `alternate=0` and
+   `cursor=1` while the clone is still held and before the dashboard's exit file exists. Release it; verify `ended`
+   records exit 0 and identical terminal settings, with neither child marker visible. Repeat with a fresh held clone;
+   after `q` restores the terminal, send Ctrl+C to the pane and require exit 130. Restore the known fixture config and
+   remove the wrapper from `PATH` before the tracing exercise.
 
 7. **Session tracing.**
 

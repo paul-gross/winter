@@ -352,6 +352,7 @@ fn read(call: &Invocation<'_, '_>, path: &Path) -> Result<Vec<u8>, ProviderFailu
 
 fn unreadable(path: &Path, error: &io::Error) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!("{}: cannot be read: {error}", path.display()),
     }

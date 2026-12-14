@@ -253,16 +253,24 @@ impl Services {
     fn poll(&mut self, now: Duration, work: &mut Work<'_, '_>) {
         if self.stale {
             if self.metrics.stop(self.id, work) {
-                for row in &mut self.data.rows {
-                    row.usage = None;
-                    row.pid = None;
-                    row.sample_at = None;
-                }
-                self.inventory_dirty = true;
+                self.clear_readings();
             }
         } else if !self.data.rows.is_empty() || self.metrics.active() {
             self.inventory_dirty |= self.metrics.tick(self.id, now, &mut self.data, work);
         }
+        self.poll_status(now, work);
+    }
+
+    fn clear_readings(&mut self) {
+        for row in &mut self.data.rows {
+            row.usage = None;
+            row.pid = None;
+            row.sample_at = None;
+        }
+        self.inventory_dirty = true;
+    }
+
+    fn poll_status(&mut self, now: Duration, work: &mut Work<'_, '_>) {
         if matches!(self.phase, Phase::Idle)
             && (work.take_service_refresh_request() || now >= self.due)
         {
@@ -455,7 +463,10 @@ impl Screen for Services {
         if let Some(detail) = &mut self.detail {
             detail.stop(self.id, work);
         }
-        self.poll(now, work);
+        if self.metrics.pause(self.id, work) {
+            self.clear_readings();
+        }
+        self.poll_status(now, work);
     }
 
     fn on_tick(

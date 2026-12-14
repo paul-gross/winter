@@ -422,7 +422,13 @@ fn a_declared_service_of_the_compose_file_is_started_reported_and_removed() {
             running("db", "winter-alpha-db-1", "unknown"),
         ])
     );
-    assert_eq!(fixture.args(), [project_check(), listing]);
+    assert_eq!(
+        fixture.args(),
+        [
+            project_check(),
+            fixture.compose(&["ps", "--all", "--no-trunc", "--format", "json"])
+        ]
+    );
 
     let down = fixture.run(&["service", "down", "alpha"]);
 
@@ -478,7 +484,7 @@ fn an_undeclared_service_is_reported_last_with_one_warning_and_matched_by_no_tar
         container("api", "winter-alpha-api-1", "healthy"),
         container("db", "winter-alpha-db-1", ""),
     ]);
-    let listing = fixture.compose(&["ps", "--all", "--format", "json"]);
+    let listing = fixture.compose(&["ps", "--all", "--no-trunc", "--format", "json"]);
 
     let status = fixture.run(&["service", "status", "--json", "alpha"]);
 
@@ -550,7 +556,7 @@ fn two_replicas_of_a_declared_service_are_two_status_entries() {
         fixture.args(),
         [
             project_check(),
-            fixture.compose(&["ps", "--all", "--format", "json"])
+            fixture.compose(&["ps", "--all", "--no-trunc", "--format", "json"])
         ]
     );
 }

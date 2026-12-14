@@ -1116,6 +1116,33 @@ fn configured(bindings: &str) -> Rig {
     rig
 }
 
+#[test]
+fn a_key_that_opens_merge_cannot_confirm_it_and_escape_bypasses_the_keymap() {
+    let rig = configured("'workspace.refresh' = 'Mx'\n'workspace.cycle_layout' = '<esc>x'");
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        press('M'),
+        enter(),
+        Step::Wait("Confirm merge"),
+        Step::Snap,
+        Step::Key(Key {
+            code: KeyCode::Esc,
+            modifiers: Modifiers::default(),
+        }),
+        Step::Wait(WORKSPACE),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains("Fast-forward to configured main branches"));
+    assert!(!ran.seen.snaps[1].contains("Confirm merge"));
+    assert!(
+        locked(&rig.roots.opened)
+            .iter()
+            .all(|root| !root.name.starts_with("dashboard ws merge"))
+    );
+}
+
 fn enter<'r>() -> Step<'r> {
     Step::Key(Key {
         code: KeyCode::Enter,

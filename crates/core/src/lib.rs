@@ -292,8 +292,9 @@ pub use services::process_compose::instance::{
 pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{
     Backend, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck, EnvStatus, Health,
-    Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink, ProviderFailure,
-    ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target,
+    Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink, ObservationOwnership,
+    ProviderFailure, ProviderFailureKind, ServiceProvider, ServiceStatus, State, StatusDocument,
+    Tail, Target,
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};

@@ -23,7 +23,11 @@ struct Target {
 
 impl Target {
     fn from_row(row: &Row) -> Option<Self> {
-        let handle = row.status.handle.as_ref().filter(|h| !h.is_empty())?;
+        let handle = match row.backend {
+            Backend::Docker => row.status.runtime_id.as_ref(),
+            _ => row.status.handle.as_ref(),
+        }
+        .filter(|handle| !handle.is_empty())?;
         if row.status.state != State::Running
             || row.foreign
             || !row.can_sample()
@@ -89,6 +93,13 @@ impl Observers {
     }
 
     pub fn stop(&mut self, id: u64, work: &mut Work<'_, '_>) -> bool {
+        let active = self.pause(id, work);
+        self.charts.clear();
+        active
+    }
+
+    /// Leave computed chart history in place, but release the host samplers and their mailboxes.
+    pub fn pause(&mut self, id: u64, work: &mut Work<'_, '_>) -> bool {
         if !self.active {
             return false;
         }
@@ -96,6 +107,8 @@ impl Observers {
         work.cancel(id, WorkKind::ServiceDiscovery);
         work.cancel(id, WorkKind::ServiceUsage);
         *self = Self {
+            root: std::mem::take(&mut self.root),
+            charts: std::mem::take(&mut self.charts),
             units: self.units.clone(),
             ..Self::default()
         };

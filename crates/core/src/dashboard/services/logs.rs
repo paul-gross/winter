@@ -105,9 +105,13 @@ pub(super) fn stream(
         return sink.push(UNVERIFIED);
     }
 
+    if backend == Backend::Docker && row.status.runtime_id.is_none() {
+        return sink.push("Logs unavailable: Docker did not identify the container");
+    }
     let reader = Reader {
         ports: *ports,
         interrupts: Interrupts::new(),
+        docker_id: row.status.runtime_id.as_deref(),
     };
     let dispatch = DispatchPorts {
         providers: &services::builtin(),
@@ -223,6 +227,7 @@ pub(super) fn stream(
 struct Reader<'a> {
     ports: WorkerPorts<'a>,
     interrupts: Interrupts,
+    docker_id: Option<&'a str>,
 }
 
 impl RunPrograms for Reader<'_> {
@@ -265,7 +270,8 @@ impl RunPrograms for Reader<'_> {
         line: &mut dyn FnMut(&[u8]),
     ) -> io::Result<Ended> {
         if !matches!(call.program, Program::Argv)
-            || !matches!(call.args, [exe, verb, ..] if *exe == "docker" && *verb == "logs")
+            || !matches!(call.args, [exe, verb, .., id] if *exe == "docker" && *verb == "logs"
+                && id.to_str().is_some_and(|id| Some(id) == self.docker_id))
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

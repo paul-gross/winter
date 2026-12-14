@@ -5,15 +5,17 @@ use std::time::Duration;
 use ratatui_core::style::{Color, Style};
 use ratatui_core::text::Line;
 
-use super::inventory::Selection;
+use super::inventory::{ClientRoute, Selection};
 use super::{Row, Session, Snapshot, State, Update, clean, collect};
 use crate::dashboard::history;
 use crate::dashboard::programs::NonInteractive;
 use crate::dashboard::work::{Outcome, Work, WorkKind, WorkerPorts};
 use crate::diagnostics::Diagnostics;
 use crate::process::Interrupts;
+use crate::scope_env::{Consumer, launch_environment};
 use crate::services::dispatch::{
-    CellResult, DispatchPorts, Dispatched, Verb, declared_scope, dispatch,
+    CellResult, DispatchPorts, Dispatched, PerDispatch, ScopeEnvs, Verb, declared_scope, dispatch,
+    dispatch_with,
 };
 use crate::services::restart::{Restarted, restart};
 use crate::services::{self, ReadDeclared};
@@ -44,12 +46,13 @@ impl Action {
         if !row.uses_invocation_client() {
             return None;
         }
-        match row.status.state {
-            State::Stopped => Some(Self::Start),
-            // A tmux coordinate identifies a pane, not the workload currently running inside it.
-            State::Running if row.backend == super::Backend::Tmux => None,
-            State::Running => Some(Self::Restart),
-            State::Unknown => None,
+        match (row.backend, row.status.state) {
+            (super::Backend::Docker, State::Stopped) if row.status.handle.is_some() => None,
+            // Name-based lifecycle commands cannot pin a running Docker container or tmux workload.
+            (super::Backend::Docker | super::Backend::Tmux, State::Running) => None,
+            (_, State::Stopped) => Some(Self::Start),
+            (_, State::Running) => Some(Self::Restart),
+            (_, State::Unknown) => None,
         }
     }
 
@@ -117,8 +120,8 @@ enum Failure {
     Unverified,
     #[error("The provider refused the target or made no call")]
     Refused,
-    #[error("The provider reported no matching instance to act on")]
-    NoInstance,
+    #[error("The service launch selects a scoped Docker client")]
+    ScopedDocker,
     #[error("{0} failed (exit {1})")]
     Provider(&'static str, u8),
     #[error("Could not resolve the service environment")]
@@ -149,9 +152,8 @@ impl Request {
             interrupts: &Interrupts::new(),
         };
         // Provider output can contain launch configuration; never replay it into the terminal.
-        let mut output = Vec::new();
         let diag = &mut Diagnostics {
-            err: &mut output,
+            err: &mut std::io::sink(),
             log: worker.log,
         };
         let active = services::active(&ports).map_err(|_| Failure::Unverified)?;
@@ -181,11 +183,31 @@ impl Request {
                         budget: Duration::from_secs(120),
                     }
                 };
+                let dispatched = if address.backend == super::Backend::Docker {
+                    let registry =
+                        crate::state_registry::read_in_order(ports.files, &workspace.root)
+                            .map_err(|_| Failure::Environment)?;
+                    let mut scopes = PerDispatch::new(registry.into_iter().collect());
+                    let launch = scopes
+                        .get(&ports, diag, &address.scope, Consumer::Launch)
+                        .as_ref()
+                        .map_err(|_| Failure::Environment)?;
+                    if ClientRoute::observed(address.backend, &launch_environment(launch))
+                        != ClientRoute::Invocation
+                    {
+                        return Err(Failure::ScopedDocker);
+                    }
+                    if (worker.cancelled)() {
+                        return Err(Failure::Changed);
+                    }
+                    dispatch_with(&ports, diag, &index, verb, &patterns, &mut scopes)
+                } else {
+                    dispatch(&ports, diag, &index, verb, &patterns)
+                };
                 let Dispatched::Ran {
                     cells,
                     interrupted: false,
-                } = dispatch(&ports, diag, &index, verb, &patterns)
-                    .map_err(|_| Failure::Refused)?
+                } = dispatched.map_err(|_| Failure::Refused)?
                 else {
                     return Err(Failure::Refused);
                 };
@@ -226,20 +248,6 @@ impl Request {
                 }
             }
         }
-        if String::from_utf8_lossy(&output).lines().any(|line| {
-            line.starts_with("nothing to start in session ")
-                || line.starts_with("nothing to stop in session ")
-                || line.starts_with("no running session ")
-                || line.ends_with("nothing was stopped")
-                || line.ends_with("nothing stopped")
-                || line.ends_with(", nothing restarted")
-                || line.ends_with(", nothing started")
-                || (address.backend == super::Backend::Tmux
-                    && line.starts_with("session ")
-                    && line.contains(" is already running"))
-        }) {
-            return Err(Failure::NoInstance);
-        }
         Ok(())
     }
 }
@@ -255,7 +263,7 @@ impl Completion {
         let summary = format!("{} {}", self.action.label(), clean(&self.target));
         match self.result {
             Ok(()) => Line::styled(
-                format!(" {summary} · request completed"),
+                format!(" {summary} · request accepted; refreshing status"),
                 Style::new().fg(Color::Green),
             ),
             Err(error) => {
@@ -286,22 +294,34 @@ mod tests {
     const FILE: &str = "/ws/.winter/config/service-docker/env.yml";
 
     #[derive(Default)]
-    struct Docker(AtomicUsize);
+    struct Docker {
+        calls: AtomicUsize,
+        lookup: bool,
+    }
 
     impl RunPrograms for Docker {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
-            assert!(call.env.iter().any(|(key, value)| {
-                *key == "DOCKER_HOST" && *value == "unix:///fixture-docker.sock"
-            }));
-            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(
+                call.env.iter().any(|(key, _)| *key == "DOCKER_HOST"),
+                !self.lookup,
+            );
+            self.calls.fetch_add(1, Ordering::Relaxed);
             let stdout = match call.args {
+                [lookup] if *lookup == "fixture-settings" && self.lookup => {
+                    "DOCKER_HOST=unix:///fixture-docker.sock\n".to_owned()
+                }
                 [docker, ps, ..] if *docker == "docker" && *ps == "ps" => format!("\"{FILE}\"\n"),
                 [docker, compose, args @ ..]
                     if *docker == "docker"
                         && *compose == "compose"
                         && args.contains(&"ps".as_ref()) =>
                 {
-                    "{\"Service\":\"api\",\"ID\":\"container\",\"State\":\"running\"}\n".to_owned()
+                    if self.lookup {
+                        String::new()
+                    } else {
+                        "{\"Service\":\"api\",\"ID\":\"container\",\"State\":\"running\"}\n"
+                            .to_owned()
+                    }
                 }
                 args => panic!("unexpected provider call: {args:?}"),
             };
@@ -313,20 +333,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn restart_does_not_dispatch_after_observing_a_scoped_docker_client() {
+    fn request(
+        declaration: &str,
+        programs: &Docker,
+        action: Action,
+        expected_state: State,
+    ) -> Result<(), Failure> {
+        let config = format!("[env.alpha.vars]\n{declaration}\n");
         let files = MemoryFiles::default()
-            .with("/ws/.winter/config.toml", b"[env.alpha.vars]\nDOCKER_HOST = 'unix:///fixture-docker.sock'\n")
+            .with("/ws/.winter/config.toml", config.as_bytes())
             .with("/ws/.winter/state.toml", b"[env_index]\nalpha = 1\n")
             .with("/ws/.winter/config/service-docker/config.toml", b"environment_compose_file = 'env.yml'\n[[service]]\nname = 'api'\nscope = 'project'\n");
         let host = MemoryHost::at("/ws");
         let file = Path::new(FILE);
         host.create_dir_all(file.parent().unwrap(), 0o755).unwrap();
         host.replace(file, b"").unwrap();
-        let programs = Docker::default();
         let worker = WorkerPorts {
             files: &files,
-            programs: &programs,
+            programs,
             tracer: &NoTrace,
             host: &host,
             cancelled: &|| false,
@@ -346,16 +370,42 @@ mod tests {
         let [row] = snapshot.rows.as_slice() else {
             panic!("expected one observed service");
         };
-        assert_eq!(row.status.state, State::Running);
-        assert!(Action::available(&snapshot, row).is_none());
-        let request = Request {
-            action: Action::Restart,
+        assert_eq!(row.status.state, expected_state);
+        Request {
+            action,
             selection: Selection::new(&snapshot, row),
-        };
+        }
+        .execute(&worker, "alpha/api")
+    }
+
+    #[test]
+    fn restart_does_not_dispatch_after_observing_a_scoped_docker_client() {
+        let programs = Docker::default();
         assert!(matches!(
-            request.execute(&worker, "alpha/api"),
+            request(
+                "DOCKER_HOST = 'unix:///fixture-docker.sock'",
+                &programs,
+                Action::Restart,
+                State::Running
+            ),
             Err(Failure::Changed)
         ));
-        assert_eq!(programs.0.load(Ordering::Relaxed), 4);
+        assert_eq!(programs.calls.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn start_checks_the_client_after_resolving_command_imports() {
+        let programs = Docker {
+            lookup: true,
+            ..Docker::default()
+        };
+        let result = request(
+            "SETTINGS = { command = 'fixture-settings', format = 'dotenv' }",
+            &programs,
+            Action::Start,
+            State::Stopped,
+        );
+        assert!(matches!(result, Err(Failure::ScopedDocker)), "{result:?}");
+        assert_eq!(programs.calls.load(Ordering::Relaxed), 5);
     }
 }

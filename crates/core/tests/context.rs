@@ -98,12 +98,10 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
         .split_once("### Environment")
         .expect("the next section");
     assert!(
-        workspace.contains("- `M`: open the agent matrix."),
+        workspace.contains("In older versions `M` opened Agent Matrix. Use `3` now"),
         "{workspace}"
     );
-    let (_, history) = stdout
-        .split_once("### Failure history")
-        .expect("the section");
+    let (_, history) = stdout.split_once("### Diagnostics").expect("the section");
     let (history, _) = history.split_once("## Layouts").expect("the next section");
     assert!(
         history.contains("recorded in history without a notice"),
@@ -120,15 +118,14 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
         "main_branch",
         "pinned",
         "Environments created or destroyed",
-        "service_prefix",
-        "tmux provider",
+        "Service status and repository badges refresh independently",
     ] {
         assert!(next.contains(setting), "{setting}: {next}");
     }
     for setting in [
         "[tui.dashboard] layout",
         "[keybindings]",
-        "environment and repository screens",
+        "environment and repository drilldowns",
     ] {
         assert!(restart.contains(setting), "{setting}: {restart}");
     }
@@ -142,11 +139,8 @@ fn the_dashboard_topic_names_what_the_next_refresh_and_what_a_restart_reads() {
 fn the_dashboard_topic_serves_agent_view_navigation_refresh_and_init_guidance() {
     let stdout = printed(&["dashboard"]);
     let (_, agent) = stdout.split_once("### Agent view").expect("agent view");
-    let (agent, _) = agent
-        .split_once("### Failure history")
-        .expect("next section");
+    let (agent, _) = agent.split_once("### Diagnostics").expect("next section");
     for text in [
-        "`M`",
         "`winter-workspace agents`",
         "`[stale]` or `[missing]`",
         "`r` reread",
@@ -155,13 +149,10 @@ fn the_dashboard_topic_serves_agent_view_navigation_refresh_and_init_guidance() 
         "empty stdin and `GIT_TERMINAL_PROMPT=0`",
         "waits for the run to finish",
         "load error",
-        "focused table and row",
-        "Tab and Shift+Tab",
-        "cross to the preceding or next nonempty table",
-        "Ctrl+Home/Ctrl+End",
-        "scroll horizontally",
-        "scroll vertically",
-        "`q` goes back",
+        "Switching tabs leaves the run active",
+        "scroll the page vertically",
+        "pan them horizontally",
+        "`q` quits",
     ] {
         assert!(agent.contains(text), "{text}: {agent}");
     }

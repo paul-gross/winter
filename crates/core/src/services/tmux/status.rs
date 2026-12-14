@@ -168,6 +168,7 @@ fn observe(
             }
         };
         services.push(ServiceStatus {
+            runtime_id: None,
             name: service.name.clone(),
             state,
             health,
@@ -190,6 +191,15 @@ fn observe(
     }
     Ok(StatusDocument {
         envs: vec![EnvStatus {
+            ownership: match ownership {
+                Ownership::Foreign { .. } => {
+                    crate::services::provider::ObservationOwnership::Foreign
+                }
+                Ownership::Unmarked => crate::services::provider::ObservationOwnership::Unverified,
+                Ownership::Absent | Ownership::Owned => {
+                    crate::services::provider::ObservationOwnership::Normal
+                }
+            },
             env: scope.to_owned(),
             session: Some(name.as_str().to_owned()),
             port_base: base,
@@ -451,6 +461,7 @@ fn log_file(root: &Path, service: &ServiceDecl) -> String {
 
 fn failure(scope: &str, message: String) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!("{scope}: {message}"),
     }

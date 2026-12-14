@@ -558,7 +558,7 @@ fn described(words: &[&OsStr]) -> String {
 }
 
 fn fail(message: String) -> ProviderFailure {
-    ProviderFailure { exit: 1, message }
+    ProviderFailure::new(1, message)
 }
 
 fn stderr(finished: &Finished) -> String {

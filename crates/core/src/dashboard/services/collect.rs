@@ -18,7 +18,9 @@ use crate::scope_env::{LaunchEnvironment, WORKSPACE_SCOPE};
 use crate::services::declarations::{HealthKind, Part, parts};
 use crate::services::dispatch::{CellResult, DispatchPorts, declared_scope};
 use crate::services::observe::{Collected, collect_with};
-use crate::services::provider::{Backend, Health, ServiceStatus, State};
+use crate::services::provider::{
+    Backend, Health, ObservationOwnership, ProviderFailureKind, ServiceStatus, State,
+};
 use crate::services::{self, ReadDeclared, tmux};
 
 /// Display only the numeric port of an explicit loopback probe. Never expand the
@@ -196,18 +198,15 @@ pub(super) fn read(
                     .any(|s| s.name == name && s.cmd.trim().is_empty())
             })
     };
-    let mut inferred = Vec::new();
     let collected = collect_with(
         &ports,
         diagnostics,
         &index,
         patterns,
         |backend, launch, doc| {
-            // A batch on the default client must never resolve names against another daemon.
-            let local_client = !launch.env.iter().any(|(key, _)| {
-                key.starts_with("DOCKER_") || matches!(key.as_str(), "PATH" | "HOME")
-            });
+            let client = ClientRoute::observed(backend, launch);
             for scope in &doc.envs {
+                let foreign = scope.ownership != ObservationOwnership::Normal;
                 for service in &scope.services {
                     let mut status = service.clone();
                     let mut config = None;
@@ -234,12 +233,13 @@ pub(super) fn read(
                             status.health = Health::Unknown;
                         }
                         if status.ports.is_empty()
+                            && !foreign
                             && status.state != State::Unknown
                             && let Some(declaration) = declaration
                             && declaration.port.is_none()
                             && let Some(port) = probe_port(declaration, launch)
                         {
-                            inferred.push((snapshot.rows.len(), port));
+                            status.ports.push(port);
                         }
                     } else if backend == Backend::ProcessCompose
                         && let Some(decl) = &processes
@@ -274,15 +274,11 @@ pub(super) fn read(
                                     d.scope == declared_scope(&scope.env) && d.name == status.name
                                 })
                             }),
-                        foreign: false,
+                        foreign,
                         status,
                         unavailable: None,
                         session: scope.session.clone(),
-                        client: if backend == Backend::Docker && !local_client {
-                            ClientRoute::ScopedDocker
-                        } else {
-                            ClientRoute::Invocation
-                        },
+                        client,
                         sampling_suspended: false,
                         usage: None,
                     });
@@ -290,39 +286,19 @@ pub(super) fn read(
             }
         },
     )?;
-    let notices = String::from_utf8_lossy(warnings);
-    for row in &mut snapshot.rows {
-        if row.backend == Backend::Tmux
-            && let Some(name) = &row.session
-        {
-            let prefix = format!("warning: session {name} belongs to the workspace ");
-            row.foreign = notices.lines().any(|line| line.starts_with(&prefix));
-        }
-    }
-    for (index, port) in inferred {
-        let row = &mut snapshot.rows[index];
-        if !row.foreign {
-            row.status.ports.push(port);
-        }
-    }
     if let Collected::Ran { cells, .. } = collected {
         for cell in cells {
-            let message = match &cell.result {
+            let (message, project) = match &cell.result {
                 CellResult::Ok => continue,
-                CellResult::Failed(error) => error.message.clone(),
-                CellResult::Scope(error) => error.to_string(),
-                CellResult::NotMade => "not observed".to_owned(),
-            };
-            // Provider failures carry prose only. Recognize this specific wording for display;
-            // retain the entire original diagnostic, including both Compose paths.
-            let project = if cell.backend == Backend::Docker {
-                message
-                    .strip_prefix("compose project ")
-                    .and_then(|text| text.split_once(" holds a container created from `"))
-                    .filter(|(_, paths)| paths.contains("`, not from `"))
-                    .map(|(name, _)| name.to_owned())
-            } else {
-                None
+                CellResult::Failed(error) => {
+                    let project = match &error.kind {
+                        ProviderFailureKind::ComposeConflict { project } => Some(project.clone()),
+                        ProviderFailureKind::Other => None,
+                    };
+                    (error.message.clone(), project)
+                }
+                CellResult::Scope(error) => (error.to_string(), None),
+                CellResult::NotMade => ("not observed".to_owned(), None),
             };
             let declared = index
                 .entries
@@ -352,6 +328,7 @@ pub(super) fn read(
                     declared: true,
                     foreign: false,
                     status: ServiceStatus {
+                        runtime_id: None,
                         name: declaration.name.clone(),
                         state: State::Unknown,
                         health: Health::Unknown,

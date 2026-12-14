@@ -175,10 +175,10 @@ impl ServiceProvider for Follower {
         };
         match call.programs.stream_until(&child, &stop, &mut |_| {}) {
             Ok(Streamed::Stopped) => Ok(()),
-            other => Err(ProviderFailure {
-                exit: 1,
-                message: format!("the follow was not stopped: {other:?}"),
-            }),
+            other => Err(ProviderFailure::new(
+                1,
+                format!("the follow was not stopped: {other:?}"),
+            )),
         }
     }
 

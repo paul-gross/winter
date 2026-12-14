@@ -469,7 +469,7 @@ fn pane_of<'p>(panes: &'p [Pane], service: &ServiceDecl) -> Option<&'p Pane> {
 
 /// A failure of `up` that names the scope or the session in its own message.
 fn refusal(message: String) -> ProviderFailure {
-    ProviderFailure { exit: 1, message }
+    ProviderFailure::new(1, message)
 }
 
 /// Kills the session after `message`, and fails with it; a kill that fails is appended.

@@ -45,6 +45,8 @@ in the source checkouts and in any clean worktree that has one checked out.
 `ws merge` merges into the worktrees and standalones of that workspace.
 `ws checkout` moves the environment branch and `HEAD` of the worktrees of one environment and writes their git
 configuration; with `--force` it discards changes and overwrites untracked files there.
+The terminal dashboard can change checkouts, run workspace setup, and change workloads through explicit shortcuts.
+Use a scratch workspace when exercising them and read `winter-workspace context dashboard` for their scope and keys.
 [AGENTS.md](./AGENTS.md) states where the binary may run. It is on no `PATH`: from a directory that rule permits, it is
 started by its path, as in `<checkout>/target/debug/winter-workspace --help`, where `<checkout>` is the path of the
 repository root.

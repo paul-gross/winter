@@ -571,6 +571,7 @@ pub(crate) fn succeeding() -> Script {
 
 pub(crate) fn failure() -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 3,
         message: "it failed".to_owned(),
     }
@@ -601,12 +602,14 @@ pub(crate) fn listing(
 ) -> Result<StatusDocument, ProviderFailure> {
     Ok(StatusDocument {
         envs: vec![EnvStatus {
+            ownership: Default::default(),
             env: scope.to_owned(),
             session: None,
             port_base: None,
             services: services
                 .iter()
                 .map(|&(name, state, health)| ServiceStatus {
+                    runtime_id: None,
                     name: name.to_owned(),
                     state,
                     health,
@@ -750,6 +753,7 @@ mod tests {
 
     fn failure() -> ProviderFailure {
         ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 17,
             message: "scripted failure".into(),
         }

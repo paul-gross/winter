@@ -289,11 +289,11 @@ fn merging_all_requires_a_separate_confirmation() {
                 .any(|(_, _, label)| *label == "Confirm merge")
         };
         run.action("workspace.ws_merge_all");
-        assert!(run.work.idle());
+        assert!(!run.work.mutation_running());
         assert!(asks_confirmation(&run.screen));
         run.key(key(KeyCode::Esc));
         assert!(!asks_confirmation(&run.screen));
-        assert!(run.work.idle());
+        assert!(!run.work.mutation_running());
 
         run.action("workspace.ws_merge_all");
         run.key(key(KeyCode::Enter));

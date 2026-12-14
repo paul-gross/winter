@@ -528,12 +528,14 @@ mod tests {
         services: &[&str],
     ) -> EnvStatus {
         EnvStatus {
+            ownership: Default::default(),
             env: env.to_owned(),
             session: session.map(str::to_owned),
             port_base,
             services: services
                 .iter()
                 .map(|&name| ServiceStatus {
+                    runtime_id: None,
                     name: name.to_owned(),
                     state: State::Running,
                     health: Health::Unknown,
@@ -1123,6 +1125,7 @@ mod tests {
 
     fn service_status(name: &str, state: State, health: Health) -> ServiceStatus {
         ServiceStatus {
+            runtime_id: None,
             name: name.to_owned(),
             state,
             health,

@@ -98,6 +98,7 @@ pub(crate) fn status(
     }
     Ok(StatusDocument {
         envs: vec![EnvStatus {
+            ownership: Default::default(),
             env: scope.name.clone(),
             session: Some(scope.name),
             port_base: base,
@@ -132,6 +133,7 @@ fn service_status(
         None => None,
     };
     ServiceStatus {
+        runtime_id: None,
         name: name.to_owned(),
         state,
         health,

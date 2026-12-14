@@ -152,6 +152,23 @@ pub use crate::checks::CheckStatus;
 pub struct ProviderFailure {
     pub exit: u8,
     pub message: String,
+    pub kind: ProviderFailureKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderFailureKind {
+    Other,
+    ComposeConflict { project: String },
+}
+
+impl ProviderFailure {
+    pub fn new(exit: u8, message: String) -> Self {
+        Self {
+            exit,
+            message,
+            kind: ProviderFailureKind::Other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,6 +182,16 @@ pub struct EnvStatus {
     pub session: Option<String>,
     pub port_base: Option<i64>,
     pub services: Vec<ServiceStatus>,
+    /// Whether a provider recognized a foreign or unmarked workload.
+    pub ownership: ObservationOwnership,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObservationOwnership {
+    #[default]
+    Normal,
+    Foreign,
+    Unverified,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +201,8 @@ pub struct ServiceStatus {
     pub health: Health,
     pub ports: Vec<u16>,
     pub handle: Option<String>,
+    /// Immutable backend identity, when the provider can supply one independently of its display handle.
+    pub runtime_id: Option<String>,
     pub log_path: Option<String>,
     pub since: Option<String>,
 }

@@ -264,6 +264,7 @@ fn quote_path(path: &Path) -> String {
 
 fn failure(scope: &str, message: String) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!("{scope}: {message}"),
     }

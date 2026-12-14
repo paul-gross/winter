@@ -25,12 +25,14 @@ The screen the dashboard opens on: a table of the standalone repositories, a gri
 environment, a legend, and the services of each environment.
 
 - `r`: refresh now.
-- `F`: fetch across project, standalone, and extension repositories.
+- `F`: fetch project source checkouts and declared standalone repositories. It can fast-forward source checkouts on
+  their main branches without moving feature worktrees.
 - `I`: initialize or reconcile the workspace and its feature environments, including configured setup.
-- `P`: pull configured upstreams across the workspace, including standalone repositories.
+- `P`: pull tracked upstreams. Pinned feature worktrees use `origin/<main_branch>`; branch-pinned standalones follow
+  their pin, and tag- or commit-pinned standalones stay at the locked revision.
 - `M`: ask to merge each repository's configured main branch into feature worktrees, including pinned worktrees, and
-  standalone repositories. Press Enter to confirm or Esc to cancel. Pull and merge are fast-forward only and do not
-  autostash. These operations run in the background.
+  standalone repositories. Tag- or commit-pinned standalones stay at the locked revision. Press Enter to confirm or
+  Esc to cancel. Pull and merge are fast-forward only and do not autostash. These operations run in the background.
 
 In older versions `M` opened Agent Matrix. Use `3` now; `M` can change repositories. Use `4` for Diagnostics.
 
@@ -65,14 +67,20 @@ The service inventory shows workspace and feature services. Tab changes section,
 and Enter opens its details. `u` starts, `d` stops, and `R` restarts one selected service when the observed state
 allows it. The service must be declared and unambiguous in its scope. The dashboard checks the selection again
 before acting.
-It refuses lifecycle actions on Docker services with scope-specific client overrides, and refuses stop or restart on
-running tmux workloads because the pane address cannot identify which workload is running. The service commands remain
-available for explicit provider operations from the shell.
+It refuses Docker lifecycle actions on scope-specific clients and existing containers, and refuses stop or restart on
+running tmux workloads. Those name-based operations cannot guarantee they will reach the displayed instance. The
+service commands remain available for explicit provider operations from the shell.
+
+Only one repository operation, reconciliation, or service lifecycle action can run at a time. A second request is
+refused. Switching tabs does not release the running operation.
 
 Details show the service's available CPU and memory history, provider information, and a bounded stream of logs
 when the service can be followed. Logs require a verified, uniquely addressable service; multiple replicas and services
 whose ownership cannot be verified cannot be followed. Vertical scrolling pauses the view; Left and Right pan sideways.
 Press `f` to resume, or Esc or `q` to return to the inventory. `q` from the inventory quits; `r` refreshes status.
+Switching tabs stops the live log follower and clears its viewport. Detailed CPU and memory sampling pauses, while
+service status continues to refresh. Returning to Services resumes sampling and keeps chart points that are still
+within the history window. Returning to an open detail starts a new follower.
 
 ### Agent view
 
@@ -189,8 +197,9 @@ and `<C-[>` never fire there.
 ### Fixed keys
 
 Only the actions listed above can be rebound. Ctrl+C and Ctrl+Q, the movement keys a screen takes itself, such as the
-arrows and Tab, the failure history's `q`, `c`, and `r`, and the agent view's `q` are not actions. The paragraph that
-opens Screens and keys says when a binding or a screen's own key wins.
+arrows and Tab, the Diagnostics list's `q`, `c`, and `r`, and the agent view's `q` are not actions. The merge prompt
+takes Enter and Esc directly, before key sequences. The paragraph that opens Screens and keys says when a binding or
+a screen's own key wins elsewhere.
 
 ### Reports
 
@@ -198,9 +207,10 @@ Three problems are reported, each in a notice titled `keybindings` when the scre
 else is: a key the terminal never sends, or one the screen takes first, has no report. No report discards another
 binding.
 
-- An invalid key spec uses the default and reports
+- An invalid key spec for an action with a default reports
   `keybindings: action '<id>': invalid key spec '<spec>' (<reason>); using default '<default>'`.
-  An action with no default stays unbound.
+- An invalid key spec for an action without a default reports
+  `keybindings: action '<id>': invalid key spec '<spec>' (<reason>); left unbound`.
 - An unknown action id, reported on the workspace screen: `keybindings: unknown action id '<id>' in config; ignored`.
 - Actions of one screen on the same key: `keybindings: <id>, <id> all bind '<key>'; only <id> takes effect`.
 

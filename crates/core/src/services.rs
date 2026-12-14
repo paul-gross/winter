@@ -669,6 +669,7 @@ mod tests {
     #[test]
     fn a_failed_declared_is_kept_and_warned_about_once() {
         let failure = ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: "config.toml: no such key".to_owned(),
         };
@@ -792,6 +793,7 @@ mod tests {
     #[test]
     fn doctor_answers_a_failed_declared_before_the_providers_checks_and_writes_nothing() {
         let failure = ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: "config.toml: no such key".to_owned(),
         };

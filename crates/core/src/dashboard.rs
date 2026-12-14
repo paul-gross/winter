@@ -403,6 +403,14 @@ impl Dashboard<'_, '_, '_> {
             };
             let transition = top.on_action(action, &mut self.session, &mut self.work);
             self.apply(transition);
+            if self
+                .stack
+                .get(self.active)
+                .is_some_and(|screen| screen.modal())
+            {
+                self.keys.cancel_pending();
+                break;
+            }
         }
         fired
     }
@@ -431,9 +439,15 @@ impl Dashboard<'_, '_, '_> {
             self.quit = true;
             return;
         }
-        let Some(top) = self.stack.get(self.active) else {
+        let Some(top) = self.stack.get_mut(self.active) else {
             return;
         };
+        if top.modal() {
+            if let Some(transition) = top.on_key(key, &mut self.session, &mut self.work) {
+                self.apply(transition);
+            }
+            return;
+        }
         let fed = self
             .keys
             .feed(top.kind(), key, self.session.clock.monotonic());
@@ -469,6 +483,16 @@ impl Dashboard<'_, '_, '_> {
             };
             moved |= !matches!(transition, Transition::Stay);
             self.apply(transition);
+            // A held shortcut can emit both its fallback action and the breaking key.
+            // A dialog opened by that action must get a new terminal event.
+            if self
+                .stack
+                .get(self.active)
+                .is_some_and(|screen| screen.modal())
+            {
+                self.keys.cancel_pending();
+                break;
+            }
         }
     }
 
@@ -716,6 +740,11 @@ pub(crate) trait Screen {
     fn id(&self) -> u64;
 
     fn kind(&self) -> ScreenKind;
+
+    /// A confirmation consumes raw input instead of going through the configurable keymap.
+    fn modal(&self) -> bool {
+        false
+    }
 
     /// Changes in the visible body independent of input, completions and the footer.
     fn needs_redraw(&mut self, _last: Duration, _now: Duration) -> bool {

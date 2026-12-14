@@ -37,6 +37,8 @@ pub(crate) enum Fed {
 }
 
 pub(crate) trait KeyDispatch {
+    /// Drop a held sequence when a modal takes ownership of input.
+    fn cancel_pending(&mut self) {}
     /// Feeds one key at `now`; answers what it completes, in order.
     fn feed(&mut self, screen: ScreenKind, key: Key, now: Duration) -> Vec<Fed>;
     /// Called at launch and on every push with the opened screen's kind.

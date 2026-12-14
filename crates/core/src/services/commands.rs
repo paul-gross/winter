@@ -556,6 +556,7 @@ mod tests {
     fn one_service(env: &str) -> StatusDocument {
         StatusDocument {
             envs: vec![EnvStatus {
+                ownership: Default::default(),
                 env: env.to_owned(),
                 session: None,
                 port_base: None,
@@ -566,6 +567,7 @@ mod tests {
 
     fn bare_service(name: &str) -> ServiceStatus {
         ServiceStatus {
+            runtime_id: None,
             name: name.to_owned(),
             state: State::Unknown,
             health: Health::Unknown,
@@ -615,6 +617,7 @@ mod tests {
 
     fn up_failing(exit: u8) -> Result<(), ProviderFailure> {
         Err(ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit,
             message: format!("code {exit}"),
         })
@@ -1297,6 +1300,7 @@ mod tests {
     fn the_first_failure_in_cell_order_gives_the_code_and_each_failure_its_line() {
         let failed = |exit| {
             Err(ProviderFailure {
+                kind: crate::services::provider::ProviderFailureKind::Other,
                 exit,
                 message: format!("code {exit}"),
             })
@@ -1321,6 +1325,7 @@ mod tests {
         let fixture = active_fixture(vec![(
             target("alpha"),
             Err(ProviderFailure {
+                kind: crate::services::provider::ProviderFailureKind::Other,
                 exit: 0,
                 message: "it failed".to_owned(),
             }),
@@ -1600,6 +1605,7 @@ mod tests {
     fn every_down_call_is_made_and_each_failure_written_in_cell_order_with_the_firsts_code() {
         let failed = |exit| {
             Err(ProviderFailure {
+                kind: crate::services::provider::ProviderFailureKind::Other,
                 exit,
                 message: format!("code {exit}"),
             })
@@ -1761,10 +1767,12 @@ mod tests {
     fn example() -> StatusDocument {
         StatusDocument {
             envs: vec![EnvStatus {
+                ownership: Default::default(),
                 env: "alpha".to_owned(),
                 session: Some("winter-alpha".to_owned()),
                 port_base: Some(4020),
                 services: vec![ServiceStatus {
+                    runtime_id: None,
                     name: "api".to_owned(),
                     state: State::Running,
                     health: Health::Healthy,

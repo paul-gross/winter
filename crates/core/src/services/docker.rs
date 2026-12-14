@@ -21,8 +21,8 @@ use toml::{Table, Value};
 use super::host::ProviderHost;
 use super::provider::{
     Backend, CheckStatus, Closed, Declared, DeclaredScope, DoctorCheck, EnvStatus, Health,
-    Invocation, LogOptions, LogRecord, LogSink, ProviderFailure, ServiceProvider, ServiceStatus,
-    State, StatusDocument, Tail, Target, helper_call,
+    Invocation, LogOptions, LogRecord, LogSink, ProviderFailure, ProviderFailureKind,
+    ServiceProvider, ServiceStatus, State, StatusDocument, Tail, Target, helper_call,
 };
 use crate::config_model::is_empty_form;
 use crate::diagnostics::{self, Diagnostics};
@@ -212,14 +212,16 @@ impl Ownership {
             return Ok(());
         };
         let file = compose.file.display();
-        Err(failure(
-            1,
-            format!(
-                "compose project {project} holds a container created from `{config_files}`, not from `{file}`, \
+        let message = format!(
+            "compose project {project} holds a container created from `{config_files}`, not from `{file}`, \
                  so it is not this workspace's; if the containers are this workspace's after all, remove them by \
                  hand with `docker compose -p {project} down` or `docker rm -f <id>…`; winter runs neither"
-            ),
-        ))
+        );
+        Err(ProviderFailure {
+            exit: 1,
+            message,
+            kind: ProviderFailureKind::ComposeConflict { project },
+        })
     }
 }
 
@@ -311,7 +313,7 @@ impl Selection {
 }
 
 fn failure(exit: u8, message: String) -> ProviderFailure {
-    ProviderFailure { exit, message }
+    ProviderFailure::new(exit, message)
 }
 
 fn interrupted() -> ProviderFailure {
@@ -438,13 +440,13 @@ fn captured(
     }
 }
 
-/// `compose ps --all --format json`: what it wrote to stdout.
+/// `compose ps --all --no-trunc --format json`: what it wrote to stdout.
 fn list_containers(
     call: &mut Invocation<'_, '_>,
     compose: &ComposeScope,
     environment: &LaunchEnvironment,
 ) -> Result<Vec<u8>, ProviderFailure> {
-    let ps = ["ps", "--all", "--format", "json"];
+    let ps = ["ps", "--all", "--no-trunc", "--format", "json"];
     with_compose_call(call, compose, environment, &ps, &[], |call, docker| {
         captured(call.programs.run(docker), call.interrupts)
     })
@@ -864,6 +866,10 @@ fn service_entries(
         entries.extend(replicas.map(|container| {
             let (state, health) = container.observed();
             ServiceStatus {
+                runtime_id: container
+                    .id
+                    .clone()
+                    .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())),
                 name: name.to_owned(),
                 state,
                 health,
@@ -883,6 +889,7 @@ fn service_entries(
 /// The entry of a declared service with no container.
 fn absent(name: &str) -> ServiceStatus {
     ServiceStatus {
+        runtime_id: None,
         name: name.to_owned(),
         state: State::Stopped,
         health: Health::Unknown,
@@ -901,6 +908,7 @@ fn status_document(
 ) -> StatusDocument {
     StatusDocument {
         envs: vec![EnvStatus {
+            ownership: Default::default(),
             env: scope.to_owned(),
             session: None,
             port_base,
@@ -1119,6 +1127,7 @@ fn check_ports(services: &[String], ports_per_env: i64) -> Result<(), ConfigFaul
 /// The failure every action answers for `fault`.
 fn load_failure(root: &Path, fault: &ConfigFault) -> ProviderFailure {
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: format!("{}: {fault}", config_path(root).display()),
     }
@@ -3745,6 +3754,7 @@ mod tests {
         let status = status_of(&two_services(), "alpha", None, &[], listed(""));
         assert_eq!(status.document().services, [absent("api"), absent("db")]);
         let expected = ServiceStatus {
+            runtime_id: None,
             name: "api".to_owned(),
             state: State::Stopped,
             health: Health::Unknown,
@@ -3795,7 +3805,7 @@ mod tests {
 
     impl RunPrograms for Listing {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
-            if call.args.iter().any(|word| *word == "--no-trunc") {
+            if matches!(call.args, [docker, ps, ..] if *docker == "docker" && *ps == "ps") {
                 self.checks.lock().expect("checks").push(recorded(call));
                 return finished(Exit::Code(0), self.labels, "");
             }
@@ -3897,6 +3907,7 @@ mod tests {
         assert_eq!(document.env, "alpha");
         assert_eq!(document.session, None);
         let first = ServiceStatus {
+            runtime_id: None,
             name: "api".to_owned(),
             state: State::Running,
             health: Health::Healthy,
@@ -3944,6 +3955,18 @@ mod tests {
     }
 
     #[test]
+    fn status_retains_the_full_id_separately_from_the_reusable_container_name() {
+        let id = "a".repeat(64);
+        let stdout = format!(
+            r#"{{"Service":"api","Name":"winter-alpha-api-1","ID":"{id}","State":"running"}}"#
+        );
+        let status = status_of(&two_services(), "alpha", Some("api"), &[], listed(&stdout));
+        let service = &status.document().services[0];
+        assert_eq!(service.handle.as_deref(), Some("winter-alpha-api-1"));
+        assert_eq!(service.runtime_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
     fn the_port_base_is_the_integer_the_scope_holds() {
         for (value, expected) in [("4020", Some(4020)), ("x", None)] {
             let env = [("WINTER_PORT_BASE", value)];
@@ -3975,7 +3998,7 @@ mod tests {
         let status = status_of(&two_services(), "alpha", None, &env, listed(""));
         let expected = Recorded {
             program: Program::Argv,
-            args: argv(&["ps", "--all", "--format", "json"]),
+            args: argv(&["ps", "--all", "--no-trunc", "--format", "json"]),
             cwd: PathBuf::from("/ws"),
             timeout: None,
             env: pairs(&[

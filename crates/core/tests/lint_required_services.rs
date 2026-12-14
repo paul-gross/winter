@@ -57,10 +57,7 @@ fn check_declared(
     let mut provider = StandIn::new(Backend::Docker, "api", &calls);
     provider.declared = declared;
     if failed {
-        provider.declared_failure = Some(ProviderFailure {
-            exit: 1,
-            message: "broken".into(),
-        });
+        provider.declared_failure = Some(ProviderFailure::new(1, "broken".into()));
     }
     let providers: Vec<Box<dyn ServiceProvider>> = vec![Box::new(provider)];
     let env = ProcessEnv::from_vars(

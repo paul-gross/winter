@@ -45,10 +45,7 @@ impl StandIn {
     }
 
     pub fn failing(mut self, message: &str) -> Self {
-        self.down = Err(ProviderFailure {
-            exit: 1,
-            message: message.to_owned(),
-        });
+        self.down = Err(ProviderFailure::new(1, message.to_owned()));
         self
     }
 }

@@ -104,10 +104,7 @@ mod tests {
             backend: Backend::Tmux,
             patterns: vec!["alpha/api".to_owned()],
             result: exit.map_or(Ok(()), |exit| {
-                Err(ProviderFailure {
-                    exit,
-                    message: "it failed".to_owned(),
-                })
+                Err(ProviderFailure::new(exit, "it failed".to_owned()))
             }),
         }
     }

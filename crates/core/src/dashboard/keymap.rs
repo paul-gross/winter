@@ -177,6 +177,9 @@ impl Keymap {
 }
 
 impl KeyDispatch for Keymap {
+    fn cancel_pending(&mut self) {
+        self.held = None;
+    }
     fn feed(&mut self, screen: ScreenKind, key: Key, now: Duration) -> Vec<Fed> {
         let key = spec::normalize(key);
         if self.held.as_ref().is_some_and(|held| held.screen != screen) {

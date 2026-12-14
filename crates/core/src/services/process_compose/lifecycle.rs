@@ -332,10 +332,7 @@ fn restart_scope(
 
 impl From<PcFailure> for ProviderFailure {
     fn from(failure: PcFailure) -> Self {
-        Self {
-            exit: 1,
-            message: failure.to_string(),
-        }
+        Self::new(1, failure.to_string())
     }
 }
 

@@ -186,6 +186,7 @@ fn unmatched(patterns: &[String]) -> ProviderFailure {
         .map(|pattern| format!("pattern '{pattern}' matched no services"))
         .collect();
     ProviderFailure {
+        kind: crate::services::provider::ProviderFailureKind::Other,
         exit: 1,
         message: named.join("; "),
     }

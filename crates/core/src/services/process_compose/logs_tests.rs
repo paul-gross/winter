@@ -330,6 +330,7 @@ fn a_wildcard_scope_is_refused_before_any_read_whatever_winter_env_holds() {
     assert_eq!(
         answer.expect_err("refused"),
         ProviderFailure {
+            kind: crate::services::provider::ProviderFailureKind::Other,
             exit: 1,
             message: "logs: scope '*' must be one concrete scope, not empty or a pattern".into(),
         }

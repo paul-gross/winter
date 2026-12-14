@@ -755,6 +755,10 @@ impl Screen for WorkspaceScreen {
         ScreenKind::Workspace
     }
 
+    fn modal(&self) -> bool {
+        self.confirming_merge()
+    }
+
     fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
         self.overview().is_none()
     }
@@ -1076,16 +1080,21 @@ impl Screen for WorkspaceScreen {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Option<Transition> {
-        if self.confirming_merge() && super::Tab::shortcut(key).is_some() {
-            self.resolve_merge(false, session, work);
-            return None;
+        if self.confirming_merge() {
+            if key.modifiers != Modifiers::default() {
+                return None;
+            }
+            return match key.code {
+                KeyCode::Enter | KeyCode::Esc => {
+                    self.resolve_merge(key.code == KeyCode::Enter, session, work);
+                    Some(Transition::Stay)
+                }
+                KeyCode::Char('q') => Some(Transition::Quit),
+                _ => None,
+            };
         }
         if !self.takes(key) {
             return None;
-        }
-        if self.confirming_merge() && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
-            self.resolve_merge(key.code == KeyCode::Enter, session, work);
-            return Some(Transition::Stay);
         }
         if self.overview().is_none() {
             return Some(Transition::Stay);
