@@ -74,7 +74,11 @@ pub fn text(event: &InitEvent) -> Option<(TextStream, String)> {
             target,
             success: false,
         } => (Stderr, format!("✗ {target} failed")),
-        InitEvent::RepoError { repo, error } => (Stderr, format!("[{repo}] ERROR: {error}")),
+        InitEvent::RepoError { repo, error }
+        | InitEvent::TargetError {
+            target: repo,
+            error,
+        } => (Stderr, format!("[{repo}] ERROR: {error}")),
         InitEvent::CmdStarted { repo, command } => (Stdout, format!("[{repo}] $ {command}")),
         InitEvent::CmdOutputLine { repo, line } => (Stdout, format!("[{repo}] {line}")),
         InitEvent::CmdCompleted { returncode: 0, .. } => return None,
@@ -228,7 +232,11 @@ pub(crate) fn document(event: &InitEvent) -> serde_json::Value {
                 "action": action, "detail": detail,
             })
         }
-        InitEvent::RepoError { repo, error } => {
+        InitEvent::RepoError { repo, error }
+        | InitEvent::TargetError {
+            target: repo,
+            error,
+        } => {
             serde_json::json!({"type": "repo_error", "repo": repo, "error": error})
         }
         InitEvent::CmdStarted { repo, command } => {

@@ -1751,7 +1751,7 @@ fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
 
 #[test]
 fn batch_notices_reserve_footer_and_count_only_visible_rows() {
-    for (width, height, expected_shown) in [(120, 36, 10), (60, 10, 3)] {
+    for (width, height, expected_shown) in [(120, 36, 10), (60, 10, 5), (80, 4, 0)] {
         let batch = super::BatchNotice {
             status: "Failed".into(),
             rows: (0..13)
@@ -1779,7 +1779,9 @@ fn batch_notices_reserve_footer_and_count_only_visible_rows() {
             .draw(|frame| draw_notices(frame, notices.open(Duration::ZERO)))
             .unwrap();
         let screen = text(terminal.backend().buffer());
-        assert!(screen.contains("Failed"), "{screen}");
+        if height > 4 {
+            assert!(screen.contains("Failed"), "{screen}");
+        }
         assert!(
             screen.contains(&format!(
                 "27 processed · {} additional exceptions",

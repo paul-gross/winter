@@ -275,7 +275,10 @@ fn steps(
         return Ok(false);
     };
     if let Err(cause) = ports.writer.create_dir_all(&root.join(name)) {
-        bootstrap::error(emit, name, cause.to_string())?;
+        emit(InitEvent::TargetError {
+            target: name.to_owned(),
+            error: cause.to_string(),
+        })?;
         return Ok(false);
     }
     let block = format!("winter-dir/{name}");
@@ -399,7 +402,10 @@ fn allocate(
             | Allocation::Moved { to: index, .. },
         ) => Ok(Some(index)),
         Err(cause) => {
-            bootstrap::error(emit, name, cause.to_string())?;
+            emit(InitEvent::TargetError {
+                target: name.to_owned(),
+                error: cause.to_string(),
+            })?;
             Ok(None)
         }
     }

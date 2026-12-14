@@ -27,6 +27,11 @@ pub enum InitEvent {
         repo: String,
         error: String,
     },
+    /// A failure of the target itself rather than a repository within it.
+    TargetError {
+        target: String,
+        error: String,
+    },
     CmdStarted {
         repo: String,
         command: String,

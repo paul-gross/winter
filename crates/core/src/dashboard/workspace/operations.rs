@@ -83,8 +83,7 @@ pub(crate) struct Report {
 
 impl Report {
     fn batch(&self) -> BatchNotice {
-        let (_, text) = self.summary();
-        let status = text.lines().next().unwrap_or_default().to_owned();
+        let (_, status) = self.summary();
         let mut exceptions: Vec<_> = self.exceptions.iter().collect();
         exceptions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         BatchNotice {
@@ -113,22 +112,7 @@ impl Report {
         } else {
             (Severity::Information, "Complete")
         };
-        let mut text = format!("{status}\n\n");
-        let mut exceptions: Vec<_> = self.exceptions.iter().collect();
-        exceptions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        for (_, row) in exceptions.into_iter().take(10) {
-            text.push_str(row);
-            text.push('\n');
-        }
-        if !self.exceptions.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("{} processed", self.processed));
-        let remaining = self.exceptions.len().saturating_sub(10);
-        if remaining > 0 {
-            text.push_str(&format!(" · {remaining} additional exceptions"));
-        }
-        (severity, text)
+        (severity, status.to_owned())
     }
 
     fn issue(&mut self, repo: Option<&str>, cause: Cause) {
@@ -186,7 +170,7 @@ impl WorkspaceScreen {
         if matches!(report.operation, Operation::Init) {
             session.init.reconciled();
         }
-        let (severity, text) = report.summary();
+        let (severity, _) = report.summary();
         let batch = report.batch();
         for failure in report.failures {
             history::record_notified(session, failure);
@@ -196,7 +180,7 @@ impl WorkspaceScreen {
             Notice {
                 title: None,
                 severity,
-                text,
+                text: String::new(),
                 hidden_on: None,
                 batch: Some(batch),
             },
@@ -229,7 +213,7 @@ mod tests {
         for i in 0..13 {
             report.exception(&format!("alpha/r{i}\nother"), "diverged: +1/-2", false);
         }
-        let (_, text) = report.summary();
+        let text = report.batch().text(58, 30);
         let mut rows = (0..13)
             .map(|i| format!("alpha/r{i} other: diverged: +1/-2"))
             .collect::<Vec<_>>();
@@ -240,7 +224,7 @@ mod tests {
             format!("Completed with warnings\n\n{rows}\n\n0 processed · 3 additional exceptions")
         );
         report.success = false;
-        assert!(report.summary().1.starts_with("Failed"));
+        assert!(report.batch().text(58, 30).starts_with("Failed"));
     }
 
     #[test]
@@ -252,7 +236,7 @@ mod tests {
         }
         report.exception("alpha/z", "merge failed", true);
         report.success = false;
-        let text = report.summary().1;
+        let text = report.batch().text(58, 30);
         assert!(text.starts_with("Failed\n\nalpha/z: merge failed\nalpha/r00: diverged"));
         assert!(!text.contains("alpha/r09: diverged"));
         assert!(text.ends_with("14 processed · 4 additional exceptions"));
@@ -262,9 +246,60 @@ mod tests {
     fn completion_without_exceptions_has_only_status_and_footer() {
         let mut report = report();
         report.processed = 55;
-        assert_eq!(report.summary().1, "Complete\n\n55 processed");
+        assert_eq!(report.batch().text(58, 30), "Complete\n\n55 processed");
         report.success = false;
-        assert_eq!(report.summary().1, "Failed\n\n55 processed");
+        assert_eq!(report.batch().text(58, 30), "Failed\n\n55 processed");
+    }
+
+    #[test]
+    fn report_batch_renders_sorted_rows_and_accurate_footer() {
+        let mut report = report();
+        report.processed = 27;
+        for i in (0..13).rev() {
+            report.exception(&format!("repo{i:02}"), "blocked", false);
+        }
+        report.exception("z-error", "failed", true);
+        report.success = false;
+        for (width, height) in [(120, 36), (60, 10), (80, 4), (20, 8), (20, 5)] {
+            let notice = Notice {
+                title: None,
+                severity: report.summary().0,
+                text: String::new(),
+                hidden_on: None,
+                batch: Some(report.batch()),
+            };
+            let mut terminal = ratatui_core::terminal::Terminal::new(
+                ratatui_core::backend::TestBackend::new(width, height),
+            )
+            .unwrap();
+            terminal
+                .draw(|frame| crate::dashboard::draw_notices(frame, std::iter::once(&notice)))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let shown = screen.matches("repo").count() + screen.matches("z-error").count();
+            if shown > 0 {
+                assert!(screen.contains("z-error"), "{screen}");
+            }
+            let flattened: String = screen
+                .chars()
+                .filter(|c| !c.is_whitespace() && *c != '│')
+                .collect();
+            let remaining = 14 - shown;
+            assert!(
+                flattened.contains(&format!("27processed·{remaining}additionalexceptions"))
+                    || flattened.contains(&format!("27processed·+{remaining}"))
+                    || flattened.contains(&format!("27+{remaining}")),
+                "{screen}"
+            );
+        }
     }
 
     #[test]
@@ -284,6 +319,11 @@ mod tests {
             });
         }
         assert_eq!((report.blocked, report.errors), (3, 0));
-        assert!(report.summary().1.contains("alpha/api: diverged: +2/-3"));
+        assert!(
+            report
+                .batch()
+                .text(58, 30)
+                .contains("alpha/api: diverged: +2/-3")
+        );
     }
 }

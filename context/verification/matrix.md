@@ -4651,10 +4651,13 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 
    `M` starts immediately, without confirmation. The merge uses local `main` from the source checkout, so verify it is
    at the seeded id before pressing `M`. Check that `beta/api` reaches that id, unchanged `web` worktrees retain their
-    heads, and no remote advances.
+   heads, and no remote advances. Capture the clean completion notice: it has a status-only heading and an
+   `N processed` footer with no additional-exceptions suffix.
 
     Use fresh fixture state for the following probes (or recreate the setup before each); capture each toast with
-    `shot` and its Diagnostics via `4`, returning with `1`. Counts include all processed targets, not just exceptions.
+    `shot` and its Diagnostics via `4`, returning with `1`. The notice has a status-only heading, exception rows, and
+    a footer `N processed · X additional exceptions` when exceptions are hidden, without an extra label or Diagnostics
+    phrase. Counts include all processed targets, not just exceptions.
     Record heads before and after and retain captures in `$evidence`:
 
     - Commit on `alpha/api`, then commit on `seed-api` main and push to the local bare remote. Press `F`, verify
@@ -4665,7 +4668,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
       under `$ws`. Press `F`, then `M`; expect Failed with both `alpha/api` divergence and `alpha/web` failure
       in toast and Diagnostics, and unchanged `alpha/web` head. Remove only that fixture lock afterwards.
      - For the cap, create `extra01` through `extra12` with `run "init-$env" ws init "$env"`; require exit 0 for
-      each. Commit once in each `$ws/$env/api`, advance and push `seed-api` main again, then `F` and `M`.
+      each. Commit once in `alpha/api` and each `$ws/$env/api`, advance and push `seed-api` main, then `F` and `M`.
       Together with `alpha/api` these produce 13 divergences. Expect ten scoped divergence rows and
       `3 additional exceptions`, with all 13 distinct scopes in Diagnostics. The processed count also includes
        other feature/repository targets, so do not require it to equal 13.

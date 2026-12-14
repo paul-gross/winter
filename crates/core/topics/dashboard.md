@@ -31,15 +31,17 @@ environment, a legend, and the services of each environment.
 - `P`: pull tracked upstreams. Pinned feature worktrees use `origin/<main_branch>`; branch-pinned standalones follow
   their pin, and tag- or commit-pinned standalones stay at the locked revision.
 - `M`: immediately merge each repository's configured main branch into feature worktrees, including pinned worktrees,
-  and standalone repositories. Tag- or commit-pinned standalones stay at the locked revision. Pull and merge are
-  fast-forward only and do not autostash. These operations run in the background.
+  and standalone repositories, using local refs without fetching. Tag- or commit-pinned standalones stay at the locked
+  revision. Pull and merge are fast-forward only and do not autostash. These operations run in the background.
 
 The completion notice lists up to ten target exceptions, followed by the processed count and any remaining exception
-count. Processed counts attempted or reported targets, including unchanged, blocked, and failed targets, not just
-successes; separately reported absent matches are not included. Expected blockers such as divergence and local changes
-are warnings, including local changes blocking a branch-pinned standalone Pull; operation errors fail the run.
+count. Fetch counts Fetched source and standalone results; Init counts completed targets; Pull counts Synced checkout
+results, so refresh-only exceptions do not increment it; Merge counts reported repository results. These counts include
+unchanged, blocked, and failed results where reported, not just successes; absent matches are not included. Expected
+blockers such as divergence and local changes are warnings, including local changes blocking a branch-pinned standalone
+Pull; operation errors fail the run.
 Diagnostics retains structured Pull error details. A short terminal can show fewer than ten exception rows; the footer
-counts all hidden exceptions.
+counts all hidden exceptions. Press `4` for Diagnostics to find warnings and failures hidden by the cap.
 
 In older versions `M` opened Agent Matrix. Use `3` now; `M` can change repositories. Use `4` for Diagnostics.
 

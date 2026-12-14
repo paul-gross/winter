@@ -139,7 +139,7 @@ impl Report {
                 self.processed += 1;
                 match result {
                     Err(error) => {
-                        self.exception(&target, "fetch failed", true);
+                        self.exception(&target, "source refresh failed", true);
                         self.issue(Some(&target), Cause::Repo(error.clone()));
                     }
                     Ok(sync) => {
@@ -165,7 +165,14 @@ impl Report {
                     repo.clone()
                 };
                 self.exception(&target, &short_reason(error), true);
-                self.issue(Some(repo), Cause::Other(error.clone()));
+                self.issue(Some(&target), Cause::Other(error.clone()));
+            }
+            InitEvent::TargetError { target, error } => {
+                if let Some((_, detailed)) = active {
+                    *detailed = true;
+                }
+                self.exception(target, &short_reason(error), true);
+                self.issue(Some(target), Cause::Other(error.clone()));
             }
             InitEvent::TargetCompleted { target, success } => {
                 self.processed += 1;
@@ -259,12 +266,13 @@ impl Report {
             } => self.missing_targets(worktrees, standalones),
             PullEvent::RefreshFailed { scope, repo, error } => {
                 let target = format!("{}/{repo}", scope.name());
-                self.exception(&target, "fetch failed", true);
+                self.exception(&target, "source refresh failed", true);
                 self.issue(Some(&target), Cause::Repo(error.clone()));
             }
             PullEvent::SourceWarning { repo, warning } => {
-                self.exception(&format!("projects/{repo}"), &short_reason(warning), false);
-                self.issue(Some(repo), Cause::Other(warning.clone()));
+                let target = format!("projects/{repo}");
+                self.exception(&target, &short_reason(warning), false);
+                self.issue(Some(&target), Cause::Other(warning.clone()));
             }
             PullEvent::Synced(sync) => {
                 self.processed += 1;
@@ -286,7 +294,7 @@ impl Report {
                         ),
                     };
                     self.exception(&target, &reason, error);
-                    self.issue(Some(&sync.repo), cause);
+                    self.issue(Some(&target), cause);
                     return;
                 }
                 match sync.result {
@@ -315,9 +323,10 @@ impl Report {
                         | SyncResult::Error
                         | SyncResult::Pin(_)
                 );
-                self.exception(&format!("{}/{}", sync.scope, sync.repo), &reason, error);
+                let target = format!("{}/{}", sync.scope, sync.repo);
+                self.exception(&target, &reason, error);
                 self.issue(
-                    Some(&sync.repo),
+                    Some(&target),
                     Cause::Other(format!("{}: {reason}", sync.scope)),
                 );
             }
@@ -444,6 +453,38 @@ mod tests {
         );
         assert!(r.summary().1.starts_with("Completed with warnings"));
         assert_eq!(r.failures.len(), 2);
+        assert_eq!(r.failures[0].repository.as_deref(), Some("projects/api"));
+        assert_eq!(r.failures[1].repository.as_deref(), Some("standalone/api"));
+    }
+
+    #[test]
+    fn init_distinguishes_target_failure_from_same_named_repo() {
+        let mut r = report();
+        let mut active = None;
+        r.init(
+            &InitEvent::TargetStarted {
+                target: "alpha".into(),
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::TargetError {
+                target: "alpha".into(),
+                error: "directory failed".into(),
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::RepoError {
+                repo: "alpha".into(),
+                error: "checkout failed".into(),
+            },
+            &mut active,
+        );
+        assert_eq!(r.exceptions[0].1, "alpha: directory failed");
+        assert_eq!(r.exceptions[1].1, "alpha/alpha: checkout failed");
+        assert_eq!(r.failures[0].repository.as_deref(), Some("alpha"));
+        assert_eq!(r.failures[1].repository.as_deref(), Some("alpha/alpha"));
     }
 
     #[test]
@@ -467,6 +508,7 @@ mod tests {
                 .all(|(_, row)| row.contains("on branch feature, not main"))
         );
         assert_eq!(r.exceptions.len(), 2);
+        assert_eq!(r.failures[1].repository.as_deref(), Some("projects/api"));
     }
 
     #[test]
@@ -531,5 +573,27 @@ mod tests {
         }));
         assert_eq!(r.errors, 1);
         assert!(matches!(&r.failures[0].cause, Cause::Repo(actual) if actual == &error));
+        assert_eq!(r.failures[0].repository.as_deref(), Some("alpha/api"));
+    }
+
+    #[test]
+    fn pull_same_repo_in_different_scopes_has_distinct_sources() {
+        let mut r = report();
+        for scope in ["alpha", "beta"] {
+            r.pull(&PullEvent::Synced(crate::refresh::Synced {
+                label: Label::Project,
+                scope: scope.into(),
+                repo: "api".into(),
+                result: SyncResult::Error,
+                upstream: None,
+                commits: 0,
+                ahead: 0,
+                behind: 0,
+                pin_ref: String::new(),
+                detail: Some(SyncDetail::Other("failed".into())),
+            }));
+        }
+        assert_eq!(r.failures[0].repository.as_deref(), Some("alpha/api"));
+        assert_eq!(r.failures[1].repository.as_deref(), Some("beta/api"));
     }
 }

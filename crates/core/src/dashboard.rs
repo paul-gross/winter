@@ -896,7 +896,6 @@ pub(crate) struct BatchNotice {
 
 impl BatchNotice {
     fn text(&self, width: u16, room: u16) -> String {
-        let width = usize::from(width);
         let footer = |shown: usize| {
             let remaining = self.rows.len().saturating_sub(shown);
             if remaining == 0 {
@@ -908,29 +907,56 @@ impl BatchNotice {
                 )
             }
         };
-        // Reserve the status and footer first; omit blank separators on short screens.
-        let footer_height = wrapped_height(&Line::from(footer(0)), width as u16, room);
-        let status_height = wrapped_height(&Line::from(self.status.clone()), width as u16, room);
-        let spare = room.saturating_sub(footer_height.saturating_add(status_height));
-        let separators = if spare >= 2 { 2 } else { 0 };
-        let shown = self.rows.len().min(10).min(usize::from(spare - separators));
+        let height = |text: &str| wrapped_height(&Line::from(text), width, u16::MAX);
+        let full_footer = footer(0);
+        if height(&full_footer) >= room {
+            if height(&full_footer) <= room {
+                return full_footer;
+            }
+            let compact = if self.rows.is_empty() {
+                format!("{} processed", self.processed)
+            } else {
+                format!("{} processed · +{}", self.processed, self.rows.len())
+            };
+            if height(&compact) <= room {
+                return compact;
+            }
+            return format!("{}+{}", self.processed, self.rows.len());
+        }
+        let status_height = height(&self.status);
+        let shown = (0..=self.rows.len().min(10))
+            .rev()
+            .find(|&shown| {
+                status_height
+                    .saturating_add(shown as u16)
+                    .saturating_add(height(&footer(shown)))
+                    <= room
+            })
+            .unwrap_or(0);
+        if status_height.saturating_add(height(&footer(shown))) > room {
+            return footer(shown);
+        }
+        let spare = room - status_height - shown as u16 - height(&footer(shown));
+        let separators = if shown == 0 { 1 } else { 2 };
+        let separated = spare >= separators;
         let mut lines = vec![self.status.clone()];
-        if separators > 0 {
+        if separated {
             lines.push(String::new());
         }
         for row in self.rows.iter().take(shown) {
             let mut clipped = String::new();
+            let mut used = 0;
             for c in safe(row).chars() {
-                let mut candidate = clipped.clone();
-                candidate.push(c);
-                if Line::from(candidate.as_str()).width() > width {
+                let char_width = Line::from(c.to_string()).width();
+                if used + char_width > usize::from(width) {
                     break;
                 }
+                used += char_width;
                 clipped.push(c);
             }
             lines.push(clipped);
         }
-        if separators > 0 {
+        if separated && shown > 0 {
             lines.push(String::new());
         }
         lines.push(footer(shown));

@@ -113,7 +113,13 @@ fn run(ports: &MutatingPorts<'_>, diagnostics: &mut Diagnostics<'_>) -> Outcome 
                     target,
                     success: false,
                 } => errors.push(format!("{target} failed")),
-                InitEvent::RepoError { repo, error } => errors.push(format!("[{repo}] {error}")),
+                InitEvent::RepoError { repo, error }
+                | InitEvent::TargetError {
+                    target: repo,
+                    error,
+                } => {
+                    errors.push(format!("[{repo}] {error}"));
+                }
                 _ => {}
             }
             Ok(())
