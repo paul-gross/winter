@@ -343,6 +343,15 @@ impl<'scope, 'env> Work<'scope, 'env> {
         panics
     }
 
+    /// A received `Done` precedes thread exit; wait until that particular worker has actually been reaped.
+    #[cfg(test)]
+    pub(crate) fn join_received(&mut self, ticket: Ticket) {
+        while self.workers.iter().any(|(held, _)| *held == ticket) {
+            assert!(self.join().is_empty(), "worker panicked");
+            thread::yield_now();
+        }
+    }
+
     /// Waits for every worker, superseded ones included, and answers the text of each panic, in the order the
     /// workers started. A start still held never runs.
     pub(crate) fn finish(self) -> Vec<String> {

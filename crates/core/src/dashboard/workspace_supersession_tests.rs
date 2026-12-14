@@ -202,13 +202,14 @@ impl Run<'_, '_> {
             .recv_timeout(Duration::from_secs(5))
             .expect("worker completed");
         let generation = done.ticket.generation;
+        let ticket = done.ticket;
         let accepted = self.work.accepts(&done.ticket, &self.stack);
         if accepted {
             self.screen.on_done(done, &mut self.session, &mut self.work);
         } else {
             done.outcome.dropped(&mut self.session);
         }
-        self.work.join();
+        self.work.join_received(ticket);
         (generation, accepted)
     }
     fn countdown(&self) -> String {
