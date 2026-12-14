@@ -144,9 +144,10 @@ mod tests {
         assert_eq!(native_of(ScreenKind::Workspace, plain('h')), None);
         assert_eq!(native_of(ScreenKind::History, plain('r')), None);
         assert_eq!(
-            native_of(ScreenKind::Agents, plain('i')),
+            native_of(ScreenKind::Agents, plain('I')),
             Some(ActionId("agent_matrix.ws_init"))
         );
+        assert_eq!(native_of(ScreenKind::Agents, plain('i')), None);
     }
 
     #[test]
@@ -192,7 +193,7 @@ mod tests {
         );
         assert_eq!(
             shown(ScreenKind::Agents),
-            pairs(&[("r", "Refresh"), ("i", "ws init")])
+            pairs(&[("r", "Refresh"), ("I", "ws init")])
         );
         assert!(shown(ScreenKind::History).is_empty());
     }

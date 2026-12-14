@@ -167,7 +167,7 @@ pub(super) fn load_matrix(ports: &WorkerPorts<'_>, diagnostics: &mut Diagnostics
         return Outcome::Matrix(None);
     }
     Outcome::Matrix(Some(
-        matrix::build_for_dashboard(ports.files, ports.start, diagnostics).map(|matrix| {
+        matrix::build(ports.files, ports.start, diagnostics).map(|matrix| {
             let disk = agent_cells::on_disk(ports.files, &matrix);
             agent_cells::tables(&matrix, &disk)
         }),

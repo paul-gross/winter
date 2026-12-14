@@ -18,6 +18,7 @@ d ws/.opencode/agent
 f - 5d8aacb499d84a6b09aa806883bfa8c806e4bd94 ws/.opencode/agent/kit-rev.md
 f - ad19dc170fbc968fcf778db131fef0f1c8ee3962 ws/.opencode/agent/kit-scout.md
 d ws/.winter
+f - 97a30405da6ade5ae22594314d8e28f1980f9fa6 ws/.winter/config.local.toml
 f - 3fc45a9b4e507d2a999fce216c4a78f2c1022482 ws/.winter/config.toml
 d ws/kit
 d ws/kit/.git

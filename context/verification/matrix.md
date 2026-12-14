@@ -4638,10 +4638,12 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    it; record that `P` advances that worktree and leaves `beta/api` unchanged. Restore its previous tracking
    configuration after the case.
 
-   On `M`, first cancel with Esc and compare refs, then reopen the confirmation and press Enter. The merge uses local
-   `main` from the source checkout, so verify it is at the seeded id before pressing `M`. Check that `beta/api` reaches
-   that id, that unchanged `web` worktrees retain their heads, and that no remote advances. Make a fixture worktree
-   diverge from local `main` for a refusal case and keep its before/after head and the Diagnostics detail.
+   `M` starts immediately, without confirmation. The merge uses local `main` from the source checkout, so verify it is
+   at the seeded id before pressing `M`. Check that `beta/api` reaches that id, unchanged `web` worktrees retain their
+   heads, and no remote advances. Make a fixture worktree diverge and verify a warning toast with its scoped +ahead/-behind
+   and Diagnostics detail, with its head unchanged. Add a genuine Git failure alongside divergence and verify Failed
+   retains both exceptions and Diagnostics. With 13 divergences verify ten rows and the footer `13 processed · 3 additional exceptions`. Exercise
+   Fetch, Init and Pull exceptions and verify scoped toast rows and Diagnostics.
 
    To verify admission, relaunch with a test-only `git` wrapper first in the pane's `PATH`. Have it delegate to
    `$git_bin` except for `fetch` in `$ws/projects/api`: there, create a readiness marker outside the workspace and
@@ -4663,14 +4665,14 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    overrides, the effective matrix, unmatched overrides, and `[missing]`/`[stale]` with the staged copies from setup.
    Edit the fixture's local model,
    refresh with `r`, and verify the value appears; corrupt the config, ensure the last good matrix remains, and verify
-   the error in Diagnostics. Restore config and recover. Use `i` to reconcile the fixture, observe progress while
+   the error in Diagnostics. Restore config and recover. Use `I` to reconcile the fixture, observe progress while
    switching tabs, and verify the copies and refreshed matrix. Keep snapshots of the staged copies and the generated
    copies, and record reconciliation notices and any diagnostics. Quit before the next case.
 
    Exercise shutdown with a held reconciliation. Add a declared project pointing at a fresh local bare fixture repo;
    in the pane's `PATH` put a `git` wrapper that gates only the clone of that repo. Write a readiness marker, wait for
    a release marker for at most ten seconds, emit a unique stdout and stderr marker, then delegate to `$git_bin`.
-   Start a fresh dashboard, use `3` then `i`, and wait for readiness before pressing `q`. Capture `alternate=0` and
+   Start a fresh dashboard, use `3` then `I`, and wait for readiness before pressing `q`. Capture `alternate=0` and
    `cursor=1` while the clone is still held and before the dashboard's exit file exists. Release it; verify `ended`
    records exit 0 and identical terminal settings, with neither child marker visible. Repeat with a fresh held clone;
    after `q` restores the terminal, send Ctrl+C to the pane and require exit 130. Restore the known fixture config and

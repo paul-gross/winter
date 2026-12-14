@@ -1,4 +1,4 @@
-summary = "An extension manifest declaring provides is refused before its lint script runs."
+summary = "An extension manifest declaring provides is accepted for lint."
 
 [fixture]
 workspace_git = true
@@ -28,6 +28,3 @@ files = { "winter-ext.toml" = "prefix = 'kit'\nlint = ['check.sh']\n[provides]\n
 [[fixture.checkout]]
 remote = "kit"
 path = "kit"
-
-[deviation]
-decision = "decision:agent-ready-operation/extension-declarations/manifest-policy"

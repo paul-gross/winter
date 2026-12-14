@@ -345,7 +345,7 @@ fn adopt_extensions_none_leaves_the_extension_out() {
 #[test]
 fn a_manifest_that_does_not_load_adds_a_failing_outcome_and_the_rest_still_report() {
     let f = Fixture::extended(&finding("ws-check", "warn"), "", "");
-    f.manifest("lint = ['check.sh']\n[provides]\n");
+    f.manifest("lint = ['check.sh']\n[provision]\n");
     let (end, seen) = f.seen(&named(&["alpha"]));
     assert!(completed(end));
     assert!(

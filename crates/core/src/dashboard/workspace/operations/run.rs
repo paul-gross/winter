@@ -8,7 +8,7 @@ use crate::env_create;
 use crate::merge::{self, MergeEvent, MergeMode, MergeResult, PinnedScope};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::refresh::{self, Fallback, FetchEvent, Label, PullEvent, Scope, SyncResult};
+use crate::refresh::{self, Fallback, FetchEvent, PullEvent, Scope, SyncResult};
 use crate::targets;
 
 pub(super) fn execute(
@@ -27,9 +27,12 @@ pub(super) fn execute(
         operation,
         success: false,
         processed: 0,
-        missing: 0,
+        blocked: 0,
+        errors: 0,
+        exceptions: Vec::new(),
         failures: Vec::new(),
     };
+    let mut init_target = None;
     let end = match operation {
         Operation::Fetch => refresh::fetch(
             &ports,
@@ -39,24 +42,7 @@ pub(super) fn execute(
             &[],
             Scope::All,
             &mut |event, _| {
-                match event {
-                    FetchEvent::TargetsMissing {
-                        worktrees,
-                        standalones,
-                    } => report.missing_targets(worktrees, standalones),
-                    FetchEvent::Fetched { repo, result, .. } => {
-                        report.processed += 1;
-                        match result {
-                            Err(error) => report.issue(Some(repo), Cause::Repo(error.clone())),
-                            Ok(sync) => {
-                                if let Some(warning) = &sync.warning {
-                                    report.issue(Some(repo), Cause::Other(warning.clone()));
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                report.fetch(event);
                 Ok(())
             },
         )
@@ -68,18 +54,7 @@ pub(super) fn execute(
             diagnostics,
             read.start,
             &mut |event, _| {
-                match event {
-                    InitEvent::TargetCompleted { target, success } => {
-                        report.processed += 1;
-                        if !success {
-                            report.issue(None, Cause::Other(format!("{target} failed")));
-                        }
-                    }
-                    InitEvent::RepoError { repo, error } => {
-                        report.issue(Some(repo), Cause::Other(error.clone()));
-                    }
-                    _ => {}
-                }
+                report.init(event, &mut init_target);
                 Ok(())
             },
         )
@@ -121,23 +96,99 @@ pub(super) fn execute(
             }),
     };
     match end {
-        Ok(RunEnd::Completed { success }) => report.success = success,
-        Ok(RunEnd::Stopped(_)) => report.issue(None, Cause::Other("Operation stopped".into())),
-        Err(message) => report.issue(None, Cause::Other(message)),
+        Ok(RunEnd::Completed { success }) => {
+            report.completed(success);
+        }
+        Ok(RunEnd::Stopped(_)) => {
+            report.exception("Operation", "stopped", true);
+            report.issue(None, Cause::Other("Operation stopped".into()));
+        }
+        Err(message) => {
+            report.exception("Operation", "failed", true);
+            report.issue(None, Cause::Other(message));
+        }
     }
     if !report.success && report.failures.is_empty() {
+        report.exception("Operation", "failed", true);
         report.issue(None, Cause::Other(format!("{} failed", operation.label())));
     }
     report
 }
 
 impl Report {
+    fn completed(&mut self, success: bool) {
+        self.success = if matches!(self.operation, Operation::Init) {
+            success
+        } else {
+            self.errors == 0 && (success || self.blocked > 0)
+        };
+    }
+
+    fn fetch(&mut self, event: &FetchEvent) {
+        match event {
+            FetchEvent::TargetsMissing {
+                worktrees,
+                standalones,
+            } => self.missing_targets(worktrees, standalones),
+            FetchEvent::Fetched {
+                scope,
+                repo,
+                result,
+            } => {
+                let target = format!("{}/{repo}", scope.name());
+                self.processed += 1;
+                match result {
+                    Err(error) => {
+                        self.exception(&target, "fetch failed", true);
+                        self.issue(Some(&target), Cause::Repo(error.clone()));
+                    }
+                    Ok(sync) => {
+                        if let Some(warning) = &sync.warning {
+                            self.exception(&target, &short_reason(warning), false);
+                            self.issue(Some(&target), Cause::Other(warning.clone()));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn init(&mut self, event: &InitEvent, active: &mut Option<(String, bool)>) {
+        match event {
+            InitEvent::TargetStarted { target } => *active = Some((target.clone(), false)),
+            InitEvent::RepoError { repo, error } => {
+                let target = if let Some((target, detailed)) = active {
+                    *detailed = true;
+                    format!("{}/{repo}", target.trim_end_matches('/'))
+                } else {
+                    repo.clone()
+                };
+                self.exception(&target, &short_reason(error), true);
+                self.issue(Some(repo), Cause::Other(error.clone()));
+            }
+            InitEvent::TargetCompleted { target, success } => {
+                self.processed += 1;
+                if !success {
+                    if !active
+                        .as_ref()
+                        .is_some_and(|(name, detailed)| name == target && *detailed)
+                    {
+                        self.exception(target, "initialization failed", true);
+                    }
+                    self.issue(None, Cause::Other(format!("{target} failed")));
+                }
+                *active = None;
+            }
+            _ => {}
+        }
+    }
+
     fn missing_targets(
         &mut self,
         worktrees: &[(targets::Selected, targets::Missing)],
         standalones: &[(String, targets::Missing)],
     ) {
-        self.missing += worktrees.len() + standalones.len();
         let worktrees = worktrees
             .iter()
             .map(|(target, reason)| (format!("{}/{}", target.env, target.repo), reason));
@@ -149,11 +200,12 @@ impl Report {
                 targets::Missing::Absent => "Target is absent",
                 targets::Missing::NotARepository => "Target is not a repository",
             };
+            self.exception(&target, message, false);
             self.issue(Some(&target), Cause::Other(message.into()));
         }
     }
 
-    fn merge(&mut self, event: &MergeEvent) {
+    pub(super) fn merge(&mut self, event: &MergeEvent) {
         match event {
             MergeEvent::TargetsMissing {
                 worktrees,
@@ -167,20 +219,33 @@ impl Report {
                 behind,
             } => {
                 self.processed += 1;
-                let cause = match result {
+                let (reason, cause, error) = match result {
                     MergeResult::FastForwarded
                     | MergeResult::UpToDate
                     | MergeResult::Merged
                     | MergeResult::HeldPin { .. }
                     | MergeResult::SkippedPinned => return,
-                    MergeResult::Diverged => Cause::Other(format!("diverged: +{ahead}/-{behind}")),
-                    MergeResult::MissingRef => Cause::Other("source ref not found".into()),
-                    MergeResult::DirtyBlocked => Cause::Other("local changes blocked merge".into()),
+                    MergeResult::Diverged => {
+                        let reason = format!("diverged: +{ahead}/-{behind}");
+                        (reason.clone(), Cause::Other(reason), false)
+                    }
+                    MergeResult::MissingRef | MergeResult::DirtyBlocked => {
+                        let reason = if matches!(result, MergeResult::MissingRef) {
+                            "source ref not found"
+                        } else {
+                            "local changes blocked merge"
+                        };
+                        (reason.into(), Cause::Other(reason.into()), false)
+                    }
                     MergeResult::AutostashFailed { error, .. }
                     | MergeResult::AbortFailed { error }
-                    | MergeResult::Error(error) => Cause::Repo(error.clone()),
+                    | MergeResult::Error(error) => {
+                        ("merge failed".into(), Cause::Repo(error.clone()), true)
+                    }
                 };
-                self.issue(Some(&format!("{scope}/{repo}")), cause);
+                let target = format!("{scope}/{repo}");
+                self.exception(&target, &reason, error);
+                self.issue(Some(&target), cause);
             }
             MergeEvent::Started { .. } | MergeEvent::Completed { .. } => {}
         }
@@ -192,10 +257,13 @@ impl Report {
                 worktrees,
                 standalones,
             } => self.missing_targets(worktrees, standalones),
-            PullEvent::RefreshFailed { repo, error, .. } => {
-                self.issue(Some(repo), Cause::Repo(error.clone()));
+            PullEvent::RefreshFailed { scope, repo, error } => {
+                let target = format!("{}/{repo}", scope.name());
+                self.exception(&target, "fetch failed", true);
+                self.issue(Some(&target), Cause::Repo(error.clone()));
             }
             PullEvent::SourceWarning { repo, warning } => {
+                self.exception(&format!("projects/{repo}"), &short_reason(warning), false);
                 self.issue(Some(repo), Cause::Other(warning.clone()));
             }
             PullEvent::Synced(sync) => {
@@ -205,11 +273,22 @@ impl Report {
                     | SyncResult::FastForwarded
                     | SyncResult::Merged
                     | SyncResult::Rebased => return,
-                    SyncResult::NoUpstream if sync.label == Label::Project => return,
                     SyncResult::Pin(pin) if !pin.failed() => return,
                     _ => {}
                 }
-                let reason = sync.result.wire_name().replace('_', " ");
+                let reason = if sync.result == SyncResult::Diverged {
+                    format!("diverged: +{}/-{}", sync.ahead, sync.behind)
+                } else {
+                    sync.result.wire_name().replace('_', " ")
+                };
+                let error = matches!(
+                    sync.result,
+                    SyncResult::AutostashFailed(_)
+                        | SyncResult::AbortFailed
+                        | SyncResult::Error
+                        | SyncResult::Pin(_)
+                );
+                self.exception(&format!("{}/{}", sync.scope, sync.repo), &reason, error);
                 self.issue(
                     Some(&sync.repo),
                     Cause::Other(format!("{}: {reason}", sync.scope)),
@@ -217,5 +296,155 @@ impl Report {
             }
             _ => {}
         }
+    }
+}
+
+fn short_reason(message: &str) -> String {
+    let line = message.lines().next().unwrap_or_default();
+    let mut chars = line.chars();
+    let prefix: String = chars.by_ref().take(120).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::refresh::{Label, SourceSync};
+
+    fn report() -> Report {
+        Report {
+            operation: Operation::Init,
+            success: true,
+            processed: 0,
+            blocked: 0,
+            errors: 0,
+            exceptions: vec![],
+            failures: vec![],
+        }
+    }
+
+    #[test]
+    fn init_scopes_details_and_uses_target_fallback_only_when_needed() {
+        let mut r = report();
+        let mut active = None;
+        r.init(
+            &InitEvent::TargetStarted {
+                target: "alpha".into(),
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::RepoError {
+                repo: "api".into(),
+                error: "checkout failed\nfull detail".into(),
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::TargetCompleted {
+                target: "alpha".into(),
+                success: false,
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::TargetStarted {
+                target: "beta".into(),
+            },
+            &mut active,
+        );
+        r.init(
+            &InitEvent::TargetCompleted {
+                target: "beta".into(),
+                success: false,
+            },
+            &mut active,
+        );
+        assert_eq!(
+            r.exceptions
+                .iter()
+                .map(|(_, row)| row.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha/api: checkout failed", "beta: initialization failed"]
+        );
+        assert_eq!(r.failures.len(), 3);
+        assert_eq!(r.errors, 2);
+        r.completed(false);
+        assert!(!r.success);
+    }
+
+    #[test]
+    fn successful_init_keeps_repository_diagnostics_as_warnings() {
+        let mut r = report();
+        let mut active = None;
+        for target in ["projects/", "standalone/"] {
+            r.init(
+                &InitEvent::TargetStarted {
+                    target: target.into(),
+                },
+                &mut active,
+            );
+            r.init(
+                &InitEvent::RepoError {
+                    repo: "api".into(),
+                    error: "finalization warning".into(),
+                },
+                &mut active,
+            );
+            r.init(
+                &InitEvent::TargetCompleted {
+                    target: target.into(),
+                    success: true,
+                },
+                &mut active,
+            );
+        }
+        r.completed(true);
+        assert!(r.success);
+        assert_eq!(
+            r.exceptions
+                .iter()
+                .map(|(_, row)| row.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "projects/api: finalization warning",
+                "standalone/api: finalization warning"
+            ]
+        );
+        assert!(r.summary().1.starts_with("Completed with warnings"));
+        assert_eq!(r.failures.len(), 2);
+    }
+
+    #[test]
+    fn source_warnings_show_the_reason_for_fetch_and_pull() {
+        let mut r = report();
+        r.fetch(&FetchEvent::Fetched {
+            scope: Label::Project,
+            repo: "api".into(),
+            result: Ok(SourceSync {
+                commits: 0,
+                warning: Some("on branch feature, not main".into()),
+            }),
+        });
+        r.pull(&PullEvent::SourceWarning {
+            repo: "api".into(),
+            warning: "on branch feature, not main".into(),
+        });
+        assert!(
+            r.exceptions
+                .iter()
+                .all(|(_, row)| row.contains("on branch feature, not main"))
+        );
+        assert_eq!(r.exceptions.len(), 2);
+    }
+
+    #[test]
+    fn long_reason_is_bounded_without_losing_diagnostics() {
+        let text = format!("{}\nsecond line", "x".repeat(150));
+        assert_eq!(short_reason(&text), format!("{}…", "x".repeat(120)));
     }
 }

@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use super::yaml::{YamlError, YamlMapping, YamlType, YamlValue, read_yaml};
 use crate::config_model::{AdoptExtensions, Vendor};
 use crate::extensions::{
-    Contribution, Extension, ExtensionManifest, ManifestError, adopts,
-    load_dashboard_agent_manifest, load_manifest,
+    Contribution, Extension, ExtensionManifest, ManifestError, adopts, load_manifest,
 };
 use crate::files::ReadFiles;
 use crate::termination::ValueType;
@@ -296,29 +295,12 @@ pub fn known_agents(
     on_unreadable: &mut dyn FnMut(&str, &Path, &SourceError),
     on_uncaught: &mut dyn FnMut(&Uncaught),
 ) -> Vec<KnownAgent> {
-    walk_agents(files, extensions, mode, on_unreadable, on_uncaught, None)
-}
-
-/// Only the dashboard supplies a legacy-manifest reporter. Adoption and agent discovery
-/// are identical to the strict walk, including checks on the source directories.
-pub(super) fn walk_agents(
-    files: &dyn ReadFiles,
-    extensions: &[&Extension],
-    mode: AdoptExtensions,
-    on_unreadable: &mut dyn FnMut(&str, &Path, &SourceError),
-    on_uncaught: &mut dyn FnMut(&Uncaught),
-    mut dashboard_legacy: Option<&mut dyn FnMut(&str)>,
-) -> Vec<KnownAgent> {
     let mut known = Vec::new();
     for extension in extensions {
         if !adopts(mode, extension, Contribution::Agents) {
             continue;
         }
-        let loaded = match dashboard_legacy.as_deref_mut() {
-            Some(notify) => load_dashboard_agent_manifest(files, extension, notify),
-            None => load_manifest(files, extension, extension.manifest),
-        };
-        let manifest = match loaded {
+        let manifest = match load_manifest(files, extension, extension.manifest) {
             Ok(manifest) => manifest,
             Err(ManifestError::HooksNotTable { .. }) => {
                 on_uncaught(&Uncaught::HooksNotTable {
@@ -622,6 +604,7 @@ mod tests {
                 skills_dir: None,
                 agents_dir,
                 hooks: vec![],
+                legacy_service_registration: false,
                 doctor: None,
                 lint: vec![],
                 requires: vec![],
@@ -813,7 +796,7 @@ mod tests {
                 .with("/ws/hooks/winter-ext.toml", b"hooks = true")
                 .with("/ws/hooks/agents/a.md", AGENT)
                 .with("/ws/dir/winter-ext.toml", b"agents_dir = 3")
-                .with("/ws/broken/winter-ext.toml", b"provides = false")
+                .with("/ws/broken/winter-ext.toml", b"provision = false")
                 .with("/ws/broken/agents/a.md", AGENT)
                 .with("/ws/fine/winter-ext.toml", b"")
                 .with("/ws/fine/agents/a.md", AGENT);

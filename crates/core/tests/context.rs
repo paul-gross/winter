@@ -144,7 +144,7 @@ fn the_dashboard_topic_serves_agent_view_navigation_refresh_and_init_guidance() 
         "`winter-workspace agents`",
         "`[stale]` or `[missing]`",
         "`r` reread",
-        "`i` runs `winter-workspace ws init` with no arguments",
+        "`I` runs `winter-workspace ws init` with no arguments",
         "non-interactive",
         "empty stdin and `GIT_TERMINAL_PROMPT=0`",
         "waits for the run to finish",

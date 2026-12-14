@@ -1107,7 +1107,7 @@ mod tests {
         );
         assert_eq!(
             footer(&agents, &natives),
-            [("q".into(), "Back"), ("i".into(), "ws init")]
+            [("q".into(), "Back"), ("I".into(), "ws init")]
         );
     }
 

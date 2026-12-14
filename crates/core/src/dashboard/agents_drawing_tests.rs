@@ -229,7 +229,7 @@ fn default_keymap_preserves_agent_view_footer() {
         [
             ("q".into(), "Quit"),
             ("r".into(), "Refresh"),
-            ("i".into(), "ws init")
+            ("I".into(), "ws init")
         ]
     );
 }

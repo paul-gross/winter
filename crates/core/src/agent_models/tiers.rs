@@ -128,9 +128,9 @@ mod tests {
         let expected = [
             (
                 "fable",
-                ["fable", "gpt-6-astra", "anthropic/claude-fable-5-2"],
+                ["fable", "gpt-6.3-astra", "anthropic/claude-fable-5-2"],
             ),
-            ("opus", ["opus", "gpt-6.1-sol", "anthropic/claude-opus-5-5"]),
+            ("opus", ["opus", "gpt-6.2-sol", "anthropic/claude-opus-5-5"]),
             (
                 "sonnet",
                 ["sonnet", "gpt-6.1-terra", "anthropic/claude-sonnet-5-5"],

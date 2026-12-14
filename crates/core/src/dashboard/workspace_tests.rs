@@ -279,26 +279,11 @@ fn key(code: KeyCode) -> Key {
 }
 
 #[test]
-fn merging_all_requires_a_separate_confirmation() {
+fn merging_all_starts_immediately() {
     run(&Rig::new("repos-as-rows"), |run| {
         run.open();
-        let asks_confirmation = |screen: &WorkspaceScreen| {
-            screen
-                .own_footer()
-                .iter()
-                .any(|(_, _, label)| *label == "Confirm merge")
-        };
         run.action("workspace.ws_merge_all");
-        assert!(!run.work.mutation_running());
-        assert!(asks_confirmation(&run.screen));
-        run.key(key(KeyCode::Esc));
-        assert!(!asks_confirmation(&run.screen));
-        assert!(!run.work.mutation_running());
-
-        run.action("workspace.ws_merge_all");
-        run.key(key(KeyCode::Enter));
         assert_eq!(run.next().1.kind, WorkKind::Repository);
-        assert!(!asks_confirmation(&run.screen));
     });
 }
 

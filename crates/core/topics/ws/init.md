@@ -44,6 +44,10 @@ ordered. A failed step prevents that repository's later steps, not other reposit
 
 ## Extensions
 
+Legacy `orchestrate_services`, `[provides]`, and `[implements]` declarations are ignored; their service entrypoints
+are not run. Built-in services own teardown, so an extension with a legacy service registration does not run its
+`on_env_destroy` hook. Its `on_env_init` hook remains available as usual.
+
 Each standalone adopted as an extension has its skills and then its agents projected once its checkout succeeds, and
 each project adopted as an extension once every standalone has finished:
 

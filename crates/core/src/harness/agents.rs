@@ -1930,6 +1930,7 @@ mod tests {
             skills_dir: None,
             agents_dir: None,
             hooks: Vec::new(),
+            legacy_service_registration: false,
             doctor: None,
             lint: Vec::new(),
             requires: Vec::new(),

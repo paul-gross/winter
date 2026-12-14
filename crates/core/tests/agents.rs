@@ -361,7 +361,7 @@ fn local_tier_and_installed_effort_only_override_keep_distinct_provenance() {
     assert_eq!(
         tier,
         &json!({
-            "label": "opus", "harness": "codex", "code_default": "gpt-6.1-sol",
+            "label": "opus", "harness": "codex", "code_default": "gpt-6.2-sol",
             "tier_override": {"value": "local-opus-codex", "source": "config.local.toml"},
             "effective": "local-opus-codex", "effective_layer": "tier_override"
         })
@@ -382,7 +382,7 @@ fn local_tier_and_installed_effort_only_override_keep_distinct_provenance() {
     assert_eq!(
         alpha["model"],
         json!({
-            "declared_tier": "opus", "code_default": "gpt-6.1-sol",
+            "declared_tier": "opus", "code_default": "gpt-6.2-sol",
             "tier_override": {"value": "local-opus-codex", "source": "config.local.toml"},
             "harness_block": null, "agent_override": null,
             "effective": "local-opus-codex", "effective_layer": "tier_override"

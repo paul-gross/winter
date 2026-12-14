@@ -245,15 +245,15 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         press('3'),
         loaded(1),
         Step::Snap,
-        press('i'),
+        press('I'),
         Step::Wait(STARTED),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
-        press('i'),
+        press('I'),
         Step::Snap,
         press('1'),
         press('3'),
         loaded(2),
-        press('i'),
+        press('I'),
         Step::Snap,
         Step::Key(Key {
             code: KeyCode::Tab,
@@ -278,7 +278,7 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(footer, "q Quit r Refresh i ws init");
+    assert_eq!(footer, "q Quit r Refresh I ws init");
     assert!(
         snaps[0]
             .lines()
@@ -331,7 +331,7 @@ fn init_warns_once_and_finishes_on_the_workspace_after_back() {
         Step::Wait(WORKSPACE),
         press('3'),
         loaded(1),
-        press('i'),
+        press('I'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
         press('1'),
         Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(59)))),
@@ -364,7 +364,7 @@ fn init_quit_restores_terminal_before_joining_and_discards_the_result() {
         Step::Wait(WORKSPACE),
         press('3'),
         loaded(1),
-        press('i'),
+        press('I'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
         Step::Key(ctrl('q')),
     ]);
@@ -392,7 +392,7 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
         press('3'),
         loaded(1),
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
-        press('i'),
+        press('I'),
         loaded(2),
         Step::Snap,
         press('1'),
@@ -441,7 +441,7 @@ fn init_reports_clone_and_standalone_refusals_as_one_failure_each() {
             press('3'),
             loaded(1),
             Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, config.as_bytes()))),
-            press('i'),
+            press('I'),
             loaded(2),
             Step::Snap,
             press('1'),
@@ -483,7 +483,7 @@ fn init_discards_reconciliation_warnings_after_the_view_closes() {
         Step::Do(Box::new(|| {
             rig.files.put("/ws/rev/agents/bad.md", b"not an agent")
         })),
-        press('i'),
+        press('I'),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
         press('1'),
         Step::Do(Box::new(|| rig.gate.open())),
@@ -533,14 +533,14 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
         press('3'),
         loaded(1),
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
-        press('i'),
+        press('I'),
         loaded(2),
         Step::Wait("ws init failed"),
         Step::Do(Box::new(|| {
             rig.files
                 .put(CONFIG_PATH, b"[[standalone_repository]]\nname='rev'\n")
         })),
-        press('i'),
+        press('I'),
         loaded(3),
         Step::Wait(COMPLETE),
         press('1'),
@@ -578,7 +578,7 @@ fn failed_init_restarts_the_notification_window_even_after_a_recent_config_notic
         loaded(2),
         Step::Snap,
         Step::Do(Box::new(|| rig.host.sleep(Duration::from_secs(20)))),
-        press('i'),
+        press('I'),
         loaded(3),
         Step::Snap,
         // The original stamp has expired, but the init notice is only 11 seconds old.

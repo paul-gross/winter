@@ -30,9 +30,12 @@ environment, a legend, and the services of each environment.
 - `I`: initialize or reconcile the workspace and its feature environments, including configured setup.
 - `P`: pull tracked upstreams. Pinned feature worktrees use `origin/<main_branch>`; branch-pinned standalones follow
   their pin, and tag- or commit-pinned standalones stay at the locked revision.
-- `M`: ask to merge each repository's configured main branch into feature worktrees, including pinned worktrees, and
-  standalone repositories. Tag- or commit-pinned standalones stay at the locked revision. Press Enter to confirm or
-  Esc to cancel. Pull and merge are fast-forward only and do not autostash. These operations run in the background.
+- `M`: immediately merge each repository's configured main branch into feature worktrees, including pinned worktrees,
+  and standalone repositories. Tag- or commit-pinned standalones stay at the locked revision. Pull and merge are
+  fast-forward only and do not autostash. These operations run in the background.
+
+The completion notice lists up to ten target exceptions, followed by the processed count and any remaining exception count. Expected blockers such as
+divergence and local changes are warnings; operation errors fail the run. See Diagnostics for full details.
 
 In older versions `M` opened Agent Matrix. Use `3` now; `M` can change repositories. Use `4` for Diagnostics.
 
@@ -90,10 +93,8 @@ the effective agent matrix. It shows `[stale]` or `[missing]` beside affected co
 installed agent, and the legend. Opening the view and `r` reread the configuration and copies without writing them.
 A load error appears in the view
 and is kept in Diagnostics; a refresh keeps the viewport where possible.
-The dashboard's read-only matrix tolerates the legacy string form of `orchestrate_services`; strict agent inspection
-and workspace initialization can still reject that manifest.
 
-`i` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
+`I` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
 and run setup commands. Only one run at a time is allowed per session. The run is non-interactive: the dashboard hides
 its output and gives every child empty stdin and `GIT_TERMINAL_PROMPT=0`. This does not prevent a program such as
 `ssh` from opening the terminal itself.
@@ -155,7 +156,7 @@ The footer shows a label when the screen exposes that action as a native binding
 | `standalone.open_log` | Repository | `` | none |
 | `standalone.back` | Repository | `q` | Back |
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
-| `agent_matrix.ws_init` | Agent view | `i` | ws init |
+| `agent_matrix.ws_init` | Agent view | `I` | ws init |
 
 `agent_matrix.ws_init` runs `winter-workspace ws init`, which can change the workspace.
 Keybindings whose ids start with `plugin.` are ignored without a report; extensions do not register dashboard actions.
@@ -197,9 +198,8 @@ and `<C-[>` never fire there.
 ### Fixed keys
 
 Only the actions listed above can be rebound. Ctrl+C and Ctrl+Q, the movement keys a screen takes itself, such as the
-arrows and Tab, the Diagnostics list's `q`, `c`, and `r`, and the agent view's `q` are not actions. The merge prompt
-takes Enter and Esc directly, before key sequences. The paragraph that opens Screens and keys says when a binding or
-a screen's own key wins elsewhere.
+arrows and Tab, the Diagnostics list's `q`, `c`, and `r`, and the agent view's `q` are not actions. The paragraph that
+opens Screens and keys says when a binding or a screen's own key wins elsewhere.
 
 ### Reports
 

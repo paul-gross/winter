@@ -261,7 +261,7 @@ case!(
     manifest_fixture,
     {
         let f = Fixture::new(&config(&["broken", "next"]));
-        f.manifest("broken", "lint = ['check.sh']\n[provides]\n");
+        f.manifest("broken", "lint = ['check.sh']\n[provision]\n");
         f.script("broken/check.sh", "touch broken-ran");
         f.manifest("next", "lint = ['check.sh']\n");
         f.script("next/check.sh", &passes("next"));
@@ -276,7 +276,7 @@ case!(
         assert_eq!(failure.source, "broken");
         assert_eq!(failure.check, "manifest");
         assert_eq!(failure.status, CheckStatus::Fail);
-        assert!(failure.message.contains("[provides]"), "{failure:?}");
+        assert!(failure.message.contains("[provision]"), "{failure:?}");
         assert_eq!(
             outcomes[1],
             LintCheckOutcome {

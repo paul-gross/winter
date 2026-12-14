@@ -44,6 +44,7 @@ status
     ? .codex/agents/kit-scout.toml
     ? .opencode/agent/kit-rev.md
     ? .opencode/agent/kit-scout.md
+    ? .winter/config.local.toml
 stash
 config
     core.bare=false

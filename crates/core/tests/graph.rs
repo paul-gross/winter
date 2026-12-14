@@ -62,7 +62,7 @@ fn bad_tree(mode: &str) -> (TempTree, std::path::PathBuf) {
         .config(&config(mode, BAD))
         .file("hooks/winter-ext.toml", b"hooks = 1\n")
         .file("a/winter-ext.toml", b"")
-        .file("removed/winter-ext.toml", b"[provides]\n")
+        .file("removed/winter-ext.toml", b"[provision]\n")
         .build()
         .expect("workspace")
         .root;

@@ -20,6 +20,8 @@ pub struct ExtensionManifest {
     pub agents_dir: Option<Result<String, ConfigValue>>,
     /// String-valued hooks in file order, including empty strings and unknown names.
     pub hooks: Vec<(String, String)>,
+    /// Legacy service registrations must not reactivate unsafe teardown hooks.
+    pub legacy_service_registration: bool,
     pub doctor: Option<String>,
     /// Non-empty script paths only; lint ignore declarations belong to their reader.
     pub lint: Vec<String>,
@@ -105,18 +107,6 @@ pub enum ExcludesKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RemovedManifestKey {
     #[error(
-        "[provides] is no longer read: service providers are built in; the extension's repository entry can be removed"
-    )]
-    Provides,
-    #[error(
-        "[implements] is no longer read: service providers are built in; the extension's repository entry can be removed"
-    )]
-    Implements,
-    #[error(
-        "orchestrate_services is no longer read: service providers are built in; the extension's repository entry can be removed"
-    )]
-    OrchestrateServices,
-    #[error(
         "[[service]] is no longer read: service providers are built in; the extension's repository entry can be removed"
     )]
     Service,
@@ -146,24 +136,6 @@ pub fn load(
     extension: &Extension,
     present: bool,
 ) -> Result<ExtensionManifest, ManifestError> {
-    load_with(files, extension, present, None)
-}
-
-/// Read-only dashboard agent discovery. Never retain the legacy script or run it.
-pub(crate) fn load_dashboard_agent_manifest(
-    files: &dyn ReadFiles,
-    extension: &Extension,
-    on_legacy: &mut dyn FnMut(&str),
-) -> Result<ExtensionManifest, ManifestError> {
-    load_with(files, extension, extension.manifest, Some(on_legacy))
-}
-
-fn load_with(
-    files: &dyn ReadFiles,
-    extension: &Extension,
-    present: bool,
-    on_legacy: Option<&mut dyn FnMut(&str)>,
-) -> Result<ExtensionManifest, ManifestError> {
     let table = if present {
         read(files, &extension.source.join("winter-ext.toml"))?
     } else {
@@ -183,21 +155,17 @@ fn load_with(
         SourceDirKey::AgentsDir,
     )?;
     let hooks = hooks(table.get("hooks"))?;
-    let ignored_legacy_script =
-        on_legacy.filter(|_| matches!(table.get("orchestrate_services"), Some(Value::String(_))));
+    let legacy_service_registration = table.contains_key("orchestrate_services")
+        || ["provides", "implements"].iter().any(|key| {
+            table
+                .get(*key)
+                .and_then(Value::as_table)
+                .is_some_and(|t| t.contains_key("service"))
+        });
     for (name, key) in [
-        ("provides", RemovedManifestKey::Provides),
-        ("implements", RemovedManifestKey::Implements),
-        (
-            "orchestrate_services",
-            RemovedManifestKey::OrchestrateServices,
-        ),
         ("service", RemovedManifestKey::Service),
         ("provision", RemovedManifestKey::Provision),
     ] {
-        if key == RemovedManifestKey::OrchestrateServices && ignored_legacy_script.is_some() {
-            continue;
-        }
         if table.contains_key(name) {
             return Err(ManifestError::RemovedKey { key });
         }
@@ -214,14 +182,12 @@ fn load_with(
         }
     };
     let (exclude_paths, exclude_space_kinds) = excludes(table.get("excludes"))?;
-    if let Some(notify) = ignored_legacy_script {
-        notify(&extension.name);
-    }
     Ok(ExtensionManifest {
         prefix,
         skills_dir,
         agents_dir,
         hooks,
+        legacy_service_registration,
         doctor: nonempty_string(table.get("doctor")),
         lint: lint(table.get("lint")),
         requires: string_items(table.get("requires")),
@@ -1098,40 +1064,32 @@ mod tests {
     }
 
     #[test]
-    fn each_removed_key_is_rejected_even_when_false() {
-        for (text, key) in [
-            ("[provides]", RemovedManifestKey::Provides),
-            ("provides = false", RemovedManifestKey::Provides),
-            ("[implements]", RemovedManifestKey::Implements),
-            (
-                "orchestrate_services = false",
-                RemovedManifestKey::OrchestrateServices,
-            ),
-            ("[[service]]", RemovedManifestKey::Service),
-            ("[provision]", RemovedManifestKey::Provision),
+    fn obsolete_service_metadata_is_ignored_but_registration_is_detected() {
+        for text in [
+            "orchestrate_services = false",
+            "[provides]\nservice = 'docker'",
+            "[implements]\nservice = ['docker']",
         ] {
-            assert_eq!(
-                read(text).unwrap_err(),
-                ManifestError::RemovedKey { key },
-                "{text}"
-            );
+            assert!(read(text).unwrap().legacy_service_registration, "{text}");
         }
+        for text in [
+            "[provides]\nother = 'x'",
+            "[implements]",
+            "provides = false",
+        ] {
+            assert!(!read(text).unwrap().legacy_service_registration, "{text}");
+        }
+        let manifest = read("orchestrate_services = 'old.sh'\ndescription = 'usable'\n[hooks]\non_env_init = 'init.sh'").unwrap();
+        assert_eq!(manifest.description.as_deref(), Some("usable"));
+        assert_eq!(manifest.hooks.len(), 1);
     }
 
     #[test]
-    fn removed_keys_have_fixed_precedence_not_file_order() {
+    fn remaining_removed_keys_are_rejected_in_fixed_order() {
         for (text, key) in [
-            ("[[service]]\n[provides]", RemovedManifestKey::Provides),
+            ("[[service]]", RemovedManifestKey::Service),
+            ("[provision]", RemovedManifestKey::Provision),
             ("[provision]\n[[service]]", RemovedManifestKey::Service),
-            ("[implements]\n[provides]", RemovedManifestKey::Provides),
-            (
-                "orchestrate_services = false\n[implements]",
-                RemovedManifestKey::Implements,
-            ),
-            (
-                "orchestrate_services = false\n[[service]]",
-                RemovedManifestKey::OrchestrateServices,
-            ),
         ] {
             assert_eq!(
                 read(text).unwrap_err(),
@@ -1180,7 +1138,7 @@ mod tests {
     #[test]
     fn hooks_failure_precedes_removed_key_failure() {
         assert_eq!(
-            read("provides = false\nhooks = true").unwrap_err(),
+            read("provision = false\nhooks = true").unwrap_err(),
             ManifestError::HooksNotTable {
                 found: ValueType::Boolean
             }
@@ -1199,17 +1157,13 @@ mod tests {
 
     #[test]
     fn removed_key_messages_explain_the_replacement() {
-        for key in [
-            RemovedManifestKey::Provides,
-            RemovedManifestKey::Implements,
-            RemovedManifestKey::OrchestrateServices,
-            RemovedManifestKey::Service,
-        ] {
-            let message = ManifestError::RemovedKey { key }.to_string();
-            assert!(message.contains("built in"), "{message}");
-            assert!(message.contains("entry"), "{message}");
-            assert!(message.contains("removed"), "{message}");
+        let message = ManifestError::RemovedKey {
+            key: RemovedManifestKey::Service,
         }
+        .to_string();
+        assert!(message.contains("built in"), "{message}");
+        assert!(message.contains("entry"), "{message}");
+        assert!(message.contains("removed"), "{message}");
         let message = ManifestError::RemovedKey {
             key: RemovedManifestKey::Provision,
         }

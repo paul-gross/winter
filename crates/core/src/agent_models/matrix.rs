@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use super::canonical::{Uncaught, walk_agents};
+use super::canonical::{Uncaught, known_agents};
 use super::native::{AgentError, NativeAgent, native};
 use super::resolve::{AgentResolution, ResolutionError, override_layer, resolve};
 use super::tiers::{TierCell, TierTable};
@@ -65,43 +65,13 @@ pub fn build(
     start: &Path,
     diagnostics: &mut Diagnostics<'_>,
 ) -> Result<Matrix, ConfigError> {
-    inspect(files, start, diagnostics, Inspection::Strict)
-}
-
-pub(crate) fn build_for_dashboard(
-    files: &dyn ReadFiles,
-    start: &Path,
-    diagnostics: &mut Diagnostics<'_>,
-) -> Result<Matrix, ConfigError> {
-    inspect(files, start, diagnostics, Inspection::Dashboard)
-}
-
-enum Inspection {
-    Strict,
-    Dashboard,
-}
-
-fn inspect(
-    files: &dyn ReadFiles,
-    start: &Path,
-    diagnostics: &mut Diagnostics<'_>,
-    inspection: Inspection,
-) -> Result<Matrix, ConfigError> {
     let workspace = config_load::load(files, start)?;
     let config = &workspace.config;
     let tiers = TierTable::build(&config.model_tiers);
     let set = extensions::resolve(files, &workspace);
     let known = {
         let diagnostics = RefCell::new(&mut *diagnostics);
-        let mut report_legacy = |extension: &str| {
-            warn(
-                &mut diagnostics.borrow_mut(),
-                &format!(
-                    "extension {extension}: ignored legacy orchestrate_services for read-only dashboard agent inspection; ws init still rejects this manifest"
-                ),
-            );
-        };
-        walk_agents(
+        known_agents(
             files,
             &set.extensions.iter().collect::<Vec<_>>(),
             config.adopt_extensions,
@@ -119,10 +89,6 @@ fn inspect(
                     Uncaught::AgentsDir(cause) => cause.to_string(),
                 };
                 warn(&mut diagnostics.borrow_mut(), &message);
-            },
-            match inspection {
-                Inspection::Strict => None,
-                Inspection::Dashboard => Some(&mut report_legacy),
             },
         )
     };
@@ -270,6 +236,23 @@ mod tests {
         )
         .unwrap();
         (matrix, String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn matrix_accepts_legacy_manifest_metadata_without_warnings() {
+        let files = fixture("").with(
+            "/ws/ext/winter-ext.toml",
+            b"prefix = 'p'\norchestrate_services = 'old.sh'\n[provides]\nservice = 'docker'\n[implements]\nservice = 'docker'",
+        );
+        let (matrix, warnings) = inspect(&files);
+        assert_eq!(matrix.agents.len(), 3);
+        assert!(
+            matrix
+                .agents
+                .iter()
+                .all(|agent| agent.installed_name == "p-alpha")
+        );
+        assert!(warnings.is_empty());
     }
 
     #[test]

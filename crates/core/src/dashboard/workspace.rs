@@ -287,7 +287,7 @@ pub(crate) struct WorkspaceScreen {
     table_page: usize,
     grid_page: usize,
     poll: Poll,
-    operation: Option<operations::OperationState>,
+    operation: Option<operations::Running>,
 }
 
 enum View {
@@ -755,10 +755,6 @@ impl Screen for WorkspaceScreen {
         ScreenKind::Workspace
     }
 
-    fn modal(&self) -> bool {
-        self.confirming_merge()
-    }
-
     fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
         self.overview().is_none()
     }
@@ -778,8 +774,7 @@ impl Screen for WorkspaceScreen {
 
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
         match &self.operation {
-            Some(operations::OperationState::ConfirmMerge) => None,
-            Some(operations::OperationState::Running(operation)) => Some(operation.status(now)),
+            Some(operation) => Some(operation.status(now)),
             None => Some(workspace_refresh_status(&self.poll, now)),
         }
     }
@@ -787,15 +782,6 @@ impl Screen for WorkspaceScreen {
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
         let body = session.content(frame, self.kind());
         if body.is_empty() {
-            return;
-        }
-        if self.confirming_merge() {
-            frame.render_widget(
-                Paragraph::new("Fast-forward to configured main branches across all feature worktrees and standalone repositories?")
-                    .alignment(Alignment::Center)
-                    .wrap(Wrap { trim: true }),
-                body,
-            );
             return;
         }
         let Some(o) = self.overview() else {
@@ -1018,14 +1004,11 @@ impl Screen for WorkspaceScreen {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        if self.confirming_merge() && action.0 != "app.quit" {
-            return Transition::Stay;
-        }
         if let Some(key) = action.focus_key() {
             return self.on_key(key, session, work).unwrap_or(Transition::Stay);
         }
         if let Some(operation) = operations::Operation::from_action(action) {
-            self.request_operation(operation, session, work);
+            self.start_operation(operation, session, work);
             return Transition::Stay;
         }
         match action.0 {
@@ -1047,9 +1030,6 @@ impl Screen for WorkspaceScreen {
 
     fn takes(&self, key: Key) -> bool {
         let plain = key.modifiers == Modifiers::default();
-        if self.confirming_merge() && plain && matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
-            return true;
-        }
         let ctrl = key.modifiers
             == (Modifiers {
                 ctrl: true,
@@ -1077,22 +1057,9 @@ impl Screen for WorkspaceScreen {
     fn on_key(
         &mut self,
         key: Key,
-        session: &mut Session<'_>,
-        work: &mut Work<'_, '_>,
+        _session: &mut Session<'_>,
+        _work: &mut Work<'_, '_>,
     ) -> Option<Transition> {
-        if self.confirming_merge() {
-            if key.modifiers != Modifiers::default() {
-                return None;
-            }
-            return match key.code {
-                KeyCode::Enter | KeyCode::Esc => {
-                    self.resolve_merge(key.code == KeyCode::Enter, session, work);
-                    Some(Transition::Stay)
-                }
-                KeyCode::Char('q') => Some(Transition::Quit),
-                _ => None,
-            };
-        }
         if !self.takes(key) {
             return None;
         }
@@ -1177,9 +1144,6 @@ impl Screen for WorkspaceScreen {
     }
 
     fn handles(&self, action: ActionId) -> bool {
-        if self.confirming_merge() {
-            return action.0 == "app.quit";
-        }
         if operations::Operation::from_action(action).is_some() {
             return true;
         }
@@ -1303,24 +1267,8 @@ impl Screen for WorkspaceScreen {
         }
         Transition::Stay
     }
+
     fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        if self.confirming_merge() {
-            return [
-                (KeyCode::Enter, "Enter", "Confirm merge"),
-                (KeyCode::Esc, "Esc", "Cancel"),
-            ]
-            .map(|(code, text, label)| {
-                (
-                    Key {
-                        code,
-                        modifiers: Modifiers::default(),
-                    },
-                    text.into(),
-                    label,
-                )
-            })
-            .to_vec();
-        }
         Vec::new()
     }
 }

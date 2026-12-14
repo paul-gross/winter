@@ -1,4 +1,4 @@
-summary = "A module declaring [provides] is a module in the reference and is refused by the manifest policy."
+summary = "A module declaring [provides] appears in the graph as a module."
 
 [fixture]
 workspace_git = true
@@ -31,6 +31,3 @@ stdout = "json"
 
 [[step]]
 args = ["graph"]
-
-[deviation]
-decision = "decision:agent-ready-operation/extension-declarations/manifest-policy"

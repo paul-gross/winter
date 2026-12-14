@@ -351,6 +351,20 @@ mod tests {
     }
 
     #[test]
+    fn agent_init_can_be_remapped_to_lowercase_i() {
+        let mut map = Keymap::build(&config(&[("agent_matrix.ws_init", "i")])).unwrap();
+        let i = keys("i")[0];
+        assert_eq!(
+            map.feed(ScreenKind::Agents, i, Duration::ZERO),
+            [Fed::Key {
+                key: i,
+                native: Some(ActionId("agent_matrix.ws_init"))
+            }]
+        );
+        assert_eq!(map.native(ScreenKind::Agents, keys("I")[0]), None);
+    }
+
+    #[test]
     fn chord_completion_timeout_and_break() {
         let make = || {
             Keymap::build(&config(&[

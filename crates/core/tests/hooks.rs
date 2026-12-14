@@ -295,7 +295,7 @@ case!(
     refusals_fixture,
     {
         let f = Fixture::new(&config(&["bad", "escape", "missing", "mode", "good"]));
-        f.manifest("bad", "[provides]\n");
+        f.manifest("bad", "[provision]\n");
         f.manifest("escape", "[hooks]\non_env_init = '../outside'\n");
         f.manifest("missing", "[hooks]\non_env_init = 'gone'\n");
         f.manifest("mode", "[hooks]\non_env_init = 'hook'\n");
@@ -306,7 +306,7 @@ case!(
         let (ok, events) = f.collect(&f.programs, phase, HookScope::Workspace);
         assert!(!ok);
         assert!(
-            matches!(&events[0], InitEvent::RepoError { repo, error } if repo == "bad" && error.contains("provides")),
+            matches!(&events[0], InitEvent::RepoError { repo, error } if repo == "bad" && error.contains("provision")),
             "{events:?}"
         );
         assert_eq!(
@@ -631,3 +631,54 @@ fn stream_faults_have_no_completion_and_continue_without_retry() {
         ["start", "read", "good"]
     );
 }
+
+case!(
+    legacy_service_destroy_hooks_are_inert,
+    legacy_service_destroy_fixture,
+    {
+        let f = Fixture::new(&config(&[
+            "orchestrator",
+            "provider",
+            "implementer",
+            "metadata",
+            "current",
+        ]));
+        for (name, registration) in [
+            ("orchestrator", "orchestrate_services = 'old.sh'\n"),
+            ("provider", "[provides]\nservice = 'docker'\n"),
+            ("implementer", "[implements]\nservice = 'tmux'\n"),
+            ("metadata", "[provides]\nother = 'value'\n"),
+            ("current", ""),
+        ] {
+            f.manifest(
+                name,
+                &format!(
+                    "{registration}\n[hooks]\non_env_init = 'hook'\non_env_destroy = 'hook'\n"
+                ),
+            );
+            f.script(name, "exit 0");
+        }
+        let scope = HookScope::Env {
+            name: "alpha",
+            index: 1,
+        };
+        let (ok, init) = f.collect(&f.programs, HookPhase::OnEnvInit, scope);
+        assert!(ok);
+        assert_eq!(
+            init.iter()
+                .filter(|e| matches!(e, InitEvent::CmdStarted { .. }))
+                .count(),
+            5
+        );
+        let (ok, destroy) = f.collect(&f.programs, HookPhase::OnEnvDestroy, scope);
+        assert!(ok);
+        let started: Vec<_> = destroy
+            .iter()
+            .filter_map(|e| match e {
+                InitEvent::CmdStarted { repo, .. } => Some(repo.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, ["metadata", "current"]);
+    }
+);

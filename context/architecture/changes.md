@@ -435,12 +435,12 @@ One step departs from this as its specification gives: `agent_models::overrides:
 the `all` mode when the workspace's mode is `none`, because it reads agents under `none` as the reference does, though
 nothing is projected there.
 
-For extension contributions, `extensions::load_manifest` is the strict reader for `winter-ext.toml`; pass the
-member's `manifest` flag as `present`. Only the dashboard's read-only Agent Matrix uses
-`extensions::load_dashboard_agent_manifest`. It shares the strict reader's parser but ignores a string-valued
-`orchestrate_services` declaration; this does not authorize using that manifest for reconciliation or service
-execution. The lint exemption pass separately reads the manifest of the checkout being checked, without extension
-membership or adoption.
+For extension contributions, `extensions::load_manifest` is the shared reader for `winter-ext.toml`; pass the
+member's `manifest` flag as `present`. Obsolete `orchestrate_services`, `[provides]` and `[implements]`
+declarations are ignored; service entrypoints are never run. Destroy hook dispatch skips manifests with an actual
+legacy service registration, because those hooks may bypass built-in teardown safeguards. Other hooks remain usable.
+The lint exemption pass separately reads the manifest of the checkout being checked, without extension membership or
+adoption.
 The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that
 acts on what a manifest declares, by writing a file or starting a program, does so in its own code after `load`
 returns, and adds nothing to `load` that writes or starts anything.
