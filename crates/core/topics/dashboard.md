@@ -78,9 +78,9 @@ Details show the service's available CPU and memory history, provider informatio
 when the service can be followed. Logs require a verified, uniquely addressable service; multiple replicas and services
 whose ownership cannot be verified cannot be followed. Vertical scrolling pauses the view; Left and Right pan sideways.
 Press `f` to resume, or Esc or `q` to return to the inventory. `q` from the inventory quits; `r` refreshes status.
-Switching tabs stops the live log follower and clears its viewport. Detailed CPU and memory sampling pauses, while
-service status continues to refresh. Returning to Services resumes sampling and keeps chart points that are still
-within the history window. Returning to an open detail starts a new follower.
+Switching tabs stops the live log follower and clears its viewport. CPU and memory sampling and service status
+continue to refresh, so readings and chart points within the history window are available on return. Returning to an
+open detail starts a new follower.
 
 ### Agent view
 

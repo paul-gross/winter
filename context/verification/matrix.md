@@ -4619,8 +4619,11 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    on its shell path to start its workload. For a self-contained follow exercise, first stop the feature sessions, save
    the provider declaration, and change the ticker's `scope` from `project` to `workspace` in the fixture. Use
    `run start-workspace service up workspace`, then in Services use `r` and wait for `ticker` to show `running`.
-   Enter its detail. Capture the process sample and a timestamp printed by `date` in the Logs pane. Up pauses; `f`
-   resumes. Esc closes detail; allow the terminal's Esc disambiguation timeout before the next key.
+   Enter its detail. Capture the process sample and a timestamp printed by `date` in the Logs pane. Switch to another
+   tab for several seconds, then return to Services: verify the current CPU and memory readings are already present
+   and the charts include samples from the hidden interval. Verify the old log viewport was cleared and new
+   timestamps arrive after return, showing that the follower stopped and restarted. Capture the before and after
+   panes. Up pauses; `f` resumes. Esc closes detail; allow the terminal's Esc disambiguation timeout before the next key.
    Try `d` and `R` on the running tmux row and verify they refuse without stopping the workload. Stop it through
    `run stop-workspace service down workspace`, refresh, and use `u` on the stopped row. Capture feedback and the
    observed service state separately. Stop the workspace service again and restore the saved fixture declaration.

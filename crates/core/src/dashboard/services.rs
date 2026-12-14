@@ -463,10 +463,7 @@ impl Screen for Services {
         if let Some(detail) = &mut self.detail {
             detail.stop(self.id, work);
         }
-        if self.metrics.pause(self.id, work) {
-            self.clear_readings();
-        }
-        self.poll_status(now, work);
+        self.poll(now, work);
     }
 
     fn on_tick(
