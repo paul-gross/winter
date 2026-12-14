@@ -974,8 +974,8 @@ fn a_status_listing_exports_one_git_status_span_per_probe_in_the_one_export() {
         .iter()
         .flat_map(|span| span.attributes.iter().map(|(key, _)| key.as_str()))
         .collect();
-    assert!(keys.contains(&"winter.workspace.command"), "{keys:?}");
-    assert!(keys.contains(&"winter.workspace.repo"), "{keys:?}");
+    assert!(keys.contains(&COMMAND_ATTRIBUTE), "{keys:?}");
+    assert!(keys.contains(&REPO_ATTRIBUTE), "{keys:?}");
     assert!(
         keys.iter()
             .filter(|key| key.starts_with("winter."))
