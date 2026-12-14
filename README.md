@@ -290,22 +290,22 @@ and it is off unless the environment switches it on.
   up, as on a machine whose certificate store holds no certificate.
 - **What is sent.**
   - The name of the span, which is `winter` followed by the command path, as in `winter ws index`, and the same text as
-    the attribute `winter.command`.
+    the attribute `winter.workspace.command`.
   - The attribute `error.type` when the exit code is not 0: one name from a fixed list that says how the invocation
     ended, such as `Usage`.
-  - For `env`, the attribute `winter.env`: the part of SCOPE before the first `/`, unless it is empty or `workspace`.
+  - For `env`, the attribute `winter.workspace.env`: the part of SCOPE before the first `/`, unless it is empty or `workspace`.
     This can include an unregistered name, even when the command fails.
   - The instants the span started and ended, and its ids. The start is the time `WINTER_LAUNCH_TIME` gives when that
     variable holds a valid one. When `TRACEPARENT` names a sampled trace, the trace id and the parent span id are the
     ones it gives.
   - The service name, which is `OTEL_SERVICE_NAME`, else the `service.name` entry of `OTEL_RESOURCE_ATTRIBUTES`, else
-    `winter`, and every other entry of `OTEL_RESOURCE_ATTRIBUTES`.
+    `winter-workspace`, and every other entry of `OTEL_RESOURCE_ATTRIBUTES`.
   - The headers listed in `WINTER_OTEL_EXPORTER_OTLP_HEADERS`, which may hold credentials, with two exceptions. A
     `content-type` is not sent: the export always carries the protobuf one. A header whose value is not legal in an HTTP
     header is not sent, and a log record under a logging switch names it, without its value.
   - What the tracing library and the HTTP client add of their own, such as the name of the instrumentation scope and a
     `User-Agent` header.
-- **What is never sent.** Apart from the scope prefix disclosed as `winter.env`, no argument or option value is sent.
+- **What is never sent.** Apart from the scope prefix disclosed as `winter.workspace.env`, no argument or option value is sent.
   No path, message, command output, lookup command line, or resolved scope value is sent, and no value of the
   environment other than those named in this section.
 - **Redirects.** A redirect the collector answers is followed, so the request and the configured headers can go to an
@@ -314,7 +314,7 @@ and it is off unless the environment switches it on.
   capitals or in lower case. When one names a proxy for the endpoint, the export goes through that proxy, and a user
   name and a password in the address of the proxy are sent to the proxy.
 - **The dashboard.** `dashboard` also sends spans while it runs, not only when it ends.
-  - Each refresh or load is a trace of its own, linked to the command span, with `winter.command` `winter dashboard`.
+  - Each refresh or load is a trace of its own, linked to the command span, with `winter.workspace.command` `winter dashboard`.
   - The spans that have ended are sent about every 5 s, in one request for each such flush and none when nothing ended.
   - A failed export during the session is never reported.
   - When it quits, the last request holds the command span and whatever was not yet sent, and the bound below is still

@@ -20,7 +20,10 @@ use crate::provision::{Action, CheckMode, Handler, HandlerScope, Stage};
 use crate::scope_env::{Computed, Consumer, WORKSPACE_SCOPE, compute, launch_environment};
 use crate::services::dispatch::{DispatchPorts, PerDispatch, ScopeEnvs, computed_for};
 use crate::termination::{EnvError, Termination};
-use crate::trace::{CommandTracer, ENV_ATTRIBUTE, OperationSpan, lay_context};
+use crate::trace::{
+    CommandTracer, ENV_ATTRIBUTE, EXIT_CODE_ATTRIBUTE, HANDLER_ATTRIBUTE, OperationSpan,
+    lay_context,
+};
 
 /// How a phase ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +300,7 @@ pub fn run_leg(
     };
 
     for directory in working_directories(workspace, scope, handler) {
-        let mut attributes = vec![("winter.handler", label.as_str())];
+        let mut attributes = vec![(HANDLER_ATTRIBUTE, label.as_str())];
         if handler.scope != HandlerScope::Workspace
             && let PhaseScope::Env(env) = scope
         {
@@ -357,7 +360,7 @@ pub fn run_leg(
         let Some(exit) = exit else {
             continue;
         };
-        span.set_attribute("winter.exit_code", &exit.to_string());
+        span.set_attribute(EXIT_CODE_ATTRIBUTE, &exit.to_string());
         if exit != 0 {
             span.failed(REPO_ERROR_TYPE);
         }

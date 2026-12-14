@@ -54,8 +54,7 @@ const WORKTREE_ADD_SPAN: &str = "git worktree add";
 const WORKTREE_LIST_SPAN: &str = "git worktree list";
 const WORKTREE_REMOVE_SPAN: &str = "git worktree remove";
 
-/// The one attribute of a span: the name of the repository the operation works on.
-pub(crate) const REPO_ATTRIBUTE: &str = "winter.repo";
+pub(crate) use crate::trace::REPO_ATTRIBUTE;
 
 /// The `error.type` of a span whose operation ended in a repo error.
 pub(crate) const REPO_ERROR_TYPE: &str = "RepoError";

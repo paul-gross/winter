@@ -26,8 +26,16 @@ const RESOURCE_ATTRIBUTES: &str = "OTEL_RESOURCE_ATTRIBUTES";
 /// The variables that hand a process the W3C trace context it continues. The settings read the first alone.
 pub(crate) const TRACEPARENT: &str = "TRACEPARENT";
 pub(crate) const TRACESTATE: &str = "TRACESTATE";
+/// The span attribute that names the command a span belongs to.
+pub const COMMAND_ATTRIBUTE: &str = "winter.workspace.command";
 /// The span attribute that names the feature environment an operation works on.
-pub(crate) const ENV_ATTRIBUTE: &str = "winter.env";
+pub const ENV_ATTRIBUTE: &str = "winter.workspace.env";
+/// The span attribute that names the repository an operation works on.
+pub const REPO_ATTRIBUTE: &str = "winter.workspace.repo";
+/// The span attribute that names the provision handler an operation runs.
+pub const HANDLER_ATTRIBUTE: &str = "winter.workspace.handler";
+/// The span attribute that holds the exit code of an operation's process.
+pub const EXIT_CODE_ATTRIBUTE: &str = "winter.workspace.exit_code";
 const LAUNCH_TIME: &str = "WINTER_LAUNCH_TIME";
 
 /// The header the export sets itself: a configured one of this name is not sent.
@@ -38,7 +46,7 @@ const EXPORT_PATH: &str = "/v1/traces";
 /// The resource attribute that names the service.
 const SERVICE_NAME: &str = "service.name";
 /// The service name when the environment gives none.
-const DEFAULT_SERVICE_NAME: &str = "winter";
+const DEFAULT_SERVICE_NAME: &str = "winter-workspace";
 
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -162,7 +170,7 @@ pub trait CommandTracer: Sync {
     fn session_started(&self) {}
 
     /// Opens a root span `name`: a new trace with no parent, a link to the session span, and the attribute
-    /// `winter.command` set to `winter dashboard`. It ends when the handle drops. `None` when the session is
+    /// `winter.workspace.command` set to `winter dashboard`. It ends when the handle drops. `None` when the session is
     /// unsampled or tracing is off; the default body answers `None`.
     fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
         let _ = name;
@@ -543,7 +551,7 @@ mod tests {
                 endpoint: "http://c:4318/v1/traces".to_owned(),
                 headers: Vec::new(),
                 skipped_headers: Vec::new(),
-                resource: pairs(&[("service.name", "winter")]),
+                resource: pairs(&[("service.name", "winter-workspace")]),
                 traceparent: None,
                 launch_time_unix_nano: None,
             })
@@ -920,7 +928,11 @@ mod tests {
             ),
         ]);
 
-        for (config, name) in [(named, "named"), (listed, "listed"), (neither, "winter")] {
+        for (config, name) in [
+            (named, "named"),
+            (listed, "listed"),
+            (neither, "winter-workspace"),
+        ] {
             let mut expected = pairs(&[("service.name", name)]);
             expected.extend(pairs(&others));
             assert_eq!(config.resource, expected, "{name}");
@@ -945,11 +957,11 @@ mod tests {
                 (RESOURCE_ATTRIBUTES, b"service.name=,k=v"),
             ])
             .resource,
-            pairs(&[("service.name", "winter"), ("k", "v")])
+            pairs(&[("service.name", "winter-workspace"), ("k", "v")])
         );
         assert_eq!(
             config_with(RESOURCE_ATTRIBUTES, b"k=v,service.name=\xff").resource,
-            pairs(&[("service.name", "winter")])
+            pairs(&[("service.name", "winter-workspace")])
         );
     }
 
@@ -962,7 +974,7 @@ mod tests {
             )
             .resource,
             pairs(&[
-                ("service.name", "winter"),
+                ("service.name", "winter-workspace"),
                 ("team", "core tools"),
                 ("a", "b=2"),
             ])
@@ -973,7 +985,7 @@ mod tests {
     fn a_resource_key_is_not_decoded_and_a_resource_value_is_trimmed_before_it_is_decoded() {
         assert_eq!(
             config_with(RESOURCE_ATTRIBUTES, b" a%2Eb = %20v%20 ").resource,
-            pairs(&[("service.name", "winter"), ("a%2Eb", " v ")])
+            pairs(&[("service.name", "winter-workspace"), ("a%2Eb", " v ")])
         );
     }
 
@@ -981,7 +993,7 @@ mod tests {
     fn a_resource_key_given_twice_keeps_its_first_place_and_its_last_value() {
         assert_eq!(
             config_with(RESOURCE_ATTRIBUTES, b"a=1,b=2,a=3").resource,
-            pairs(&[("service.name", "winter"), ("a", "3"), ("b", "2")])
+            pairs(&[("service.name", "winter-workspace"), ("a", "3"), ("b", "2")])
         );
     }
 
@@ -1016,7 +1028,7 @@ mod tests {
 
         let mut unrecorded = NoTrace.operation("operation", &[]);
         for span in [&mut Marks as &mut dyn OperationSpan, unrecorded.as_mut()] {
-            span.set_attribute("winter.exit_code", "0");
+            span.set_attribute(EXIT_CODE_ATTRIBUTE, "0");
             assert_eq!(span.child_context(), None);
         }
     }
@@ -1029,8 +1041,8 @@ mod tests {
         }
 
         for tracer in [&NoTrace as &dyn CommandTracer, &Existing] {
-            tracer.set_command_attribute("winter.env", &String::from("feature"));
-            tracer.set_command_attribute("winter.env", "replacement");
+            tracer.set_command_attribute(ENV_ATTRIBUTE, &String::from("feature"));
+            tracer.set_command_attribute(ENV_ATTRIBUTE, "replacement");
             assert_eq!(tracer.child_context(), None);
         }
     }
@@ -1039,7 +1051,7 @@ mod tests {
     fn a_root_over_no_trace_runs_its_work_under_that_tracer() {
         let root = open_root(&NoTrace, roots::REFRESH_WORKSPACE);
         let mut operation = root.tracer().operation("operation", &[]);
-        operation.set_attribute("winter.exit_code", "0");
+        operation.set_attribute(EXIT_CODE_ATTRIBUTE, "0");
         assert_eq!(operation.child_context(), None);
         assert_eq!(root.tracer().child_context(), None);
         NoTrace.session_started();

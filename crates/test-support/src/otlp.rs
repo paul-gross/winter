@@ -788,8 +788,8 @@ mod tests {
     /// attribute and no status. Each tag is followed by the length its field was counted to by hand.
     fn root_span_export() -> Vec<u8> {
         [
-            // ExportTraceServiceRequest: 1 resource_spans, 144 bytes
-            &[0x0a, 0x90, 0x01][..],
+            // ExportTraceServiceRequest: 1 resource_spans, 154 bytes
+            &[0x0a, 0x9a, 0x01][..],
             // ResourceSpans: 1 resource, 26 bytes
             &[0x0a, 0x1a],
             // Resource: 1 attributes, 24 bytes; KeyValue: 1 key, 12 bytes
@@ -798,13 +798,13 @@ mod tests {
             // KeyValue: 2 value, 8 bytes; AnyValue: 1 string_value, 6 bytes
             &[0x12, 0x08, 0x0a, 0x06],
             b"winter",
-            // ResourceSpans: 2 scope_spans, 114 bytes
-            &[0x12, 0x72],
+            // ResourceSpans: 2 scope_spans, 124 bytes
+            &[0x12, 0x7c],
             // ScopeSpans: 1 scope, 8 bytes; InstrumentationScope: 1 name, 6 bytes
             &[0x0a, 0x08, 0x0a, 0x06],
             b"winter",
-            // ScopeSpans: 2 spans, 102 bytes
-            &[0x12, 0x66],
+            // ScopeSpans: 2 spans, 112 bytes
+            &[0x12, 0x70],
             // Span: 1 trace_id, 16 bytes
             &[0x0a, 0x10],
             &TRACE_ID,
@@ -822,9 +822,9 @@ mod tests {
             // Span: 8 end_time_unix_nano
             &[0x41],
             &END_BYTES,
-            // Span: 9 attributes, 35 bytes; KeyValue: 1 key, 14 bytes
-            &[0x4a, 0x23, 0x0a, 0x0e],
-            b"winter.command",
+            // Span: 9 attributes, 45 bytes; KeyValue: 1 key, 24 bytes
+            &[0x4a, 0x2d, 0x0a, 0x18],
+            b"winter.workspace.command",
             // KeyValue: 2 value, 17 bytes; AnyValue: 1 string_value, 15 bytes
             &[0x12, 0x11, 0x0a, 0x0f],
             b"winter ws index",
@@ -836,12 +836,12 @@ mod tests {
     /// with no message.
     fn failed_child_span_export() -> Vec<u8> {
         [
-            // ExportTraceServiceRequest: 1 resource_spans, 152 bytes
-            &[0x0a, 0x98, 0x01][..],
-            // ResourceSpans: 2 scope_spans, 149 bytes
-            &[0x12, 0x95, 0x01],
-            // ScopeSpans: 2 spans, 146 bytes
-            &[0x12, 0x92, 0x01],
+            // ExportTraceServiceRequest: 1 resource_spans, 162 bytes
+            &[0x0a, 0xa2, 0x01][..],
+            // ResourceSpans: 2 scope_spans, 159 bytes
+            &[0x12, 0x9f, 0x01],
+            // ScopeSpans: 2 spans, 156 bytes
+            &[0x12, 0x9c, 0x01],
             // Span: 1 trace_id, 16 bytes
             &[0x0a, 0x10],
             &TRACE_ID,
@@ -862,9 +862,9 @@ mod tests {
             // Span: 8 end_time_unix_nano
             &[0x41],
             &END_BYTES,
-            // Span: 9 attributes, 38 bytes; KeyValue: 1 key, 14 bytes
-            &[0x4a, 0x26, 0x0a, 0x0e],
-            b"winter.command",
+            // Span: 9 attributes, 48 bytes; KeyValue: 1 key, 24 bytes
+            &[0x4a, 0x30, 0x0a, 0x18],
+            b"winter.workspace.command",
             // KeyValue: 2 value, 20 bytes; AnyValue: 1 string_value, 18 bytes
             &[0x12, 0x14, 0x0a, 0x12],
             b"winter repo remove",
@@ -884,8 +884,8 @@ mod tests {
     /// varints, strings, a 32-bit fixed-width field, a group, and attribute values that are no strings.
     fn export_with_fields_the_decoder_does_not_read() -> Vec<u8> {
         [
-            // ExportTraceServiceRequest: 1 resource_spans, 209 bytes
-            &[0x0a, 0xd1, 0x01][..],
+            // ExportTraceServiceRequest: 1 resource_spans, 219 bytes
+            &[0x0a, 0xdb, 0x01][..],
             // ResourceSpans: 1 resource, 47 bytes
             &[0x0a, 0x2f],
             // Resource: 1 attributes, 24 bytes; KeyValue: 1 key, 12 bytes
@@ -901,16 +901,16 @@ mod tests {
             &[0x12, 0x02, 0x18, 0x2a],
             // Resource: 2 dropped_attributes_count, 0
             &[0x10, 0x00],
-            // ResourceSpans: 2 scope_spans, 155 bytes
-            &[0x12, 0x9b, 0x01],
+            // ResourceSpans: 2 scope_spans, 165 bytes
+            &[0x12, 0xa5, 0x01],
             // ScopeSpans: 1 scope, 15 bytes; InstrumentationScope: 1 name, 6 bytes
             &[0x0a, 0x0f, 0x0a, 0x06],
             b"winter",
             // InstrumentationScope: 2 version, 5 bytes
             &[0x12, 0x05],
             b"0.1.0",
-            // ScopeSpans: 2 spans, 133 bytes
-            &[0x12, 0x85, 0x01],
+            // ScopeSpans: 2 spans, 143 bytes
+            &[0x12, 0x8f, 0x01],
             // Span: 1 trace_id, 16 bytes
             &[0x0a, 0x10],
             &TRACE_ID,
@@ -931,9 +931,9 @@ mod tests {
             // Span: 8 end_time_unix_nano
             &[0x41],
             &END_BYTES,
-            // Span: 9 attributes, 33 bytes; KeyValue: 1 key, 14 bytes
-            &[0x4a, 0x21, 0x0a, 0x0e],
-            b"winter.command",
+            // Span: 9 attributes, 43 bytes; KeyValue: 1 key, 24 bytes
+            &[0x4a, 0x2b, 0x0a, 0x18],
+            b"winter.workspace.command",
             // KeyValue: 2 value, 15 bytes; AnyValue: 1 string_value, 13 bytes
             &[0x12, 0x0f, 0x0a, 0x0d],
             b"winter status",
@@ -973,7 +973,7 @@ mod tests {
                     kind: 1,
                     start_unix_nano: START,
                     end_unix_nano: END,
-                    attributes: pairs(&[("winter.command", "winter ws index")]),
+                    attributes: pairs(&[("winter.workspace.command", "winter ws index")]),
                     status: None,
                 }],
             })
@@ -996,7 +996,7 @@ mod tests {
                     start_unix_nano: START,
                     end_unix_nano: END,
                     attributes: pairs(&[
-                        ("winter.command", "winter repo remove"),
+                        ("winter.workspace.command", "winter repo remove"),
                         ("error.type", "Config"),
                     ]),
                     status: Some((2, String::new())),
@@ -1033,7 +1033,7 @@ mod tests {
                     kind: 1,
                     start_unix_nano: START,
                     end_unix_nano: END,
-                    attributes: pairs(&[("winter.command", "winter status")]),
+                    attributes: pairs(&[("winter.workspace.command", "winter status")]),
                     status: None,
                 }],
             })
@@ -1131,8 +1131,8 @@ mod tests {
         [
             // unknown varint, a two-byte tag: field 1000 varint, value 300
             &[0xc0, 0x3e, 0xac, 0x02][..],
-            // resource_spans: field 1, length 476
-            &[0x0a, 0xdc, 0x03],
+            // resource_spans: field 1, length 486
+            &[0x0a, 0xe6, 0x03],
             // unknown 32-bit: field 9 32-bit, 7 little-endian
             &[0x4d, 0x07, 0x00, 0x00, 0x00],
             // resource: field 1, length 69
@@ -1169,8 +1169,8 @@ mod tests {
             &[0x12, 0x05],
             // string_value: field 1, length 3, "box"
             &[0x0a, 0x03, 0x62, 0x6f, 0x78],
-            // scope_spans: field 2, length 395
-            &[0x12, 0x8b, 0x03],
+            // scope_spans: field 2, length 405
+            &[0x12, 0x95, 0x03],
             // scope: field 1, length 37
             &[0x0a, 0x25],
             // version: field 2, length 1, "9"
@@ -1189,8 +1189,8 @@ mod tests {
             &[0x0a, 0x07, 0x69, 0x67, 0x6e, 0x6f, 0x72, 0x65, 0x64],
             // dropped_attributes_count: field 4 varint, value 0
             &[0x20, 0x00],
-            // span: field 2, length 350
-            &[0x12, 0xde, 0x02],
+            // span: field 2, length 360
+            &[0x12, 0xe8, 0x02],
             // name: field 5, length 16, "winter repo list"
             &[
                 0x2a, 0x10, 0x77, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x20, 0x72, 0x65, 0x70, 0x6f, 0x20,
@@ -1213,12 +1213,12 @@ mod tests {
             &[0x39, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
             // end: field 8 64-bit, 72623859790382857 little-endian
             &[0x41, 0x09, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
-            // KeyValue: field 9, length 36
-            &[0x4a, 0x24],
-            // key: field 1, length 14, "winter.command"
+            // KeyValue: field 9, length 46
+            &[0x4a, 0x2e],
+            // key: field 1, length 24, "winter.workspace.command"
             &[
-                0x0a, 0x0e, 0x77, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x2e, 0x63, 0x6f, 0x6d, 0x6d, 0x61,
-                0x6e, 0x64,
+                0x0a, 0x18, 0x77, 0x69, 0x6e, 0x74, 0x65, 0x72, 0x2e, 0x77, 0x6f, 0x72, 0x6b, 0x73,
+                0x70, 0x61, 0x63, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x6d, 0x61, 0x6e, 0x64,
             ],
             // value AnyValue: field 2, length 18
             &[0x12, 0x12],
@@ -1371,7 +1371,7 @@ mod tests {
 
     /// The lengths at which a cut of that export falls between two fields of the request, and so leaves a
     /// whole message: before each of its six fields, and at its end.
-    const CUTS_BETWEEN_FIELDS: [usize; 7] = [0, 4, 483, 493, 498, 502, 508];
+    const CUTS_BETWEEN_FIELDS: [usize; 7] = [0, 4, 493, 503, 508, 512, 518];
 
     /// An export of two resources and three scopes, the first resource without attributes, whose fields come
     /// in another order than their numbers: a kind that fills a varint of ten bytes, a length written in one
@@ -1474,7 +1474,7 @@ mod tests {
                     start_unix_nano: 0x0102_0304_0506_0708,
                     end_unix_nano: 0x0102_0304_0506_0709,
                     attributes: pairs(&[
-                        ("winter.command", "winter repo list"),
+                        ("winter.workspace.command", "winter repo list"),
                         ("error.type", "Usage"),
                     ]),
                     status: Some((2, "boom".to_owned())),

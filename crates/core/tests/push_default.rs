@@ -1,6 +1,7 @@
 //! The read and the write of `push.default`, run against the host's git in fixture repositories.
 
 use std::path::{Path, PathBuf};
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     GitFailure, GitOperation, OsPrograms, RepoMessage, push_default, set_push_default_upstream,
@@ -172,7 +173,7 @@ fn the_read_and_the_write_are_each_one_git_config_span() {
 
     let span = (
         "git config".to_owned(),
-        vec![("winter.repo".to_owned(), "api".to_owned())],
+        vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())],
     );
     assert_eq!(*spans.0.lock().expect("the spans"), [span.clone(), span]);
 }

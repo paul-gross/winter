@@ -67,7 +67,7 @@ pub fn invocation_cwd(env: &ProcessEnv, cwd: &Path) -> PathBuf {
     }
 }
 
-/// Sets the `winter.env` trace attribute when exactly one environment matches the leading segments of
+/// Sets the `winter.workspace.env` trace attribute when exactly one environment matches the leading segments of
 /// `names`. Reads only and never fails: a configuration or an environment listing that cannot be read is one
 /// Debug record.
 pub fn report_env(
@@ -584,7 +584,7 @@ mod tests {
 
         let (set, err) = reported(&files, &["alpha/x"]);
 
-        assert_eq!(set, [("winter.env".to_owned(), "alpha".to_owned())]);
+        assert_eq!(set, [(ENV_ATTRIBUTE.to_owned(), "alpha".to_owned())]);
         assert_eq!(err, "");
     }
 

@@ -1,6 +1,7 @@
 //! `resolve` against the host's git in fixture repositories.
 
 use std::path::PathBuf;
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     GitFailure, OsFiles, OsPrograms, PinPorts, ProcessEnv, RefKind, RepoMessage, resolve,
@@ -141,7 +142,7 @@ fn a_commit_resolution_records_one_rev_parse_span_with_the_repo_alone() {
         *spans.0.lock().expect("the spans"),
         vec![(
             "git rev-parse".to_owned(),
-            vec![("winter.repo".to_owned(), "api".to_owned())]
+            vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())]
         )]
     );
 }

@@ -10,6 +10,7 @@ use crate::ports::Ports;
 use crate::registry::Registration;
 use crate::scope_env::{self, EnvCommandError};
 use crate::termination::{EnvError, Termination};
+use crate::trace::ENV_ATTRIBUTE;
 
 pub(crate) const REGISTRATION: Registration = Registration::Command {
     args,
@@ -49,7 +50,7 @@ fn run(matches: &ArgMatches, cx: &mut Context<'_>) -> Termination {
     };
     let name = params.scope.split('/').next().unwrap_or_default();
     if !name.is_empty() && name != scope_env::WORKSPACE_SCOPE {
-        cx.tracer.set_command_attribute("winter.env", name);
+        cx.tracer.set_command_attribute(ENV_ATTRIBUTE, name);
     }
     let ports = Ports {
         files: cx.files,

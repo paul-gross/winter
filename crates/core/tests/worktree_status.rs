@@ -2,6 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     CommandTracer, GitFailure, GitOperation, OsFiles, OsPrograms, PinPorts, Probed, RepoMessage,
@@ -345,7 +346,7 @@ fn one_status_span_covers_the_probe() {
         *spans.0.lock().expect("the spans"),
         [(
             "git status".to_owned(),
-            vec![("winter.repo".to_owned(), "api".to_owned())]
+            vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())]
         )]
     );
 }
