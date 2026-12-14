@@ -131,6 +131,17 @@ pub fn collect_status(
     index: &ProviderIndex<'_>,
     patterns: &[String],
 ) -> Result<Collected, DispatchError> {
+    collect_with(ports, diagnostics, index, patterns, |_, _, _| {})
+}
+
+/// Observe each provider's answer before the CLI merge discards its origin.
+pub(crate) fn collect_with(
+    ports: &DispatchPorts<'_>,
+    diagnostics: &mut Diagnostics<'_>,
+    index: &ProviderIndex<'_>,
+    patterns: &[String],
+    mut observe: impl FnMut(Backend, &LaunchEnvironment, &StatusDocument),
+) -> Result<Collected, DispatchError> {
     if index.entries.is_empty() {
         return Ok(Collected::NoProvider);
     }
@@ -150,7 +161,7 @@ pub fn collect_status(
             (Err(unmade), _) => unmade,
             // An interrupt was pending before the call was started.
             (Ok(_), None) => CellResult::NotMade,
-            (Ok(_), Some(answer)) => {
+            (Ok(launch), Some(answer)) => {
                 diagnostics::replay(diagnostics.err, &answer.written);
                 match answer.result {
                     Ok(mut answered) => {
@@ -158,6 +169,7 @@ pub fn collect_status(
                             narrow(&mut answered, &patterns);
                             narrowed.extend(answered.envs.iter().map(|env| env.env.clone()));
                         }
+                        observe(cell.provider.backend(), &launch, &answered);
                         merge(&mut document, answered);
                         CellResult::Ok
                     }

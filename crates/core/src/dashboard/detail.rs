@@ -1,28 +1,28 @@
 //! The repository detail both detail screens show below their header: the read of one checkout's branch, upstream,
 //! changed paths, and commit graph, and the drawing of it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui_core::layout::{Constraint, Layout, Margin, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
 use ratatui_core::text::{Line, Span};
-use ratatui_core::widgets::StatefulWidget;
 use ratatui_widgets::paragraph::Paragraph;
-use ratatui_widgets::table::{Cell, Row, Table, TableState};
+use ratatui_widgets::table::TableState;
 
-use super::collect::{
-    self, EnvState, Environment, Read, TargetFailure, TmuxSetup, TmuxState, cause, environment,
-};
-use super::history::{self, Cause, Failure, HistoryScreen, capture};
+use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
+use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
 use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
-use super::workspace::{Poll, branch_label, cell, env_title, refresh_status};
+use super::workspace::{
+    Poll, branch_label, cell, draw_scrollbar, env_title, refresh_status, repo_table,
+    reserve_scrollbar, spinner_frame,
+};
 use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
 use crate::config_model::Workspace;
 use crate::git::{self, GitFailure};
@@ -31,8 +31,8 @@ use crate::status::{Probed, against_main};
 use crate::targets;
 use crate::trace::roots;
 
-/// The changed paths the detail lists before it counts the rest.
-pub(crate) const MODIFIED_SHOWN: usize = 15;
+mod panels;
+
 /// The commits of the graph drawn from `HEAD`.
 pub(crate) const HEAD_GRAPH: usize = 30;
 
@@ -137,52 +137,25 @@ impl Screen for StandaloneDetail {
         ScreenKind::Standalone
     }
 
+    fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
+        Some(refresh_status(&self.poll, now))
+    }
+
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, title, body, _footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(frame.area());
-        frame.render_widget(
-            Paragraph::new(styled(
-                &session.title,
-                Style::new().add_modifier(Modifier::BOLD),
-            )),
-            header,
-        );
+        let body = session.content(frame, self.kind());
         if let Some(detail) = &self.detail {
-            let line = Line::from(vec![
-                Span::raw("  "),
-                styled(&self.name, Style::new().add_modifier(Modifier::BOLD)),
-                Span::raw("  "),
-                plain(detail.branch.as_deref().unwrap_or("detached")),
-                Span::raw("  "),
-                styled(
-                    &format!("→ {}", detail.upstream.as_deref().unwrap_or("no upstream")),
-                    Style::new().add_modifier(Modifier::DIM),
-                ),
-            ]);
-            frame.render_widget(Paragraph::new(line), title);
+            self.page = panels::draw(frame, body, detail, &mut self.scroll, None, None);
+        } else {
+            let preview = RepoDetail::empty(&self.name, "");
+            let partial = panels::Partial {
+                dirty: None,
+                spinner: self
+                    .poll
+                    .running_since
+                    .map(|start| spinner_frame(start, session.clock.monotonic())),
+            };
+            self.page = panels::draw(frame, body, &preview, &mut self.scroll, None, Some(partial));
         }
-        let status = refresh_status(&self.poll, session.clock.monotonic());
-        let width = u16::try_from(status.width())
-            .unwrap_or(u16::MAX)
-            .min(title.width);
-        let status_area = Rect::new(
-            title.right().saturating_sub(width),
-            title.y,
-            width,
-            title.height,
-        );
-        frame.render_widget(Paragraph::new(status), status_area);
-        self.page = self.detail.as_ref().map_or(1, |d| {
-            usize::from(body.height)
-                .saturating_sub(info(d).len())
-                .max(1)
-        });
-        draw(frame, body, self.detail.as_ref(), &mut self.scroll);
     }
 
     fn on_action(
@@ -193,9 +166,7 @@ impl Screen for StandaloneDetail {
     ) -> Transition {
         match action.0 {
             "standalone.refresh" => self.refresh(session.clock.monotonic(), work),
-            "standalone.open_log" => {
-                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
-            }
+            "standalone.open_log" => return Transition::Select(super::Tab::Diagnostics),
             "standalone.back" => return Transition::Pop,
             _ => {}
         }
@@ -429,55 +400,6 @@ fn one_line(text: &str) -> String {
     safe(text).replace('\n', "^J")
 }
 
-/// The lines of the info block, top to bottom.
-fn info(detail: &RepoDetail) -> Vec<Line<'static>> {
-    let dim = Style::new().add_modifier(Modifier::DIM);
-    let bold = Style::new().add_modifier(Modifier::BOLD);
-    let mut lines = vec![
-        Line::from(styled(&detail.name, bold)),
-        Line::from(vec![
-            Span::raw("Branch:   "),
-            plain(detail.branch.as_deref().unwrap_or("—")),
-        ]),
-    ];
-    lines.push(match (&detail.upstream, detail.tracking) {
-        (None, _) => Line::from(vec![Span::raw("Upstream: "), styled("none", dim)]),
-        (Some(upstream), None) => Line::from(vec![
-            Span::raw("Upstream: "),
-            styled(
-                &format!("{upstream} configured, not yet pushed/fetched"),
-                Style::new().fg(UPSTREAM_PENDING),
-            ),
-        ]),
-        (Some(upstream), Some((ahead, behind))) => Line::from(plain(&format!(
-            "Upstream: tracking {upstream} — ahead {ahead}, behind {behind}"
-        ))),
-    });
-    if !detail.main_branch.is_empty() {
-        lines.push(Line::from(vec![
-            styled(&format!("vs origin/{}:", detail.main_branch), dim),
-            Span::raw(format!(" ahead {}, behind {}", detail.ahead, detail.behind)),
-        ]));
-    }
-    if !detail.paths.is_empty() {
-        lines.push(Line::default());
-        lines.push(Line::from(styled(
-            &format!("Modified ({}):", detail.paths.len()),
-            bold,
-        )));
-        for path in detail.paths.iter().take(MODIFIED_SHOWN) {
-            lines.push(Line::from(plain(&format!("  {path}"))));
-        }
-        if detail.paths.len() > MODIFIED_SHOWN {
-            lines.push(Line::from(Span::raw(format!(
-                "  ... and {} more",
-                detail.paths.len() - MODIFIED_SHOWN
-            ))));
-        }
-    }
-    lines
-}
-
 /// One graph line, each run of 7 to 40 characters of `[0-9a-f]` between word boundaries yellow.
 fn graph_line(line: &str) -> Line<'static> {
     let text = one_line(line);
@@ -514,25 +436,16 @@ fn graph_line(line: &str) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Draws the repository detail of `detail` at `area`: the info block sized to its content, then the commit graph
-/// in the height that remains, from line `*scroll`. `*scroll` is clamped so the graph's last line stays in view
-/// with no blank row past it, and written back clamped. Before the first accepted load (`None`) the body is
-/// empty and `*scroll` is left as it is.
+/// Draws the graph in the panel's inner viewport, clamping the scroll to its last page.
 pub(crate) fn draw(
     frame: &mut Frame<'_>,
-    area: Rect,
+    graph_area: Rect,
     detail: Option<&RepoDetail>,
     scroll: &mut usize,
 ) {
     let Some(detail) = detail else {
         return;
     };
-    let info = info(detail);
-    let info_height = u16::try_from(info.len()).unwrap_or(u16::MAX);
-    let [info_area, graph_area] =
-        Layout::vertical([Constraint::Length(info_height), Constraint::Min(0)]).areas(area);
-    frame.render_widget(Paragraph::new(info), info_area);
-
     if detail.graph.is_empty() {
         let message = if detail.main_branch.is_empty() {
             "No commit history.".to_owned()
@@ -551,7 +464,7 @@ pub(crate) fn draw(
         detail
             .graph
             .len()
-            .saturating_sub(usize::from(graph_area.height)),
+            .saturating_sub(usize::from(graph_area.height).max(1)),
     );
     let shown: Vec<Line<'static>> = detail
         .graph
@@ -563,10 +476,6 @@ pub(crate) fn draw(
     frame.render_widget(Paragraph::new(shown), graph_area);
 }
 
-/// The gap between the worktree table's columns.
-const COLUMN_GAP: usize = 2;
-const HEADINGS: [&str; 3] = ["Repo", "Branch", "Status"];
-
 /// Which pane the movement keys of the worktree detail move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pane {
@@ -576,12 +485,11 @@ enum Pane {
 
 /// The detail of one environment: its worktrees as a table, and the detail of the one under the cursor.
 ///
-/// Every read uses `launch` and `tmux`: the screen never reloads the configuration or the tmux declarations.
+/// Git reads use the launch configuration; service badges follow the shared inventory.
 pub(crate) struct WorktreeDetail {
     id: u64,
     env: String,
     launch: Arc<Workspace>,
-    tmux: Option<TmuxSetup>,
     /// One per launch project entry, in project order.
     rows: Vec<(String, Read<Probed>)>,
     /// `None` before the first accepted refresh.
@@ -591,13 +499,18 @@ pub(crate) struct WorktreeDetail {
     cursor: usize,
     pane: Pane,
     detail: Option<RepoDetail>,
+    /// Other accepted details and graph positions from the current environment snapshot.
+    cached: HashMap<String, (RepoDetail, usize)>,
+    /// The visible detail may belong to the previous snapshot while it refreshes.
+    fresh: bool,
+    pending: Option<String>,
     /// The first graph line shown, kept across loads and clamped to the graph.
     scroll: usize,
     poll: Poll,
-    /// What the last draw measured: the table's columns scrolled off to the left, its width and visible rows, the
+    /// What the last draw measured: the table's hidden columns, scroll limit and visible rows, the
     /// first row shown, and the graph's height.
     table_scroll: usize,
-    table_view: usize,
+    table_scroll_max: usize,
     table_page: usize,
     table_offset: usize,
     graph_page: usize,
@@ -647,28 +560,24 @@ fn taken(pane: Pane, key: Key) -> bool {
 }
 
 impl WorktreeDetail {
-    pub(crate) fn new(
-        id: u64,
-        env: &str,
-        repo: &str,
-        launch: Arc<Workspace>,
-        tmux: Option<TmuxSetup>,
-    ) -> Self {
+    pub(crate) fn new(id: u64, env: &str, repo: &str, launch: Arc<Workspace>) -> Self {
         Self {
             id,
             env: env.to_owned(),
             launch,
-            tmux,
             rows: Vec::new(),
             header: None,
             focused: Some(repo.to_owned()),
             cursor: 0,
             pane: Pane::Table,
             detail: None,
+            cached: HashMap::new(),
+            fresh: false,
+            pending: None,
             scroll: 0,
             poll: Poll::new(),
             table_scroll: 0,
-            table_view: 0,
+            table_scroll_max: 0,
             table_page: 1,
             table_offset: 0,
             graph_page: 1,
@@ -678,15 +587,15 @@ impl WorktreeDetail {
     /// Starts a refresh, superseding one that runs.
     fn start_refresh(&mut self, work: &mut Work<'_, '_>, now: Duration) {
         let launch = Arc::clone(&self.launch);
-        let tmux = self.tmux.clone();
+        work.observe_services = true;
         let env = self.env.clone();
         work.start(
             self.id,
             WorkKind::Refresh,
             roots::REFRESH_WORKTREE,
             move |ports, _| {
-                let (state, tmux, failures) = environment(ports, &launch, &env, tmux.as_ref());
-                Outcome::Environment(state, tmux, failures)
+                let (state, failures) = environment(ports, &launch, &env);
+                Outcome::Environment(state, failures)
             },
         );
         self.poll.started(now);
@@ -697,6 +606,7 @@ impl WorktreeDetail {
         let Some(repo) = self.focused.clone() else {
             return;
         };
+        self.pending = Some(repo.clone());
         let path = self.launch.root.join(&self.env).join(&repo);
         let main_branch = self
             .launch
@@ -719,7 +629,7 @@ impl WorktreeDetail {
 
     fn refreshed(
         &mut self,
-        (state, tmux, failures): (EnvState, Option<TmuxState>, Vec<TargetFailure>),
+        (state, failures): (EnvState, Vec<TargetFailure>),
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) {
@@ -738,13 +648,17 @@ impl WorktreeDetail {
             );
         }
         let load = match &state {
-            EnvState::Read { cells, .. } => self.read_rows(cells),
+            EnvState::Read { cells, .. } => {
+                self.cached.clear();
+                self.fresh = false;
+                self.pending = None;
+                self.read_rows(cells)
+            }
             EnvState::Unreadable => false,
         };
         self.header = Some(Environment {
             name: self.env.clone(),
             state,
-            tmux,
         });
         self.poll.finished(session.clock.monotonic());
         if load {
@@ -792,25 +706,38 @@ impl WorktreeDetail {
         if to == self.cursor {
             return;
         }
+        if let Some(detail) = self.detail.take()
+            && self.fresh
+        {
+            self.cached
+                .insert(detail.name.clone(), (detail, self.scroll));
+        }
         self.cursor = to;
-        self.focused = Some(self.rows[to].0.clone());
-        self.load_detail(work);
+        let repo = self.rows[to].0.clone();
+        self.focused = Some(repo.clone());
+        if let Some((detail, scroll)) = self.cached.remove(&repo) {
+            self.detail = Some(detail);
+            self.scroll = scroll;
+            self.fresh = true;
+        } else {
+            self.scroll = 0;
+            self.fresh = false;
+            if self.pending.as_ref() != Some(&repo) {
+                self.load_detail(work);
+            }
+        }
     }
 
     fn scroll_table_to(&mut self, to: usize) {
         self.table_scroll = to.min(self.max_table_scroll());
     }
 
+    fn max_table_scroll(&self) -> usize {
+        self.table_scroll_max
+    }
+
     fn scroll_graph_to(&mut self, to: usize) {
         self.scroll = to.min(self.max_graph_scroll());
-    }
-
-    fn table_width(&self) -> usize {
-        self.widths().iter().map(|w| usize::from(*w)).sum::<usize>() + COLUMN_GAP * 2
-    }
-
-    fn max_table_scroll(&self) -> usize {
-        self.table_width().saturating_sub(self.table_view)
     }
 
     fn max_graph_scroll(&self) -> usize {
@@ -820,7 +747,7 @@ impl WorktreeDetail {
             .saturating_sub(self.graph_page)
     }
 
-    fn texts(repo: &str, read: &Read<Probed>) -> [Line<'static>; 3] {
+    fn texts(repo: &str, read: &Read<Probed>) -> [Line<'static>; 4] {
         let branch = match read {
             Read::Ok(probed) => Line::from(
                 probed
@@ -832,100 +759,99 @@ impl WorktreeDetail {
             Read::Absent => Line::from("—"),
             Read::Unreadable => Line::from(Span::styled("?", Style::new().fg(Color::Magenta))),
         };
-        [Line::from(one_line(repo)), branch, cell(read)]
+        let subject = match read {
+            Read::Ok(probed) => probed.row.last_commit_subject.as_deref(),
+            _ => None,
+        };
+        let latest = styled(
+            subject.unwrap_or("—"),
+            Style::new().add_modifier(Modifier::DIM),
+        );
+        [
+            Line::from(one_line(repo)),
+            branch,
+            cell(read),
+            Line::from(latest),
+        ]
     }
 
-    fn widths(&self) -> [u16; 3] {
-        let mut widths = HEADINGS.map(|heading| heading.chars().count());
-        for (repo, read) in &self.rows {
-            for (width, line) in widths.iter_mut().zip(Self::texts(repo, read)) {
-                *width = (*width).max(line.width());
-            }
-        }
-        widths.map(|width| u16::try_from(width).unwrap_or(u16::MAX))
-    }
-
-    /// Draws the table at `area`: the whole table into a buffer of its own width, then the part from the scroll on
-    /// into the frame.
-    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        self.table_page = usize::from(area.height).saturating_sub(1).max(1);
-        self.table_view = usize::from(area.width);
-        self.table_scroll = self.table_scroll.min(self.max_table_scroll());
+    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect, badge: Span<'static>) {
+        let area = area.inner(Margin::new(1, 0));
+        let header = panels::heading_height(area.height, 2);
+        let visible = usize::from(area.height.saturating_sub(header + 1));
+        let position = if self.rows.len() > visible {
+            format!("  {} / {}", self.cursor + 1, self.rows.len())
+        } else {
+            String::new()
+        };
+        let available = usize::from(area.width).saturating_sub(6 + badge.width() + position.len());
+        let title = format!("{}{position}", self.title(available));
+        let mut area = panels::section(
+            frame,
+            area,
+            &title,
+            Some(badge),
+            self.pane == Pane::Table,
+            header,
+        );
+        let bar = reserve_scrollbar(&mut area, 1, self.rows.len(), visible);
+        self.table_page = usize::from(area.height.saturating_sub(1).max(1));
+        self.table_offset = self
+            .table_offset
+            .min(self.rows.len().saturating_sub(self.table_page));
         if self.cursor < self.table_offset {
             self.table_offset = self.cursor;
         } else if self.cursor >= self.table_offset + self.table_page {
             self.table_offset = self.cursor + 1 - self.table_page;
         }
-        let widths = self.widths();
-        let heading =
-            Row::new(HEADINGS.map(Cell::from)).style(Style::new().add_modifier(Modifier::BOLD));
-        let body: Vec<Row<'static>> = self
-            .rows
-            .iter()
-            .map(|(repo, read)| Row::new(Self::texts(repo, read).map(Cell::from)))
-            .collect();
-        let widget = Table::new(body, widths.map(Constraint::Length))
-            .header(heading)
-            .column_spacing(COLUMN_GAP as u16)
-            .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+        let rows = self.rows.iter().map(|(repo, read)| Self::texts(repo, read));
+        let (widget, max) =
+            repo_table(area, &mut self.table_scroll, self.pane == Pane::Table, rows);
+        self.table_scroll_max = max;
         let mut state = TableState::default().with_offset(self.table_offset);
         if !self.rows.is_empty() {
             state.select(Some(self.cursor));
         }
-        let whole = Rect::new(
-            0,
-            0,
-            u16::try_from(self.table_width()).unwrap_or(u16::MAX),
-            area.height,
-        );
-        let mut buffer = Buffer::empty(whole);
-        StatefulWidget::render(widget, whole, &mut buffer, &mut state);
-        let target = frame.buffer_mut();
-        for y in 0..area.height {
-            for x in 0..area.width {
-                let Ok(from) = u16::try_from(usize::from(x) + self.table_scroll) else {
-                    break;
-                };
-                if from >= whole.width {
-                    break;
-                }
-                let mut shown = buffer[(from, y)].clone();
-                // A wide glyph cut by the left edge leaves its trailing half: blank it.
-                if x == 0
-                    && self.table_scroll > 0
-                    && Line::from(buffer[(from - 1, y)].symbol()).width() > 1
-                {
-                    shown.set_symbol(" ");
-                }
-                if x + 1 == area.width && Line::from(shown.symbol()).width() > 1 {
-                    shown.set_symbol(" ");
-                }
-                target[(area.x + x, area.y + y)] = shown;
-            }
-        }
+        frame.render_stateful_widget(widget, area, &mut state);
+        self.table_offset = state.offset();
+        draw_scrollbar(frame, bar, self.table_offset);
     }
 
-    /// The title bar's left side: empty before the first refresh ends.
-    fn title(&self) -> Line<'static> {
-        let Some(header) = &self.header else {
-            return Line::default();
+    /// Keep the badge and counter visible even when the branch or environment is long.
+    fn title(&self, width: usize) -> String {
+        let prefix = if width >= 28 {
+            "Repositories  "
+        } else if width >= 15 {
+            "Repos  "
+        } else {
+            ""
         };
-        let label = match &header.state {
-            EnvState::Unreadable => branch_label(None),
-            EnvState::Read { following, .. } if following.branch.is_none() => {
-                "disconnected".to_owned()
+        let (name, branch) = match &self.header {
+            None => (one_line(&self.env), String::new()),
+            Some(header) => {
+                let branch = match &header.state {
+                    EnvState::Unreadable => branch_label(None),
+                    EnvState::Read { following, .. } if following.branch.is_none() => {
+                        "disconnected".to_owned()
+                    }
+                    EnvState::Read { following, .. } => branch_label(Some(following)),
+                };
+                (env_title(header), branch)
             }
-            EnvState::Read { following, .. } => branch_label(Some(following)),
         };
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(
-                env_title(header, true),
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::raw(label),
-        ])
+        let room = width.saturating_sub(prefix.len());
+        let name_width = if room >= 10 && !branch.is_empty() {
+            room - (room / 2).min(Span::raw(&branch).width() + 2)
+        } else {
+            room
+        };
+        let mut title = format!("{prefix}{}", panels::fit(&name, name_width));
+        let remaining = width.saturating_sub(Span::raw(&title).width() + 2);
+        if remaining > 0 && !branch.is_empty() {
+            title.push_str("  ");
+            title.push_str(&panels::fit(&branch, remaining));
+        }
+        title
     }
 }
 
@@ -938,34 +864,59 @@ impl Screen for WorktreeDetail {
         ScreenKind::Worktree
     }
 
+    fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
+        Some(refresh_status(&self.poll, now))
+    }
+
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, bar, table, detail, _footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Percentage(50),
-            Constraint::Fill(1),
-            Constraint::Length(1),
-        ])
-        .areas::<5>(frame.area());
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                safe(&session.title).into_owned(),
-                Style::new().add_modifier(Modifier::BOLD),
-            ))),
-            header,
-        );
-        frame.render_widget(Paragraph::new(self.title()), bar);
-        frame.render_widget(
-            Paragraph::new(refresh_status(&self.poll, session.clock.monotonic()))
-                .alignment(Alignment::Right),
-            bar,
-        );
-        self.draw_table(frame, table);
-        let info_height = self.detail.as_ref().map_or(0, |detail| info(detail).len());
-        self.graph_page = usize::from(detail.height)
-            .saturating_sub(info_height)
-            .max(1);
-        draw(frame, detail, self.detail.as_ref(), &mut self.scroll);
+        let body = session.content(frame, self.kind());
+        let now = session.clock.monotonic();
+        let count = if self.header.is_none() {
+            self.launch.config.project_repositories.len()
+        } else {
+            self.rows.len()
+        };
+        let height = panels::table_height(body, count);
+        let [table, area] =
+            Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
+        self.draw_table(frame, table, session.badges.get(&self.env));
+        if let Some(detail) = &self.detail
+            && Some(&detail.name) == self.focused.as_ref()
+        {
+            self.graph_page =
+                panels::draw(frame, area, detail, &mut self.scroll, Some(self.pane), None);
+        } else {
+            let name = self.focused.as_deref().unwrap_or_default();
+            let mut preview = RepoDetail::empty(name, "");
+            let dirty = match self.rows.get(self.cursor) {
+                Some((repo, Read::Ok(probed))) if repo == name => {
+                    let row = &probed.row;
+                    preview.branch.clone_from(&row.branch);
+                    preview.upstream.clone_from(&row.upstream);
+                    preview.tracking = row
+                        .tracking_ref_present
+                        .then_some((row.tracking_ahead, row.tracking_behind));
+                    preview.main_branch.clone_from(&row.main_branch);
+                    preview.ahead = row.ahead;
+                    preview.behind = row.behind;
+                    Some(usize::try_from(row.dirty).unwrap_or(usize::MAX))
+                }
+                _ => None,
+            };
+            let waiting = self.header.is_none() || self.pending.as_deref() == Some(name);
+            let partial = panels::Partial {
+                dirty,
+                spinner: waiting.then(|| spinner_frame(Duration::ZERO, now)),
+            };
+            self.graph_page = panels::draw(
+                frame,
+                area,
+                &preview,
+                &mut self.scroll,
+                Some(self.pane),
+                Some(partial),
+            );
+        }
     }
 
     fn on_action(
@@ -974,11 +925,12 @@ impl Screen for WorktreeDetail {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
+        if let Some(key) = action.focus_key() {
+            return self.on_key(key, session, work).unwrap_or(Transition::Stay);
+        }
         match action.0 {
             "worktree.refresh" => self.start_refresh(work, session.clock.monotonic()),
-            "worktree.open_log" => {
-                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
-            }
+            "worktree.open_log" => return Transition::Select(super::Tab::Diagnostics),
             "worktree.back" => return Transition::Pop,
             "worktree.cursor_down" => self.move_to(self.cursor + 1, work),
             "worktree.cursor_up" => self.move_to(self.cursor.saturating_sub(1), work),
@@ -1058,6 +1010,7 @@ impl Screen for WorktreeDetail {
             "worktree.cursor_right",
         ]
         .contains(&action.0)
+            || action.focus_key().is_some()
     }
 
     fn on_done(
@@ -1067,27 +1020,34 @@ impl Screen for WorktreeDetail {
         work: &mut Work<'_, '_>,
     ) -> Transition {
         match done.outcome {
-            Outcome::Environment(state, tmux, failures) => {
-                self.refreshed((state, tmux, failures), session, work);
+            Outcome::Environment(state, failures) => {
+                self.refreshed((state, failures), session, work);
             }
-            Outcome::RepoDetail {
-                read: Ok(detail), ..
-            } => self.detail = Some(detail),
-            Outcome::RepoDetail {
-                repo,
-                read: Err(cause),
-            } => capture(
-                session,
-                Failure {
-                    location: format!(
-                        "WorktreeDetailScreen({}).load_repo_detail({repo})",
-                        self.env
+            Outcome::RepoDetail { repo, read } if self.pending.as_ref() == Some(&repo) => {
+                self.pending = None;
+                match read {
+                    Ok(detail) if self.focused.as_ref() == Some(&repo) => {
+                        self.detail = Some(detail);
+                        self.fresh = true;
+                    }
+                    // A cache hit can move focus without superseding the outstanding worker.
+                    Ok(detail) => {
+                        self.cached.insert(repo, (detail, 0));
+                    }
+                    Err(cause) => capture(
+                        session,
+                        Failure {
+                            location: format!(
+                                "WorktreeDetailScreen({}).load_repo_detail({repo})",
+                                self.env
+                            ),
+                            repository: Some(repo),
+                            cause,
+                            title: "git error",
+                        },
                     ),
-                    repository: Some(repo),
-                    cause,
-                    title: "git error",
-                },
-            ),
+                }
+            }
             other => other.dropped(session),
         }
         Transition::Stay

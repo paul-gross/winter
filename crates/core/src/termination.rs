@@ -846,6 +846,7 @@ pub enum RemovedKey {
 pub enum ChoiceKey {
     AdoptExtensions,
     DashboardLayout,
+    StandaloneMaxRows,
 }
 
 impl fmt::Display for ChoiceKey {
@@ -853,6 +854,7 @@ impl fmt::Display for ChoiceKey {
         f.write_str(match self {
             Self::AdoptExtensions => "adopt_extensions",
             Self::DashboardLayout => "tui.dashboard.layout",
+            Self::StandaloneMaxRows => "tui.dashboard.standalone_max_rows",
         })
     }
 }

@@ -1,12 +1,11 @@
 //! One refresh of the dashboard overview: the configuration with its last-good fallback, the workspace table, the
-//! environments with their worktrees and tmux state, and the source checkouts, each probe failing alone.
+//! environments with their worktrees, and the source checkouts, each probe failing alone.
 //!
 //! Nothing here writes: a worker holds no `WriteFiles`, every failure goes into the result, and no probe stops
 //! another.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::history::Cause;
 use super::work::WorkerPorts;
@@ -18,18 +17,11 @@ use crate::fan_out::{Group, STATUS_PROBES, fan_out};
 use crate::files::ReadFiles;
 use crate::git::{self, GitFailure};
 use crate::repository_catalog;
-use crate::services;
-use crate::services::provider::{Backend, ProviderFailure};
-use crate::services::tmux::client::{TmuxClient, session_name_for};
-use crate::services::tmux::declarations::{self, Declarations};
 use crate::state_registry;
 use crate::status::{self, Probed};
 use crate::targets;
 use crate::termination::{ConfigError, InternalError, Termination};
 use crate::workspace_files::{PROJECTS_DIR, standalone_location};
-
-/// The longest a `has-session` call may take before the session's state is unknown.
-pub(crate) const TMUX_ANSWER: Duration = Duration::from_secs(2);
 
 /// One accepted refresh: everything is read from `workspace`, one loaded configuration.
 #[derive(Debug)]
@@ -44,8 +36,6 @@ pub(crate) struct Overview {
     pub projects: Vec<Project>,
     /// By ascending index.
     pub environments: Vec<Environment>,
-    /// `None` where the tmux provider is not active.
-    pub tmux: Option<TmuxSetup>,
     /// What `Auto` resolves to for this workspace.
     pub auto: DashboardLayout,
     /// One per failed probe, in target order.
@@ -89,8 +79,6 @@ pub(crate) struct Project {
 pub(crate) struct Environment {
     pub name: String,
     pub state: EnvState,
-    /// `None` where the tmux provider is not active.
-    pub tmux: Option<TmuxState>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -110,16 +98,6 @@ pub(crate) struct Following {
     pub branch: Option<String>,
     pub others: usize,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TmuxState {
-    Running,
-    Stopped,
-    Unknown,
-}
-
-/// The tmux declarations a refresh names each environment's session from, or why they did not load.
-pub(crate) type TmuxSetup = Arc<Result<Declarations, ProviderFailure>>;
 
 /// A failed probe: the target it names, the repository it concerned, and its cause.
 #[derive(Debug)]
@@ -141,7 +119,6 @@ pub(crate) struct RefreshFailure {
 enum Answer {
     Table(Read<CheckoutRead>, Option<Cause>),
     Probe(Read<Probed>, Option<Cause>),
-    Tmux(TmuxState, Option<ProviderFailure>),
     /// The refresh was cancelled before the task started anything.
     Cancelled,
 }
@@ -157,14 +134,6 @@ struct ProbeTarget {
 enum Task {
     Table { name: String, path: PathBuf },
     Probe(ProbeTarget),
-    Tmux { env: String },
-}
-
-/// What the tmux probes of a refresh share: the declarations, the service prefix, and the client.
-struct TmuxProbe<'a> {
-    declarations: &'a Declarations,
-    service_prefix: &'a str,
-    client: &'a TmuxClient<'a>,
 }
 
 /// The refresh of the overview: the task of the workspace screen's Refresh work.
@@ -197,11 +166,6 @@ pub(crate) fn overview(
         .filter(|candidate| !matches!(candidate.listed, Ok(false)))
         .collect();
 
-    let setup = tmux_setup(ports, root);
-    let client = observer(ports, root, setup.as_deref());
-    let probe = tmux_probe(setup.as_deref(), client.as_ref(), &config.service_prefix);
-    let active = setup.is_some();
-
     let mut tasks: Vec<Task> = table
         .iter()
         .map(|(name, path, _)| Task::Table {
@@ -222,11 +186,10 @@ pub(crate) fn overview(
             &workspace,
             &candidate.name,
             candidate.listed.is_ok(),
-            probe.is_some(),
         ));
     }
 
-    let mut answers = probe_all(ports, &tasks, probe.as_ref());
+    let mut answers = probe_all(ports, &tasks, false);
     if answers
         .iter()
         .any(|answer| matches!(answer, Answer::Cancelled))
@@ -272,13 +235,6 @@ pub(crate) fn overview(
             }
         })
         .collect();
-    if let Some(failure) = setup_failure(setup.as_deref(), client.as_ref()) {
-        failures.push(TargetFailure {
-            target: "tmux".to_owned(),
-            repository: None,
-            cause: Cause::Tmux(failure),
-        });
-    }
     let environments: Vec<Environment> = candidates
         .into_iter()
         .map(|candidate| {
@@ -287,8 +243,6 @@ pub(crate) fn overview(
                 &workspace,
                 &candidate.name,
                 listing,
-                active,
-                probe.is_some(),
                 &mut answers,
                 &mut failures,
             )
@@ -306,62 +260,35 @@ pub(crate) fn overview(
         table,
         projects,
         environments,
-        tmux: setup,
         auto,
         failures,
     })
 }
 
-/// One environment of `workspace`, read as the overview reads it: its worktrees, its following, and, when `tmux`
-/// is `Some`, its session state over that setup. Nothing is loaded: the caller passes the configuration and the
-/// setup it holds. A cancelled read answers an unreadable environment, which its `Done` drops.
+/// One environment's worktrees and following. Service observations are independent of Git.
 pub(crate) fn environment(
     ports: &WorkerPorts<'_>,
     workspace: &Workspace,
     name: &str,
-    tmux: Option<&TmuxSetup>,
-) -> (EnvState, Option<TmuxState>, Vec<TargetFailure>) {
+) -> (EnvState, Vec<TargetFailure>) {
     let root = workspace.root.as_path();
     let listing = ports
         .files
         .entries(&root.join(name))
         .map(|_| ())
         .map_err(InternalError::unexpected);
-    let setup = tmux.map(Arc::clone);
-    let client = observer(ports, root, setup.as_deref());
-    let probe = tmux_probe(
-        setup.as_deref(),
-        client.as_ref(),
-        &workspace.config.service_prefix,
-    );
-    let tasks = environment_tasks(workspace, name, listing.is_ok(), probe.is_some());
-    let answers = probe_all(ports, &tasks, probe.as_ref());
+    let tasks = environment_tasks(workspace, name, listing.is_ok());
+    let answers = probe_all(ports, &tasks, true);
     let mut failures = Vec::new();
     if answers
         .iter()
         .any(|answer| matches!(answer, Answer::Cancelled))
     {
-        return (EnvState::Unreadable, None, failures);
+        return (EnvState::Unreadable, failures);
     }
     let mut answers = answers.into_iter();
-    let read = build_environment(
-        workspace,
-        name,
-        listing,
-        setup.is_some(),
-        probe.is_some(),
-        &mut answers,
-        &mut failures,
-    );
-    // The observer's failure belongs to this environment alone here: the overview named it already.
-    if let (Some(Ok(_)), Some(Err(failure))) = (setup.as_deref(), client.as_ref()) {
-        failures.push(TargetFailure {
-            target: format!("{name}/tmux"),
-            repository: None,
-            cause: Cause::Tmux(failure.clone()),
-        });
-    }
-    (read.state, read.tmux, failures)
+    let read = build_environment(workspace, name, listing, &mut answers, &mut failures);
+    (read.state, failures)
 }
 
 /// The targets of the workspace table, in table order, with nothing probed: the name, the location, and the
@@ -397,8 +324,8 @@ pub(crate) fn table_targets(
     table
 }
 
-/// The tasks of one environment: a worktree probe for each project entry when it listed, then its tmux probe.
-fn environment_tasks(workspace: &Workspace, env: &str, listed: bool, tmux: bool) -> Vec<Task> {
+/// A worktree probe for each project entry when the environment listed.
+fn environment_tasks(workspace: &Workspace, env: &str, listed: bool) -> Vec<Task> {
     let root = workspace.root.as_path();
     let mut tasks = Vec::new();
     if listed {
@@ -411,11 +338,6 @@ fn environment_tasks(workspace: &Workspace, env: &str, listed: bool, tmux: bool)
             })
         }));
     }
-    if tmux {
-        tasks.push(Task::Tmux {
-            env: env.to_owned(),
-        });
-    }
     tasks
 }
 
@@ -425,8 +347,6 @@ fn build_environment(
     workspace: &Workspace,
     name: &str,
     listing: Result<(), InternalError>,
-    active: bool,
-    probed: bool,
     answers: &mut impl Iterator<Item = Answer>,
     failures: &mut Vec<TargetFailure>,
 ) -> Environment {
@@ -465,25 +385,9 @@ fn build_environment(
             EnvState::Read { cells, following }
         }
     };
-    let tmux = active.then(|| {
-        if !probed {
-            return TmuxState::Unknown;
-        }
-        let (state, failure) = match answers.next() {
-            Some(Answer::Tmux(state, failure)) => (state, failure),
-            _ => (TmuxState::Unknown, None),
-        };
-        failures.extend(failure.map(|failure| TargetFailure {
-            target: format!("{name}/tmux"),
-            repository: None,
-            cause: Cause::Tmux(failure),
-        }));
-        state
-    });
     Environment {
         name: name.to_owned(),
         state,
-        tmux,
     }
 }
 
@@ -494,73 +398,20 @@ fn probed_answer(answer: Option<Answer>) -> (Read<Probed>, Option<Cause>) {
     }
 }
 
-/// The tmux declarations of the workspace, loaded once for a refresh, when the tmux provider is active. Their
-/// warnings are `winter service`'s to give, so they are dropped.
-fn tmux_setup(ports: &WorkerPorts<'_>, root: &Path) -> Option<TmuxSetup> {
-    services::configured(ports.files, root, Backend::Tmux).then(|| {
-        let mut sink = std::io::sink();
-        let mut quiet = Diagnostics {
-            err: &mut sink,
-            log: ports.log,
-        };
-        Arc::new(
-            declarations::load(ports.files, root, &mut quiet).map_err(|error| error.failure(root)),
-        )
-    })
-}
-
-/// The client that observes sessions, once the declarations loaded.
-fn observer<'a>(
-    ports: &WorkerPorts<'a>,
-    root: &'a Path,
-    setup: Option<&Result<Declarations, ProviderFailure>>,
-) -> Option<Result<TmuxClient<'a>, ProviderFailure>> {
-    matches!(setup, Some(Ok(_)))
-        .then(|| TmuxClient::observer(ports.programs, ports.host, ports.files, root, ports.env))
-}
-
-fn tmux_probe<'a>(
-    setup: Option<&'a Result<Declarations, ProviderFailure>>,
-    client: Option<&'a Result<TmuxClient<'a>, ProviderFailure>>,
-    service_prefix: &'a str,
-) -> Option<TmuxProbe<'a>> {
-    match (setup, client) {
-        (Some(Ok(declarations)), Some(Ok(client))) => Some(TmuxProbe {
-            declarations,
-            service_prefix,
-            client,
-        }),
-        _ => None,
-    }
-}
-
-/// Why a refresh's tmux setup failed, if it did: the declarations that did not load, else the client that could
-/// not be built.
-fn setup_failure(
-    setup: Option<&Result<Declarations, ProviderFailure>>,
-    client: Option<&Result<TmuxClient<'_>, ProviderFailure>>,
-) -> Option<ProviderFailure> {
-    match (setup, client) {
-        (Some(Err(failure)), _) | (_, Some(Err(failure))) => Some(failure.clone()),
-        _ => None,
-    }
-}
-
 /// Runs every task in one `fan_out`, one group per location, and answers in task order. A task that panicked is
 /// re-raised here.
-fn probe_all(ports: &WorkerPorts<'_>, tasks: &[Task], tmux: Option<&TmuxProbe<'_>>) -> Vec<Answer> {
+fn probe_all(ports: &WorkerPorts<'_>, tasks: &[Task], include_subjects: bool) -> Vec<Answer> {
     let groups = tasks
         .iter()
         .map(|task| Group {
             key: match task {
                 Task::Table { path, .. } => path.display().to_string(),
                 Task::Probe(target) => target.path.display().to_string(),
-                Task::Tmux { env } => format!("tmux:{env}"),
             },
             tasks: vec![task],
         })
         .collect();
-    let work = |task: &&Task, _: &mut Diagnostics<'_>| answer(ports, task, tmux);
+    let work = |task: &&Task, _: &mut Diagnostics<'_>| answer(ports, task, include_subjects);
     match fan_out(STATUS_PROBES, groups, &work, &mut |_| Ok(())) {
         Ok(answers) => answers,
         Err(Termination::Internal(error)) => panic!("{error}"),
@@ -568,7 +419,7 @@ fn probe_all(ports: &WorkerPorts<'_>, tasks: &[Task], tmux: Option<&TmuxProbe<'_
     }
 }
 
-fn answer(ports: &WorkerPorts<'_>, task: &Task, tmux: Option<&TmuxProbe<'_>>) -> Answer {
+fn answer(ports: &WorkerPorts<'_>, task: &Task, include_subjects: bool) -> Answer {
     if (ports.cancelled)() {
         return Answer::Cancelled;
     }
@@ -594,17 +445,22 @@ fn answer(ports: &WorkerPorts<'_>, task: &Task, tmux: Option<&TmuxProbe<'_>>) ->
                 &target.main_branch,
                 target.pinned,
             ) {
-                Ok(read) => Answer::Probe(Read::Ok(read), None),
+                Ok(mut read) => {
+                    // Only the open environment lists every HEAD. Keep status if the extra read fails.
+                    if include_subjects && !read.unborn && read.row.last_commit_subject.is_none() {
+                        if (ports.cancelled)() {
+                            return Answer::Cancelled;
+                        }
+                        match git::head_subject(ports.programs, &target.path) {
+                            Ok(subject) => read.row.last_commit_subject = subject,
+                            Err(error) => return Answer::Probe(Read::Ok(read), Some(cause(error))),
+                        }
+                    }
+                    Answer::Probe(Read::Ok(read), None)
+                }
                 Err(failure) => Answer::Probe(Read::Unreadable, Some(cause(failure))),
             }
         }
-        Task::Tmux { env } => match tmux {
-            Some(probe) => {
-                let (state, failure) = session_state(probe, env);
-                Answer::Tmux(state, failure)
-            }
-            None => Answer::Tmux(TmuxState::Unknown, None),
-        },
     }
 }
 
@@ -618,18 +474,6 @@ fn checkout(ports: &WorkerPorts<'_>, name: &str, path: &Path) -> Result<Checkout
         dirty,
         latest_commit,
     })
-}
-
-fn session_state(probe: &TmuxProbe<'_>, env: &str) -> (TmuxState, Option<ProviderFailure>) {
-    let name = match session_name_for(probe.declarations, probe.service_prefix, env) {
-        Ok(name) => name,
-        Err(failure) => return (TmuxState::Unknown, Some(failure)),
-    };
-    match probe.client.has_session(&name, TMUX_ANSWER) {
-        Ok(true) => (TmuxState::Running, None),
-        Ok(false) => (TmuxState::Stopped, None),
-        Err(failure) => (TmuxState::Unknown, Some(failure)),
-    }
 }
 
 pub(super) fn cause(failure: GitFailure) -> Cause {

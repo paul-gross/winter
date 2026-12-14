@@ -30,6 +30,7 @@ use crate::termination::{CommandError, DashboardError, InternalError, Terminatio
 use history::History;
 use keymap::Keymap;
 use keys::{ActionId, Fed, KeyDispatch, Native};
+use tabs::Tab;
 use terminal::{Key, KeyCode, Modifiers, OpenError, PortBackend, Terminal, TerminalEvent};
 use text::safe;
 use work::{Done, SESSION, SharedPorts, Work, WorkKind};
@@ -41,8 +42,11 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
+mod services;
+mod tabs;
 pub(crate) mod terminal;
 pub(crate) mod text;
+mod winter;
 pub(crate) mod work;
 pub(crate) mod workspace;
 
@@ -145,7 +149,8 @@ fn open_session(
         Some(source) => format!("{TITLE} — {source}"),
         None => TITLE.to_owned(),
     };
-    let session = Session {
+    let mut session = Session {
+        badges: Default::default(),
         init: Default::default(),
         title,
         launch,
@@ -153,6 +158,9 @@ fn open_session(
         notices: Notices::default(),
         clock: Clock::new(cx.host, cx.local_offset),
     };
+    if session.launch.config.debug_logger_test {
+        session.history.seed_demo(session.clock.now_local());
+    }
     let ports = SharedPorts {
         files: cx.files,
         programs: cx.programs,
@@ -169,6 +177,7 @@ fn open_session(
         let (sender, done) = mpsc::channel();
         let mut dashboard = Dashboard {
             stack: Vec::new(),
+            active: 0,
             session,
             keys: keys.unwrap_or(&mut keymap),
             work: Work::new(scope, cx.file_writer, cx.homes, sender, &stop, ports),
@@ -195,8 +204,9 @@ fn open_session(
 
 /// The loop's state: the screen stack and what its screens are handed.
 struct Dashboard<'scope, 'env, 'a> {
-    /// The open screens, the one drawn last.
+    /// All live screens remain eligible for worker results, even on inactive tabs.
     stack: Vec<Box<dyn Screen>>,
+    active: usize,
     session: Session<'a>,
     keys: &'a mut dyn KeyDispatch,
     work: Work<'scope, 'env>,
@@ -217,7 +227,14 @@ impl Dashboard<'_, '_, '_> {
         interrupts: &Interrupts,
     ) -> io::Result<()> {
         let mut ui = Ratatui::new(PortBackend::new(terminal))?;
+        let winter_frame =
+            Duration::from_secs(1) / u32::from(self.session.launch.config.winter_fps);
+        let mut next_frame = Duration::ZERO;
         self.apply(Transition::Push(first));
+        if self.stack[self.active].kind() == ScreenKind::Workspace {
+            // The inventory owns one observation stream shared with repository badges.
+            self.stack.push(Box::new(services::Services::new()));
+        }
         while !self.quit {
             self.receive();
             self.reap();
@@ -226,16 +243,40 @@ impl Dashboard<'_, '_, '_> {
             if self.quit {
                 break;
             }
-            ui.draw(|frame| self.draw(frame))?;
+            let winter = self
+                .stack
+                .get(self.active)
+                .is_some_and(|screen| screen.kind() == ScreenKind::Winter);
+            if winter {
+                let start = self.session.clock.monotonic();
+                if start >= next_frame {
+                    ui.draw(|frame| self.draw(frame))?;
+                    next_frame = start + winter_frame;
+                }
+            } else {
+                ui.draw(|frame| self.draw(frame))?;
+                next_frame = Duration::ZERO;
+            }
             let now = self.session.clock.monotonic();
+            // Keep background ticks at low frame rates and yield after an over-budget draw.
+            let wait = if winter {
+                next_frame
+                    .saturating_sub(now)
+                    .clamp(Duration::from_millis(1), TICK)
+            } else {
+                TICK
+            };
             let timeout = self
                 .keys
                 .deadline()
-                .map_or(TICK, |deadline| deadline.saturating_sub(now).min(TICK));
+                .map_or(wait, |deadline| deadline.saturating_sub(now).min(wait));
             match ui.backend_mut().next_event(timeout)? {
-                Some(TerminalEvent::Key(key)) => self.press(key),
-                // The next draw takes the new size.
-                Some(TerminalEvent::Resize) | None => {}
+                Some(TerminalEvent::Key(key)) => {
+                    self.press(key);
+                    next_frame = Duration::ZERO;
+                }
+                Some(TerminalEvent::Resize) => next_frame = Duration::ZERO,
+                None => {}
             }
             if interrupts.pending() {
                 self.quit = true;
@@ -290,14 +331,17 @@ impl Dashboard<'_, '_, '_> {
 
     /// Performs the actions of a held key sequence that is due.
     fn fire_due(&mut self) {
-        let Some(top) = self.stack.last() else {
+        let Some(top) = self.stack.get(self.active) else {
             return;
         };
         let actions = self
             .keys
             .fire_due(top.kind(), self.session.clock.monotonic());
         for action in actions {
-            let Some(top) = self.stack.last_mut() else {
+            if self.blocked(action) {
+                continue;
+            }
+            let Some(top) = self.stack.get_mut(self.active) else {
                 return;
             };
             let transition = top.on_action(action, &mut self.session, &mut self.work);
@@ -305,7 +349,29 @@ impl Dashboard<'_, '_, '_> {
         }
     }
 
-    /// Ticks every screen of the stack, the top one last.
+    fn blocked(&mut self, action: ActionId) -> bool {
+        if action.0 != "agent_matrix.ws_init"
+            || !self.stack.iter().any(|screen| {
+                screen.kind() == ScreenKind::Services
+                    && self.work.running(screen.id(), WorkKind::ServiceAction)
+            })
+        {
+            return false;
+        }
+        self.session.notices.notify(
+            self.session.clock.monotonic(),
+            Notice {
+                hidden_on: None,
+                severity: Severity::Warning,
+                title: Some("ws init".to_owned()),
+                text: "Wait for the service action to finish".to_owned(),
+            },
+            Duration::from_secs(3),
+        );
+        true
+    }
+
+    /// Keep polling the dashboard and its drilldown while another tab is visible.
     fn tick(&mut self) {
         let now = self.session.clock.monotonic();
         agents::init::tick(now, &mut self.session);
@@ -313,6 +379,16 @@ impl Dashboard<'_, '_, '_> {
             let Some(screen) = self.stack.get_mut(index) else {
                 return;
             };
+            if index != self.active && screen.kind() == ScreenKind::Services {
+                if std::mem::take(&mut self.work.observe_services) {
+                    screen.on_action(
+                        ActionId("services.observe"),
+                        &mut self.session,
+                        &mut self.work,
+                    );
+                }
+                continue;
+            }
             let transition = screen.on_tick(now, &mut self.session, &mut self.work);
             self.apply(transition);
         }
@@ -325,7 +401,7 @@ impl Dashboard<'_, '_, '_> {
             self.quit = true;
             return;
         }
-        let Some(top) = self.stack.last() else {
+        let Some(top) = self.stack.get(self.active) else {
             return;
         };
         let fed = self
@@ -337,12 +413,17 @@ impl Dashboard<'_, '_, '_> {
             if self.quit {
                 return;
             }
-            let Some(top) = self.stack.last_mut() else {
+            let Some(top) = self.stack.get_mut(self.active) else {
                 return;
             };
             let transition = match item {
                 Fed::Action(_) if moved => continue,
-                Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
+                Fed::Action(action) => {
+                    if self.blocked(action) {
+                        continue;
+                    }
+                    self.stack[self.active].on_action(action, &mut self.session, &mut self.work)
+                }
                 Fed::Key { key, native } => {
                     // The dispatch resolved `native` for the screen that was on top then.
                     let native = if moved {
@@ -352,9 +433,19 @@ impl Dashboard<'_, '_, '_> {
                     };
                     match top.on_key(key, &mut self.session, &mut self.work) {
                         Some(transition) => transition,
-                        None => native.map_or(Transition::Stay, |action| {
-                            top.on_action(action, &mut self.session, &mut self.work)
-                        }),
+                        None => match native {
+                            Some(action) => {
+                                if self.blocked(action) {
+                                    continue;
+                                }
+                                self.stack[self.active].on_action(
+                                    action,
+                                    &mut self.session,
+                                    &mut self.work,
+                                )
+                            }
+                            None => Tab::shortcut(key).map_or(Transition::Stay, Transition::Select),
+                        },
                     }
                 }
             };
@@ -363,7 +454,7 @@ impl Dashboard<'_, '_, '_> {
         }
     }
 
-    /// Changes the stack as `transition` asks; closing the last screen quits.
+    /// Only dashboard drilldowns have a parent. Sibling tabs are created once, on demand.
     fn apply(&mut self, transition: Transition) {
         match transition {
             Transition::Stay => {}
@@ -371,33 +462,151 @@ impl Dashboard<'_, '_, '_> {
                 let now = self.session.clock.monotonic();
                 self.keys
                     .opened(screen.kind(), now, &mut self.session.notices);
+                self.active = self.stack.len();
                 self.stack.push(screen);
             }
-            Transition::Pop if self.stack.len() > 1 => {
-                self.stack.pop();
+            Transition::Select(tab) => self.select(tab),
+            Transition::Pop
+                if self.stack.get(self.active).is_some_and(|screen| {
+                    matches!(screen.kind(), ScreenKind::Standalone | ScreenKind::Worktree)
+                }) =>
+            {
+                self.stack.remove(self.active);
+                self.select(Tab::Dashboard);
             }
             Transition::Pop | Transition::Quit => self.quit = true,
         }
     }
 
+    fn select(&mut self, tab: Tab) {
+        // The last Dashboard screen is its open detail, if any, otherwise the workspace.
+        if let Some(index) = self.stack.iter().rposition(|s| Tab::of(s.kind()) == tab) {
+            if index != self.active && tab == Tab::Agents {
+                let screen = &mut self.stack[index];
+                if !self.work.running(screen.id(), WorkKind::Matrix) {
+                    screen.on_action(
+                        ActionId("agent_matrix.refresh"),
+                        &mut self.session,
+                        &mut self.work,
+                    );
+                }
+            }
+            self.active = index;
+            return;
+        }
+        let screen = match tab {
+            Tab::Dashboard => return,
+            Tab::Services => Box::new(services::Services::new()),
+            Tab::Agents => agents::AgentView::open(&self.session, &mut self.work),
+            Tab::Diagnostics => {
+                Box::new(history::HistoryScreen::new(next_screen_id(), &self.session))
+            }
+            Tab::Winter => Box::new(winter::Winter(next_screen_id())),
+        };
+        self.apply(Transition::Push(screen));
+    }
+
     /// The top screen, then the open notifications over it and the footer on the last row.
     fn draw(&mut self, frame: &mut Frame<'_>) {
-        let Some(top) = self.stack.last_mut() else {
+        let Some(top) = self.stack.get_mut(self.active) else {
             return;
         };
         top.render(frame, &self.session);
+        if top.kind() == ScreenKind::Winter {
+            return;
+        }
         let entries = footer(top.as_ref(), &self.keys.natives(top.kind()));
-        let open = self.session.notices.open(self.session.clock.monotonic());
+        let now = self.session.clock.monotonic();
+        let open = self.session.notices.open(now);
         draw_notices(
             frame,
             open.filter(|notice| notice.hidden_on != Some(top.kind())),
         );
-        draw_footer(frame, &entries);
+        let refresh = top.refresh_countdown(now).map(|countdown| {
+            let status = if self.work.running(top.id(), WorkKind::Refresh)
+                || self.work.running(top.id(), WorkKind::Detail)
+                || countdown.width() == 0
+            {
+                Line::styled(
+                    workspace::spinner_frame(Duration::ZERO, now).to_string(),
+                    PALETTE.accent(),
+                )
+            } else {
+                countdown
+            };
+            let icon = if top.kind() == ScreenKind::Services {
+                "\u{f233}"
+            } else {
+                "\u{e702}"
+            };
+            (status, icon)
+        });
+        draw_footer(frame, &entries, refresh);
     }
 }
 
-/// Draws `entries` on the last row of the frame: each key in bold, then its label.
-fn draw_footer(frame: &mut Frame<'_>, entries: &[(String, &'static str)]) {
+struct Palette {
+    primary: Color,
+    secondary: Color,
+    tertiary: Color,
+    selection: Color,
+    inactive_selection: Color,
+}
+
+const PALETTE: Palette = Palette::from_primary(56, 176, 245);
+
+impl Palette {
+    const fn from_primary(r: u8, g: u8, b: u8) -> Self {
+        const fn lighter(channel: u8) -> u8 {
+            channel.midpoint(u8::MAX)
+        }
+
+        let primary = Color::Rgb(r, g, b);
+        const fn tint(channel: u8) -> u8 {
+            channel + (u8::MAX - channel) / 6
+        }
+
+        let (sr, sg, sb) = (r / 3, g / 2, b - b / 5);
+        let (r, g, b) = (lighter(r), lighter(g), lighter(b));
+        Self {
+            primary,
+            selection: Color::Rgb(sr, sg, sb),
+            inactive_selection: Color::Rgb(tint(sr), tint(sg), tint(sb)),
+            secondary: Color::Rgb(r, g, b),
+            tertiary: Color::Rgb(lighter(r), lighter(g), lighter(b)),
+        }
+    }
+
+    fn accent(&self) -> Style {
+        Style::new().fg(self.primary).add_modifier(Modifier::BOLD)
+    }
+
+    fn section(&self) -> Style {
+        Style::new().fg(self.secondary).add_modifier(Modifier::BOLD)
+    }
+
+    fn columns(&self) -> Style {
+        Style::new().fg(self.tertiary).add_modifier(Modifier::BOLD)
+    }
+
+    fn selected(&self) -> Style {
+        self.selection_style(true)
+    }
+
+    fn selection_style(&self, focused: bool) -> Style {
+        Style::new().bg(if focused {
+            self.selection
+        } else {
+            self.inactive_selection
+        })
+    }
+}
+
+fn draw_footer(
+    frame: &mut Frame<'_>,
+    entries: &[(String, &'static str)],
+    refresh: Option<(Line<'_>, &'static str)>,
+) {
     let area = frame.area();
     if area.height == 0 {
         return;
@@ -407,14 +616,18 @@ fn draw_footer(frame: &mut Frame<'_>, entries: &[(String, &'static str)]) {
         if !spans.is_empty() {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(
-            key.clone(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled(key.clone(), PALETTE.accent()));
         spans.push(Span::raw(format!(" {label}")));
     }
-    let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    let mut row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
     Clear.render(row, frame.buffer_mut());
+    if let Some((status, glyph)) = refresh.filter(|_| row.width >= 6) {
+        let slot = Rect::new(row.right() - 6, row.y, 3, 1);
+        frame.render_widget(status.right_aligned(), slot);
+        let icon = Rect::new(row.right() - 2, row.y, 2, 1);
+        frame.render_widget(Line::styled(glyph, PALETTE.accent()), icon);
+        row.width = row.width.saturating_sub(7);
+    }
     Paragraph::new(Line::from(spans)).render(row, frame.buffer_mut());
 }
 
@@ -424,7 +637,7 @@ fn draw_notices<'a>(frame: &mut Frame<'_>, open: impl DoubleEndedIterator<Item =
     let area = frame.area();
     let mut bottom = area.bottom().saturating_sub(1);
     for notice in open.rev() {
-        let room = bottom.saturating_sub(area.y);
+        let room = bottom.saturating_sub(area.y.saturating_add(2));
         if room == 0 {
             return;
         }
@@ -439,7 +652,12 @@ fn draw_notices<'a>(frame: &mut Frame<'_>, open: impl DoubleEndedIterator<Item =
                 Style::new().fg(color).add_modifier(Modifier::BOLD),
             ))
         });
-        let text = safe(&notice.text);
+        let mut text = safe(&notice.text);
+        if notice.title.as_deref() == Some("ws init failed")
+            && let Some(message) = text.strip_suffix("\nSee the Log tab")
+        {
+            text = format!("{message}\nSee the Diagnostics tab").into();
+        }
         let lines: Vec<Line<'static>> = title
             .into_iter()
             .chain(text.split('\n').map(|line| Line::from(line.to_owned())))
@@ -477,6 +695,11 @@ pub(crate) trait Screen {
     fn id(&self) -> u64;
 
     fn kind(&self) -> ScreenKind;
+
+    /// An empty line reserves the countdown slot for the active refresh spinner.
+    fn refresh_countdown(&self, _: Duration) -> Option<Line<'static>> {
+        None
+    }
 
     /// Draws the screen on every row of the frame but the last, which it leaves empty: the loop draws the footer
     /// over that row afterwards, and whatever a screen put there is lost.
@@ -566,7 +789,9 @@ pub(crate) enum ScreenKind {
     Worktree,
     Standalone,
     History,
+    Services,
     Agents,
+    Winter,
 }
 
 static SCREEN_IDS: AtomicU64 = AtomicU64::new(SESSION + 1);
@@ -580,13 +805,21 @@ pub(crate) fn next_screen_id() -> u64 {
 /// What a screen asks the loop to do with the stack after it handled an action, key, completion, or tick.
 pub(crate) enum Transition {
     Stay,
+    Select(Tab),
     Push(Box<dyn Screen>),
     Pop,
     Quit,
 }
 
+impl Session<'_> {
+    fn header(&self) -> Line<'_> {
+        Line::styled(safe(&self.title).replace('\n', " "), PALETTE.accent()).centered()
+    }
+}
+
 /// What every screen shares for the session.
 pub(crate) struct Session<'h> {
+    badges: services::badges::Badges,
     /// "Winter Dashboard", then " — <source override>" when the root option is set.
     pub title: String,
     /// The configuration loaded at launch: the overview's first last-good.
@@ -640,11 +873,13 @@ impl Notices {
 pub(crate) struct Clock<'h> {
     host: &'h dyn ProviderHost,
     offset: UtcOffset,
+    snow: workspace::Snow,
 }
 
 impl<'h> Clock<'h> {
     pub(crate) fn new(host: &'h dyn ProviderHost, offset: UtcOffset) -> Self {
-        Self { host, offset }
+        let snow = workspace::Snow::new(host.now().unix_timestamp_nanos() as u64, host.monotonic());
+        Self { host, offset, snow }
     }
 
     pub(crate) fn monotonic(&self) -> Duration {

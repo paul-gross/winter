@@ -4,19 +4,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::{Alignment, Constraint, Layout};
+use ratatui_core::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span};
+use ratatui_core::text::{Line, Span, Text};
 use ratatui_core::widgets::StatefulWidget;
+use ratatui_widgets::block::Block;
+use ratatui_widgets::borders::{BorderType, Borders};
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
+use ratatui_widgets::scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
-use super::collect::{
-    self, EnvState, Environment, Following, Overview, Project, Read, TmuxSetup, TmuxState,
-};
+use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
 use super::detail::{StandaloneDetail, TableTarget, WorktreeDetail};
-use super::history::{Cause, Failure, HistoryScreen, capture};
+use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
@@ -27,6 +28,9 @@ use crate::status::Probed;
 use crate::trace::roots;
 use time::OffsetDateTime;
 
+mod snow;
+pub(super) use snow::Snow;
+
 /// How often the workspace screen refreshes on its own.
 pub(crate) const POLL: Duration = Duration::from_secs(30);
 
@@ -36,7 +40,6 @@ const SPINNER_STEP: Duration = Duration::from_millis(100);
 
 /// A text-style pushpin; an unpinned name is padded with three spaces.
 pub(crate) const PIN: &str = "\u{1F4CC}\u{FE0E} ";
-const UNPINNED: &str = "   ";
 
 /// The dark orange of an upstream not pushed yet.
 const ORANGE: Color = Color::Indexed(208);
@@ -205,27 +208,17 @@ pub(crate) fn source_mark(project: &Project) -> Vec<Span<'static>> {
 
 /// A project's name as the grid draws it: the pin, the name, then its source-checkout mark.
 pub(crate) fn project_label(project: &Project) -> Line<'static> {
-    let pin = if project.pinned { PIN } else { UNPINNED };
+    let pin = if project.pinned { PIN } else { "" };
     let mut spans = vec![Span::raw(format!("{pin}{}", one_line(&project.name)))];
     spans.extend(source_mark(project));
     Line::from(spans)
 }
 
-/// The tmux state of an environment as a one-character badge.
-pub(crate) fn tmux_badge(state: TmuxState) -> &'static str {
-    match state {
-        TmuxState::Running => "●",
-        TmuxState::Stopped => "○",
-        TmuxState::Unknown => "?",
-    }
-}
-
-/// An environment's title: its name with the first character upper-cased and the rest lower-cased, then its
-/// tmux badge when it has one and `badge` is set.
-pub(crate) fn env_title(environment: &Environment, badge: bool) -> String {
+/// An environment's title, separate from its independently refreshed service badge.
+pub(crate) fn env_title(environment: &Environment) -> String {
     let name = one_line(&environment.name);
     let mut chars = name.chars();
-    let mut title: String = chars
+    chars
         .next()
         .map(|first| {
             first
@@ -233,12 +226,7 @@ pub(crate) fn env_title(environment: &Environment, badge: bool) -> String {
                 .chain(chars.flat_map(char::to_lowercase))
                 .collect()
         })
-        .unwrap_or_default();
-    if let (true, Some(state)) = (badge, environment.tmux) {
-        title.push(' ');
-        title.push_str(tmux_badge(state));
-    }
-    title
+        .unwrap_or_default()
 }
 
 /// The branch an environment follows, with the count of other branches its worktrees follow.
@@ -266,16 +254,10 @@ pub(crate) fn spinner_frame(since: Duration, now: Duration) -> char {
     SPINNER[step % SPINNER.len()]
 }
 
-/// The refresh status at `now`: the spinner while a refresh runs, otherwise the seconds to the next poll.
+/// The idle countdown. Active Git work is shown in the session footer.
 pub(crate) fn refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
     match poll.running_since {
-        Some(since) => Line::from(vec![
-            Span::styled(
-                spinner_frame(since, now).to_string(),
-                Style::new().fg(Color::Cyan),
-            ),
-            Span::styled(" refreshing…", dim()),
-        ]),
+        Some(_) => Line::default(),
         None => {
             let left = POLL.saturating_sub(now.saturating_sub(poll.finished_at));
             Line::from(Span::styled(format!("{}s", left.as_secs()), dim()))
@@ -288,7 +270,6 @@ pub(crate) struct WorkspaceScreen {
     id: u64,
     launch: Arc<Workspace>,
     last_good: Arc<Workspace>,
-    launch_tmux: Option<Option<TmuxSetup>>,
     chosen: DashboardLayout,
     view: View,
     focus: Focus,
@@ -326,7 +307,6 @@ impl WorkspaceScreen {
             chosen: launch.config.dashboard_layout,
             last_good: Arc::clone(&launch),
             launch,
-            launch_tmux: None,
             view: View::Loading,
             focus: Focus::Table,
             table_cursor: 0,
@@ -343,12 +323,32 @@ impl WorkspaceScreen {
     }
 
     fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        work.observe_services = true;
         let last_good = Arc::clone(&self.last_good);
         work.start(
             self.id,
             WorkKind::Refresh,
             roots::REFRESH_WORKSPACE,
-            move |ports, _| Outcome::Overview(collect::overview(ports, last_good)),
+            move |ports, _| {
+                let delay = if cfg!(debug_assertions) {
+                    Duration::from_millis(u64::from(last_good.config.debug_git_delay_ms))
+                } else {
+                    Duration::ZERO
+                };
+                let start = (!delay.is_zero()).then(|| ports.host.monotonic());
+                let result = collect::overview(ports, last_good);
+                if let Some(start) = start {
+                    while !(ports.cancelled)() {
+                        let elapsed = ports.host.monotonic().saturating_sub(start);
+                        let remaining = delay.saturating_sub(elapsed);
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        ports.host.sleep(remaining.min(Duration::from_millis(50)));
+                    }
+                }
+                Outcome::Overview(result)
+            },
         );
         self.poll.started(now);
     }
@@ -477,7 +477,6 @@ impl WorkspaceScreen {
                 &env.name,
                 project.map_or("", |p| p.name.as_str()),
                 Arc::clone(&self.launch),
-                self.launch_tmux.clone().flatten(),
             ))),
             None => Transition::Stay,
         }
@@ -499,7 +498,7 @@ fn one_line(value: &str) -> String {
 
 fn workspace_refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
     if poll.running_since.is_some() {
-        return refresh_status(poll, now);
+        return Line::default();
     }
     let elapsed = now.saturating_sub(poll.finished_at).as_secs();
     Line::from(Span::styled(
@@ -531,78 +530,228 @@ fn table_status(read: &collect::CheckoutRead) -> Line<'static> {
     }
 }
 
+// Reserve the final space even when the text would otherwise fill the cell.
+fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
+    let mut text = content.into();
+    let limit = usize::from(width.saturating_sub(2));
+    for line in &mut text.lines {
+        if line.width() > limit {
+            let mut remaining = limit;
+            let mut spans = Vec::new();
+            for grapheme in line.styled_graphemes(Style::new()) {
+                let size = Span::raw(grapheme.symbol).width();
+                if size > remaining {
+                    break;
+                }
+                remaining -= size;
+                spans.push(Span::styled(grapheme.symbol.to_owned(), grapheme.style));
+            }
+            line.spans = spans;
+        }
+        line.spans.insert(0, Span::raw(" "));
+    }
+    Cell::from(text)
+}
+
+pub(super) fn content_rail(frame: &mut Frame<'_>, area: Rect, focused: bool) -> Rect {
+    let rail = Block::new()
+        .borders(Borders::LEFT)
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Plain
+        })
+        .border_style(Style::new().fg(super::PALETTE.primary));
+    let inner = rail.inner(area);
+    frame.render_widget(rail, area);
+    inner
+}
+
+/// Both repository lists scroll by whole columns. The last width is a scroll threshold, not a cap.
+pub(super) fn repo_table(
+    area: Rect,
+    start: &mut usize,
+    focused: bool,
+    rows: impl Iterator<Item = [Line<'static>; 4]>,
+) -> (Table<'static>, usize) {
+    let mut widths = [42u16, 22, 22, 32];
+    let max = (0..widths.len())
+        .find(|&i| widths[i..].iter().sum::<u16>() <= area.width)
+        .unwrap_or(widths.len() - 1);
+    *start = (*start).min(max);
+    let first = *start;
+    let mut remaining = area.width;
+    for width in &mut widths[first..3] {
+        *width = (*width).min(remaining);
+        remaining -= *width;
+    }
+    widths[3] = remaining;
+    let row = |lines: [Line<'static>; 4]| {
+        Row::new(
+            lines
+                .into_iter()
+                .zip(widths)
+                .skip(first)
+                .map(|(line, width)| padded(line, width)),
+        )
+    };
+    let mut table = Table::new(
+        rows.map(row),
+        widths.into_iter().skip(first).map(Constraint::Length),
+    )
+    .column_spacing(0)
+    .row_highlight_style(super::PALETTE.selection_style(focused));
+    if area.height > 1 {
+        let labels = ["Repositories", "Branch", "Status", "Latest Commit"];
+        table = table.header(row(labels.map(Line::from)).style(super::PALETTE.columns()));
+    }
+    (table, max)
+}
+
+pub(super) fn heading<'a>(title: &'a str, suffix: Option<Span<'a>>, focused: bool) -> Line<'a> {
+    let (marker, style) = if focused {
+        ("› ", super::PALETTE.accent())
+    } else {
+        ("  ", super::PALETTE.section())
+    };
+    let mut line = Line::from(vec![Span::raw(marker), Span::raw(title)]).style(style);
+    if let Some(suffix) = suffix {
+        line.push_span("  ");
+        line.push_span(suffix);
+    }
+    line.push_span("  ");
+    line.centered()
+}
+
+fn section_title(frame: &mut Frame<'_>, area: Rect, title: &str, focused: bool) {
+    let row = area.inner(Margin {
+        vertical: 1,
+        horizontal: 0,
+    });
+    frame.render_widget(heading(title, None, focused), row);
+}
+
+/// Reserve the track before sizing columns, then use the table's final row offset.
+pub(super) fn reserve_scrollbar(
+    area: &mut Rect,
+    header: u16,
+    total: usize,
+    visible: usize,
+) -> Option<(Rect, ScrollbarState)> {
+    if visible == 0 || total <= visible || area.width < 2 {
+        return None;
+    }
+    area.width -= 1;
+    let track = Rect::new(area.right(), area.y + header, 1, area.height - header);
+    // Ratatui takes the number of possible viewport starts, including the last.
+    let state = ScrollbarState::new(total - visible + 1).viewport_content_length(visible);
+    Some((track, state))
+}
+
+fn scrollbar(orientation: ScrollbarOrientation) -> Scrollbar<'static> {
+    let (track, thumb) = match orientation {
+        ScrollbarOrientation::HorizontalBottom => ("─", "━"),
+        _ => ("│", "┃"),
+    };
+    Scrollbar::new(orientation)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .track_symbol(Some(track))
+        .track_style(dim().fg(super::PALETTE.secondary))
+        .thumb_symbol(thumb)
+        .thumb_style(super::PALETTE.accent())
+}
+
+pub(super) fn draw_scrollbar(
+    frame: &mut Frame<'_>,
+    bar: Option<(Rect, ScrollbarState)>,
+    offset: usize,
+) {
+    if let Some((track, state)) = bar {
+        frame.render_stateful_widget(
+            scrollbar(ScrollbarOrientation::VerticalRight),
+            track,
+            &mut state.position(offset),
+        );
+    }
+}
+
 fn grid_data(
     o: &Overview,
     layout: DashboardLayout,
-) -> (Vec<Cell<'static>>, Vec<Row<'static>>, Vec<Constraint>) {
+    badges: &super::services::badges::Badges,
+) -> (Vec<Cell<'static>>, Vec<Row<'static>>, Vec<u16>) {
     if o.environments.is_empty() {
         return (vec![], vec![], vec![]);
     }
+    let project_width = |p: &Project| {
+        u16::try_from(project_label(p).width())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+    };
+    let widest = || o.projects.iter().map(project_width).max().unwrap_or(0);
+    let environment = |e: &Environment| {
+        let mut branch = Line::from(env_branch(e));
+        if layout == DashboardLayout::ReposAsColumns {
+            branch.spans.insert(0, Span::raw("  "));
+        }
+        let title = Line::from(vec![
+            badges.get(&e.name),
+            Span::raw(format!(" {}", env_title(e))),
+        ]);
+        padded(vec![title, branch], 22)
+    };
     match layout {
         DashboardLayout::ReposAsRows => {
-            let mut header = vec![Cell::from("Repositories")];
-            header.extend(o.environments.iter().map(|e| {
-                Cell::from(vec![
-                    Line::from(env_title(e, true)),
-                    Line::from(env_branch(e)),
-                ])
-            }));
+            let label_width = widest().max(42);
+            let mut header = vec![padded("Repositories", label_width)];
+            header.extend(o.environments.iter().map(environment));
             let rows = o
                 .projects
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
-                    let mut cells = vec![Cell::from(project_label(p))];
+                    let mut cells = vec![padded(project_label(p), label_width)];
                     cells.extend(
                         o.environments
                             .iter()
-                            .map(|e| Cell::from(cell(env_cell(e, i)))),
+                            .map(|e| padded(cell(env_cell(e, i)), 22)),
                     );
                     Row::new(cells)
                 })
                 .collect();
-            let label_width = o
-                .projects
-                .iter()
-                .map(|p| project_label(p).width())
-                .max()
-                .unwrap_or(0)
-                .max(40);
-            let mut widths = vec![Constraint::Length(
-                u16::try_from(label_width).unwrap_or(u16::MAX),
-            )];
-            widths.extend(o.environments.iter().map(|_| Constraint::Length(20)));
+            let mut widths = vec![label_width];
+            widths.extend(o.environments.iter().map(|_| 22));
             (header, rows, widths)
         }
         DashboardLayout::ReposAsColumns => {
-            let mut header = vec![Cell::from("Environment")];
-            header.extend(o.projects.iter().map(|p| Cell::from(project_label(p))));
+            let mut widths = vec![22];
+            widths.extend(o.projects.iter().map(|p| project_width(p).max(22)));
+            let mut header = vec![padded("Environment", widths[0])];
+            header.extend(
+                o.projects
+                    .iter()
+                    .zip(&widths[1..])
+                    .map(|(p, &w)| padded(project_label(p), w)),
+            );
             let rows = o
                 .environments
                 .iter()
                 .map(|e| {
-                    let mut cells = vec![Cell::from(vec![
-                        Line::from(env_title(e, true)),
-                        Line::from(env_branch(e)),
-                    ])];
+                    let mut cells = vec![environment(e)];
                     cells.extend(
                         o.projects
                             .iter()
                             .enumerate()
-                            .map(|(i, _)| Cell::from(cell(env_cell(e, i)))),
+                            .map(|(i, _)| padded(cell(env_cell(e, i)), widths[i + 1])),
                     );
                     Row::new(cells).height(2)
                 })
                 .collect();
-            let mut widths = vec![Constraint::Length(20)];
-            widths.extend(o.projects.iter().map(|p| {
-                Constraint::Length(
-                    u16::try_from(project_label(p).width().max(20)).unwrap_or(u16::MAX),
-                )
-            }));
             (header, rows, widths)
         }
         DashboardLayout::List => {
+            let widths = [14, widest().max(22), 32, 22, 22];
             let mut rows = Vec::new();
             for e in &o.environments {
                 for (i, p) in o.projects.iter().enumerate() {
@@ -615,51 +764,36 @@ fn grid_data(
                         Read::Unreadable => Line::from(magenta_unknown()),
                     };
                     rows.push(Row::new(vec![
-                        Cell::from(if i == 0 {
-                            env_title(e, false)
-                        } else {
-                            String::new()
-                        }),
-                        Cell::from(project_label(p)),
-                        Cell::from(remote),
-                        Cell::from(cell(read)),
-                        Cell::from(if i == 0 {
-                            e.tmux.map(tmux_badge).unwrap_or("")
-                        } else {
-                            ""
-                        }),
+                        padded(if i == 0 { env_title(e) } else { String::new() }, widths[0]),
+                        padded(project_label(p), widths[1]),
+                        padded(remote, widths[2]),
+                        padded(cell(read), widths[3]),
+                        padded(
+                            if i == 0 {
+                                badges.get(&e.name)
+                            } else {
+                                Span::default()
+                            },
+                            widths[4],
+                        ),
                     ]));
                 }
             }
             (
                 ["Env", "Project", "Remote", "Git status", "Services"]
-                    .map(Cell::from)
-                    .to_vec(),
+                    .into_iter()
+                    .zip(widths)
+                    .map(|(heading, width)| padded(heading, width))
+                    .collect(),
                 rows,
-                [
-                    12,
-                    u16::try_from(
-                        o.projects
-                            .iter()
-                            .map(|p| project_label(p).width())
-                            .max()
-                            .unwrap_or(0)
-                            .max(20),
-                    )
-                    .unwrap_or(u16::MAX),
-                    30,
-                    20,
-                    20,
-                ]
-                .map(Constraint::Length)
-                .to_vec(),
+                widths.to_vec(),
             )
         }
         DashboardLayout::Auto => (vec![], vec![], vec![]),
     }
 }
 
-fn legend(tmux: bool) -> Line<'static> {
+fn legend() -> Line<'static> {
     let mut spans = Vec::new();
     for (mark, explanation, style) in [
         ("+N", " ahead of main  ", Style::new().fg(Color::Green)),
@@ -678,16 +812,22 @@ fn legend(tmux: bool) -> Line<'static> {
         spans.push(Span::styled(mark, style));
         spans.push(Span::styled(explanation, dim()));
     }
-    if tmux {
-        for (mark, explanation) in [
-            ("●", " tmux running"),
-            ("○", " tmux stopped"),
-            ("?", " tmux unknown"),
-        ] {
-            spans.push(Span::raw("  "));
-            spans.push(Span::raw(mark));
-            spans.push(Span::styled(explanation, dim()));
-        }
+    Line::from(spans)
+}
+
+fn service_legend() -> Line<'static> {
+    use super::services::badges::Badge;
+
+    let mut spans = vec![Span::styled("Services:", super::PALETTE.section())];
+    for (badge, explanation) in [
+        (Badge::Down, " down"),
+        (Badge::Partial, " partial"),
+        (Badge::Up, " up"),
+        (Badge::Unknown, " unknown"),
+    ] {
+        spans.push(Span::raw(" "));
+        spans.push(badge.span());
+        spans.push(Span::styled(explanation, dim()));
     }
     Line::from(spans)
 }
@@ -721,42 +861,17 @@ impl Screen for WorkspaceScreen {
         ScreenKind::Workspace
     }
 
+    fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
+        Some(workspace_refresh_status(&self.poll, now))
+    }
+
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let area = frame.area();
-        let [header, body, _footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        frame.render_widget(
-            Paragraph::new(one_line(&session.title))
-                .style(Style::new().add_modifier(Modifier::BOLD)),
-            header,
-        );
+        let body = session.content(frame, self.kind());
+        if body.is_empty() {
+            return;
+        }
         let Some(o) = self.overview() else {
-            let [_, message, spinner, _] = Layout::vertical([
-                Constraint::Fill(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Fill(1),
-            ])
-            .areas(body);
-            frame.render_widget(
-                Paragraph::new("Checking git status...").alignment(Alignment::Center),
-                message,
-            );
-            frame.render_widget(
-                Paragraph::new(
-                    spinner_frame(
-                        self.poll.running_since.unwrap_or(Duration::ZERO),
-                        session.clock.monotonic(),
-                    )
-                    .to_string(),
-                )
-                .alignment(Alignment::Center),
-                spinner,
-            );
+            snow::loading(frame, body, session.clock.monotonic(), &session.clock.snow);
             return;
         };
         let layout = self.layout(o);
@@ -765,7 +880,11 @@ impl Screen for WorkspaceScreen {
         } else {
             layout_name(layout).to_owned()
         };
-        let legend_line = legend(o.tmux.is_some());
+        let legend_line = legend();
+        let service_key = (!o.environments.is_empty()).then(service_legend);
+        let key_height = service_key
+            .as_ref()
+            .map_or(0, |line| wrapped_height(line, body.width, body.height));
         let stale = match &self.view {
             View::Shown { stale: Some(t), .. } => format!(
                 "stale since {:02}:{:02}:{:02} ",
@@ -775,12 +894,10 @@ impl Screen for WorkspaceScreen {
             ),
             _ => String::new(),
         };
-        let mut status_line = vec![Span::styled(
+        let status_line = Line::styled(
             stale,
             Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        )];
-        status_line.extend(workspace_refresh_status(&self.poll, session.clock.monotonic()).spans);
-        let status_line = Line::from(status_line);
+        );
         let status_width = u16::try_from(status_line.width())
             .unwrap_or(u16::MAX)
             .min(body.width);
@@ -789,143 +906,136 @@ impl Screen for WorkspaceScreen {
             body.width.saturating_sub(status_width),
             body.height,
         );
-        let mut service = vec![Span::styled(
-            "Services  ",
-            Style::new().add_modifier(Modifier::BOLD),
-        )];
+        let mut service = vec![Span::styled("Services  ", super::PALETTE.section())];
         if o.environments.is_empty() {
             service.push(Span::styled("No worktrees", dim()));
         }
         for e in &o.environments {
-            if let Some(badge) = e.tmux {
-                service.push(Span::raw(format!("{} ", tmux_badge(badge))));
-            }
-            service.push(Span::raw(format!("{}  ", one_line(&e.name))));
+            service.push(session.badges.get(&e.name));
+            service.push(Span::raw(format!(" {}  ", one_line(&e.name))));
         }
         let service = Line::from(service);
         let services_height = wrapped_height(&service, body.width, 6).saturating_add(1);
-        let table_height = (o.table.len() + 1).min(12) as u16;
-        let [label1, table_area, label2, grid_area, status, services] = Layout::vertical([
+        let max_rows = usize::from(self.launch.config.standalone_max_rows);
+        let table_height = (o.table.len().min(max_rows) as u16).saturating_add(1);
+        let [
+            label1,
+            table_area,
+            label2,
+            grid_area,
+            status,
+            key_area,
+            services,
+        ] = Layout::vertical([
             Constraint::Length(3),
             Constraint::Length(table_height),
-            Constraint::Length(4),
+            Constraint::Length(3),
             Constraint::Min(0),
             Constraint::Length(legend_height),
+            Constraint::Length(key_height),
             Constraint::Length(services_height),
         ])
         .areas(body);
-        frame.render_widget(
-            Paragraph::new("Standalone Repositories")
-                .alignment(Alignment::Center)
-                .style(Style::new().add_modifier(Modifier::BOLD)),
-            label1.inner(ratatui_core::layout::Margin {
-                vertical: 1,
-                horizontal: 0,
-            }),
+        let margin = ratatui_core::layout::Margin {
+            horizontal: 1,
+            vertical: 0,
+        };
+        section_title(
+            frame,
+            label1,
+            "Standalone Repositories",
+            self.focus == Focus::Table,
         );
-        let table_widths = [40u16, 20, 20, 30];
-        let table_scroll_max = (0..table_widths.len())
-            .find(|&start| {
-                let suffix = &table_widths[start..];
-                suffix.iter().copied().sum::<u16>() + suffix.len().saturating_sub(1) as u16
-                    <= table_area.width
-            })
-            .unwrap_or(table_widths.len() - 1);
-        let table_scroll = self.table_scroll.min(table_scroll_max);
-        let headings = Row::new(
-            ["Repositories", "Branch", "Status", "Latest Commit"]
-                .into_iter()
-                .skip(table_scroll),
-        )
-        .style(Style::new().add_modifier(Modifier::BOLD));
-        let rows: Vec<_> = o
-            .table
-            .iter()
-            .map(|r| {
-                let (branch, status, latest) = match &r.state {
-                    Read::Ok(v) => (
-                        Line::from(one_line(v.branch.as_deref().unwrap_or("—"))),
-                        table_status(v),
-                        Line::from(Span::styled(
-                            one_line(v.latest_commit.as_deref().unwrap_or("—")),
-                            dim(),
-                        )),
-                    ),
-                    Read::Absent => (
-                        Line::from("—"),
-                        Line::from("-"),
-                        Line::from(Span::styled("—", dim())),
-                    ),
-                    Read::Unreadable => (
-                        Line::from(magenta_unknown()),
-                        Line::from(magenta_unknown()),
-                        Line::from(Span::styled("—", dim())),
-                    ),
-                };
-                Row::new(
-                    vec![
-                        Cell::from(one_line(&r.name)),
-                        Cell::from(branch),
-                        Cell::from(status),
-                        Cell::from(latest),
-                    ]
-                    .into_iter()
-                    .skip(table_scroll),
-                )
-            })
-            .collect();
-        let widths = table_widths
-            .into_iter()
-            .skip(table_scroll)
-            .map(Constraint::Length)
-            .collect::<Vec<_>>();
-        let mut state = TableState::default().with_offset(self.table_offset);
-        if self.focus == Focus::Table && !o.table.is_empty() {
+        section_title(
+            frame,
+            label2,
+            &format!("Feature Repositories — {label}"),
+            self.focus == Focus::Grid,
+        );
+        let mut table_area =
+            content_rail(frame, table_area.inner(margin), self.focus == Focus::Table);
+        let mut grid_area = content_rail(frame, grid_area.inner(margin), self.focus == Focus::Grid);
+        let table_visible = usize::from(table_area.height.saturating_sub(1));
+        let table_bar = reserve_scrollbar(&mut table_area, 1, o.table.len(), table_visible);
+        let mut table_scroll = self.table_scroll;
+        let rows = o.table.iter().map(|r| {
+            let (branch, status, latest) = match &r.state {
+                Read::Ok(v) => (
+                    Line::from(one_line(v.branch.as_deref().unwrap_or("—"))),
+                    table_status(v),
+                    Line::from(Span::styled(
+                        one_line(v.latest_commit.as_deref().unwrap_or("—")),
+                        dim(),
+                    )),
+                ),
+                Read::Absent => (
+                    Line::from("—"),
+                    Line::from("-"),
+                    Line::from(Span::styled("—", dim())),
+                ),
+                Read::Unreadable => (
+                    Line::from(magenta_unknown()),
+                    Line::from(magenta_unknown()),
+                    Line::from(Span::styled("—", dim())),
+                ),
+            };
+            [Line::from(one_line(&r.name)), branch, status, latest]
+        });
+        let (table, table_scroll_max) = repo_table(
+            table_area,
+            &mut table_scroll,
+            self.focus == Focus::Table,
+            rows,
+        );
+        let mut state = TableState::default().with_offset(
+            self.table_offset
+                .min(o.table.len().saturating_sub(table_visible)),
+        );
+        if self.table_cursor < o.table.len() {
             state.select(Some(self.table_cursor));
         }
-        frame.render_stateful_widget(
-            Table::new(rows, widths)
-                .header(headings)
-                .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
-            table_area,
-            &mut state,
-        );
-        frame.render_widget(
-            Paragraph::new(format!("Feature Repositories — {label}"))
-                .alignment(Alignment::Center)
-                .style(Style::new().add_modifier(Modifier::BOLD)),
-            ratatui_core::layout::Rect::new(
-                label2.x,
-                label2.y.saturating_add(2).min(label2.bottom()),
-                label2.width,
-                label2.height.saturating_sub(2).min(1),
-            ),
-        );
-        let (head, rows, widths) = grid_data(o, layout);
-        let mut grid_state = TableState::default().with_offset(self.grid_offset);
-        if self.focus == Focus::Grid && !rows.is_empty() {
-            grid_state.select(Some(self.grid_cursor.0));
-            grid_state.select_column(Some(self.grid_cursor.1));
-        }
+        frame.render_stateful_widget(table, table_area, &mut state);
+        draw_scrollbar(frame, table_bar, state.offset());
+        let (head, rows, column_widths) = grid_data(o, layout, &session.badges);
+        let grid_total = rows.len();
         let header_height = if layout == DashboardLayout::ReposAsRows {
             2
         } else {
             1
         };
-        let column_widths: Vec<u16> = widths
-            .iter()
-            .map(|w| match w {
-                Constraint::Length(n) => *n,
-                _ => 0,
-            })
-            .collect();
+        let row_height = if layout == DashboardLayout::ReposAsColumns {
+            2
+        } else {
+            1
+        };
         let width = column_widths
             .iter()
-            .fold(0u16, |sum, n| sum.saturating_add(*n).saturating_add(1));
+            .copied()
+            .fold(0u16, u16::saturating_add);
+        // Only an already necessary vertical track can cause horizontal overflow.
+        // Reserving the bottom row may in turn require a vertical track.
+        let data_height = grid_area.height.saturating_sub(header_height);
+        let needs_vertical = grid_total > usize::from(data_height / row_height);
+        let horizontal = grid_area.width > 1
+            && data_height > row_height
+            && grid_total > 0
+            && column_widths.len() > 1
+            && width > grid_area.width - u16::from(needs_vertical);
+        grid_area.height -= u16::from(horizontal);
+        let grid_visible = usize::from(grid_area.height.saturating_sub(header_height) / row_height);
+        let grid_bar = reserve_scrollbar(&mut grid_area, header_height, grid_total, grid_visible);
+        let mut grid_state = TableState::default().with_offset(
+            self.grid_offset
+                .min(grid_total.saturating_sub(grid_visible)),
+        );
+        if self.grid_cursor.0 < rows.len() && self.grid_cursor.1 < column_widths.len() {
+            grid_state.select(Some(self.grid_cursor.0));
+            grid_state.select_column(Some(self.grid_cursor.1));
+        }
         let selected_left: usize = column_widths
             .iter()
             .take(self.grid_cursor.1)
-            .map(|n| usize::from(*n) + 1)
+            .map(|n| usize::from(*n))
             .sum();
         let selected_right = selected_left
             + column_widths
@@ -948,20 +1058,33 @@ impl Screen for WorkspaceScreen {
             }
         }
         grid_start = grid_start.min(max_grid_start);
+        if horizontal {
+            let track = Rect::new(grid_area.x, grid_area.bottom(), grid_area.width, 1);
+            let mut state = ScrollbarState::new(max_grid_start + 1)
+                .viewport_content_length(usize::from(grid_area.width))
+                .position(grid_start);
+            frame.render_stateful_widget(
+                scrollbar(ScrollbarOrientation::HorizontalBottom),
+                track,
+                &mut state,
+            );
+        }
         let whole = ratatui_core::layout::Rect::new(0, 0, width, grid_area.height);
         let mut buffer = Buffer::empty(whole);
         StatefulWidget::render(
-            Table::new(rows, widths)
+            Table::new(rows, column_widths.into_iter().map(Constraint::Length))
+                .column_spacing(0)
                 .header(
                     Row::new(head)
                         .height(header_height)
-                        .style(Style::new().add_modifier(Modifier::BOLD)),
+                        .style(super::PALETTE.columns()),
                 )
-                .cell_highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+                .cell_highlight_style(super::PALETTE.selection_style(self.focus == Focus::Grid)),
             whole,
             &mut buffer,
             &mut grid_state,
         );
+        draw_scrollbar(frame, grid_bar, grid_state.offset());
         for y in 0..grid_area.height {
             for x in 0..grid_area.width {
                 let from = usize::from(x) + grid_start;
@@ -994,6 +1117,14 @@ impl Screen for WorkspaceScreen {
             Paragraph::new(status_line).alignment(Alignment::Right),
             refresh_area,
         );
+        if let Some(key) = service_key {
+            frame.render_widget(
+                Paragraph::new(key)
+                    .alignment(Alignment::Center)
+                    .wrap(Wrap { trim: false }),
+                key_area,
+            );
+        }
         frame.render_widget(
             Paragraph::new(vec![
                 Line::from("─".repeat(usize::from(services.width))),
@@ -1007,14 +1138,8 @@ impl Screen for WorkspaceScreen {
         self.table_offset = state.offset();
         self.grid_offset = grid_state.offset();
         self.grid_start = grid_start;
-        self.table_page = usize::from(table_area.height).saturating_sub(1).max(1);
-        self.grid_page = (usize::from(grid_area.height).saturating_sub(usize::from(header_height))
-            / if layout == DashboardLayout::ReposAsColumns {
-                2
-            } else {
-                1
-            })
-        .max(1);
+        self.table_page = table_visible.max(1);
+        self.grid_page = grid_visible.max(1);
     }
 
     fn on_action(
@@ -1023,19 +1148,21 @@ impl Screen for WorkspaceScreen {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
+        if let Some(key) = action.focus_key() {
+            return self.on_key(key, session, work).unwrap_or(Transition::Stay);
+        }
         match action.0 {
-            "workspace.refresh" => self.refresh(session.clock.monotonic(), work),
+            "workspace.refresh" => {
+                // Keep the first fetch single-flight while the loading view is visible.
+                if self.overview().is_some() || !work.running(self.id, WorkKind::Refresh) {
+                    self.refresh(session.clock.monotonic(), work);
+                }
+            }
             "workspace.cycle_layout" => self.cycle_layout(),
-            "workspace.open_log" => {
-                return Transition::Push(Box::new(HistoryScreen::new(next_screen_id(), session)));
-            }
-            "workspace.open_agent_matrix" => {
-                return Transition::Push(super::agents::AgentView::open(session, work));
-            }
+            "workspace.open_log" => return Transition::Select(super::Tab::Diagnostics),
+            "workspace.open_agent_matrix" => return Transition::Select(super::Tab::Agents),
             "app.quit" => return Transition::Quit,
             "worktree.open_detail" => return self.open(),
-            "workspace.jump_prev" if self.overview().is_some() => self.focus = Focus::Table,
-            "workspace.jump_next" if self.overview().is_some() => self.focus = Focus::Grid,
             _ => {}
         }
         Transition::Stay
@@ -1209,9 +1336,6 @@ impl Screen for WorkspaceScreen {
                     );
                 }
                 self.last_good = Arc::clone(&o.workspace);
-                if self.launch_tmux.is_none() {
-                    self.launch_tmux = Some(o.tmux.clone());
-                }
                 if matches!(self.view, View::Loading) {
                     self.focus = Focus::Table;
                 }
@@ -1241,7 +1365,6 @@ impl Screen for WorkspaceScreen {
                                 table: vec![],
                                 projects: vec![],
                                 environments: vec![],
-                                tmux: None,
                                 auto: DashboardLayout::ReposAsColumns,
                                 failures: vec![],
                             },

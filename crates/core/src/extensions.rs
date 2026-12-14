@@ -4,6 +4,7 @@ pub(crate) mod context_file;
 pub mod exclude_lines;
 mod manifest;
 
+pub(crate) use manifest::load_dashboard_agent_manifest;
 pub use manifest::{
     ExcludesFault, ExcludesKey, ExcludesPathFault, ExtensionManifest, ManifestError,
     RemovedManifestKey, SourceDirKey, load as load_manifest, overlap,

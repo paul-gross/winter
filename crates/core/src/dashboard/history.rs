@@ -6,22 +6,23 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::{Constraint, Layout, Rect};
-use ratatui_core::style::{Modifier, Style};
+use ratatui_core::layout::{Constraint, Layout, Margin, Rect};
+use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span};
-use ratatui_core::widgets::StatefulWidget;
-use ratatui_widgets::paragraph::Paragraph;
-use ratatui_widgets::table::{Cell, Row, Table, TableState};
+use ratatui_core::text::Line;
+use ratatui_core::widgets::Widget;
+use ratatui_widgets::scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 use time::OffsetDateTime;
 
 use crate::dashboard::keys::ActionId;
 use crate::dashboard::terminal::{Key, KeyCode, Modifiers};
 use crate::dashboard::text::safe;
 use crate::dashboard::work::{Done, Work};
-use crate::dashboard::{Notice, Screen, ScreenKind, Session, Severity, Transition};
-use crate::services::provider::ProviderFailure;
+use crate::dashboard::workspace::{content_rail, draw_scrollbar, heading, reserve_scrollbar};
+use crate::dashboard::{Notice, PALETTE, Screen, ScreenKind, Session, Severity, Transition};
 use crate::termination::{ConfigError, InternalError, RepoError};
+
+mod detail;
 
 /// How long a fingerprint stays quiet after it notified.
 pub(crate) const NOTIFY_TTL: Duration = Duration::from_secs(30);
@@ -71,19 +72,15 @@ pub(crate) enum Cause {
     /// Git or a listing that could not run: the message only.
     Internal(Box<InternalError>),
     Config(Box<ConfigError>),
-    /// A tmux probe.
-    Tmux(ProviderFailure),
     /// A caller's own message.
     Other(String),
 }
 
 impl Cause {
-    /// The notification title a screen gives a failure of this cause: `Config` "config error", `Tmux` "tmux
-    /// error", every other "git error".
+    /// The notification title for a repository probe.
     pub(crate) fn title(&self) -> &'static str {
         match self {
             Self::Config(_) => "config error",
-            Self::Tmux(_) => "tmux error",
             Self::Repo(_) | Self::Internal(_) | Self::Other(_) => "git error",
         }
     }
@@ -93,7 +90,6 @@ impl Cause {
             Self::Repo(error) => error.to_string(),
             Self::Internal(error) => error.to_string(),
             Self::Config(error) => error.to_string(),
-            Self::Tmux(failure) => failure.to_string(),
             Self::Other(message) => message.clone(),
         }
     }
@@ -110,6 +106,134 @@ pub(crate) struct Failure {
 }
 
 impl History {
+    /// Insert preview data directly, without notifying or stamping real failure fingerprints.
+    pub(super) fn seed_demo(&mut self, now: OffsetDateTime) {
+        let sample = |seconds, location: &str, message: &str| Entry {
+            time: now.saturating_sub(time::Duration::seconds(seconds)),
+            location: format!("[demo] {location}"),
+            repository: None,
+            message: format!("[demo] {message}"),
+            program: None,
+            subcommand: None,
+            args: Vec::new(),
+            cwd: None,
+            exit: None,
+            stderr: None,
+        };
+        self.entries.extend([
+            sample(912, "Workspace.config", "Invalid dashboard layout: compact"),
+            sample(757, "AgentMatrix.open", "Unknown model tier: experimental"),
+            sample(
+                623,
+                "Workspace.tmux",
+                "Session unavailable for environment preview",
+            ),
+        ]);
+        for (age, repo, command, args, exit, message, stderr) in [
+            (
+                570,
+                "docs",
+                "log",
+                "-1 HEAD",
+                128,
+                "No commits yet",
+                "fatal: your current branch 'main' does not have any commits yet",
+            ),
+            (
+                484,
+                "web",
+                "diff",
+                "--check",
+                2,
+                "Whitespace check failed",
+                "src/layout.css:42: trailing whitespace",
+            ),
+            (
+                376,
+                "billing",
+                "show",
+                "release",
+                128,
+                "Release ref not found",
+                "fatal: ambiguous argument 'release': unknown revision or path not in the working tree.",
+            ),
+            (
+                295,
+                "api",
+                "status",
+                "--porcelain=v2",
+                128,
+                "Index unreadable",
+                "error: bad signature\nfatal: index file corrupt",
+            ),
+            (
+                228,
+                "mobile",
+                "rev-parse",
+                "--verify @{upstream}",
+                128,
+                "Missing upstream",
+                "fatal: no upstream configured for branch 'preview'",
+            ),
+            (
+                170,
+                "worker",
+                "merge-base",
+                "HEAD origin/main",
+                1,
+                "No common ancestor",
+                "The two histories do not share a base commit.",
+            ),
+            (
+                124,
+                "design-system",
+                "ls-files",
+                "--error-unmatch tokens.json",
+                1,
+                "Missing tracked file",
+                "error: pathspec 'tokens.json' did not match any file(s) known to git",
+            ),
+            (
+                79,
+                "search",
+                "rev-list",
+                "--count origin/main..HEAD",
+                128,
+                "Comparison failed",
+                "fatal: invalid revision range origin/main..HEAD",
+            ),
+            (
+                32,
+                "gateway",
+                "remote",
+                "get-url origin",
+                2,
+                "Remote unavailable",
+                "error: No such remote 'origin'",
+            ),
+            (
+                7,
+                "catalog",
+                "log",
+                "--graph --oneline HEAD",
+                128,
+                "Commit history unavailable",
+                "error: Could not read 92ac8fe\nfatal: Failed to traverse parents of commit d1ace39",
+            ),
+        ] {
+            self.entries.push(Entry {
+                repository: Some(repo.to_owned()),
+                program: Some("git".into()),
+                subcommand: Some(command.to_owned()),
+                args: args.split_whitespace().map(str::to_owned).collect(),
+                cwd: Some(PathBuf::from("/demo/preview").join(repo)),
+                exit: Some(exit),
+                stderr: Some(stderr.to_owned()),
+                ..sample(age, &format!("preview/{repo}"), message)
+            });
+        }
+    }
+
     /// Every entry, oldest first.
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
@@ -133,7 +257,7 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
                 hidden_on: None,
                 severity: Severity::Error,
                 title: Some(title.to_owned()),
-                text: format!("{}\nPress L for log", safe(&message)),
+                text: format!("{}\nPress 4 for Diagnostics", safe(&message)),
             },
             NOTICE_LASTS,
         );
@@ -145,6 +269,20 @@ pub(crate) fn record(session: &mut Session<'_>, failure: Failure) {
     record_entry(session, failure, Stamp::WhenDue);
 }
 
+/// Inline service notices have their own lifetime and must not suppress unrelated notifications.
+pub(super) fn service_problem(session: &mut Session<'_>, message: &str) {
+    record_entry(
+        session,
+        Failure {
+            location: "Services".to_owned(),
+            repository: None,
+            cause: Cause::Other(message.to_owned()),
+            title: "service error",
+        },
+        Stamp::Silent,
+    );
+}
+
 /// The caller posts its own notice on every occurrence, even inside an earlier notice's window.
 pub(crate) fn record_notified(session: &mut Session<'_>, failure: Failure) {
     record_entry(session, failure, Stamp::Always);
@@ -153,6 +291,7 @@ pub(crate) fn record_notified(session: &mut Session<'_>, failure: Failure) {
 enum Stamp {
     WhenDue,
     Always,
+    Silent,
 }
 
 /// Keeps the entry and returns its message when the notification stamp advances.
@@ -193,9 +332,12 @@ fn record_entry(session: &mut Session<'_>, failure: Failure, stamp: Stamp) -> Op
         entry.exit = exit;
         entry.stderr = stderr;
     }
-    let now = session.clock.monotonic();
-    let fingerprint = entry.fingerprint();
     session.history.entries.push(entry);
+    if matches!(stamp, Stamp::Silent) {
+        return None;
+    }
+    let now = session.clock.monotonic();
+    let fingerprint = session.history.entries.last()?.fingerprint();
     let due = session
         .history
         .last_notified
@@ -209,16 +351,14 @@ fn record_entry(session: &mut Session<'_>, failure: Failure, stamp: Stamp) -> Op
     }
 }
 
-/// The text of the empty detail.
+/// The text of the empty list.
 const EMPTY: &str = "No errors captured in this session.";
-/// The table's column headings.
-const HEADINGS: [&str; 5] = ["Time", "Where", "git", "Exit", "Message"];
+const HEADINGS: [&str; 5] = ["Time", "Source", "Command", "Exit", "Message"];
+const MIN_WIDTH: u16 = 76;
 /// The table's visible rows before the first draw measures them.
 const FIRST_PAGE: usize = 10;
 /// The table's visible width before the first draw measures it.
 const FIRST_VIEW: usize = 80;
-/// Cells between two columns.
-const COLUMN_GAP: usize = 2;
 
 /// The history screen: a copy of the session's entries, newest first, with a row cursor and the detail of the
 /// selected row.
@@ -234,6 +374,7 @@ pub(crate) struct HistoryScreen {
     view: usize,
     /// The first row drawn: kept between draws so the cursor moves through the view.
     offset: usize,
+    item: Option<detail::Item>,
 }
 
 impl HistoryScreen {
@@ -246,6 +387,7 @@ impl HistoryScreen {
             page: FIRST_PAGE,
             view: FIRST_VIEW,
             offset: 0,
+            item: None,
         };
         screen.copy(session);
         screen
@@ -255,144 +397,125 @@ impl HistoryScreen {
         self.rows = session.history.entries().iter().rev().cloned().collect();
         self.cursor = 0;
         self.offset = 0;
+        self.scroll = 0;
+        self.item = None;
     }
 
     fn move_to(&mut self, row: usize) {
         self.cursor = row.min(self.rows.len().saturating_sub(1));
     }
 
-    fn cells(entry: &Entry) -> [String; 5] {
-        let git = match &entry.subcommand {
-            Some(subcommand) => {
-                let mut parts = vec![subcommand.as_str()];
-                parts.extend(entry.args.iter().map(String::as_str));
-                one_line(&parts.join(" "))
-            }
-            None => "—".to_owned(),
-        };
+    fn cells(entry: &Entry) -> [Line<'static>; 5] {
+        let source = entry.repository.as_deref().unwrap_or(&entry.location);
+        let command = entry
+            .program
+            .iter()
+            .chain(&entry.subcommand)
+            .map(|s| one_line(s))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let dim = Style::new().add_modifier(Modifier::DIM);
         [
-            clock(&entry.time),
-            one_line(&entry.location),
-            git,
-            entry.exit.map_or_else(|| "—".to_owned(), |e| e.to_string()),
-            one_line(&entry.message),
+            Line::styled(clock(&entry.time), dim),
+            Line::styled(one_line(source), Style::new().fg(PALETTE.secondary)),
+            if command.is_empty() {
+                Line::styled("—", dim)
+            } else {
+                Line::from(command)
+            },
+            entry.exit.map_or_else(
+                || Line::styled("—", dim),
+                |exit| Line::styled(exit.to_string(), Style::new().fg(Color::Yellow)),
+            ),
+            Line::from(one_line(&entry.message)),
         ]
     }
 
-    /// The table's cells, headings first, and each column's display width.
-    fn grid(&self) -> (Vec<[String; 5]>, [u16; 5]) {
-        let mut grid: Vec<[String; 5]> = vec![HEADINGS.map(str::to_owned)];
-        grid.extend(self.rows.iter().map(Self::cells));
-        let mut widths = [0u16; 5];
-        for row in &grid {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                let cell_width =
-                    u16::try_from(Line::from(cell.as_str()).width()).unwrap_or(u16::MAX);
-                *width = (*width).max(cell_width);
-            }
-        }
-        (grid, widths)
-    }
-
-    /// The table's width in cells with every column in full.
-    fn table_width(&self) -> usize {
-        let (_, widths) = self.grid();
-        widths.iter().map(|w| usize::from(*w)).sum::<usize>() + COLUMN_GAP * (widths.len() - 1)
-    }
-
-    /// The farthest the table scrolls left: what does not fit the width it was last drawn in.
     fn max_scroll(&self) -> usize {
-        self.table_width().saturating_sub(self.view)
+        usize::from(MIN_WIDTH).saturating_sub(self.view)
     }
 
-    /// Draws the table at `area`: the whole table into a buffer of its own width, then the part from `scroll` on
-    /// into the frame.
-    fn draw_table(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        self.page = usize::from(area.height).saturating_sub(1).max(1);
+    fn draw_table(&mut self, frame: &mut Frame<'_>, mut area: Rect) {
+        if self.rows.is_empty() {
+            frame.render_widget(
+                Line::styled(EMPTY, Style::new().add_modifier(Modifier::DIM)).centered(),
+                area,
+            );
+            return;
+        }
+        let header = u16::from(area.height > 1);
+        let visible = usize::from(area.height.saturating_sub(header));
+        let vertical = self.rows.len() > visible;
+        let horizontal = visible > 1 && area.width.saturating_sub(u16::from(vertical)) < MIN_WIDTH;
+        area.height -= u16::from(horizontal);
+        self.page = usize::from(area.height.saturating_sub(header)).max(1);
+        let bar = reserve_scrollbar(&mut area, header, self.rows.len(), self.page);
         self.view = usize::from(area.width);
         self.scroll = self.scroll.min(self.max_scroll());
+        self.offset = self.offset.min(self.rows.len().saturating_sub(self.page));
         if self.cursor < self.offset {
             self.offset = self.cursor;
         } else if self.cursor >= self.offset + self.page {
             self.offset = self.cursor + 1 - self.page;
         }
-        let (grid, widths) = self.grid();
-        let mut cells = grid.into_iter();
-        let heading = cells.next().unwrap_or_default();
-        let row = |texts: [String; 5]| Row::new(texts.map(Cell::from));
-        let widget = Table::new(cells.map(row), widths.map(Constraint::Length))
-            .header(row(heading).style(Style::default().add_modifier(Modifier::BOLD)))
-            .column_spacing(COLUMN_GAP as u16)
-            .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-        let mut state = TableState::default().with_offset(self.offset);
-        if !self.rows.is_empty() {
-            state.select(Some(self.cursor));
+        draw_scrollbar(frame, bar, self.offset);
+        if horizontal {
+            let track = Rect::new(area.x, area.bottom(), area.width, 1);
+            let mut state = ScrollbarState::new(self.max_scroll() + 1)
+                .viewport_content_length(self.view)
+                .position(self.scroll);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
+                    .begin_symbol(None)
+                    .end_symbol(None)
+                    .track_symbol(Some("─"))
+                    .thumb_symbol("━")
+                    .track_style(
+                        Style::new()
+                            .fg(PALETTE.secondary)
+                            .add_modifier(Modifier::DIM),
+                    )
+                    .thumb_style(PALETTE.accent()),
+                track,
+                &mut state,
+            );
         }
-        let whole = Rect::new(
-            0,
-            0,
-            u16::try_from(self.table_width()).unwrap_or(u16::MAX),
-            area.height,
-        );
+        // Bound the source and command columns so long failure text never pushes messages away.
+        let width = area.width.max(MIN_WIDTH);
+        let source = (width / 5).clamp(16, 32);
+        let command = (width / 5).clamp(16, 24);
+        let widths = [10, source, command, 7, width - 17 - source - command];
+        let whole = Rect::new(0, 0, width, area.height);
         let mut buffer = Buffer::empty(whole);
-        StatefulWidget::render(widget, whole, &mut buffer, &mut state);
-        let target = frame.buffer_mut();
         for y in 0..area.height {
-            for x in 0..area.width {
-                let from = usize::from(x) + self.scroll;
-                let Ok(from) = u16::try_from(from) else { break };
-                if from >= whole.width {
+            let lines = if y < header {
+                HEADINGS.map(|s| Line::styled(s, PALETTE.columns()))
+            } else {
+                let index = self.offset + usize::from(y - header);
+                let Some(entry) = self.rows.get(index) else {
                     break;
+                };
+                if index == self.cursor {
+                    buffer.set_style(Rect::new(0, y, width, 1), PALETTE.selected());
                 }
+                Self::cells(entry)
+            };
+            let mut left = 0;
+            for (line, size) in lines.into_iter().zip(widths) {
+                line.render(Rect::new(left + 1, y, size - 2, 1), &mut buffer);
+                left += size;
+            }
+            for x in 0..area.width {
+                let from = x + self.scroll as u16;
                 let mut cell = buffer[(from, y)].clone();
-                // A wide glyph cut by the left edge leaves its trailing half: blank it.
-                if x == 0 && self.scroll > 0 && cell.symbol().is_empty() {
+                if (x == 0 && from > 0 && Line::from(buffer[(from - 1, y)].symbol()).width() > 1)
+                    || (x + 1 == area.width && Line::from(cell.symbol()).width() > 1)
+                {
                     cell.set_symbol(" ");
                 }
-                target[(area.x + x, area.y + y)] = cell;
+                frame.buffer_mut()[(area.x + x, area.y + y)] = cell;
             }
         }
-    }
-
-    fn detail(&self) -> Vec<Line<'static>> {
-        let Some(entry) = self.rows.get(self.cursor) else {
-            return vec![Line::from(Span::styled(
-                EMPTY,
-                Style::default().add_modifier(Modifier::DIM),
-            ))];
-        };
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let mut lines = Vec::new();
-        for line in safe(&entry.message).split('\n') {
-            lines.push(Line::from(Span::styled(line.to_owned(), bold)));
-        }
-        lines.push(Line::from(format!("when:   {}", iso(&entry.time))));
-        lines.push(Line::from(format!("where:  {}", safe(&entry.location))));
-        if let Some(repository) = &entry.repository {
-            lines.push(Line::from(format!("repo:   {}", safe(repository))));
-        }
-        if let Some(subcommand) = &entry.subcommand {
-            let mut parts: Vec<&str> = entry.program.as_deref().into_iter().collect();
-            parts.push(subcommand);
-            parts.extend(entry.args.iter().map(String::as_str));
-            lines.push(Line::from(format!("cmd:    $ {}", safe(&parts.join(" ")))));
-        }
-        if let Some(cwd) = &entry.cwd {
-            lines.push(Line::from(format!(
-                "cwd:    {}",
-                safe(&cwd.display().to_string())
-            )));
-        }
-        if let Some(exit) = entry.exit {
-            lines.push(Line::from(format!("exit:   {exit}")));
-        }
-        if let Some(stderr) = &entry.stderr {
-            lines.push(Line::from(Span::styled("stderr:", bold)));
-            for line in safe(stderr.trim()).split('\n') {
-                lines.push(Line::from(line.to_owned()));
-            }
-        }
-        lines
     }
 }
 
@@ -443,6 +566,9 @@ fn taken(key: Key) -> bool {
         plain(KeyCode::Char('q')),
         plain(KeyCode::Char('c')),
         plain(KeyCode::Char('r')),
+        plain(KeyCode::Char('j')),
+        plain(KeyCode::Char('k')),
+        plain(KeyCode::Esc),
         plain(KeyCode::Up),
         plain(KeyCode::Down),
         plain(KeyCode::PageUp),
@@ -470,22 +596,42 @@ impl Screen for HistoryScreen {
     }
 
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
-        let [header, table, detail, _footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Percentage(50),
-            Constraint::Fill(1),
-            Constraint::Length(1),
-        ])
-        .areas::<4>(frame.area());
+        let entries = session.history.entries();
+        if entries.len() > self.rows.len() {
+            let added = entries.len() - self.rows.len();
+            if self.cursor > 0 || self.item.is_some() {
+                self.cursor += added;
+                self.offset += added;
+            }
+            self.rows
+                .splice(..0, entries[self.rows.len()..].iter().rev().cloned());
+        }
+        let area = session.content(frame, self.kind()).inner(Margin::new(1, 0));
+        if area.is_empty() {
+            return;
+        }
+        let height = if area.height >= 6 {
+            3
+        } else {
+            u16::from(area.height >= 3)
+        };
+        let [label, body] =
+            Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
+        let title = if self.item.is_some() {
+            "Diagnostic Details"
+        } else {
+            "Diagnostics"
+        };
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                safe(&session.title).into_owned(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ))),
-            header,
+            heading(title, None, true),
+            label.inner(Margin::new(0, height / 2)),
         );
-        self.draw_table(frame, table);
-        frame.render_widget(Paragraph::new(self.detail()), detail);
+        let body = content_rail(frame, body, true);
+        if let Some(item) = &mut self.item {
+            item.draw(frame, body, &self.rows[self.cursor]);
+        } else {
+            self.draw_table(frame, body);
+        }
     }
 
     fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
@@ -501,16 +647,29 @@ impl Screen for HistoryScreen {
         if !taken(key) {
             return None;
         }
+        if let Some(item) = &mut self.item {
+            if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+                self.item = None;
+            } else {
+                item.navigate(key.code);
+            }
+            return Some(Transition::Stay);
+        }
         let last = self.rows.len().saturating_sub(1);
         match (key.modifiers.ctrl, key.code) {
-            (false, KeyCode::Char('q')) => return Some(Transition::Pop),
+            (false, KeyCode::Char('q')) => return Some(Transition::Quit),
+            (false, KeyCode::Enter) if !self.rows.is_empty() => {
+                self.item = Some(detail::Item::default());
+            }
             (false, KeyCode::Char('c')) => {
                 session.history.clear();
                 self.copy(session);
             }
             (false, KeyCode::Char('r')) => self.copy(session),
-            (false, KeyCode::Up) => self.move_to(self.cursor.saturating_sub(1)),
-            (false, KeyCode::Down) => self.move_to(self.cursor + 1),
+            (false, KeyCode::Up | KeyCode::Char('k')) => {
+                self.move_to(self.cursor.saturating_sub(1))
+            }
+            (false, KeyCode::Down | KeyCode::Char('j')) => self.move_to(self.cursor + 1),
             (false, KeyCode::PageUp) => self.move_to(self.cursor.saturating_sub(self.page)),
             (false, KeyCode::PageDown) => self.move_to(self.cursor + self.page),
             (true, KeyCode::Home) => self.move_to(0),
@@ -543,11 +702,23 @@ impl Screen for HistoryScreen {
     }
 
     fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        vec![
-            (plain(KeyCode::Char('q')), "q".to_owned(), "Back"),
+        if self.item.is_some() {
+            return vec![
+                (plain(KeyCode::Char('q')), "q/Esc".into(), "Back"),
+                (plain(KeyCode::Up), "↑/↓".into(), "Scroll"),
+                (plain(KeyCode::PageUp), "PgUp/PgDn".into(), "Page"),
+            ];
+        }
+        let mut entries = Vec::new();
+        if !self.rows.is_empty() {
+            entries.push((plain(KeyCode::Enter), "Enter".into(), "Details"));
+        }
+        entries.extend([
+            (plain(KeyCode::Char('q')), "q".to_owned(), "Quit"),
             (plain(KeyCode::Char('c')), "c".to_owned(), "Clear"),
             (plain(KeyCode::Char('r')), "r".to_owned(), "Refresh"),
-        ]
+        ]);
+        entries
     }
 }
 

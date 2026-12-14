@@ -3,12 +3,27 @@
 
 use std::time::Duration;
 
-use super::terminal::Key;
+use super::terminal::{Key, KeyCode, Modifiers};
 use super::{Notices, ScreenKind};
 
 /// The name of an action of the keymap's action registry, such as `workspace.refresh`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActionId(pub &'static str);
+
+impl ActionId {
+    /// Use the screen's fixed focus navigation after resolving the remappable action.
+    pub(super) fn focus_key(self) -> Option<Key> {
+        let code = match self.0 {
+            "workspace.jump_next" => KeyCode::Tab,
+            "workspace.jump_prev" => KeyCode::BackTab,
+            _ => return None,
+        };
+        Some(Key {
+            code,
+            modifiers: Modifiers::default(),
+        })
+    }
+}
 
 /// What a fed key completes.
 #[derive(Clone, Debug, PartialEq, Eq)]

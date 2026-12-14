@@ -53,6 +53,10 @@ pub struct WorkspaceConfig {
     pub git_identity: Option<GitIdentity>,
     pub keybindings: Keybindings,
     pub dashboard_layout: DashboardLayout,
+    pub winter_fps: u8,
+    pub standalone_max_rows: u16,
+    pub debug_git_delay_ms: u16,
+    pub debug_logger_test: bool,
     pub file_size_limits: FileSizeLimits,
     pub env: EnvBands,
     pub space: Space,
@@ -283,6 +287,7 @@ pub(crate) fn build(merged: &Table, origins: &Origins) -> Result<WorkspaceConfig
     let git_identity = settings::git_identity(merged)?;
     let keybindings = settings::keybindings(merged);
     let dashboard_layout = settings::dashboard_layout(merged)?;
+    let standalone_max_rows = settings::standalone_max_rows(merged)?;
 
     settings::removed_keys(merged)?;
 
@@ -315,6 +320,10 @@ pub(crate) fn build(merged: &Table, origins: &Origins) -> Result<WorkspaceConfig
         git_identity,
         keybindings,
         dashboard_layout,
+        winter_fps: settings::winter_fps(merged),
+        standalone_max_rows,
+        debug_git_delay_ms: settings::debug_git_delay_ms(merged),
+        debug_logger_test: settings::debug_logger_test(merged),
         file_size_limits,
         env,
         space,

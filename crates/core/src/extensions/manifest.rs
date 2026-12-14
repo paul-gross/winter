@@ -146,6 +146,24 @@ pub fn load(
     extension: &Extension,
     present: bool,
 ) -> Result<ExtensionManifest, ManifestError> {
+    load_with(files, extension, present, None)
+}
+
+/// Read-only dashboard agent discovery. Never retain the legacy script or run it.
+pub(crate) fn load_dashboard_agent_manifest(
+    files: &dyn ReadFiles,
+    extension: &Extension,
+    on_legacy: &mut dyn FnMut(&str),
+) -> Result<ExtensionManifest, ManifestError> {
+    load_with(files, extension, extension.manifest, Some(on_legacy))
+}
+
+fn load_with(
+    files: &dyn ReadFiles,
+    extension: &Extension,
+    present: bool,
+    on_legacy: Option<&mut dyn FnMut(&str)>,
+) -> Result<ExtensionManifest, ManifestError> {
     let table = if present {
         read(files, &extension.source.join("winter-ext.toml"))?
     } else {
@@ -165,6 +183,8 @@ pub fn load(
         SourceDirKey::AgentsDir,
     )?;
     let hooks = hooks(table.get("hooks"))?;
+    let ignored_legacy_script =
+        on_legacy.filter(|_| matches!(table.get("orchestrate_services"), Some(Value::String(_))));
     for (name, key) in [
         ("provides", RemovedManifestKey::Provides),
         ("implements", RemovedManifestKey::Implements),
@@ -175,6 +195,9 @@ pub fn load(
         ("service", RemovedManifestKey::Service),
         ("provision", RemovedManifestKey::Provision),
     ] {
+        if key == RemovedManifestKey::OrchestrateServices && ignored_legacy_script.is_some() {
+            continue;
+        }
         if table.contains_key(name) {
             return Err(ManifestError::RemovedKey { key });
         }
@@ -191,6 +214,9 @@ pub fn load(
         }
     };
     let (exclude_paths, exclude_space_kinds) = excludes(table.get("excludes"))?;
+    if let Some(notify) = ignored_legacy_script {
+        notify(&extension.name);
+    }
     Ok(ExtensionManifest {
         prefix,
         skills_dir,

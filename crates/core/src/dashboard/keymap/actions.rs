@@ -5,6 +5,7 @@ use crate::dashboard::{ScreenKind, keys::ActionId};
 pub(crate) struct Action {
     pub id: ActionId,
     pub screen: ScreenKind,
+    /// Empty for actions available only through an explicit user binding.
     pub default: &'static str,
     pub footer: Option<&'static str>,
 }
@@ -28,32 +29,27 @@ const fn action(
 use ScreenKind::{Agents, Standalone, Workspace, Worktree};
 pub(crate) const ACTIONS: &[Action] = &[
     action("workspace.refresh", Workspace, "r", Some("Refresh")),
-    action("workspace.open_log", Workspace, "L", Some("Log")),
+    action("workspace.open_log", Workspace, "", None),
     action(
         "workspace.cycle_layout",
         Workspace,
         "t",
         Some("Cycle layout"),
     ),
-    action(
-        "workspace.open_agent_matrix",
-        Workspace,
-        "M",
-        Some("Agent matrix"),
-    ),
+    action("workspace.open_agent_matrix", Workspace, "", None),
     action("app.quit", Workspace, "q", Some("Quit")),
     action("worktree.open_detail", Workspace, "<enter>", None),
     action("workspace.jump_prev", Workspace, "<C-k>", None),
     action("workspace.jump_next", Workspace, "<C-j>", None),
     action("worktree.refresh", Worktree, "r", Some("Refresh")),
-    action("worktree.open_log", Worktree, "L", Some("Log")),
+    action("worktree.open_log", Worktree, "", None),
     action("worktree.back", Worktree, "q", Some("Back")),
     action("worktree.cursor_left", Worktree, "h", None),
     action("worktree.cursor_down", Worktree, "j", None),
     action("worktree.cursor_up", Worktree, "k", None),
     action("worktree.cursor_right", Worktree, "l", None),
     action("standalone.refresh", Standalone, "r", Some("Refresh")),
-    action("standalone.open_log", Standalone, "L", Some("Log")),
+    action("standalone.open_log", Standalone, "", None),
     action("standalone.back", Standalone, "q", Some("Back")),
     action("agent_matrix.refresh", Agents, "r", Some("Refresh")),
     action("agent_matrix.ws_init", Agents, "i", Some("ws init")),

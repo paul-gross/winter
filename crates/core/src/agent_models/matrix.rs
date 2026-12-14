@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use super::canonical::{Uncaught, known_agents};
+use super::canonical::{Uncaught, walk_agents};
 use super::native::{AgentError, NativeAgent, native};
 use super::resolve::{AgentResolution, ResolutionError, override_layer, resolve};
 use super::tiers::{TierCell, TierTable};
@@ -65,13 +65,43 @@ pub fn build(
     start: &Path,
     diagnostics: &mut Diagnostics<'_>,
 ) -> Result<Matrix, ConfigError> {
+    inspect(files, start, diagnostics, Inspection::Strict)
+}
+
+pub(crate) fn build_for_dashboard(
+    files: &dyn ReadFiles,
+    start: &Path,
+    diagnostics: &mut Diagnostics<'_>,
+) -> Result<Matrix, ConfigError> {
+    inspect(files, start, diagnostics, Inspection::Dashboard)
+}
+
+enum Inspection {
+    Strict,
+    Dashboard,
+}
+
+fn inspect(
+    files: &dyn ReadFiles,
+    start: &Path,
+    diagnostics: &mut Diagnostics<'_>,
+    inspection: Inspection,
+) -> Result<Matrix, ConfigError> {
     let workspace = config_load::load(files, start)?;
     let config = &workspace.config;
     let tiers = TierTable::build(&config.model_tiers);
     let set = extensions::resolve(files, &workspace);
     let known = {
         let diagnostics = RefCell::new(&mut *diagnostics);
-        known_agents(
+        let mut report_legacy = |extension: &str| {
+            warn(
+                &mut diagnostics.borrow_mut(),
+                &format!(
+                    "extension {extension}: ignored legacy orchestrate_services for read-only dashboard agent inspection; ws init still rejects this manifest"
+                ),
+            );
+        };
+        walk_agents(
             files,
             &set.extensions.iter().collect::<Vec<_>>(),
             config.adopt_extensions,
@@ -89,6 +119,10 @@ pub fn build(
                     Uncaught::AgentsDir(cause) => cause.to_string(),
                 };
                 warn(&mut diagnostics.borrow_mut(), &message);
+            },
+            match inspection {
+                Inspection::Strict => None,
+                Inspection::Dashboard => Some(&mut report_legacy),
             },
         )
     };

@@ -125,6 +125,52 @@ pub(super) fn dashboard_layout(merged: &Table) -> Result<DashboardLayout, Config
     }
 }
 
+pub(super) fn winter_fps(merged: &Table) -> u8 {
+    table_at(merged, "tui")
+        .and_then(|tui| table_at(tui, "dashboard"))
+        .and_then(|dashboard| dashboard.get("winter_fps"))
+        .and_then(Value::as_integer)
+        .and_then(|fps| u8::try_from(fps).ok())
+        .filter(|fps| (1..=120).contains(fps))
+        .unwrap_or(60)
+}
+
+pub(super) fn debug_git_delay_ms(merged: &Table) -> u16 {
+    table_at(merged, "tui")
+        .and_then(|tui| table_at(tui, "dashboard"))
+        .and_then(|dashboard| dashboard.get("debug_git_delay_ms"))
+        .and_then(Value::as_integer)
+        .and_then(|ms| u16::try_from(ms).ok())
+        .filter(|&ms| ms <= 60_000)
+        .unwrap_or(0)
+}
+
+pub(super) fn debug_logger_test(merged: &Table) -> bool {
+    table_at(merged, "tui")
+        .and_then(|tui| table_at(tui, "dashboard"))
+        .and_then(|dashboard| dashboard.get("debug_logger_test"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub(super) fn standalone_max_rows(merged: &Table) -> Result<u16, ConfigError> {
+    let Some(value) = table_at(merged, "tui")
+        .and_then(|tui| table_at(tui, "dashboard"))
+        .and_then(|dashboard| dashboard.get("standalone_max_rows"))
+    else {
+        return Ok(11);
+    };
+    // Leave room for the header in the terminal's u16 height.
+    value
+        .as_integer()
+        .and_then(|rows| u16::try_from(rows).ok())
+        .filter(|rows| (1..u16::MAX).contains(rows))
+        .ok_or_else(|| ConfigError::InvalidChoice {
+            key: ChoiceKey::StandaloneMaxRows,
+            value: config_value(value),
+        })
+}
+
 /// Refuses a key that was removed, each as [`ConfigError::RemovedKey`]: `service_orchestrator`, then
 /// `session_prefix`, then `capabilities`, whatever their values; then `service`, unless it is an empty array.
 pub(super) fn removed_keys(merged: &Table) -> Result<(), ConfigError> {

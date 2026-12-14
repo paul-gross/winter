@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
-use super::collect::{EnvState, Overview, RefreshFailure, TargetFailure, TmuxState};
+use super::collect::{EnvState, Overview, RefreshFailure, TargetFailure};
 use super::detail::RepoDetail;
 use super::history::Cause;
 use super::{Screen, Session};
@@ -48,6 +48,7 @@ pub(crate) enum WorkKind {
     Refresh,
     Detail,
     Matrix,
+    ServiceAction,
     Init,
 }
 
@@ -62,8 +63,8 @@ pub(crate) struct Done {
 pub(crate) enum Outcome {
     /// One refresh of the workspace overview.
     Overview(Result<Overview, RefreshFailure>),
-    /// One read of an environment: its state, its tmux state, and the failed probes.
-    Environment(EnvState, Option<TmuxState>, Vec<TargetFailure>),
+    /// One read of an environment and its failed probes.
+    Environment(EnvState, Vec<TargetFailure>),
     /// One repository's detail, or why it could not be read.
     RepoDetail {
         repo: String,
@@ -73,6 +74,7 @@ pub(crate) enum Outcome {
     Standalone(Option<Result<RepoDetail, Cause>>),
     /// A matrix load, or `None` when cancelled before reading.
     Matrix(Option<Result<crate::agent_cells::Tables, crate::termination::ConfigError>>),
+    Services(super::services::Update),
     #[cfg(test)]
     Test(u32),
 }
@@ -84,7 +86,7 @@ impl Outcome {
             Outcome::Matrix(Some(Err(error))) => {
                 super::history::record(session, super::agents::failure(error))
             }
-            Outcome::Matrix(_) => {}
+            Outcome::Matrix(_) | Outcome::Services(_) => {}
             Outcome::Init(_)
             | Outcome::Overview(_)
             | Outcome::Environment(..)
@@ -137,6 +139,8 @@ type Held<'scope, 'env> = Box<dyn FnOnce(&mut Work<'scope, 'env>) + 'scope>;
 
 /// The scoped workers of the dashboard, on the loop's thread.
 pub(crate) struct Work<'scope, 'env> {
+    /// Repository refreshes coalesce into one independent provider observation.
+    pub(super) observe_services: bool,
     scope: &'scope thread::Scope<'scope, 'env>,
     writer: &'env dyn WriteFiles,
     homes: &'env Homes,
@@ -165,6 +169,7 @@ impl<'scope, 'env> Work<'scope, 'env> {
         ports: SharedPorts<'env>,
     ) -> Self {
         Self {
+            observe_services: false,
             scope,
             writer,
             homes,

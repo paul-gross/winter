@@ -67,7 +67,13 @@ impl Keymap {
         ] {
             let mut messages = Vec::new();
             let mut resolved = Vec::new();
-            for action in ACTIONS.iter().filter(|action| action.screen == screen) {
+            // Keep screen-local natives first if a shared jump binding collides.
+            let local = ACTIONS.iter().filter(|action| action.screen == screen);
+            let jumps = ACTIONS.iter().filter(|action| {
+                matches!(screen, ScreenKind::Worktree | ScreenKind::Agents)
+                    && action.id.focus_key().is_some()
+            });
+            for action in local.chain(jumps) {
                 let default = || {
                     spec::parse(action.default, &leader)
                         .expect("registry defaults parse")
@@ -78,11 +84,16 @@ impl Keymap {
                     .iter()
                     .find(|(id, _)| id == action.id.0)
                 {
+                    None if action.default.is_empty() => continue,
                     None => default(),
                     Some((_, value)) => {
                         let text = spec::spec_text(value);
                         match spec::parse(&text, &leader) {
                             Ok(parsed) => parsed.keys,
+                            Err(reason) if action.default.is_empty() => {
+                                messages.push(format!("keybindings: action {}: invalid key spec {} ({reason}); left unbound", repr(action.id.0), repr(&text)));
+                                continue;
+                            }
                             Err(reason) => {
                                 messages.push(format!("keybindings: action {}: invalid key spec {} ({reason}); using default {}", repr(action.id.0), repr(&text), repr(action.default)));
                                 default()
