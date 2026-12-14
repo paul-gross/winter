@@ -344,7 +344,8 @@ pub use termination::{
 };
 pub use topics::{ContextError, eager_text};
 pub use trace::{
-    CommandTracer, NoTrace, OperationSpan, RootSpan, TraceConfig, TraceLog, TraceSettings,
+    COMMAND_ATTRIBUTE, CommandTracer, ENV_ATTRIBUTE, EXIT_CODE_ATTRIBUTE, HANDLER_ATTRIBUTE,
+    NoTrace, OperationSpan, REPO_ATTRIBUTE, RootSpan, TraceConfig, TraceLog, TraceSettings,
     settings, span_name,
 };
 pub use workspace_exclude::{

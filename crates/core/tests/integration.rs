@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     AutostashStep, Call, CommandTracer, Diagnostics, Exit, Fallback, Finished, GitFailure,
@@ -424,7 +425,7 @@ fn each_call_runs_under_a_span_of_its_own_naming_the_repository() {
         for (span, attributes) in spans.iter() {
             assert_eq!(
                 attributes,
-                &[("winter.repo".to_owned(), REPO.to_owned())],
+                &[(REPO_ATTRIBUTE.to_owned(), REPO.to_owned())],
                 "{span}"
             );
         }

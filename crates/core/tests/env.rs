@@ -4,6 +4,7 @@
 mod in_process;
 
 use std::time::{Duration, Instant};
+use winter_workspace_core::ENV_ATTRIBUTE;
 
 use in_process::InProcess;
 use winter_workspace_core::{EnvError, Termination};
@@ -155,7 +156,7 @@ fn attribution_uses_first_segment_even_when_computation_fails() {
         assert_eq!(
             ended.command_attributes,
             expected
-                .map(|name| vec![("winter.env", name.to_owned())])
+                .map(|name| vec![(ENV_ATTRIBUTE, name.to_owned())])
                 .unwrap_or_default(),
             "{scope}"
         );
@@ -169,7 +170,7 @@ fn attribution_uses_first_segment_even_when_computation_fails() {
     assert_eq!(ended.stdout, "");
     assert_eq!(
         ended.command_attributes,
-        vec![("winter.env", "alpha".into())]
+        vec![(ENV_ATTRIBUTE, "alpha".into())]
     );
 }
 

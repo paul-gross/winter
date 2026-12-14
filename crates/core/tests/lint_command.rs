@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use winter_workspace_core::ENV_ATTRIBUTE;
 
 use serde_json::{Value, json};
 use winter_workspace_core::Termination;
@@ -377,14 +378,14 @@ fn the_command_records_the_env_it_targets_even_when_it_refuses() {
     let selected = f.run(&["alpha"]);
     assert_eq!(
         selected.command_attributes,
-        [("winter.env", "alpha".to_owned())]
+        [(ENV_ATTRIBUTE, "alpha".to_owned())]
     );
 
     let refused = f.run(&["alpha/x"]);
     assert!(matches!(refused.termination, Termination::Command(_)));
     assert_eq!(
         refused.command_attributes,
-        [("winter.env", "alpha".to_owned())]
+        [(ENV_ATTRIBUTE, "alpha".to_owned())]
     );
 }
 

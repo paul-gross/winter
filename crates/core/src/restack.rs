@@ -753,7 +753,7 @@ mod tests {
         };
         let path = Path::new("/ws/alpha/api");
         let opened = || std::mem::take(&mut *spans.0.lock().expect("the spans"));
-        let one = |name| vec![(name, vec![("winter.repo", "api".to_owned())])];
+        let one = |name| vec![(name, vec![(REPO_ATTRIBUTE, "api".to_owned())])];
 
         tip(&ports, "api", path, "refs/heads/alpha").expect("a tip");
         assert_eq!(opened(), one("git rev-parse"), "tip");

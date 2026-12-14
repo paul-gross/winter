@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     Call, CommandTracer, Diagnostics, Finished, GitFailure, GitOperation, Log, OsFiles, OsPrograms,
@@ -362,7 +363,7 @@ fn each_checkout_is_one_git_checkout_span_attributed_with_the_repo_alone() {
     checkout_branch(&f.programs, &spans, "api", &f.clone, "main").expect("a checkout");
     checkout_detached(&f.programs, &spans, "api", &f.clone, &f.first).expect("a checkout");
 
-    let attributes = vec![("winter.repo".to_owned(), "api".to_owned())];
+    let attributes = vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())];
     assert_eq!(
         *spans.0.lock().expect("the spans"),
         vec![
@@ -511,7 +512,7 @@ fn a_fetch_retried_once_is_one_git_fetch_span() {
         *spans.0.lock().expect("the spans"),
         vec![(
             "git fetch".to_owned(),
-            vec![("winter.repo".to_owned(), "api".to_owned())]
+            vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())]
         )]
     );
 }
@@ -625,7 +626,7 @@ fn tree_and_dirty_are_one_span_each_attributed_with_the_repo_alone() {
     tree_of(&f, &spans, &f.clone).expect("a tree");
     dirty(&f.programs, &spans, "api", &f.clone).expect("an answer");
 
-    let attributes = vec![("winter.repo".to_owned(), "api".to_owned())];
+    let attributes = vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())];
     assert_eq!(
         *spans.0.lock().expect("the spans"),
         vec![
@@ -803,7 +804,7 @@ fn each_checkout_operation_is_one_span_named_for_its_subcommand() {
     origin_url(&f.programs, &spans, "api", &f.clone).expect("a url");
     set_config(&f.programs, &spans, "api", &f.clone, "user.name", "A").expect("a write");
 
-    let attributes = vec![("winter.repo".to_owned(), "api".to_owned())];
+    let attributes = vec![(REPO_ATTRIBUTE.to_owned(), "api".to_owned())];
     let expected: Vec<_> = ["git clone", "git rev-parse", "git config", "git config"]
         .map(|name| (name.to_owned(), attributes.clone()))
         .into();

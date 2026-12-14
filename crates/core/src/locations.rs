@@ -18,7 +18,7 @@ use crate::logging::Level;
 use crate::programs::RunPrograms;
 use crate::state_registry;
 use crate::termination::{ConfigError, InternalError, RepoError};
-use crate::trace::{CommandTracer, ENV_ATTRIBUTE};
+use crate::trace::{CommandTracer, ENV_ATTRIBUTE, REPO_ATTRIBUTE};
 use crate::workspace_files::{location, standalone_location};
 
 /// What a location is.
@@ -100,8 +100,6 @@ const ORIGIN: &str = "locations";
 
 /// The name of the operation span of one probe.
 const PROBE_SPAN: &str = "git status";
-/// The attribute that holds the resolved name of the repository a probe counts.
-const REPO_ATTRIBUTE: &str = "winter.repo";
 /// The `error.type` of a probe that ended in a [`RepoError`].
 const REPO_ERROR_TYPE: &str = "RepoError";
 

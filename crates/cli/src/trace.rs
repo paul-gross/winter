@@ -37,8 +37,8 @@ use opentelemetry_sdk::trace::{
     Sampler, SdkTracer, SdkTracerProvider, Span, SpanData, SpanExporter, SpanLimits,
 };
 use winter_workspace_core::{
-    CommandTracer, OperationSpan, ProcessEnv, RootSpan, TraceConfig, TraceLog, TraceSettings,
-    span_name,
+    COMMAND_ATTRIBUTE, CommandTracer, OperationSpan, ProcessEnv, RootSpan, TraceConfig, TraceLog,
+    TraceSettings, span_name,
 };
 
 /// The longest [`Tracer::finish`] waits for the thread that sends the last spans, from the start of that wait:
@@ -71,8 +71,6 @@ const EXPORTER_USER_AGENT: &str = "User-Agent";
 /// The name of the instrumentation scope the span is recorded under.
 const SCOPE: &str = "winter-workspace";
 
-/// The attribute that holds the name of the span.
-const COMMAND_ATTRIBUTE: &str = "winter.command";
 /// The attribute that names how an invocation that failed ended.
 const ERROR_TYPE_ATTRIBUTE: &str = "error.type";
 
@@ -544,7 +542,7 @@ impl<E: SpanExporter + 'static> CommandTracer for Tracer<E> {
         }
     }
 
-    /// Opens a span with no parent, a link to the command span, and `winter.command` set to the command span's
+    /// Opens a span with no parent, a link to the command span, and `winter.workspace.command` set to the command span's
     /// name, when that span is open and recording. It is sampled as the command span was: the sampler follows a
     /// parent, and a root has none.
     fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
@@ -1010,7 +1008,10 @@ mod tests {
 
     use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
     use opentelemetry_sdk::error::OTelSdkError;
-    use winter_workspace_core::{Homes, Identity, Interrupts, Invocation, run, settings};
+    use winter_workspace_core::{
+        ENV_ATTRIBUTE, EXIT_CODE_ATTRIBUTE, Homes, Identity, Interrupts, Invocation,
+        REPO_ATTRIBUTE, run, settings,
+    };
     use winter_workspace_test_support::{Answer, Collector, Exit, Observation, TempTree, invoke};
 
     use super::*;
@@ -1299,7 +1300,7 @@ mod tests {
             headers: Vec::new(),
             skipped_headers: Vec::new(),
             resource: vec![
-                ("service.name".to_owned(), "winter".to_owned()),
+                ("service.name".to_owned(), "winter-workspace".to_owned()),
                 ("deployment".to_owned(), "test".to_owned()),
             ],
             traceparent: None,
@@ -1401,7 +1402,7 @@ mod tests {
         assert_eq!(probe.built.load(Ordering::SeqCst), 0);
         announce(&probe.tracer, Logging::Debug);
         let tracer: &dyn CommandTracer = &probe.tracer;
-        tracer.set_command_attribute("winter.env", &String::from("feature"));
+        tracer.set_command_attribute(ENV_ATTRIBUTE, &String::from("feature"));
         {
             let _child = tracer.operation("operation", &[]);
             tracer.set_command_attribute("winter.scope", &String::from("project"));
@@ -1420,8 +1421,8 @@ mod tests {
         assert_eq!(
             attributes(command),
             pairs(&[
-                ("winter.command", "winter ws index"),
-                ("winter.env", "feature"),
+                (COMMAND_ATTRIBUTE, "winter ws index"),
+                (ENV_ATTRIBUTE, "feature"),
                 ("winter.scope", "project")
             ])
         );
@@ -1452,12 +1453,12 @@ mod tests {
             (TraceSettings::On(unsampled), Exporter::Records, 1),
         ] {
             let probe = probe(settings, exporter);
-            probe.tracer.set_command_attribute("winter.env", "before");
+            probe.tracer.set_command_attribute(ENV_ATTRIBUTE, "before");
             assert_eq!(probe.built.load(Ordering::SeqCst), 0);
             announce(&probe.tracer, Logging::Unswitched);
-            probe.tracer.set_command_attribute("winter.env", "during");
+            probe.tracer.set_command_attribute(ENV_ATTRIBUTE, "during");
             assert_eq!(finished(&probe.tracer, None), "");
-            probe.tracer.set_command_attribute("winter.env", "after");
+            probe.tracer.set_command_attribute(ENV_ATTRIBUTE, "after");
             assert_eq!(probe.built.load(Ordering::SeqCst), builds);
             assert!(probe.handed.spans().is_empty());
         }
@@ -1474,7 +1475,7 @@ mod tests {
             for operation in ["first", "second"] {
                 let together = &together;
                 scope.spawn(move || {
-                    let mut span = tracer.operation(operation, &[("winter.repo", operation)]);
+                    let mut span = tracer.operation(operation, &[(REPO_ATTRIBUTE, operation)]);
                     // Both handles stay open at once: neither owns the tracer's state lock.
                     together.wait();
                     if operation == "second" {
@@ -1502,7 +1503,7 @@ mod tests {
                 child.span_context.trace_id(),
                 command.span_context.trace_id()
             );
-            assert!(attributes(child).contains(&("winter.repo".to_owned(), name.to_owned())));
+            assert!(attributes(child).contains(&(REPO_ATTRIBUTE.to_owned(), name.to_owned())));
             assert_eq!(
                 child.status,
                 if name == "second" {
@@ -1562,7 +1563,7 @@ mod tests {
         assert_eq!(span.span_kind, SpanKind::Internal);
         assert_eq!(
             attributes(&span),
-            pairs(&[("winter.command", "winter ws index")])
+            pairs(&[(COMMAND_ATTRIBUTE, "winter ws index")])
         );
         assert_eq!(span.status, Status::Unset);
         assert_eq!(span.parent_span_id, SpanId::INVALID);
@@ -1572,7 +1573,7 @@ mod tests {
         assert_eq!(span.links.len(), 0);
         assert_eq!(
             probe.handed.resource(),
-            pairs(&[("deployment", "test"), ("service.name", "winter")])
+            pairs(&[("deployment", "test"), ("service.name", "winter-workspace")])
         );
     }
 
@@ -1585,7 +1586,10 @@ mod tests {
 
         let span = probe.handed.span();
         assert_eq!(span.name, "winter ws");
-        assert_eq!(attributes(&span), pairs(&[("winter.command", "winter ws")]));
+        assert_eq!(
+            attributes(&span),
+            pairs(&[(COMMAND_ATTRIBUTE, "winter ws")])
+        );
     }
 
     #[test]
@@ -1620,7 +1624,7 @@ mod tests {
         assert_eq!(
             attributes(&span),
             pairs(&[
-                ("winter.command", "winter ws index"),
+                (COMMAND_ATTRIBUTE, "winter ws index"),
                 ("error.type", "Usage")
             ])
         );
@@ -1726,8 +1730,8 @@ mod tests {
         announce(&probe.tracer, Logging::Unswitched);
         let tracer: &dyn CommandTracer = &probe.tracer;
         let context = {
-            let mut span = tracer.operation("operation", &[("winter.repo", "api")]);
-            span.set_attribute("winter.exit_code", &String::from("2"));
+            let mut span = tracer.operation("operation", &[(REPO_ATTRIBUTE, "api")]);
+            span.set_attribute(EXIT_CODE_ATTRIBUTE, &String::from("2"));
             span.child_context()
         };
         finished(&probe.tracer, None);
@@ -1755,7 +1759,7 @@ mod tests {
         );
         assert_eq!(
             attributes(&operation),
-            pairs(&[("winter.repo", "api"), ("winter.exit_code", "2")])
+            pairs(&[(REPO_ATTRIBUTE, "api"), (EXIT_CODE_ATTRIBUTE, "2")])
         );
     }
 
@@ -2095,7 +2099,7 @@ mod tests {
         assert_eq!(links, [&command.span_context]);
         assert_eq!(
             attributes(&root),
-            pairs(&[("winter.command", "winter dashboard")])
+            pairs(&[(COMMAND_ATTRIBUTE, "winter dashboard")])
         );
         assert_eq!(operation.parent_span_id, root.span_context.span_id());
         assert_eq!(

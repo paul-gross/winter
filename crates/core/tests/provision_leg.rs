@@ -1,6 +1,9 @@
 //! The run of one leg of a provision handler, with real programs in an isolated tree.
 
 use std::fs;
+use winter_workspace_core::{
+    ENV_ATTRIBUTE, EXIT_CODE_ATTRIBUTE, HANDLER_ATTRIBUTE, REPO_ATTRIBUTE,
+};
 
 use winter_workspace_core::{
     CommandTracer, Computed, Diagnostics, HandlerOutcome, Interrupts, Log, NoTrace, OsFiles,
@@ -146,7 +149,10 @@ fn a_working_directory_that_does_not_exist_is_a_command_that_cannot_start() {
     let opened = spans.0.lock().expect("the spans");
     assert_eq!(opened.len(), 1, "{opened:?}");
     assert!(
-        opened[0].1.iter().all(|(key, _)| key != "winter.exit_code"),
+        opened[0]
+            .1
+            .iter()
+            .all(|(key, _)| key != EXIT_CODE_ATTRIBUTE),
         "{opened:?}"
     );
 }
@@ -164,10 +170,10 @@ fn each_working_directory_has_one_span_whose_context_its_commands_continue() {
 
     let span = |repo: &str, exit: &str| {
         let attributes = [
-            ("winter.handler", "project/dependency[feature-worktree]"),
-            ("winter.env", "alpha"),
-            ("winter.repo", repo),
-            ("winter.exit_code", exit),
+            (HANDLER_ATTRIBUTE, "project/dependency[feature-worktree]"),
+            (ENV_ATTRIBUTE, "alpha"),
+            (REPO_ATTRIBUTE, repo),
+            (EXIT_CODE_ATTRIBUTE, exit),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()));
         ("provision handler apply".to_owned(), attributes.to_vec())

@@ -4,6 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
     AdoptExtensions, BlockChange, Call, Eligible, Exit, Extra, Finalized, Finished, GitFailure,
@@ -745,7 +746,7 @@ fn each_git_call_has_an_operation_span_of_the_repository_winter() {
         .map(|args| {
             (
                 format!("git {}", args[0]),
-                vec![("winter.repo".to_owned(), "winter".to_owned())],
+                vec![(REPO_ATTRIBUTE.to_owned(), "winter".to_owned())],
             )
         })
         .collect();

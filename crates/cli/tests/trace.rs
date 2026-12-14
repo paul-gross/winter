@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use winter_workspace_core::{COMMAND_ATTRIBUTE, ENV_ATTRIBUTE, REPO_ATTRIBUTE};
 
 use winter_workspace_test_support::{
     Answer, Collector, Exit, ReceivedExport, ReceivedRequest, ReceivedSpan, RefusedEndpoint,
@@ -295,10 +296,13 @@ fn a_command_under_a_sampled_traceparent_exports_one_span_of_that_trace_started_
     assert!(span.end_unix_nano > span.start_unix_nano, "{span:?}");
     assert_eq!(
         span.attributes,
-        pairs(&[("winter.command", "winter ws index")])
+        pairs(&[(COMMAND_ATTRIBUTE, "winter ws index")])
     );
     assert_eq!(span.status.map_or(0, |(code, _)| code), 0, "no status set");
-    assert_eq!(export.resource, pairs(&[("service.name", "winter")]));
+    assert_eq!(
+        export.resource,
+        pairs(&[("service.name", "winter-workspace")])
+    );
 }
 
 #[test]
@@ -349,7 +353,7 @@ fn a_usage_error_of_a_command_exports_the_span_with_its_error_type_and_an_error_
     assert_eq!(
         span.attributes,
         pairs(&[
-            ("winter.command", "winter ws index"),
+            (COMMAND_ATTRIBUTE, "winter ws index"),
             ("error.type", "Usage")
         ])
     );
@@ -373,7 +377,7 @@ fn a_span_limit_or_a_sampler_of_the_environment_changes_nothing_of_what_is_sent(
         assert_eq!(
             span.attributes,
             pairs(&[
-                ("winter.command", "winter ws index"),
+                (COMMAND_ATTRIBUTE, "winter ws index"),
                 ("error.type", "Usage")
             ]),
             "{variable:?}"
@@ -914,8 +918,8 @@ fn env_attributes_only_the_environment_part_without_disclosing_values() {
         assert_eq!(export.spans.len(), 1, "{export:?}");
         let span = &export.spans[0];
         assert_eq!(span.name, "winter env");
-        assert_eq!(attribute(span, "winter.env"), env, "{scope}: {span:?}");
-        assert_eq!(attribute(span, "winter.command"), Some("winter env"));
+        assert_eq!(attribute(span, ENV_ATTRIBUTE), env, "{scope}: {span:?}");
+        assert_eq!(attribute(span, COMMAND_ATTRIBUTE), Some("winter env"));
     }
 }
 
@@ -959,12 +963,25 @@ fn a_status_listing_exports_one_git_status_span_per_probe_in_the_one_export() {
     }
     seen.sort();
     let mut expected = vec![
-        pairs(&[("winter.repo", "api"), ("winter.env", "alpha")]),
-        pairs(&[("winter.repo", "web"), ("winter.env", "alpha")]),
-        pairs(&[("winter.repo", &root_name)]),
+        pairs(&[(REPO_ATTRIBUTE, "api"), (ENV_ATTRIBUTE, "alpha")]),
+        pairs(&[(REPO_ATTRIBUTE, "web"), (ENV_ATTRIBUTE, "alpha")]),
+        pairs(&[(REPO_ATTRIBUTE, &root_name)]),
     ];
     expected.sort();
     assert_eq!(seen, expected);
+    let keys: Vec<&str> = export
+        .spans
+        .iter()
+        .flat_map(|span| span.attributes.iter().map(|(key, _)| key.as_str()))
+        .collect();
+    assert!(keys.contains(&"winter.workspace.command"), "{keys:?}");
+    assert!(keys.contains(&"winter.workspace.repo"), "{keys:?}");
+    assert!(
+        keys.iter()
+            .filter(|key| key.starts_with("winter."))
+            .all(|key| key.starts_with("winter.workspace.")),
+        "{keys:?}"
+    );
 }
 
 #[test]
@@ -979,7 +996,7 @@ fn a_failing_worktree_probe_exports_its_span_failed_with_the_repo_error_type() {
     let api = export
         .spans
         .iter()
-        .find(|span| attribute(span, "winter.repo") == Some("api"))
+        .find(|span| attribute(span, REPO_ATTRIBUTE) == Some("api"))
         .expect("the span of the failing probe");
     assert_eq!(api.name, "git status");
     assert_eq!(attribute(api, "error.type"), Some("RepoError"));
