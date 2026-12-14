@@ -5,7 +5,7 @@ title: Tear down feature environments
 
 `winter-workspace ws destroy <PATTERNS>...` runs the `destroy` of the data handlers and then of the resource handlers
 that the workspace declares under `[provision]` for each feature environment the patterns select, stops its services,
-runs each adopted extension's `on_env_destroy` hook, then removes its worktrees, its directory when nothing else is in
+runs eligible adopted extensions' `on_env_destroy` hooks, then removes its worktrees, its directory when nothing else is in
 it, its block in the workspace exclude file, and its port-offset index. It is destructive: read what it keeps before
 you run it.
 
@@ -97,12 +97,17 @@ directory, or that a symbolic link below it leads to, as when `<env>/.winter` is
 
 ## Environment hooks
 
-After the services are stopped and before any worktree is removed, each adopted extension's `on_env_destroy` hook runs,
+After the services are stopped and before any worktree is removed, each eligible adopted extension's `on_env_destroy` hook runs,
 one at a time in extension order, in `<root>/<env>` while its worktrees still exist. It gets `WINTER_ENV`,
 `WINTER_ENV_INDEX`, and `WINTER_PORT_BASE`. The index is the one the registry records for the environment, or else the
 one `winter-workspace ws index <env>` suggests. A hook that fails to start or exits non-zero fails that environment,
 whose exit is then 1, and stops no other hook. Without `--strict`, the teardown continues, and the worktrees, the
 directory, the exclude block, and the index go as they would have. With `--strict`, they stay.
+
+An extension is ineligible for every lifecycle hook when its manifest has a top-level `orchestrate_services` key,
+regardless of value, or a `service` entry within the `[provides]` or `[implements]` table. This legacy registration
+suppresses hooks because built-in services own their lifecycle. Other entries in those tables alone do not suppress
+hooks, and other valid contributions of a registered extension remain readable.
 
 No hook runs for an environment that a refusal, a nested workspace, or a `--strict` provision teardown failure keeps, or
 whose directory is already gone.

@@ -51,6 +51,7 @@ fn notify(session: &mut Session<'_>, severity: Severity, title: &str, text: &str
             title: Some(title.to_owned()),
             text: text.to_owned(),
             hidden_on: None,
+            batch: None,
         },
         Duration::from_secs(seconds),
     );

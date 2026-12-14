@@ -3447,8 +3447,13 @@ rewrite them.
     ```bash
     for env in omicron pi rho; do run "init-$env" ws init "$env" </dev/null; done
     grep -E '^(omicron|pi|rho) = ' "$ws/.winter/state.toml" >"$evidence/hook.indexes"
-    mkdir -p "$ws/hooker"
-    printf '[hooks]\non_env_destroy = "hook"\n' >"$ws/hooker/winter-ext.toml"
+    mkdir -p "$ws/hooker" "$ws/legacy"
+    printf '[hooks]\non_env_init = "init-hook"\non_env_destroy = "hook"\n' >"$ws/hooker/winter-ext.toml"
+    printf 'orchestrate_services = false\n[hooks]\non_env_init = "hook"\non_env_destroy = "hook"\n' >"$ws/legacy/winter-ext.toml"
+    printf '#!/bin/sh\ntouch "%s"\n' "$evidence/legacy-destroy-marker" >"$ws/legacy/hook"
+    chmod +x "$ws/legacy/hook"
+    printf '#!/bin/sh\ntouch "%s"\n' "$evidence/plain-init-marker" >"$ws/hooker/init-hook"
+    chmod +x "$ws/hooker/init-hook"
     cat >"$ws/hooker/hook" <<'EOF'
     #!/bin/sh
     echo "$PWD|$WINTER_ENV|$WINTER_ENV_INDEX"
@@ -3457,6 +3462,8 @@ rewrite them.
     EOF
     chmod +x "$ws/hooker/hook"
     printf '[[standalone_repository]]\nname = "hooker"\n' >>"$ws/.winter/config.toml"
+    printf '[[standalone_repository]]\nname = "legacy"\n' >>"$ws/.winter/config.toml"
+    run hook-init ws init omicron --json </dev/null
     run hook-dry ws destroy omicron --dry-run --no-provision-teardown --json </dev/null
     run hook ws destroy omicron --no-provision-teardown --json </dev/null
     run hook-fail ws destroy pi --no-provision-teardown </dev/null
@@ -3465,7 +3472,11 @@ rewrite them.
     kept hook-strict rho
     ```
 
-    Expect all three `init-*` to exit 0, and:
+    Expect all three `init-*` and `hook-init` to exit 0. The plain init hook creates `plain-init-marker` and has
+    a `hook_ran` event; the legacy init hook creates no `legacy-destroy-marker` and has no hook events.
+    No destroy run starts the `legacy` hook or creates `legacy-destroy-marker`; the ordinary `hooker` control executes
+    and built-in teardown retains the outcomes below.
+    In particular, inspect JSON events for absence of a `legacy` `cmd_started` and check the marker is absent. Then:
 
     - `hook-dry`: exit 0, no event of `hooker`, and `omicron/` kept.
     - `hook`: exit 0; the events of `hooker` are `cmd_started` for `hook on_env_destroy`, the output lines
@@ -4640,10 +4651,41 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
 
    `M` starts immediately, without confirmation. The merge uses local `main` from the source checkout, so verify it is
    at the seeded id before pressing `M`. Check that `beta/api` reaches that id, unchanged `web` worktrees retain their
-   heads, and no remote advances. Make a fixture worktree diverge and verify a warning toast with its scoped +ahead/-behind
-   and Diagnostics detail, with its head unchanged. Add a genuine Git failure alongside divergence and verify Failed
-   retains both exceptions and Diagnostics. With 13 divergences verify ten rows and the footer `13 processed · 3 additional exceptions`. Exercise
-   Fetch, Init and Pull exceptions and verify scoped toast rows and Diagnostics.
+    heads, and no remote advances.
+
+    Use fresh fixture state for the following probes (or recreate the setup before each); capture each toast with
+    `shot` and its Diagnostics via `4`, returning with `1`. Counts include all processed targets, not just exceptions.
+    Record heads before and after and retain captures in `$evidence`:
+
+    - Commit on `alpha/api`, then commit on `seed-api` main and push to the local bare remote. Press `F`, verify
+      `projects/api` reaches the pushed id, then `M`. Expect a warning naming `alpha/api` with +ahead/-behind,
+      its unchanged head, and its Diagnostics detail. For a real mixed failure, change and commit `seed-web/README`,
+      push main, and create the index lock reported by
+      `g -C "$ws/alpha/web" rev-parse --path-format=absolute --git-path index.lock` only after confirming it is
+      under `$ws`. Press `F`, then `M`; expect Failed with both `alpha/api` divergence and `alpha/web` failure
+      in toast and Diagnostics, and unchanged `alpha/web` head. Remove only that fixture lock afterwards.
+     - For the cap, create `extra01` through `extra12` with `run "init-$env" ws init "$env"`; require exit 0 for
+      each. Commit once in each `$ws/$env/api`, advance and push `seed-api` main again, then `F` and `M`.
+      Together with `alpha/api` these produce 13 divergences. Expect ten scoped divergence rows and
+      `3 additional exceptions`, with all 13 distinct scopes in Diagnostics. The processed count also includes
+       other feature/repository targets, so do not require it to equal 13.
+       Repeat `M` at a short pane height using `t resize-window -t d -y 12`; capture the completion notice before it
+       disappears. Require fewer than ten exception rows, and a footer whose additional-exception count equals 13 minus
+       the visible rows, while the processed count remains unchanged. Restore the pane height afterwards.
+    - For Fetch, switch `$ws/projects/api` to a fixture branch `parked`, press `F`, and expect a warning scoped to
+      `api` naming the parked/main-branch mismatch; restore `main`. For Pull, ensure `alpha/api` has no upstream
+      (`g -C "$ws/alpha/api" branch --unset-upstream` if needed), press `P`, and expect `alpha/api: no upstream`.
+      Restore any previous tracking configuration. For Init, save the fixture config, insert `cmd = ['exit 43']`
+       immediately after the project `name = "api"`, and press `I`. Expect Failed, a processed count and scoped
+       `projects/api` and `alpha/api` rows; Diagnostics includes the exit status 43. Restore the saved config.
+     - For a structured Pull failure, configure `alpha/api` to track a local fixture branch with a newer remote commit
+       as above, fetch it, and create its verified in-workspace Git index lock. Press `P`; capture Failed, then open
+       Diagnostics and require the `alpha/api` entry to contain the Git failure detail, not merely `error`. Check its
+       head is unchanged and remove only that fixture lock. Restore tracking.
+     - For a dirty branch-pinned standalone, save configuration, add `ref = "main"` to the `lib` standalone entry,
+       and run `ws update` to establish its branch pin before making changes. Modify its tracked `README`, advance and
+       push `seed-lib` main, and press `P` without autostash. Capture a warning naming `lib` and uncommitted changes,
+       not a failed operation; its head and dirty bytes remain unchanged. Restore the fixture file and configuration.
 
    To verify admission, relaunch with a test-only `git` wrapper first in the pane's `PATH`. Have it delegate to
    `$git_bin` except for `fetch` in `$ws/projects/api`: there, create a readiness marker outside the workspace and

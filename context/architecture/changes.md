@@ -436,9 +436,9 @@ the `all` mode when the workspace's mode is `none`, because it reads agents unde
 nothing is projected there.
 
 For extension contributions, `extensions::load_manifest` is the shared reader for `winter-ext.toml`; pass the
-member's `manifest` flag as `present`. Obsolete `orchestrate_services`, `[provides]` and `[implements]`
-declarations are ignored; service entrypoints are never run. Destroy hook dispatch skips manifests with an actual
-legacy service registration, because those hooks may bypass built-in teardown safeguards. Other hooks remain usable.
+member's `manifest` flag as `present`. Legacy service declarations are never executed as providers. Hook dispatch
+suppresses all lifecycle hooks for a legacy service registration; the exact predicate and unaffected contributions are
+owned by `winter-workspace context ws/destroy`.
 The lint exemption pass separately reads the manifest of the checkout being checked, without extension membership or
 adoption.
 The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that

@@ -257,6 +257,7 @@ pub(crate) fn capture(session: &mut Session<'_>, failure: Failure) {
             now,
             Notice {
                 hidden_on: None,
+                batch: None,
                 severity: Severity::Error,
                 title: Some(title.to_owned()),
                 text: format!("{}\nPress 4 for Diagnostics", safe(&message)),

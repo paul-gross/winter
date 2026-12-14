@@ -44,9 +44,9 @@ ordered. A failed step prevents that repository's later steps, not other reposit
 
 ## Extensions
 
-Legacy `orchestrate_services`, `[provides]`, and `[implements]` declarations are ignored; their service entrypoints
-are not run. Built-in services own teardown, so an extension with a legacy service registration does not run its
-`on_env_destroy` hook. Its `on_env_init` hook remains available as usual.
+Legacy service entrypoints declared through `orchestrate_services`, `[provides]`, or `[implements]` are not run.
+Legacy service registration suppresses all lifecycle hooks, including `on_workspace_reconcile` and `on_env_init`.
+For the exact predicate and unaffected contributions, see `winter-workspace context ws/destroy`.
 
 Each standalone adopted as an extension has its skills and then its agents projected once its checkout succeeds, and
 each project adopted as an extension once every standalone has finished:
@@ -108,7 +108,7 @@ its own in the workspace exclude file, named for the repository, and writes `AGE
 
 ## Workspace hooks
 
-After the standalone repositories and finalization, each adopted extension that declares `on_workspace_reconcile` in
+After the standalone repositories and finalization, each eligible adopted extension that declares `on_workspace_reconcile` in
 its `winter-ext.toml` runs that script once, from the workspace root, with stdin and the process group of the command.
 The script gets `WINTER_WORKSPACE_DIR`, `WINTER_WORKSPACE_PORT_BASE`, `WINTER_EXT_DIR`, `WINTER_EXT_PREFIX`,
 `WINTER_EXT_CONFIG_DIR`, and `WINTER_SERVICE_PREFIX` over the command's own environment, which it otherwise sees
@@ -136,7 +136,7 @@ Then, under one target named for the environment:
    the git identity and excludes; set what the branch tracks; run each `cmd` in the worktree.
 6. For a project that declares `nested`, once its `cmd` succeeded, [delegate to the nested
    workspace](#a-nested-project) and reconcile it.
-7. Run each adopted extension's `on_env_init` hook, one at a time in extension order, in `<root>/<env>`, with
+7. Run each eligible adopted extension's `on_env_init` hook, one at a time in extension order, in `<root>/<env>`, with
    `WINTER_ENV`, `WINTER_ENV_INDEX` (the index of step 1), and `WINTER_PORT_BASE` set. It runs whatever steps 3 to 6
    reported, but not when step 1 or 2 failed. A hook that fails to start or exits non-zero fails the environment and
    stops no other hook. Each run starts every hook again and reports `hook_ran` again.

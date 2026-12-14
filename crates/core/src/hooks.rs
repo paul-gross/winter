@@ -83,8 +83,8 @@ fn run(
         Ok(manifest) => manifest,
         Err(error) => return Ok(Err(HookError::Manifest(error))),
     };
-    // Old providers wrapped compose/tmux teardown here, bypassing built-in safeguards.
-    if phase == Phase::OnEnvDestroy && manifest.legacy_service_registration {
+    // Legacy provider hooks can install or invoke obsolete service orchestration.
+    if manifest.legacy_service_registration {
         return Ok(Ok(()));
     }
     let name = phase.name();

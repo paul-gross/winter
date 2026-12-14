@@ -177,9 +177,6 @@ impl Keymap {
 }
 
 impl KeyDispatch for Keymap {
-    fn cancel_pending(&mut self) {
-        self.held = None;
-    }
     fn feed(&mut self, screen: ScreenKind, key: Key, now: Duration) -> Vec<Fed> {
         let key = spec::normalize(key);
         if self.held.as_ref().is_some_and(|held| held.screen != screen) {
@@ -234,6 +231,7 @@ impl KeyDispatch for Keymap {
                     now,
                     Notice {
                         hidden_on: Some(ScreenKind::History),
+                        batch: None,
                         severity: Severity::Error,
                         title: Some("keybindings".into()),
                         text: text.clone(),

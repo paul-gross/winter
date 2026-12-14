@@ -719,6 +719,15 @@ pub(crate) struct Synced {
     pub behind: u64,
     /// What a pin result carries; empty otherwise.
     pub pin_ref: String,
+    /// Internal diagnostic detail, not part of the CLI event schema.
+    pub detail: Option<SyncDetail>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SyncDetail {
+    Repo(Box<RepoError>),
+    Other(String),
+    DirtyPin,
 }
 
 impl Synced {
@@ -736,6 +745,7 @@ impl Synced {
             ahead: 0,
             behind: 0,
             pin_ref: String::new(),
+            detail: None,
         }
     }
 }
@@ -1144,6 +1154,11 @@ impl Puller<'_> {
         )?;
         Ok(match advanced {
             Advanced::Integrated(integration) => integrated_step(None, name, upstream, integration),
+            Advanced::DirtyPin(outcome) => Step::synced(Synced {
+                pin_ref: outcome.pin_ref,
+                detail: Some(SyncDetail::DirtyPin),
+                ..Synced::unmoved(None, name, SyncResult::Pin(outcome.result))
+            }),
             Advanced::Pin(outcome) => Step::synced(Synced {
                 upstream: (outcome.result == PinResult::RePinned).then_some(upstream),
                 pin_ref: outcome.pin_ref,
@@ -1156,14 +1171,20 @@ impl Puller<'_> {
 /// The step of a target whose call failed: its result is `error` and the error follows its row. A git that
 /// cannot be started is no result of a target.
 fn failed(env: Option<&str>, repo: &str, error: PinError) -> Result<Step, Box<InternalError>> {
-    let cause = match error {
-        PinError::Repo(error) => rendered(&error),
-        PinError::Config(error) => error.to_string(),
+    let (cause, detail) = match error {
+        PinError::Repo(error) => (rendered(&error), SyncDetail::Repo(error)),
+        PinError::Config(error) => {
+            let message = error.to_string();
+            (message.clone(), SyncDetail::Other(message))
+        }
         PinError::Internal(error) => return Err(error),
     };
     Ok(Step {
         cause: Some(cause),
-        ..Step::synced(Synced::unmoved(env, repo, SyncResult::Error))
+        ..Step::synced(Synced {
+            detail: Some(detail),
+            ..Synced::unmoved(env, repo, SyncResult::Error)
+        })
     })
 }
 
@@ -1208,12 +1229,14 @@ fn integrated_step(
         Integration::AutostashFailed { step, error } => {
             synced.result = SyncResult::AutostashFailed(step);
             cause = Some(rendered(&error));
+            synced.detail = Some(SyncDetail::Repo(error));
             // Only a restore follows an integration that ran.
             moved = step == AutostashStep::Restore;
         }
         Integration::AbortFailed { error } => {
             synced.result = SyncResult::AbortFailed;
             cause = Some(rendered(&error));
+            synced.detail = Some(SyncDetail::Repo(error));
             moved = false;
         }
     }
@@ -1341,6 +1364,29 @@ mod tests {
     fn a_worktree_without_an_upstream_succeeds_where_a_standalone_without_one_fails() {
         assert!(!SyncResult::NoUpstream.fails(Label::Project));
         assert!(SyncResult::NoUpstream.fails(Label::Standalone));
+    }
+
+    #[test]
+    fn integration_failure_keeps_git_details_with_the_synced_event() {
+        let error = Box::new(RepoError {
+            message: RepoMessage::GitFailure {
+                operation: GitOperation::Fetch,
+                repo: "api".into(),
+            },
+            program: Some("git".into()),
+            subcommand: Some("merge".into()),
+            args: vec!["--ff-only".into()],
+            cwd: None,
+            exit: Some(128),
+            stderr: Some("index.lock exists".into()),
+        });
+        let step = super::failed(Some("alpha"), "api", PinError::Repo(error.clone())).unwrap();
+        let Some(PullEvent::Synced(sync)) = step.event else {
+            panic!("expected synced event");
+        };
+        assert_eq!(sync.result, SyncResult::Error);
+        assert_eq!(sync.detail, Some(SyncDetail::Repo(error)));
+        assert!(step.cause.unwrap().contains("index.lock exists"));
     }
 
     #[test]

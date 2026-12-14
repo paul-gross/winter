@@ -8,7 +8,7 @@ use crate::env_create;
 use crate::merge::{self, MergeEvent, MergeMode, MergeResult, PinnedScope};
 use crate::pins::repin::RunEnd;
 use crate::ports::Ports;
-use crate::refresh::{self, Fallback, FetchEvent, PullEvent, Scope, SyncResult};
+use crate::refresh::{self, Fallback, FetchEvent, PullEvent, Scope, SyncDetail, SyncResult};
 use crate::targets;
 
 pub(super) fn execute(
@@ -268,6 +268,27 @@ impl Report {
             }
             PullEvent::Synced(sync) => {
                 self.processed += 1;
+                if let Some(detail) = &sync.detail {
+                    let target = format!("{}/{}", sync.scope, sync.repo);
+                    let (reason, cause, error) = match detail {
+                        SyncDetail::Repo(error) => (
+                            short_reason(&error.to_string()),
+                            Cause::Repo(error.clone()),
+                            true,
+                        ),
+                        SyncDetail::Other(message) => {
+                            (short_reason(message), Cause::Other(message.clone()), true)
+                        }
+                        SyncDetail::DirtyPin => (
+                            short_reason(&sync.pin_ref),
+                            Cause::Other(sync.pin_ref.clone()),
+                            false,
+                        ),
+                    };
+                    self.exception(&target, &reason, error);
+                    self.issue(Some(&sync.repo), cause);
+                    return;
+                }
                 match sync.result {
                     SyncResult::UpToDate
                     | SyncResult::FastForwarded
@@ -278,6 +299,12 @@ impl Report {
                 }
                 let reason = if sync.result == SyncResult::Diverged {
                     format!("diverged: +{}/-{}", sync.ahead, sync.behind)
+                } else if matches!(sync.result, SyncResult::Pin(_)) {
+                    format!(
+                        "{}: {}",
+                        sync.result.wire_name().replace('_', " "),
+                        sync.pin_ref
+                    )
                 } else {
                     sync.result.wire_name().replace('_', " ")
                 };
@@ -446,5 +473,63 @@ mod tests {
     fn long_reason_is_bounded_without_losing_diagnostics() {
         let text = format!("{}\nsecond line", "x".repeat(150));
         assert_eq!(short_reason(&text), format!("{}…", "x".repeat(120)));
+    }
+
+    #[test]
+    fn pull_dirty_pin_is_a_warning_with_its_reason() {
+        let mut r = report();
+        r.operation = Operation::Pull;
+        r.pull(&PullEvent::Synced(crate::refresh::Synced {
+            label: Label::Standalone,
+            scope: "standalone".into(),
+            repo: "lib".into(),
+            result: SyncResult::Pin(crate::pins::outcome::PinResult::PinError),
+            upstream: None,
+            commits: 0,
+            ahead: 0,
+            behind: 0,
+            pin_ref: "branch pin 'lib' has uncommitted changes".into(),
+            detail: Some(SyncDetail::DirtyPin),
+        }));
+        r.completed(false);
+        assert!(r.success);
+        assert_eq!(r.blocked, 1);
+        assert_eq!(r.errors, 0);
+        assert!(r.exceptions[0].1.contains("uncommitted changes"));
+        assert!(
+            matches!(&r.failures[0].cause, Cause::Other(reason) if reason.contains("uncommitted changes"))
+        );
+    }
+
+    #[test]
+    fn pull_git_failure_reaches_diagnostics_with_call_details() {
+        use crate::termination::{GitOperation, RepoError, RepoMessage};
+        let error = Box::new(RepoError {
+            message: RepoMessage::GitFailure {
+                operation: GitOperation::Fetch,
+                repo: "api".into(),
+            },
+            program: Some("git".into()),
+            subcommand: Some("merge".into()),
+            args: vec!["--ff-only".into()],
+            cwd: None,
+            exit: Some(128),
+            stderr: Some("index.lock exists".into()),
+        });
+        let mut r = report();
+        r.pull(&PullEvent::Synced(crate::refresh::Synced {
+            label: Label::Project,
+            scope: "alpha".into(),
+            repo: "api".into(),
+            result: SyncResult::Error,
+            upstream: None,
+            commits: 0,
+            ahead: 0,
+            behind: 0,
+            pin_ref: String::new(),
+            detail: Some(SyncDetail::Repo(error.clone())),
+        }));
+        assert_eq!(r.errors, 1);
+        assert!(matches!(&r.failures[0].cause, Cause::Repo(actual) if actual == &error));
     }
 }

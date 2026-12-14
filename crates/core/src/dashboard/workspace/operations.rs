@@ -8,7 +8,7 @@ use super::{WorkspaceScreen, spinner_frame};
 use crate::dashboard::history::{self, Cause, Failure};
 use crate::dashboard::keys::ActionId;
 use crate::dashboard::work::{Outcome, Work, WorkKind};
-use crate::dashboard::{Notice, Session, Severity};
+use crate::dashboard::{BatchNotice, Notice, Session, Severity};
 
 mod run;
 
@@ -48,6 +48,7 @@ impl Operation {
                 severity,
                 text,
                 hidden_on: None,
+                batch: None,
             },
             Duration::from_secs(6),
         );
@@ -81,6 +82,18 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    fn batch(&self) -> BatchNotice {
+        let (_, text) = self.summary();
+        let status = text.lines().next().unwrap_or_default().to_owned();
+        let mut exceptions: Vec<_> = self.exceptions.iter().collect();
+        exceptions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        BatchNotice {
+            status,
+            rows: exceptions.into_iter().map(|(_, row)| row.clone()).collect(),
+            processed: self.processed,
+        }
+    }
+
     fn exception(&mut self, target: &str, reason: &str, error: bool) {
         if error {
             self.errors += 1;
@@ -174,6 +187,7 @@ impl WorkspaceScreen {
             session.init.reconciled();
         }
         let (severity, text) = report.summary();
+        let batch = report.batch();
         for failure in report.failures {
             history::record_notified(session, failure);
         }
@@ -184,6 +198,7 @@ impl WorkspaceScreen {
                 severity,
                 text,
                 hidden_on: None,
+                batch: Some(batch),
             },
             Duration::from_secs(6),
         );

@@ -76,6 +76,8 @@ pub trait IntegrateCheckout {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Advanced {
     Pin(PinOutcome),
+    /// A branch pin held back by local changes, retaining the normal pin-error outcome.
+    DirtyPin(PinOutcome),
     Integrated(Integration),
 }
 
@@ -125,7 +127,7 @@ pub fn advance(
 
     let dirty = !git::clean(programs, tracer, name, &path)?;
     if dirty && !autostash {
-        return Ok(Advanced::Pin(outcome(
+        return Ok(Advanced::DirtyPin(outcome(
             name,
             PinResult::PinError,
             format!(

@@ -20,7 +20,7 @@ pub struct ExtensionManifest {
     pub agents_dir: Option<Result<String, ConfigValue>>,
     /// String-valued hooks in file order, including empty strings and unknown names.
     pub hooks: Vec<(String, String)>,
-    /// Legacy service registrations must not reactivate unsafe teardown hooks.
+    /// Legacy service registrations must not reactivate obsolete provider hooks.
     pub legacy_service_registration: bool,
     pub doctor: Option<String>,
     /// Non-empty script paths only; lint ignore declarations belong to their reader.

@@ -318,7 +318,10 @@ fn a_dirty_branch_pin_without_autostash_is_a_pin_error_and_is_not_integrated() {
 
     let (answer, _) = f.advance("main", PullMode::FfOnly, false, &integration);
 
-    let (result, reason) = pin(answer);
+    let Advanced::DirtyPin(outcome) = answer.expect("an answer") else {
+        panic!("expected a dirty pin blocker");
+    };
+    let (result, reason) = (outcome.result, outcome.pin_ref);
     assert_eq!(result, PinResult::PinError);
     assert!(reason.contains("has uncommitted changes"), "{reason}");
     assert!(!integration.ran.get());

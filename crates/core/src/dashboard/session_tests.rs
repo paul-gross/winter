@@ -1703,6 +1703,7 @@ fn a_newer_notice_is_drawn_below_an_older_one() {
     for text in ["older", "newer"] {
         let notice = Notice {
             hidden_on: None,
+            batch: None,
             severity: Severity::Error,
             title: None,
             text: format!("{text}\u{1b}"),
@@ -1729,6 +1730,7 @@ fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
     let mut notices = Notices::default();
     let notice = Notice {
         hidden_on: None,
+        batch: None,
         severity: Severity::Error,
         title: None,
         text: text_of_notice.to_owned(),
@@ -1745,6 +1747,48 @@ fn drawn_notice(width: u16, height: u16, text_of_notice: &str) -> Vec<String> {
         .lines()
         .map(|row| row.trim_end().to_owned())
         .collect()
+}
+
+#[test]
+fn batch_notices_reserve_footer_and_count_only_visible_rows() {
+    for (width, height, expected_shown) in [(120, 36, 10), (60, 10, 3)] {
+        let batch = super::BatchNotice {
+            status: "Failed".into(),
+            rows: (0..13)
+                .map(|i| format!("repo{i:02}: {}", "a long reason ".repeat(20)))
+                .collect(),
+            processed: 27,
+        };
+        let mut notices = Notices::default();
+        notices.notify(
+            Duration::ZERO,
+            Notice {
+                hidden_on: None,
+                batch: Some(batch),
+                severity: Severity::Error,
+                title: None,
+                text: String::new(),
+            },
+            Duration::from_secs(5),
+        );
+        let mut terminal = ratatui_core::terminal::Terminal::new(
+            ratatui_core::backend::TestBackend::new(width, height),
+        )
+        .unwrap();
+        terminal
+            .draw(|frame| draw_notices(frame, notices.open(Duration::ZERO)))
+            .unwrap();
+        let screen = text(terminal.backend().buffer());
+        assert!(screen.contains("Failed"), "{screen}");
+        assert!(
+            screen.contains(&format!(
+                "27 processed · {} additional exceptions",
+                13 - expected_shown
+            )),
+            "{screen}"
+        );
+        assert_eq!(screen.matches("repo").count(), expected_shown, "{screen}");
+    }
 }
 
 #[test]

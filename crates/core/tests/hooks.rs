@@ -633,7 +633,7 @@ fn stream_faults_have_no_completion_and_continue_without_retry() {
 }
 
 case!(
-    legacy_service_destroy_hooks_are_inert,
+    legacy_service_hooks_are_inert,
     legacy_service_destroy_fixture,
     {
         let f = Fixture::new(&config(&[
@@ -641,19 +641,21 @@ case!(
             "provider",
             "implementer",
             "metadata",
+            "implements_metadata",
             "current",
         ]));
         for (name, registration) in [
-            ("orchestrator", "orchestrate_services = 'old.sh'\n"),
+            ("orchestrator", "orchestrate_services = false\n"),
             ("provider", "[provides]\nservice = 'docker'\n"),
             ("implementer", "[implements]\nservice = 'tmux'\n"),
             ("metadata", "[provides]\nother = 'value'\n"),
+            ("implements_metadata", "[implements]\nother = 'value'\n"),
             ("current", ""),
         ] {
             f.manifest(
                 name,
                 &format!(
-                    "{registration}\n[hooks]\non_env_init = 'hook'\non_env_destroy = 'hook'\n"
+                    "{registration}\n[hooks]\non_env_init = 'hook'\non_env_destroy = 'hook'\non_workspace_reconcile = 'hook'\n"
                 ),
             );
             f.script(name, "exit 0");
@@ -662,23 +664,22 @@ case!(
             name: "alpha",
             index: 1,
         };
-        let (ok, init) = f.collect(&f.programs, HookPhase::OnEnvInit, scope);
-        assert!(ok);
-        assert_eq!(
-            init.iter()
-                .filter(|e| matches!(e, InitEvent::CmdStarted { .. }))
-                .count(),
-            5
-        );
-        let (ok, destroy) = f.collect(&f.programs, HookPhase::OnEnvDestroy, scope);
-        assert!(ok);
-        let started: Vec<_> = destroy
-            .iter()
-            .filter_map(|e| match e {
-                InitEvent::CmdStarted { repo, .. } => Some(repo.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(started, ["metadata", "current"]);
+        for (phase, scope) in [
+            (HookPhase::OnEnvInit, scope),
+            (HookPhase::OnEnvDestroy, scope),
+            (HookPhase::OnWorkspaceReconcile, HookScope::Workspace),
+        ] {
+            let (ok, events) = f.collect(&f.programs, phase, scope);
+            assert!(ok);
+            let started: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    InitEvent::CmdStarted { repo, .. } => Some(repo.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(started, ["metadata", "implements_metadata", "current"]);
+            assert_eq!(events.len(), 9);
+        }
     }
 );

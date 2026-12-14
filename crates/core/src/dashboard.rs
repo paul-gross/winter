@@ -403,14 +403,6 @@ impl Dashboard<'_, '_, '_> {
             };
             let transition = top.on_action(action, &mut self.session, &mut self.work);
             self.apply(transition);
-            if self
-                .stack
-                .get(self.active)
-                .is_some_and(|screen| screen.modal())
-            {
-                self.keys.cancel_pending();
-                break;
-            }
         }
         fired
     }
@@ -442,12 +434,6 @@ impl Dashboard<'_, '_, '_> {
         let Some(top) = self.stack.get_mut(self.active) else {
             return;
         };
-        if top.modal() {
-            if let Some(transition) = top.on_key(key, &mut self.session, &mut self.work) {
-                self.apply(transition);
-            }
-            return;
-        }
         let fed = self
             .keys
             .feed(top.kind(), key, self.session.clock.monotonic());
@@ -483,16 +469,6 @@ impl Dashboard<'_, '_, '_> {
             };
             moved |= !matches!(transition, Transition::Stay);
             self.apply(transition);
-            // A held shortcut can emit both its fallback action and the breaking key.
-            // A dialog opened by that action must get a new terminal event.
-            if self
-                .stack
-                .get(self.active)
-                .is_some_and(|screen| screen.modal())
-            {
-                self.keys.cancel_pending();
-                break;
-            }
         }
     }
 
@@ -702,7 +678,11 @@ fn draw_notices<'a>(frame: &mut Frame<'_>, open: impl DoubleEndedIterator<Item =
                 Style::new().fg(color).add_modifier(Modifier::BOLD),
             ))
         });
-        let text = safe(&notice.text);
+        let batch_text = notice
+            .batch
+            .as_ref()
+            .map(|batch| batch.text(area.width.min(NOTICE_WIDTH).saturating_sub(2), room));
+        let text = safe(batch_text.as_deref().unwrap_or(&notice.text));
         let lines: Vec<Line<'static>> = title
             .into_iter()
             .chain(text.split('\n').map(|line| Line::from(line.to_owned())))
@@ -740,11 +720,6 @@ pub(crate) trait Screen {
     fn id(&self) -> u64;
 
     fn kind(&self) -> ScreenKind;
-
-    /// A confirmation consumes raw input instead of going through the configurable keymap.
-    fn modal(&self) -> bool {
-        false
-    }
 
     /// Changes in the visible body independent of input, completions and the footer.
     fn needs_redraw(&mut self, _last: Duration, _now: Duration) -> bool {
@@ -909,6 +884,58 @@ pub(crate) struct Notice {
     pub severity: Severity,
     pub title: Option<String>,
     pub text: String,
+    pub batch: Option<BatchNotice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BatchNotice {
+    pub status: String,
+    pub rows: Vec<String>,
+    pub processed: usize,
+}
+
+impl BatchNotice {
+    fn text(&self, width: u16, room: u16) -> String {
+        let width = usize::from(width);
+        let footer = |shown: usize| {
+            let remaining = self.rows.len().saturating_sub(shown);
+            if remaining == 0 {
+                format!("{} processed", self.processed)
+            } else {
+                format!(
+                    "{} processed · {remaining} additional exceptions",
+                    self.processed
+                )
+            }
+        };
+        // Reserve the status and footer first; omit blank separators on short screens.
+        let footer_height = wrapped_height(&Line::from(footer(0)), width as u16, room);
+        let status_height = wrapped_height(&Line::from(self.status.clone()), width as u16, room);
+        let spare = room.saturating_sub(footer_height.saturating_add(status_height));
+        let separators = if spare >= 2 { 2 } else { 0 };
+        let shown = self.rows.len().min(10).min(usize::from(spare - separators));
+        let mut lines = vec![self.status.clone()];
+        if separators > 0 {
+            lines.push(String::new());
+        }
+        for row in self.rows.iter().take(shown) {
+            let mut clipped = String::new();
+            for c in safe(row).chars() {
+                let mut candidate = clipped.clone();
+                candidate.push(c);
+                if Line::from(candidate.as_str()).width() > width {
+                    break;
+                }
+                clipped.push(c);
+            }
+            lines.push(clipped);
+        }
+        if separators > 0 {
+            lines.push(String::new());
+        }
+        lines.push(footer(shown));
+        lines.join("\n")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -976,6 +1003,7 @@ mod tests {
             severity: Severity::Information,
             title: None,
             text: text.to_owned(),
+            batch: None,
         }
     }
 

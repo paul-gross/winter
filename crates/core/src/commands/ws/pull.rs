@@ -333,6 +333,7 @@ mod tests {
             ahead: 1,
             behind: 3,
             pin_ref: "v1".to_owned(),
+            detail: None,
         }
     }
 

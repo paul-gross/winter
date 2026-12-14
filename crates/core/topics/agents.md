@@ -9,6 +9,8 @@ writes no files, and does not install or repair harness copies.
 
 The human result shows Code defaults, Global overrides, and an Effective matrix. An inherited effort has no effort
 suffix; a failed cell shows `error`. No adopted agents produces `(no installed agents)`.
+The shipped Codex defaults include `fable` = `gpt-6.3-astra` and `opus` = `gpt-6.2-sol`, intentionally updated from
+the pinned reference. Inspect Code defaults or `agents --json` for the full built-in table; `[model_tiers]` overrides it.
 Successful cells show `[stale]` or `[missing]` when their installed copy differs from the bytes `ws init` would write,
 or is absent or unreadable, respectively. An in-sync copy has no marker. Inspection follows symbolic links.
 
