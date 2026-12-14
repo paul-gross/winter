@@ -8,6 +8,13 @@ use std::path::PathBuf;
 use super::{Backend, Row, Snapshot, State};
 use crate::pattern_match::is_glob;
 
+/// Dashboard operations that resolve a backend again can only use the invocation's client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClientRoute {
+    Invocation,
+    ScopedDocker,
+}
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Address {
     pub scope: String,
@@ -39,6 +46,7 @@ pub(super) struct Instance {
     since: Option<String>,
     session: Option<String>,
     state: State,
+    client: ClientRoute,
 }
 
 impl From<&Row> for Instance {
@@ -48,6 +56,7 @@ impl From<&Row> for Instance {
             since: row.status.since.clone(),
             session: row.session.clone(),
             state: row.status.state,
+            client: row.client,
         }
     }
 }
@@ -92,6 +101,14 @@ impl Row {
             && literal(&self.scope)
             && literal(&self.status.name)
     }
+
+    pub(super) fn uses_invocation_client(&self) -> bool {
+        self.client == ClientRoute::Invocation
+    }
+
+    pub(super) fn can_sample(&self) -> bool {
+        self.uses_invocation_client() && !self.sampling_suspended
+    }
 }
 
 fn literal(value: &str) -> bool {
@@ -127,7 +144,8 @@ mod tests {
             },
             unavailable: None,
             session: None,
-            sample: true,
+            client: ClientRoute::Invocation,
+            sampling_suspended: false,
             usage: None,
             sample_at: None,
             pid: None,
@@ -156,5 +174,19 @@ mod tests {
         snapshot.rows.pop();
         snapshot.rows[0].foreign = true;
         assert!(selected.verify(&snapshot).is_none());
+    }
+
+    #[test]
+    fn a_tmux_pane_does_not_authorize_stopping_or_restarting_its_workload() {
+        let mut row = running();
+        row.backend = Backend::Tmux;
+        let mut snapshot = Snapshot {
+            rows: vec![row],
+            ..Snapshot::default()
+        };
+        use super::super::actions::Action;
+        assert!(Action::available(&snapshot, &snapshot.rows[0]).is_none());
+        snapshot.rows[0].status.state = State::Stopped;
+        assert!(Action::available(&snapshot, &snapshot.rows[0]) == Some(Action::Start));
     }
 }

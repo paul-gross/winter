@@ -1258,10 +1258,8 @@ fn reports_are_posted_on_placement_but_never_shown_or_recorded_in_history() {
         "{}",
         snaps[2]
     );
-    for i in [1] {
-        assert!(snaps[i].contains("all bind"), "{}", snaps[i]);
-        assert!(last_row(&snaps[i]).contains("q Refresh"));
-    }
+    assert!(snaps[1].contains("all bind"), "{}", snaps[1]);
+    assert!(last_row(&snaps[1]).contains("q Refresh"));
 }
 
 #[test]

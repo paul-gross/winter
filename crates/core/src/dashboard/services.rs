@@ -78,7 +78,8 @@ struct Row {
     status: ServiceStatus,
     unavailable: Option<String>,
     session: Option<String>,
-    sample: bool,
+    client: inventory::ClientRoute,
+    sampling_suspended: bool,
     usage: Option<metrics::Usage>,
     sample_at: Option<Duration>,
     pid: Option<u32>,
@@ -576,7 +577,7 @@ impl Screen for Services {
                     }
                     if let Some(index) = index {
                         // Only a fresh status can re-admit this instance, even if its handle survives.
-                        self.data.rows[index].sample = false;
+                        self.data.rows[index].sampling_suspended = true;
                         self.data.rows[index].usage = None;
                         self.data.rows[index].sample_at = None;
                         self.data.rows[index].pid = None;

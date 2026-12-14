@@ -162,7 +162,7 @@ impl Detail {
     }
 
     fn can_stream(&self, row: &Row) -> bool {
-        !self.replica && row.can_target() && row.sample
+        !self.replica && row.can_target() && row.can_sample()
     }
 
     pub(super) fn row<'a>(&self, data: &'a Snapshot) -> Option<&'a Row> {

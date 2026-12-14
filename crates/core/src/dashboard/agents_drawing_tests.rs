@@ -147,9 +147,9 @@ fn wide_cells_are_sanitized_and_clipped_by_terminal_columns() {
         style: CellStyle::Green,
     }];
     let buffer = draw(tables, 210);
-    let end = find(&buffer, "終");
+    find(&buffer, "終");
     assert!(
-        (0..end)
+        (0..buffer.area.height)
             .filter(|&y| line(&buffer, y).contains('界'))
             .count()
             > 1

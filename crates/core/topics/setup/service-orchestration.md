@@ -47,7 +47,8 @@ stderr naming the key and the file.
 ### Projects and ownership
 
 A scope runs as the compose project `<prefix>-<scope>`, such as `myapp-alpha` or `myapp-workspace`. A container is the
-workspace's only when its compose-file label holds the scope's compose file; a container of the project with another
+workspace's only when its compose-file label holds the scope's compose file. An absolute path to the same file counts,
+even when it uses a different spelling such as a symbolic link. A container of the project with another
 label is foreign, and every action that meets one exits 1 and changes nothing. When the containers are the workspace's
 after all, such as those created before a compose file moved, remove them by hand with `docker compose -p <project>
 down` or `docker rm -f <id>`; Winter runs neither.

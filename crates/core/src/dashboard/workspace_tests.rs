@@ -278,6 +278,30 @@ fn key(code: KeyCode) -> Key {
     }
 }
 
+#[test]
+fn merging_all_requires_a_separate_confirmation() {
+    run(&Rig::new("repos-as-rows"), |run| {
+        run.open();
+        let asks_confirmation = |screen: &WorkspaceScreen| {
+            screen
+                .own_footer()
+                .iter()
+                .any(|(_, _, label)| *label == "Confirm merge")
+        };
+        run.action("workspace.ws_merge_all");
+        assert!(run.work.idle());
+        assert!(asks_confirmation(&run.screen));
+        run.key(key(KeyCode::Esc));
+        assert!(!asks_confirmation(&run.screen));
+        assert!(run.work.idle());
+
+        run.action("workspace.ws_merge_all");
+        run.key(key(KeyCode::Enter));
+        assert_eq!(run.next().1.kind, WorkKind::Repository);
+        assert!(!asks_confirmation(&run.screen));
+    });
+}
+
 fn wait_for_config(files: &SessionFiles, previous_reads: usize) {
     for _ in 0..1_000_000 {
         if files

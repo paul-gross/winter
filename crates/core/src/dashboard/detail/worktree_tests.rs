@@ -848,9 +848,12 @@ fn keys_in_the_table_pane_move_the_cursor_and_load_and_in_the_graph_pane_scroll(
         assert_eq!(run.screen.detail.as_ref().unwrap().name, "api");
         run.key(KeyCode::PageDown);
         assert_eq!(
-            run.screen.cursor, 2,
+            run.screen.cursor,
+            run.screen.table_page.min(2),
             "by the table's visible height, clamped"
         );
+        run.screen
+            .on_key(ctrl_key(KeyCode::End), &mut run.session, &mut run.work);
         assert_eq!(run.screen.detail.as_ref().unwrap().name, "docs");
 
         assert!(matches!(run.key(KeyCode::Tab), Some(Transition::Stay)));

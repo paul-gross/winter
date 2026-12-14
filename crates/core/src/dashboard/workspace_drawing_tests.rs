@@ -2,26 +2,6 @@
 
 use super::*;
 
-impl Rig {
-    fn many_environments() -> Self {
-        let mut files = MemoryFiles::default().with(CONFIG, PROJECTS.as_bytes());
-        let mut state = String::from("[env_index]\n");
-        for i in 1..=14 {
-            let name = format!("environment{i:02}");
-            state.push_str(&format!("{name} = {i}\n"));
-            files = files.with(&format!("/ws/{name}/api/.git"), b"gitdir: /elsewhere\n");
-        }
-        files = files.with(STATE, state.as_bytes());
-        Self {
-            files: SessionFiles::over(files),
-            programs: Git::default(),
-            host: MemoryHost::default(),
-            env: ProcessEnv::from_vars([]),
-            stop: AtomicBool::new(false),
-        }
-    }
-}
-
 fn lines(buffer: &Buffer) -> Vec<String> {
     (0..45)
         .map(|y| (0..160).map(|x| buffer[(x, y)].symbol()).collect())

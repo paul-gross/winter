@@ -17,6 +17,7 @@ binding is native only when its key occurs nowhere in that screen's resolved mul
 takes precedence over a conflicting native binding when the screen uses that key. If the key occurs anywhere in a
 multi-key binding, including a non-prefix position, the single-key action is instead dispatched before screen navigation.
 Sequence prefixes are also matched before screen keys and can intercept a navigation key.
+A numeric tab shortcut runs only if the current screen and keymap leave the key unhandled.
 
 ### Workspace
 
@@ -24,8 +25,18 @@ The screen the dashboard opens on: a table of the standalone repositories, a gri
 environment, a legend, and the services of each environment.
 
 - `r`: refresh now.
-- `F`, `I`, `P`, `M`: fetch all, initialize all, pull all, or fast-forward worktrees toward their configured main branches.
-  These requests run in the background and can change repositories or run workspace setup.
+- `F`: fetch across project, standalone, and extension repositories.
+- `I`: initialize or reconcile the workspace and its feature environments, including configured setup.
+- `P`: pull configured upstreams across the workspace, including standalone repositories.
+- `M`: ask to merge each repository's configured main branch into feature worktrees, including pinned worktrees, and
+  standalone repositories. Press Enter to confirm or Esc to cancel. Pull and merge are fast-forward only and do not
+  autostash. These operations run in the background.
+
+In older versions `M` opened Agent Matrix. Use `3` now; `M` can change repositories. Use `4` for Diagnostics.
+
+See `winter-workspace context ws/fetch`, `winter-workspace context ws/init`, `winter-workspace context ws/pull`, and
+`winter-workspace context ws/merge` for the underlying commands.
+
 - `t`: change the grid layout, until the dashboard ends; the configuration is not written.
 - `q`: quit.
 - Enter: open the repository of the table's row, or the environment of the grid's cell.
@@ -52,19 +63,27 @@ The detail of one standalone or source checkout.
 
 The service inventory shows workspace and feature services. Tab changes section, the arrows select a service,
 and Enter opens its details. `u` starts, `d` stops, and `R` restarts one selected service when the observed state
-allows it. The dashboard checks the selection again before acting.
+allows it. The service must be declared and unambiguous in its scope. The dashboard checks the selection again
+before acting.
+It refuses lifecycle actions on Docker services with scope-specific client overrides, and refuses stop or restart on
+running tmux workloads because the pane address cannot identify which workload is running. The service commands remain
+available for explicit provider operations from the shell.
 
 Details show the service's available CPU and memory history, provider information, and a bounded stream of logs
-when the service can be followed. Scroll to pause the log view, press `f` to resume following, or Esc to return
-to the inventory. `r` refreshes service status.
+when the service can be followed. Logs require a verified, uniquely addressable service; multiple replicas and services
+whose ownership cannot be verified cannot be followed. Vertical scrolling pauses the view; Left and Right pan sideways.
+Press `f` to resume, or Esc or `q` to return to the inventory. `q` from the inventory quits; `r` refreshes status.
 
 ### Agent view
 
-Agent Matrix shows the same three tables as `winter-workspace agents`: code defaults, global overrides, and
+Agent Matrix reads extension manifests and agent definitions and uses the same table format as `winter-workspace agents`:
+code defaults, global overrides, and
 the effective agent matrix. It shows `[stale]` or `[missing]` beside affected copies, any overrides matching no
 installed agent, and the legend. Opening the view and `r` reread the configuration and copies without writing them.
 A load error appears in the view
 and is kept in Diagnostics; a refresh keeps the viewport where possible.
+The dashboard's read-only matrix tolerates the legacy string form of `orchestrate_services`; strict agent inspection
+and workspace initialization can still reject that manifest.
 
 `i` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
 and run setup commands. Only one run at a time is allowed per session. The run is non-interactive: the dashboard hides
@@ -92,10 +111,16 @@ Session failures appear newest first. Enter opens the selected failure; Esc or `
 An active screen's new failure may also be shown for a few seconds at the bottom right. A matrix load failure discarded
 after its screen closes or a newer request supersedes it is recorded in history without a notice.
 
+### Winter
+
+The Winter tab shows animated snow. `h` and `l` change its direction; `j` slows it down and `k` speeds it up.
+`[tui.dashboard] winter_fps` sets the target frame rate at launch. It accepts integers from 1 through 120 and falls
+back to 60 when absent or invalid.
+
 ## Keybindings
 
-`[keybindings]` rebinds the actions below. Each is bound on one screen, and its footer label is what the footer of that
-screen shows for it, where it shows it.
+`[keybindings]` rebinds the actions below. The two `workspace.jump_*` bindings also apply in Environment detail.
+The footer shows a label when the screen exposes that action as a native binding.
 
 | Action | Screen | Default | Footer |
 | ------ | ------ | ------- | ------ |
@@ -124,8 +149,8 @@ screen shows for it, where it shows it.
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
 | `agent_matrix.ws_init` | Agent view | `i` | ws init |
 
-`agent_matrix.ws_init` runs `winter-workspace ws init`, which can change the workspace. An id that starts with `plugin.`
-is ignored without a report, since the dashboard loads no extension.
+`agent_matrix.ws_init` runs `winter-workspace ws init`, which can change the workspace.
+Keybindings whose ids start with `plugin.` are ignored without a report; extensions do not register dashboard actions.
 An empty default means there is no binding until you configure one.
 
 ```toml
@@ -173,8 +198,9 @@ Three problems are reported, each in a notice titled `keybindings` when the scre
 else is: a key the terminal never sends, or one the screen takes first, has no report. No report discards another
 binding.
 
-- An invalid key spec, and the action keeps its default:
+- An invalid key spec uses the default and reports
   `keybindings: action '<id>': invalid key spec '<spec>' (<reason>); using default '<default>'`.
+  An action with no default stays unbound.
 - An unknown action id, reported on the workspace screen: `keybindings: unknown action id '<id>' in config; ignored`.
 - Actions of one screen on the same key: `keybindings: <id>, <id> all bind '<key>'; only <id> takes effect`.
 
@@ -188,6 +214,10 @@ resolves to `repos-as-rows` with no environment; otherwise to `list` with one pr
 projects than environments, and to `repos-as-columns` in every other case. `winter-workspace ws status --json` reports
 the configured and the resolved layout in its `dashboard` block, without the dashboard.
 
+`[tui.dashboard] standalone_max_rows` caps the visible data rows of the standalone repository table. It defaults
+to 11, accepts integers from 1 through 65,534, and rejects invalid values when loading configuration. Restart
+the dashboard to use a different cap.
+
 ## Legend
 
 - `+N`: ahead of the main branch. `-N`: behind it.
@@ -195,7 +225,8 @@ the configured and the resolved layout in its `dashboard` block, without the das
 - `[+N, -N]`: ahead of and behind the tracked branch, where that is not the main branch.
 - `[+]`: the tracked branch is not pushed yet.
 - `·`: clean. `-`: the environment does not hold the repository. `?`: it cannot be read.
-- The badge beside an environment summarizes the latest service inventory for that scope.
+- The badge beside an environment summarizes its observed workloads: `●` all running, `○` all stopped, `◐` a mix,
+  or `—` unknown or no workloads observed. Workspace services and interactive utility panes do not count.
 
 ## Freshness
 

@@ -101,7 +101,7 @@ pub(super) fn stream(
         Ok(verified) => verified,
         Err(error) => return sink.push(&format!("Logs unavailable: {error}")),
     };
-    if !row.sample || (ports.cancelled)() {
+    if !row.uses_invocation_client() || (ports.cancelled)() {
         return sink.push(UNVERIFIED);
     }
 

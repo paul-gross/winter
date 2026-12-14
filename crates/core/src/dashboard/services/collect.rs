@@ -4,7 +4,10 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use super::{Problem, Row, Snapshot, Update, inventory::Selection};
+use super::{
+    Problem, Row, Snapshot, Update,
+    inventory::{ClientRoute, Selection},
+};
 use crate::config_load;
 use crate::config_model::Workspace;
 use crate::dashboard::work::{Outcome, WorkerPorts};
@@ -275,7 +278,12 @@ pub(super) fn read(
                         status,
                         unavailable: None,
                         session: scope.session.clone(),
-                        sample: backend != Backend::Docker || local_client,
+                        client: if backend == Backend::Docker && !local_client {
+                            ClientRoute::ScopedDocker
+                        } else {
+                            ClientRoute::Invocation
+                        },
+                        sampling_suspended: false,
                         usage: None,
                     });
                 }
@@ -354,7 +362,8 @@ pub(super) fn read(
                     },
                     unavailable: Some(reason),
                     session: None,
-                    sample: false,
+                    client: ClientRoute::Invocation,
+                    sampling_suspended: false,
                     usage: None,
                 });
             }

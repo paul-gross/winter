@@ -26,7 +26,7 @@ impl Target {
         let handle = row.status.handle.as_ref().filter(|h| !h.is_empty())?;
         if row.status.state != State::Running
             || row.foreign
-            || !row.sample
+            || !row.can_sample()
             || row.unavailable.is_some()
             || (row.backend == Backend::ProcessCompose && !matches!(handle.parse::<u32>(), Ok(1..)))
         {

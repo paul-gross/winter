@@ -4586,366 +4586,65 @@ t send-keys -t d Enter
 
 The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each create the worktrees of `api` and `web`.
 
-1. **Screens, keys, and the restored terminal.**
+1. **Tabs, details, scrolling, and terminal restoration.** Take a workspace snapshot before the first launch and after
+   quitting. Include file names, links, file hashes, and Git index metadata. Use `launch tabs`, then capture `shot tabs-1`.
+   Repositories is selected. Check the root and standalone repositories, the feature environments, the legend, and the
+   footer with `r`, `F`, `I`, `P`, `M`, `t`, and `q`. Refresh with `r`: the footer shows work in progress or resets to
+   `30s`. Resize to 140×40 and then to 60×20. The footer stays on the last row. `t` cycles layouts without a config edit.
 
-   ```bash
-   snapshot_fresh() {
-     (cd "$ws" && find . -printf '%y %p %l\n' | LC_ALL=C sort
-      cd "$ws" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
-      cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | LC_ALL=C sort)
-   }
-   snapshot_fresh >"$evidence/first-session.before"
-   launch keys; shot 1-open 0
-   t resize-window -t d -x 140 -y 40; shot 1-resized
-   t send-keys -t d t; shot 1-t1; t send-keys -t d t; shot 1-t2; t send-keys -t d t; shot 1-t3
-   t send-keys -t d t; shot 1-t4
-   t send-keys -t d r; shot 1-r 0.3; shot 1-r-done 1.5
-   t send-keys -t d L; shot 1-history; t send-keys -t d q; shot 1-history-q
-   t send-keys -t d Enter; shot 1-repository; t send-keys -t d q; shot 1-repository-q
-   t send-keys -t d Tab Enter; shot 1-environment; t send-keys -t d q; shot 1-environment-q
-   t send-keys -t d M; shot 1-M; t send-keys -t d q; shot 1-M-q; same 1-environment-q 1-M-q
-   t send-keys -t d q; ended keys
-   snapshot_fresh >"$evidence/first-session.after"
-   cmp "$evidence/first-session.before" "$evidence/first-session.after"
-   launch redirected ">$(printf %q "$evidence/redirected.stdout")"; shot 1-redirected 0
-   t send-keys -t d q; ended redirected; wc -c <"$evidence/redirected.stdout"
-   ```
+   Use `t send-keys -t d 2` through `5`, taking a capture after each key. Verify Services, Agent Matrix, Diagnostics, and
+   Winter respectively; `1` returns to Repositories. Press Enter on the standalone selection and Tab then Enter on a
+   feature selection; capture each drilldown and use `q` to return. In Diagnostics, Enter opens a selected failure, and
+   Esc closes details. On Winter, `h`/`l` steer the snow and `j`/`k` set its speed. Observe across multiple frames.
+   At a narrow width, check Agent Matrix horizontal panning and vertical scrolling; the legend remains visible.
 
-   The first-session snapshots must compare equal, including Git index hashes, inodes, and timestamps. The first
-   snapshot precedes the very first dashboard launch, not a warmed-up session; retain both as evidence.
+   Press `q` from Repositories. `ended tabs` shows exit 0 and identical terminal settings; `alternate=0` and `cursor=1`.
+   The workspace snapshots agree. Launch again with stdout redirected (`launch redirected ">$(printf %q "$evidence/redirected.stdout")"`)
+   and quit with Ctrl+Q. The pane shows the dashboard while running, the redirected file is empty, and modes are restored.
+   Repeat with Ctrl+C from Diagnostics. For SIGINT, launch again and identify the owned dashboard child of `#{pane_pid}`;
+   confirm its executable is `$B` before sending SIGINT to that child only. Expect exit 130 and the same restoration.
 
-   `1-open` is the workspace screen: the header `Winter Dashboard`, the table of `workspace`, `lib`, and `kit`, the grid
-   `Feature Repositories — auto→repos-as-columns` with `Alpha ○` and `Beta ○`, the legend, `Services  ○ alpha  ○ beta`,
-   and on the last row the footer `r Refresh  L Log  t Cycle layout  M Agent matrix  q Quit`, with a countdown such as `28s` at the end
-   of the legend. Its flags read `alternate=1 mouse=0 cursor=0`. `1-resized` is the same screen drawn 140 columns wide,
-   the footer still on the last row. `t` names the layouts `repos-as-columns`, `repos-as-rows`, `list`, and then
-   `auto→repos-as-columns` again. `r` refreshes at once: the countdown of `1-t4` is below `30s`, and `1-r` shows
-   `refreshing…` while the refresh runs or `30s` once it has ended. `L` opens the failure history,
-   `No errors captured in this session.` over the footer `q Back  c Clear  r Refresh`, and `q` comes back. Enter opens
-   the repository screen of `workspace`, the table's first row, and Tab then Enter the environment screen
-   `Alpha ○`, both over the footer `r Refresh  L Log  q Back`, and `q` comes back from each. `M` opens the agent view;
-   its `q` returns to the same overview (`same`), and the next `q` quits. After `q` the dashboard ended: `exit=0`, `stty same`, `alternate=0` and `cursor=1`, and the last line of the
-   pane is the prompt `$`. Started with stdout redirected, `1-redirected` is the workspace screen on the pane, `q`
-   ends it the same way, and the redirected file holds 0 bytes.
+2. **Input isolation, escaped text, and launch refusals.** In Repositories check that `lib`'s commit shows
+   `esc ^[]0;x^G end` and `#{pane_title}` is unchanged across launch and quit. Paste `q` through `t paste-buffer -p` and
+   send one SGR mouse click; compare the pane captures and require `mouse=0` and a still-open dashboard. A typed `q`
+   quits. Run outside the fixture without a workspace or controlling terminal using separate scratch directories,
+   capturing exit and diagnostics; also check a malformed configuration in the fixture, then restore `config.good`.
 
-2. **Quit keys and an interrupt.**
+3. **Service inventory and detail.** Start `alpha` through `run up service up alpha`, and confirm the marked session
+   through `w list-sessions`. Inspect the `2` tab and the matching `1` badge after the service poll. Stop the session
+   with `run down service down alpha`; collect the same observations after refresh. A feature pane needs `winter env`
+   on its shell path to start its workload. For a self-contained follow exercise, first stop the feature sessions, save
+   the provider declaration, and change the ticker's `scope` from `project` to `workspace` in the fixture. Use
+   `run start-workspace service up workspace`, then in Services use `r` and wait for `ticker` to show `running`.
+   Enter its detail. Capture the process sample and a timestamp printed by `date` in the Logs pane. Up pauses; `f`
+   resumes. Esc closes detail; allow the terminal's Esc disambiguation timeout before the next key.
+   Try `d` and `R` on the running tmux row and verify they refuse without stopping the workload. Stop it through
+   `run stop-workspace service down workspace`, refresh, and use `u` on the stopped row. Capture feedback and the
+   observed service state separately. Stop the workspace service again and restore the saved fixture declaration.
 
-   ```bash
-   launch ctrl-c; t send-keys -t d L; shot 2-history; t send-keys -t d C-c; ended ctrl-c
-   launch ctrl-q; t send-keys -t d Tab Enter; shot 2-environment; t send-keys -t d C-q; ended ctrl-q
-   launch sigint
-   pid=$(pgrep -P "$(t display -p -t d '#{pane_pid}')" -f "^$B dashboard\$"); echo "pid=$pid"
-   test -n "$pid" && kill -INT "$pid"; ended sigint
-   ```
+4. **Repository operations, only in the disposable fixture.** From Repositories send `F`, `I`, `P`, and `M` one at a
+   time, waiting for and recording each completion. On `M`, first cancel with Esc and compare refs, then reopen the
+   confirmation and press Enter. Use the fixture's bare repositories, never a live remote.
+   Capture the refs, checkout state, and generated agent copies before and after. `F` refreshes remotes; `I` reconciles
+   the fixture; `P` and `M` are fast-forward only. Record skipped or refused targets through Diagnostics. All four
+   commands leave the terminal responsive and cannot both mutate the workspace at the same time. For a refusal case,
+   make one selected repository diverge locally and verify an operation reports the refusal without overwriting it.
 
-   `2-history` is the failure history and `2-environment` the environment screen. Ctrl+C and Ctrl+Q each end the
-   dashboard from them with `exit=0`. `pid` is one process id, and `kill -INT` of it ends the dashboard with
-   `exit=130`. Each ending reads `stty same`, `alternate=0` and `cursor=1`, and the prompt.
+5. **Repository freshness and settings.** In the fixture add or remove a declared project, refresh with `r`, and verify
+   the overview changes while an existing drilldown still uses the launch configuration. Break configuration and verify
+   the last good overview and a new diagnostic; restore it and refresh. Relaunch with `standalone_max_rows = 1` under
+   `[tui.dashboard]` and verify the standalone table shows at most one data row even on a tall terminal. Change it back
+   and verify the cap changes only after reopening. Check `winter_fps` with 1 then 60 across launches while the Winter
+   tab is visible. Check `run topic context dashboard` against these observations.
 
-3. **Escaped text and the title.**
+6. **Agent Matrix and reconciliation.** Use `3`, not `M`. Check code defaults, local overrides, the effective matrix,
+   unmatched overrides, and `[missing]`/`[stale]` with the staged copies from setup. Edit the fixture's local model,
+   refresh with `r`, and verify the value appears; corrupt the config, ensure the last good matrix remains, and verify
+   the error in Diagnostics. Restore config and recover. Use `i` to reconcile the fixture, observe progress while
+   switching tabs, and verify the copies and refreshed matrix. Keep snapshots of the staged copies and the generated
+   copies, and record reconciliation notices and any diagnostics.
 
-   ```bash
-   launch title; shot 3-open
-   grep -F 'esc ^[]0;x^G end' "$evidence/screen-3-open.txt"
-   t send-keys -t d q; ended title
-   cat "$evidence/flags-title-before.txt" "$evidence/flags-3-open.txt"
-   ```
-
-   The row of `lib` shows the latest commit as `esc ^[]0;x^G end`, and `grep` finds it. The `title=` of the three flag
-   lines is the same: before the launch, while the commit is drawn, and after the quit.
-
-4. **Service state.**
-
-   ```bash
-   launch services
-   run up service up alpha; cat "$evidence/up.exit" "$evidence/up.stderr"; w list-sessions
-   shot 4-up; t send-keys -t d r; shot 4-up-r 2
-   run down service down alpha; cat "$evidence/down.exit" "$evidence/down.stderr"; w list-sessions
-   shot 4-down; t send-keys -t d r; shot 4-down-r 2
-   for f in 4-up 4-up-r 4-down 4-down-r; do echo "$f"; grep -e 'Alpha' -e '^Services' "$evidence/screen-$f.txt"; done
-   t send-keys -t d q; ended services
-   ```
-
-   `service up alpha` exits 0, and stderr names the session `md-alpha`; `list-sessions` lists it. `4-up` still shows
-   `Alpha ○` and `○ alpha`: the state is read at a refresh. After `r`, `4-up-r` shows `Alpha ●` in the grid and
-   `● alpha` under Services. `service down alpha` exits 0, `md-alpha` is no longer listed, and after `r`, `4-down-r`
-   shows `Alpha ○` and `○ alpha` again. The dashboard ends with `exit=0` and `stty same`.
-
-5. **Refusals at launch.**
-
-   ```bash
-   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
-   launch malformed; ended malformed; grep -v '^ *$' "$evidence/screen-malformed-after.txt"
-   cp "$base/config.good" "$ws/.winter/config.toml"
-   (cd "$ws" && "${pin[@]}" setsid -w "$B" dashboard </dev/null) >"$evidence/setsid.stdout" 2>"$evidence/setsid.stderr"
-   printf '%s\n' "$?" >"$evidence/setsid.exit"
-   cat "$evidence/setsid.exit" "$evidence/setsid.stderr"; wc -c <"$evidence/setsid.stdout"
-   ```
-
-   The malformed configuration ends the launch with `exit=1`, `stty same`, `alternate=0` and `cursor=1`, and the pane
-   holds the configuration error, naming `.winter/config.toml` and its TOML parse error, and the prompt, with nothing of
-   the dashboard drawn. `setsid -w` exits 1, with stderr `error: the dashboard needs a terminal` and 0 bytes on stdout.
-
-6. **A paste and a click.**
-
-   ```bash
-   launch input; shot 6-open
-   t set-buffer -b input q; t paste-buffer -p -d -b input -t d; shot 6-paste; same 6-open 6-paste
-   t send-keys -t d -l "$(printf '\033[<0;10;5M\033[<0;10;5m')"; shot 6-click; same 6-paste 6-click
-   cat "$evidence"/flags-6-*.txt
-   t send-keys -t d q; ended input
-   ```
-
-   The pasted `q` does not quit, and both `same` lines print: the paste and the click change nothing. Every flag line
-   reads `mouse=0`: mouse reporting is never on, so a click by hand is never reported either. The `q` typed afterwards
-   ends the dashboard with `exit=0`.
-
-7. **Freshness, and the topic.**
-
-   ```bash
-   launch fresh
-   run gamma ws init gamma; cat "$evidence/gamma.exit"
-   shot 7-gamma; t send-keys -t d r; shot 7-gamma-r 2
-   grep -c Gamma "$evidence/screen-7-gamma.txt" "$evidence/screen-7-gamma-r.txt"
-   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
-   t send-keys -t d r; shot 7-broken-r 2; shot 7-broken-later 6
-   cp "$base/config.good" "$ws/.winter/config.toml"
-   t send-keys -t d L; shot 7-history; t send-keys -t d q; t send-keys -t d q; ended fresh
-   run topic context dashboard; cat "$evidence/topic.exit"; sed -n '/^## Freshness/,$p' "$evidence/topic.stdout"
-   ```
-
-   `ws init gamma` exits 0. `Gamma` is absent from `7-gamma` and present in `7-gamma-r`: the new environment appears at
-   the refresh. With the configuration broken, `7-broken-r` shows a notice at the bottom right, headed `config error`,
-   with the parse error, over the footer, which stays on the last row; the grid still shows `Gamma` from the last good
-   configuration. In `7-broken-later` the notice is gone. The failure history lists the failure of
-   `WorkspaceScreen.refresh(config)`. The dashboard ends with `exit=0`. `context dashboard` exits 0, and its Freshness
-   section agrees with what the steps showed: the refresh every 30 seconds and at once on `r`, environments created
-   taking effect at the next refresh, a configuration that a refresh cannot load leaving the last good in use and
-   recorded in the failure history, and one that cannot be loaded at launch ending the command. It claims nothing the
-   run contradicted.
-
-8. **Agent view.** Setup stages generated copies outside the workspace, with the corresponding mapping held fixed.
-   Claude begins in sync; Codex and OpenCode are missing. After the local mapping edit, install the staged Codex copy,
-   generated using that edited mapping. Require the stated states from `agents --json`; do not fabricate rendered copies.
-   Record snapshots outside the workspace around each observation. Edits between snapshots are intentional.
-
-   ```bash
-   agent_snapshot() {
-     (cd "$ws" && find . -printf '%y %p %l\n' | LC_ALL=C sort
-      cd "$ws" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
-      cd "$ws" && find . -type f -printf '%p %i %s %T@ %C@\n' | LC_ALL=C sort)
-   }
-   copy="$ws/.claude/agents/kit-rev.md"
-   test -f "$copy" && test ! -L "$copy" || echo 'FAIL: staged Claude copy missing'
-   run agents-before agents; run agents-before-json agents --json
-   jq -e '
-     [.agents[] | select(.extension == "kit" and .agent == "rev") |
-       {key: .harness, value: .on_disk}] | from_entries ==
-       {"claude": "in_sync", "codex": "missing", "opencode": "missing"}
-   ' "$evidence/agents-before-json.stdout"
-   t resize-window -t d -x 260 -y 60
-   agent_snapshot >"$evidence/agent-open.before"
-   launch agent; t send-keys -t d M; shot agent-open 2
-   agent_snapshot >"$evidence/agent-open.after"
-   cmp "$evidence/agent-open.before" "$evidence/agent-open.after"
-   t resize-window -t d -x 80 -y 24; shot agent-narrow
-   t resize-window -t d -x 260 -y 60
-   cat >"$ws/.winter/config.local.toml" <<'TOML'
-   [model_tiers.opus]
-   codex = "edited-opus"
-   TOML
-   cp "$base/codex.staged" "$ws/.codex/agents/kit-rev.toml"
-   run agents-edited agents; run agents-edited-json agents --json
-   jq -e '
-     [.agents[] | select(.extension == "kit" and .agent == "rev") |
-       {key: .harness, value: .on_disk}] | from_entries ==
-       {"claude": "in_sync", "codex": "in_sync", "opencode": "missing"}
-   ' "$evidence/agents-edited-json.stdout"
-   agent_snapshot >"$evidence/agent-refresh.before"
-   t send-keys -t d r; shot agent-refresh 2
-   agent_snapshot >"$evidence/agent-refresh.after"
-   cmp "$evidence/agent-refresh.before" "$evidence/agent-refresh.after"
-   agent_snapshot >"$evidence/agent-reopen.before"
-   t send-keys -t d q M; shot agent-reopen 2
-   agent_snapshot >"$evidence/agent-reopen.after"
-   cmp "$evidence/agent-reopen.before" "$evidence/agent-reopen.after"
-   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
-   agent_snapshot >"$evidence/agent-error.before"
-   t send-keys -t d r; shot agent-error 2
-   agent_snapshot >"$evidence/agent-error.after"
-   cmp "$evidence/agent-error.before" "$evidence/agent-error.after"
-   agent_snapshot >"$evidence/agent-error-repeat.before"
-   t send-keys -t d r; shot agent-error-repeat 2
-   agent_snapshot >"$evidence/agent-error-repeat.after"
-   cmp "$evidence/agent-error-repeat.before" "$evidence/agent-error-repeat.after"
-   cp "$base/config.good" "$ws/.winter/config.toml"
-   agent_snapshot >"$evidence/agent-repaired.before"
-   t send-keys -t d r; shot agent-repaired 2
-   shot agent-repaired-later 6
-   agent_snapshot >"$evidence/agent-repaired.after"
-   cmp "$evidence/agent-repaired.before" "$evidence/agent-repaired.after"
-   t send-keys -t d q L; shot agent-history
-   t send-keys -t d q M; shot agent-recovered 2
-   t send-keys -t d q q; ended agent
-   cp "$base/local.good" "$ws/.winter/config.local.toml"
-   rm -f "$ws/.codex/agents/kit-rev.toml"
-   run agent-topic context dashboard
-   grep -i -e 'agent matrix' -e 'agent view' "$evidence/agent-topic.stdout"
-   t resize-window -t d -x 140 -y 40
-   ```
-
-   Compare `agents-before` and `agent-open` table by table: code defaults, global overrides, effective matrix,
-   missing copies, unmatched `absent`, and the five legend labels agree, including local `fixture-opus` provenance;
-   the staged Claude copy is not missing or stale. Check `agents-before-json` for the copy state. The wide capture
-   exposes all columns; the narrow capture clips at the right without corrupting the frame.
-   The edited command, refresh, and reopen agree on
-   `edited-opus` and the now in-sync Codex copy without `[missing]`; OpenCode remains missing.
-   Both malformed refreshes show `config error` while retaining those tables; the history names
-   `AgentMatrixScreen.open`. Repair and `r` in the same view clear the error lines in the body and reproduce the edited
-   tables; the existing notice may remain briefly, but is gone in `agent-repaired-later`. Reopening agrees. The
-   dashboard topic explains that `M` opens the agent view. All snapshot comparisons
-   pass, and both `q` keys restore the terminal with exit 0.
-
-   **Focus and viewport.** Capture styles as well as text: the focused cursor row is reversed. Each snapshot pair
-   surrounds observations only; the local configuration edits between pairs are intentional.
-
-   ```bash
-   styled() { shot "$1" "${2:-1}"; t capture-pane -e -p -t d >"$evidence/styled-$1.txt"; }
-   t resize-window -t d -x 260 -y 60
-   launch agent-nav
-   agent_snapshot >"$evidence/nav.before"
-   t send-keys -t d M; styled nav-open 2
-   t send-keys -t d l Right C-NPage; styled nav-fit
-   same nav-open nav-fit
-   t send-keys -t d BTab; styled nav-body
-   t send-keys -t d Tab; styled nav-code
-   t send-keys -t d Tab; styled nav-global
-   t send-keys -t d Tab; styled nav-effective
-   t send-keys -t d Tab; styled nav-wrap
-   t send-keys -t d BTab; styled nav-reverse
-   t send-keys -t d BTab BTab C-End j; styled nav-cross-global
-   t send-keys -t d C-End j; styled nav-cross-effective
-   t send-keys -t d k; styled nav-cross-back
-   t send-keys -t d C-Home j; styled nav-selected
-   t send-keys -t d r; styled nav-retained 2
-   t resize-window -t d -x 80 -y 24
-   styled nav-narrow
-   t send-keys -t d l; styled nav-one-column
-   t send-keys -t d Right; styled nav-two-columns
-   t send-keys -t d C-NPage; styled nav-page-right
-   t send-keys -t d End; styled nav-right
-   t send-keys -t d Home; styled nav-left
-   t resize-window -t d -x 80 -y 10
-   t send-keys -t d BTab BTab End; styled nav-body-end
-   t send-keys -t d Tab; styled nav-reveal
-   agent_snapshot >"$evidence/nav.after"
-   cmp "$evidence/nav.before" "$evidence/nav.after"
-   t resize-window -t d -x 260 -y 60
-   cat >>"$ws/.winter/config.local.toml" <<'TOML'
-   [model_tiers.zeta]
-   codex = "zeta-model"
-   TOML
-   agent_snapshot >"$evidence/nav-zeta.before"
-   t send-keys -t d Tab r; styled nav-zeta-load 2
-   t send-keys -t d C-End; styled nav-zeta-selected
-   agent_snapshot >"$evidence/nav-zeta.after"
-   cmp "$evidence/nav-zeta.before" "$evidence/nav-zeta.after"
-   cp "$base/local.good" "$ws/.winter/config.local.toml"
-   agent_snapshot >"$evidence/nav-clamp.before"
-   t send-keys -t d r; styled nav-clamp 2
-   agent_snapshot >"$evidence/nav-clamp.after"
-   cmp "$evidence/nav-clamp.before" "$evidence/nav-clamp.after"
-   t send-keys -t d q
-   printf '[[project_repository\n' >>"$ws/.winter/config.toml"
-   agent_snapshot >"$evidence/nav-first-error.before"
-   t send-keys -t d M; styled nav-first-error 2
-   agent_snapshot >"$evidence/nav-first-error.after"
-   cmp "$evidence/nav-first-error.before" "$evidence/nav-first-error.after"
-   cp "$base/config.good" "$ws/.winter/config.toml"
-   agent_snapshot >"$evidence/nav-first-recovery.before"
-   t send-keys -t d r; styled nav-first-recovery 2
-   agent_snapshot >"$evidence/nav-first-recovery.after"
-   cmp "$evidence/nav-first-recovery.before" "$evidence/nav-first-recovery.after"
-   t send-keys -t d q q; ended agent-nav
-   t resize-window -t d -x 140 -y 40
-   ```
-
-   On the wide frame, the initial reversed row is the first code default. Tab cycles body, code, global, effective,
-   body; BackTab reverses the chain. From the last code row `j` selects the first global row; from the last global row
-   `j` selects the first effective row, and `k` returns to the last global row. Refresh retains the selected second
-   global row. On the wide frame, `l`, Right, and Ctrl+PageDown leave the fitting table unchanged (`same`). In the
-   narrow frame, `l` and Right each move one column, Ctrl+PageDown moves a frame width, End reveals the right edge, and
-   Home returns to the left edge. At 80 by 10, body End reveals the unmatched override and Tab reveals the focused
-   table. With `zeta` selected, removing it and
-   refreshing leaves focus on global overrides and selects its new last row. A failed first load has no selected table;
-   after repair and refresh the first code-default row is selected. Every snapshot comparison passes, and `ended`
-   reports exit 0 and restored terminal modes. Retain commands, outputs, styled captures, and comparisons.
-
-   **Agent init and quitting.** Run after the read-only checks. Use the scratch `api` project and the single `kit`
-   agent. Remove its generated copies and give `api` a setup command that reads stdin, prints to both streams and
-   sleeps for 20 seconds. The two `exec`s keep the recorded PID through the sleep.
-
-   ```bash
-   rm -f "$ws/.claude/agents/kit-rev.md" "$ws/.codex/agents/kit-rev.toml" "$ws/.opencode/agent/kit-rev.md"
-   cat >"$base/probe" <<'SH'
-   if IFS= read -r line; then exit 1; fi
-   echo PROBE-OUT
-   echo PROBE-ERR >&2
-   echo "$$ $GIT_TERMINAL_PROMPT" >"$0.pid"
-   exec sleep 20
-   SH
-   sed -i "/^name = \"api\"/a cmd = ['exec sh $base/probe']" "$ws/.winter/config.toml"
-   t resize-window -t d -x 260 -y 60
-   run missing agents
-   launch complete
-   t send-keys -t d M; shot missing
-   ```
-
-   Compare `screen-missing.txt` with `missing.stdout`: all three tables and the legend agree, and each of the three
-   `rev` cells shows `[missing]`. Watch the pane throughout the next run.
-
-   ```bash
-   t send-keys -t d i; styled running .5
-   t send-keys -t d j; styled moved .4
-   read -r pid prompt <"$base/probe.pid"
-   ps -p "$pid" -o pid,etimes,args
-   for n in {1..120}; do test -d "/proc/$pid" || break; sleep .2; done
-   shot done .4
-   t send-keys -t d q q; ended complete
-   ```
-
-   `Running winter ws init…` appears. Neither a prompt nor either `PROBE-` line appears. The screen stays drawn;
-   the reversed row moves from fable to opus while `sleep 20` runs. `winter ws init complete` appears and the
-   reloaded matrix has no missing markers. Exit is 0 with the terminal restored.
-
-   ```bash
-   leave() {
-     rm -f "$base/probe.pid"
-     launch "$1"
-     t send-keys -t d M; shot "$1-open"
-     t send-keys -t d i; shot "$1-run"
-     read -r pid prompt <"$base/probe.pid" || return 1
-     t send-keys -t d q q; shot "$1-wait" .3
-     cat "$evidence/flags-$1-wait.txt"
-     stty -g -F "$(t display -p -t d '#{pane_tty}')" | cmp - "$evidence/$1.stty-before" && echo restored
-     test ! -e "$evidence/$1.exit" && ps -p "$pid" -o pid,etimes,args
-   }
-   leave silent
-   for n in {1..50}; do test -e "$evidence/silent.exit" && break; sleep .5; done
-   ended silent
-   ```
-
-   Both `leave` calls must show `alternate=0`, `cursor=1`, `restored` and a live `sleep 20` before the binary
-   exits. In `silent`, the shell prompt returns only when setup finishes, with exit 0 and no output about the run.
-
-   Run `leave interrupt` by itself. While the sleep is still live and the terminal restored, type Ctrl+C in the
-   pane (`t send-keys -t d C-c` from the driving shell). This is a manual terminal action only; never send it from
-   an automated test. Immediately run `ended interrupt` and `ps -p "$pid" -o pid,etimes,args`. Require exit 130,
-   `stty same`, normal screen and cursor, and no process row well before the 20 seconds elapse. Retain the wait
-   and exit observations. Restore the fixture with `cp "$base/config.good" "$ws/.winter/config.toml"` and
-   `t resize-window -t d -x 140 -y 40`.
-
-9. **Session tracing.**
+7. **Session tracing.**
 
    ```bash
    cat >"$base/collector.pl" <<'PL'
@@ -4993,9 +4692,9 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    }
    collect ok; traced ok; date +%s.%N >"$evidence/ok.launched"
    sleep 12; date +%s.%N >"$evidence/ok.r"; t send-keys -t d r
-   sleep 7; t send-keys -t d M; shot trace-agent 7
+   sleep 7; t send-keys -t d 3; shot trace-agent 7
    t send-keys -t d r; shot trace-agent-r 7
-   date +%s.%N >"$evidence/ok.q"; t send-keys -t d q q; ended ok
+   date +%s.%N >"$evidence/ok.q"; t send-keys -t d 1 q; ended ok
    kill "$collector"; wait "$collector"; cat "$evidence/ok/requests.log"; cat "$evidence"/ok.{launched,r,q,ended}
    grep -a -c 'dashboard refresh workspace' "$evidence"/ok/body-*
    grep -a -c 'dashboard load agent matrix' "$evidence"/ok/body-*
@@ -5006,15 +4705,16 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
    ```
 
    In the `ok` run every request is a `POST` of `/v1/traces`. The first arrives about 5 s after the launch and its body
-   holds `dashboard refresh workspace`. No request arrives after it until about 5 s or less after `r`, when one does.
+   holds `dashboard refresh workspace`. Another repository refresh span arrives about 5 s or less after `r`.
+   Independent service observations can produce requests between repository refreshes.
    The last arrives at `q`. The last `grep` finds the command span, named `winter dashboard`, in the last body alone:
    it prints 1 for that body and 0 for every other. No two requests are at the same instant and no body repeats another.
    The agent open and refresh each emit a `dashboard load agent matrix` root, without another workspace refresh caused
-   by opening the view; inspect request bodies and their timing for both. The two `q` keys return then quit.
+   by opening the view; inspect request bodies and their timing for both. `1` returns to Repositories and `q` quits.
    The run ends with `exit=0` and `stty same`. In the `hang` run the collector never answers, and `hang.ended` is less
    than one second after `hang.q`, with `exit=0` and `stty same`.
 
-10. **Keymap, in a legacy and a kitty-capable terminal.** The legacy terminal is the tmux pane. The fixture's shared
+8. **Keymap, in a legacy and a kitty-capable terminal.** The legacy terminal is the tmux pane. The fixture's shared
     configuration gets four bindings; its local file holds no `[keybindings]`, so these apply.
 
     ```bash
@@ -5029,7 +4729,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
     t resize-window -t d -x 140 -y 40
     launch keymap-legacy; shot 10-legacy-open 0
     t send-keys -t d -l '\'; t send-keys -t d l; shot 10-legacy-log
-    t send-keys -t d q; shot 10-legacy-log-q
+    t send-keys -t d 1; shot 10-legacy-log-return
     shot 10-legacy-idle 4; t send-keys -t d M-R; shot 10-legacy-refresh 0.3
     shot 10-legacy-before-tab; t send-keys -t d C-i; shot 10-legacy-ctrl-i
     t send-keys -t d Enter; shot 10-legacy-enter; t send-keys -t d q; shot 10-legacy-enter-q
@@ -5154,7 +4854,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
     $(printf %q "$B") dashboard; echo \$? >$(printf %q "$out.exit"); stty -g >$(printf %q "$out.stty-after"); }"$'\r'
     kshot 10-kitty-open 2
     key backslash l; kshot 10-kitty-log
-    key q; kshot 10-kitty-log-q
+    key 1; kshot 10-kitty-log-return
     kshot 10-kitty-idle 4; key Alt_L+Shift_L+r; kshot 10-kitty-refresh 0
     kshot 10-kitty-before-ctrl-i; key Control_L+i; kshot 10-kitty-ctrl-i
     key Control_L+c; sleep 1.5
@@ -5165,19 +4865,19 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
     ```
 
     In both terminals, `…-open` shows a notice titled `keybindings` that names `nope`. `\` then `l` opens the failure
-    history in `…-log`, and `q` returns to the workspace screen in `…-log-q`. Alt+Shift+R refreshes: the countdown of
-    `…-idle` is below `30s`, and `…-refresh` shows `refreshing…` or `30s`. Ctrl+C ends the dashboard with `exit=0`,
+    history in `…-log`, and `1` returns to Repositories in `…-log-return`. Alt+Shift+R refreshes: the countdown of
+    `…-idle` is below `30s`, and `…-refresh` shows the refresh spinner or `30s`. Ctrl+C ends the dashboard with `exit=0`,
     `stty same`, and the prompt on the last line; in tmux the flags also read `alternate=0` and `cursor=1`.
 
     In the kitty-capable terminal, Ctrl+I changes the grid title from `auto→repos-as-columns` to `repos-as-columns`; this
     also shows that the binary pushed the kitty flag, since `wezterm-gui` encodes Ctrl+I apart from Tab only after that
     push. In the legacy terminal, Ctrl+I arrives as Tab: `10-legacy-ctrl-i` keeps the title `auto→repos-as-columns`, and
     the Enter that follows opens the environment screen `Alpha ○` rather than a repository screen, since the focus moved
-    to the grid; `q` comes back. `context dashboard`, as step 7 printed it into `topic.stdout`, has a Keybindings section
+    to the grid; `q` comes back. `context dashboard`, as step 5 printed it into `topic.stdout`, has a Keybindings section
     that claims nothing the run contradicted.
 
 **Success.** Every step ends as stated. In the same shell, `w kill-server` and `t kill-server` end the run's servers;
-"no server running" is acceptable for `w`, whose server exits with its last session. Step 10's terminal is stopped by
+"no server running" is acceptable for `w`, whose server exits with its last session. Step 8's terminal is stopped by
 `for p in $wez $xwayland $kwin; do kill "$p"; wait "$p"; done`, and
 `for p in $wez $xwayland $kwin; do kill -0 "$p" 2>/dev/null && echo "still running: $p"; done` prints nothing. No
 process of the run remains: `pgrep -af "$base"` finds none. Nothing outside `$base` changed but `$evidence`, and no other tmux server of the host

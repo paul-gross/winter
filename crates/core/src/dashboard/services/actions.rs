@@ -37,12 +37,17 @@ impl Action {
         {
             return None;
         }
-        Self::for_state(row.status.state)
+        Self::for_row(row)
     }
 
-    fn for_state(state: State) -> Option<Self> {
-        match state {
+    fn for_row(row: &Row) -> Option<Self> {
+        if !row.uses_invocation_client() {
+            return None;
+        }
+        match row.status.state {
             State::Stopped => Some(Self::Start),
+            // A tmux coordinate identifies a pane, not the workload currently running inside it.
+            State::Running if row.backend == super::Backend::Tmux => None,
             State::Running => Some(Self::Restart),
             State::Unknown => None,
         }
@@ -125,7 +130,7 @@ impl Request {
         let address = &self.selection.address;
         let (workspace, row) = collect::verify(worker, &self.selection)?;
         let patterns = [target.to_owned()];
-        if !Action::for_state(row.status.state).is_some_and(|a| a.permits(self.action)) {
+        if !Action::for_row(&row).is_some_and(|a| a.permits(self.action)) {
             return Err(Failure::Changed);
         }
 
@@ -261,5 +266,96 @@ impl Completion {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::files::MemoryFiles;
+    use crate::logging::Log;
+    use crate::process::ProcessEnv;
+    use crate::programs::{Call, Exit, Finished, RunPrograms};
+    use crate::services::host::{MemoryHost, ProviderHost};
+    use crate::trace::NoTrace;
+
+    const FILE: &str = "/ws/.winter/config/service-docker/env.yml";
+
+    #[derive(Default)]
+    struct Docker(AtomicUsize);
+
+    impl RunPrograms for Docker {
+        fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+            assert!(call.env.iter().any(|(key, value)| {
+                *key == "DOCKER_HOST" && *value == "unix:///fixture-docker.sock"
+            }));
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let stdout = match call.args {
+                [docker, ps, ..] if *docker == "docker" && *ps == "ps" => format!("\"{FILE}\"\n"),
+                [docker, compose, args @ ..]
+                    if *docker == "docker"
+                        && *compose == "compose"
+                        && args.contains(&"ps".as_ref()) =>
+                {
+                    "{\"Service\":\"api\",\"ID\":\"container\",\"State\":\"running\"}\n".to_owned()
+                }
+                args => panic!("unexpected provider call: {args:?}"),
+            };
+            Ok(Finished {
+                exit: Exit::Code(0),
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn restart_does_not_dispatch_after_observing_a_scoped_docker_client() {
+        let files = MemoryFiles::default()
+            .with("/ws/.winter/config.toml", b"[env.alpha.vars]\nDOCKER_HOST = 'unix:///fixture-docker.sock'\n")
+            .with("/ws/.winter/state.toml", b"[env_index]\nalpha = 1\n")
+            .with("/ws/.winter/config/service-docker/config.toml", b"environment_compose_file = 'env.yml'\n[[service]]\nname = 'api'\nscope = 'project'\n");
+        let host = MemoryHost::at("/ws");
+        let file = Path::new(FILE);
+        host.create_dir_all(file.parent().unwrap(), 0o755).unwrap();
+        host.replace(file, b"").unwrap();
+        let programs = Docker::default();
+        let worker = WorkerPorts {
+            files: &files,
+            programs: &programs,
+            tracer: &NoTrace,
+            host: &host,
+            cancelled: &|| false,
+            start: Path::new("/ws"),
+            env: &ProcessEnv::from_vars([]),
+            log: Log::DEFAULT,
+        };
+        let mut diagnostics = Diagnostics {
+            err: &mut Vec::new(),
+            log: Log::DEFAULT,
+        };
+        let Outcome::Services(Update::Status(snapshot)) =
+            collect::status(&worker, &mut diagnostics)
+        else {
+            panic!("expected service observation");
+        };
+        let [row] = snapshot.rows.as_slice() else {
+            panic!("expected one observed service");
+        };
+        assert_eq!(row.status.state, State::Running);
+        assert!(Action::available(&snapshot, row).is_none());
+        let request = Request {
+            action: Action::Restart,
+            selection: Selection::new(&snapshot, row),
+        };
+        assert!(matches!(
+            request.execute(&worker, "alpha/api"),
+            Err(Failure::Changed)
+        ));
+        assert_eq!(programs.0.load(Ordering::Relaxed), 4);
     }
 }

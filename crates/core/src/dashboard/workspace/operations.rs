@@ -59,6 +59,11 @@ pub(super) struct Running {
     since: Duration,
 }
 
+pub(super) enum OperationState {
+    ConfirmMerge,
+    Running(Running),
+}
+
 impl Running {
     pub(super) fn status(&self, now: Duration) -> Line<'static> {
         let elapsed = now.saturating_sub(self.since).as_secs();
@@ -90,6 +95,35 @@ impl Report {
 }
 
 impl WorkspaceScreen {
+    pub(super) fn request_operation(
+        &mut self,
+        operation: Operation,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) {
+        if matches!(operation, Operation::Merge) && self.operation.is_none() {
+            self.operation = Some(OperationState::ConfirmMerge);
+        } else if !self.confirming_merge() {
+            self.start_operation(operation, session, work);
+        }
+    }
+
+    pub(super) fn confirming_merge(&self) -> bool {
+        matches!(self.operation, Some(OperationState::ConfirmMerge))
+    }
+
+    pub(super) fn resolve_merge(
+        &mut self,
+        confirmed: bool,
+        session: &mut Session<'_>,
+        work: &mut Work<'_, '_>,
+    ) {
+        self.operation = None;
+        if confirmed {
+            self.start_operation(Operation::Merge, session, work);
+        }
+    }
+
     pub(super) fn start_operation(
         &mut self,
         operation: Operation,
@@ -110,10 +144,10 @@ impl WorkspaceScreen {
             );
             return;
         }
-        self.operation = Some(Running {
+        self.operation = Some(OperationState::Running(Running {
             operation,
             since: session.clock.monotonic(),
-        });
+        }));
         work.start_mutating(
             self.id,
             WorkKind::Repository,

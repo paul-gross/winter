@@ -678,12 +678,7 @@ fn draw_notices<'a>(frame: &mut Frame<'_>, open: impl DoubleEndedIterator<Item =
                 Style::new().fg(color).add_modifier(Modifier::BOLD),
             ))
         });
-        let mut text = safe(&notice.text);
-        if notice.title.as_deref() == Some("ws init failed")
-            && let Some(message) = text.strip_suffix("\nSee the Log tab")
-        {
-            text = format!("{message}\nSee the Diagnostics tab").into();
-        }
+        let text = safe(&notice.text);
         let lines: Vec<Line<'static>> = title
             .into_iter()
             .chain(text.split('\n').map(|line| Line::from(line.to_owned())))
