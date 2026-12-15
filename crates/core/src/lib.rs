@@ -205,8 +205,9 @@ pub use pins::snapshot::{PinSnapshot, snapshot};
 pub use pins::{PinError, Ports as PinPorts};
 pub use process::{HoldPanics, Homes, Identity, Interrupts, Invocation, ProcessEnv, run};
 pub use programs::{
-    Call, Ended, Exit, Finished, Group as ProcessGroup, OsPrograms, Pacing, Program, RunPrograms,
-    Stdin, StreamError,
+    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Group as ProcessGroup,
+    OsPrograms, Outcome as ExchangeOutcome, Pacing, Program, Refusal as ExchangeRefusal,
+    RunPrograms, Stdin, StreamError,
 };
 pub use provision::events::{
     PlannedLeg, ProvisionEvent, ProvisionSink, TextStream as ProvisionTextStream, WarnKind,

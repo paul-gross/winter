@@ -2,8 +2,48 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
+use std::time::Duration;
 
-use crate::programs::{Call, Ended, Exit, Finished, Pacing, RunPrograms, Stdin, StreamError};
+use crate::programs::{
+    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Pacing, RunPrograms, Stdin,
+    StreamError,
+};
+
+/// The bounds of a background action or observation batch: 10 s from spawn, a request and a reply of at most
+/// 1 MiB each, and 500 ms between SIGTERM and SIGKILL of a stopped group.
+pub(super) const BACKGROUND: ExchangeLimits = ExchangeLimits {
+    request: 1 << 20,
+    reply: 1 << 20,
+    deadline: Duration::from_secs(10),
+    grace: Duration::from_millis(500),
+};
+
+/// Hands `request` once to the plugin program `argv`, run literally in `cwd` with the invocation's environment, in
+/// a session of its own. Whatever the outcome, it is never retried here; its output is never copied into
+/// diagnostics.
+#[allow(
+    dead_code,
+    reason = "the program exchange precedes the background dispatch that calls it"
+)]
+pub(super) fn background(
+    programs: &dyn RunPrograms,
+    argv: &[String],
+    cwd: &Path,
+    request: &[u8],
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Exchanged {
+    let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+    programs.exchange(&Exchange {
+        args: &args,
+        cwd,
+        env: &[],
+        remove: &[],
+        request,
+        limits: BACKGROUND,
+        cancel,
+    })
+}
 
 /// Deny terminal input even to setup commands that normally inherit stdin.
 pub(super) struct NonInteractive<'p>(pub &'p dyn RunPrograms);
@@ -39,6 +79,10 @@ impl RunPrograms for NonInteractive<'_> {
         line: &mut dyn FnMut(&[u8]),
     ) -> io::Result<Ended> {
         isolated(call, |c| self.0.stream_until(c, stop, line))
+    }
+    /// An exchange already has piped input and no terminal; it passes through unchanged.
+    fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
+        self.0.exchange(exchange)
     }
 }
 
@@ -150,5 +194,91 @@ mod tests {
         ));
         assert_eq!(lines, b"onetwo");
         assert_eq!(*inner.methods.lock().unwrap(), ["run", "stream", "until"]);
+    }
+
+    mod exchange {
+        use super::super::*;
+        use crate::programs::{Outcome, Refusal};
+        use std::sync::Mutex;
+
+        /// What one exchange was handed: argv, cwd, request and limits.
+        type Seen = (Vec<String>, String, Vec<u8>, ExchangeLimits);
+
+        /// Answers one scripted outcome per exchange and records what it was handed.
+        struct Scripted {
+            outcome: Outcome,
+            seen: Mutex<Vec<Seen>>,
+        }
+        impl RunPrograms for Scripted {
+            fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+                unreachable!("an exchange runs nothing else")
+            }
+            fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
+                assert!(exchange.env.is_empty() && exchange.remove.is_empty());
+                assert!(!(exchange.cancel)());
+                self.seen.lock().unwrap().push((
+                    exchange
+                        .args
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect(),
+                    exchange.cwd.display().to_string(),
+                    exchange.request.to_vec(),
+                    exchange.limits,
+                ));
+                Exchanged {
+                    outcome: self.outcome,
+                    reply: if self.outcome == Outcome::Success {
+                        b"{}".to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                    stdout_bytes: 7,
+                    stderr_bytes: 9,
+                }
+            }
+        }
+
+        #[test]
+        fn every_scripted_outcome_is_answered_distinctly_after_exactly_one_exchange() {
+            let outcomes = [
+                Outcome::Success,
+                Outcome::Refused(Refusal::Request),
+                Outcome::IncompleteInput,
+                Outcome::LaunchError(io::ErrorKind::NotFound),
+                Outcome::Deadline,
+                Outcome::Limit,
+                Outcome::Cancelled,
+                Outcome::Exit(Exit::Code(2)),
+            ];
+            let mut answered = Vec::new();
+            for outcome in outcomes {
+                let port = Scripted {
+                    outcome,
+                    seen: Mutex::default(),
+                };
+                let argv = ["python3".to_owned(), "a b".to_owned(), "$X".to_owned()];
+                let got = background(
+                    &NonInteractive(&port),
+                    &argv,
+                    Path::new("/plugins/p"),
+                    b"{\"version\":1}",
+                    &|| false,
+                );
+                assert_eq!(got.outcome, outcome);
+                assert_eq!(got.reply.is_empty(), outcome != Outcome::Success);
+                assert_eq!((got.stdout_bytes, got.stderr_bytes), (7, 9));
+                let seen = port.seen.into_inner().unwrap();
+                assert_eq!(seen.len(), 1, "{outcome:?} is not retried");
+                assert_eq!(seen[0].0, argv);
+                assert_eq!(seen[0].1, "/plugins/p");
+                assert_eq!(seen[0].2, b"{\"version\":1}");
+                assert_eq!(seen[0].3, BACKGROUND);
+                answered.push(got.outcome);
+            }
+            for (i, a) in answered.iter().enumerate() {
+                assert!(!answered[i + 1..].contains(a), "{a:?} distinct");
+            }
+        }
     }
 }

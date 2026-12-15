@@ -92,6 +92,7 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
 - `crates/cli/src/trace.rs` — removing the generic exporter variables while the process has one thread, and a SIGINT
   test fixture.
 - `crates/core/src/files.rs` — the macOS `renamex_np` call.
+- `crates/core/src/programs.rs` — the `pre_exec` hook that makes an exchange's child the leader of a new session.
 
 A new location is a design decision for review, not a local fix.
 
@@ -103,6 +104,7 @@ has the step.
 
 Code is not written until something uses it, so nothing carries a dead-code allowance except the command contracts:
 `Context`, `Invoked`, and `RootOptions` in `context.rs`, `Registration` and `Entry` in `registry.rs`, and the `log`
-field of `Diagnostics`; and, until the registry reads it, the dashboard's `plugin_manifest` module. Command files are
+field of `Diagnostics`; and, until the registry reads it, the dashboard's `plugin_manifest` module; and, until background dispatch calls
+it, the dashboard's `programs::background`. Command files are
 discovered at build time, so a tree with few commands reads only part of these contracts and must still pass a gate that denies warnings. They carry `#[allow(dead_code, reason = "…")]`, never
 `#[expect(dead_code)]`, which the first command to read the field would turn into a failure.
