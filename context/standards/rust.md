@@ -104,9 +104,8 @@ has the step.
 
 Code is not written until something uses it, so nothing carries a dead-code allowance except the command contracts:
 `Context`, `Invoked`, and `RootOptions` in `context.rs`, `Registration` and `Entry` in `registry.rs`, and the `log`
-field of `Diagnostics`; and, until the inventory view reads the plugin registry, the registry's field on the dashboard
-`Session` and the `plugin_manifest` items that program exchange has yet to read; and, until background dispatch calls
-it, the dashboard's `programs::background`. Command files are discovered at build time, so a tree with few commands
-reads only part of these contracts and must still pass a gate that denies warnings. They carry
+field of `Diagnostics`; and the `plugin_manifest` items that program exchange has yet to read; and, until background
+dispatch calls it, the dashboard's `programs::background`. Command files are discovered at build time, so a tree with
+few commands reads only part of these contracts and must still pass a gate that denies warnings. They carry
 `#[allow(dead_code, reason = "…")]`, never `#[expect(dead_code)]`, which the first command to read the field would turn
 into a failure.

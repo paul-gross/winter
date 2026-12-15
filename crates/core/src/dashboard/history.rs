@@ -25,6 +25,7 @@ use crate::dashboard::{Notice, PALETTE, Screen, ScreenKind, Session, Severity, T
 use crate::termination::{ConfigError, InternalError, RepoError};
 
 mod detail;
+mod inventory;
 
 /// How long a fingerprint stays quiet after it notified.
 pub(crate) const NOTIFY_TTL: Duration = Duration::from_secs(30);
@@ -378,6 +379,8 @@ pub(crate) struct HistoryScreen {
     /// The first row drawn: kept between draws so the cursor moves through the view.
     offset: usize,
     item: Option<detail::Item>,
+    /// The plugin inventory, drawn instead of the list while it is open. The rows, cursor, and scroll stay as they were.
+    inventory: Option<detail::Item>,
 }
 
 impl HistoryScreen {
@@ -391,6 +394,7 @@ impl HistoryScreen {
             view: FIRST_VIEW,
             offset: 0,
             item: None,
+            inventory: None,
         };
         screen.copy(session);
         screen
@@ -550,6 +554,7 @@ fn taken(key: Key) -> bool {
         plain(KeyCode::Char('q')),
         plain(KeyCode::Char('c')),
         plain(KeyCode::Char('r')),
+        plain(KeyCode::Char('p')),
         plain(KeyCode::Char('j')),
         plain(KeyCode::Char('k')),
         plain(KeyCode::Esc),
@@ -608,7 +613,9 @@ impl Screen for HistoryScreen {
         };
         let [label, body] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(area);
-        let title = if self.item.is_some() {
+        let title = if self.inventory.is_some() {
+            "Plugin Inventory"
+        } else if self.item.is_some() {
             "Diagnostic Details"
         } else {
             "Diagnostics"
@@ -618,7 +625,11 @@ impl Screen for HistoryScreen {
             label.inner(Margin::new(0, height / 2)),
         );
         let body = content_rail(frame, body, true);
-        if let Some(item) = &mut self.item {
+        if let Some(view) = &mut self.inventory {
+            view.draw_with(frame, body, |width| {
+                inventory::lines(&session.plugins, width)
+            });
+        } else if let Some(item) = &mut self.item {
             item.draw(frame, body, &self.rows[self.cursor]);
         } else {
             self.draw_table(frame, body);
@@ -637,6 +648,14 @@ impl Screen for HistoryScreen {
     ) -> Option<Transition> {
         if !taken(key) {
             return None;
+        }
+        if let Some(view) = &mut self.inventory {
+            if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
+                self.inventory = None;
+            } else {
+                view.navigate(key.code);
+            }
+            return Some(Transition::Stay);
         }
         if let Some(item) = &mut self.item {
             if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) {
@@ -657,6 +676,7 @@ impl Screen for HistoryScreen {
                 self.copy(session);
             }
             (false, KeyCode::Char('r')) => self.copy(session),
+            (false, KeyCode::Char('p')) => self.inventory = Some(detail::Item::default()),
             (false, KeyCode::Up | KeyCode::Char('k')) => {
                 self.move_to(self.cursor.saturating_sub(1))
             }
@@ -693,7 +713,7 @@ impl Screen for HistoryScreen {
     }
 
     fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        if self.item.is_some() {
+        if self.item.is_some() || self.inventory.is_some() {
             return vec![
                 (plain(KeyCode::Char('q')), "q/Esc".into(), "Back"),
                 (plain(KeyCode::Up), "↑/↓".into(), "Scroll"),
@@ -708,6 +728,7 @@ impl Screen for HistoryScreen {
             (plain(KeyCode::Char('q')), "q".to_owned(), "Quit"),
             (plain(KeyCode::Char('c')), "c".to_owned(), "Clear"),
             (plain(KeyCode::Char('r')), "r".to_owned(), "Refresh"),
+            (plain(KeyCode::Char('p')), "p".to_owned(), "Plugins"),
         ]);
         entries
     }
@@ -1274,6 +1295,7 @@ mod tests {
             plain(KeyCode::Tab),
             plain(KeyCode::BackTab),
             plain(KeyCode::Enter),
+            plain(KeyCode::Char('p')),
         ] {
             assert!(screen.takes(key), "{key:?}");
             assert!(press(&mut screen, &mut session, &host, key).is_some());
@@ -1289,7 +1311,8 @@ mod tests {
                 [
                     ("q".into(), "Quit"),
                     ("c".into(), "Clear"),
-                    ("r".into(), "Refresh")
+                    ("r".into(), "Refresh"),
+                    ("p".into(), "Plugins")
                 ]
             );
         }

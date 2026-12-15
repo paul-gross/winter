@@ -17,7 +17,17 @@ pub(super) struct Item {
 }
 
 impl Item {
-    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, mut area: Rect, entry: &Entry) {
+    pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, entry: &Entry) {
+        self.draw_with(frame, area, |width| format_entry(entry, width));
+    }
+
+    /// Draws the cached rows, building them with `build` when the width changed.
+    pub(super) fn draw_with(
+        &mut self,
+        frame: &mut Frame<'_>,
+        mut area: Rect,
+        build: impl FnOnce(usize) -> Vec<Line<'static>>,
+    ) {
         if area.is_empty() {
             return;
         }
@@ -25,7 +35,7 @@ impl Item {
         let width = area.width.saturating_sub(2).max(1);
         if width != self.width {
             self.width = width;
-            self.lines = format_entry(entry, usize::from(width));
+            self.lines = build(usize::from(width));
         }
         self.page = usize::from(area.height);
         self.offset = self.offset.min(self.lines.len().saturating_sub(self.page));
@@ -126,7 +136,7 @@ fn format_entry(entry: &Entry, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Preserve explicit line breaks and indentation. Split long paths only at grapheme boundaries.
-fn wrap(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style: Style) {
+pub(super) fn wrap(lines: &mut Vec<Line<'static>>, text: &str, width: usize, style: Style) {
     for source in safe(text).split('\n') {
         let mut row = String::new();
         let mut used = 0;
