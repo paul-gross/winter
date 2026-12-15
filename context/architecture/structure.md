@@ -108,6 +108,14 @@ never reaches process stdin itself. `run_input` supplies caller-owned bytes thro
 the final input until the child acknowledges the first part — the reset adapter uses this to check locked refs between
 `git update-ref --stdin` preparing a transaction and committing it.
 
+`exchange` hands one request to a literal argument vector, in a declared working directory with the invocation's
+environment, and answers a typed outcome: success, refusal, launch error, deadline, cancellation, excess stdout,
+incomplete input, or a nonzero exit. The child leads a new session with no controlling terminal; a failed `setsid`
+fails the spawn. Stdin is the request pipe, closed once written; both outputs drain while it is written, stdout kept
+up to a cap and stderr only counted. Once the child ends or is stopped, its group gets SIGTERM, SIGKILL after the
+grace, and the leader is reaped; pipes held outside the group are not waited for. The dashboard's ordinary calls stay
+behind `NonInteractive`, which passes an exchange through unchanged.
+
 Streaming uses one shared pipe for stdout and stderr, preserving write order, and enforces the deadline without a reader
 thread; EOF alone is not child exit.
 

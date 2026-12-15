@@ -229,6 +229,95 @@ pub enum Ended {
     Stopped,
 }
 
+/// The bounds of one [`RunPrograms::exchange`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExchangeLimits {
+    /// The most bytes a request may hold; a larger one is refused before anything starts.
+    pub request: usize,
+    /// The most bytes of stdout kept as the reply; one more ends the exchange as [`Outcome::Limit`].
+    pub reply: usize,
+    /// How long the program may run, from its spawn.
+    pub deadline: Duration,
+    /// How long a stopped group has between SIGTERM and SIGKILL.
+    pub grace: Duration,
+}
+
+/// One request handed to a program on stdin, answered on its stdout. The program is that of [`Program::Argv`]: the
+/// first argument names it, literally, and no shell is involved. Its environment is that of the invocation with
+/// `remove` then `env` laid over, as for a [`Call`].
+#[derive(Clone, Copy)]
+pub struct Exchange<'a> {
+    pub args: &'a [&'a OsStr],
+    pub cwd: &'a Path,
+    pub env: &'a [(&'a OsStr, &'a OsStr)],
+    pub remove: &'a [&'a OsStr],
+    pub request: &'a [u8],
+    pub limits: ExchangeLimits,
+    /// Asked at least every 50 ms while the program runs, and once before it starts: true cancels the exchange.
+    pub cancel: &'a (dyn Fn() -> bool + Sync),
+}
+
+/// Why an exchange started nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The argument vector is empty, names an empty program, or holds a NUL.
+    Command,
+    /// The request is larger than [`ExchangeLimits::request`].
+    Request,
+    /// The port does not exchange.
+    Unsupported,
+}
+
+/// How one exchange ended. Only [`Outcome::Success`] holds a reply the caller may read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The whole request was delivered and the program exited 0 within every bound.
+    Success,
+    /// Nothing was started.
+    Refused(Refusal),
+    /// The program could not be started, in its own session or at all, or could not be watched once it was; in
+    /// the latter case it was torn down like a stopped one.
+    LaunchError(io::ErrorKind),
+    /// The deadline passed before the program ended.
+    Deadline,
+    /// The caller cancelled before the program ended.
+    Cancelled,
+    /// The program wrote more than [`ExchangeLimits::reply`] bytes to stdout.
+    Limit,
+    /// The program ended or closed its stdin before the whole request was delivered.
+    IncompleteInput,
+    /// The program ended with a nonzero code or a signal.
+    Exit(Exit),
+}
+
+/// What an exchange answers: its outcome, the reply when it succeeded, and how many bytes each output carried. The
+/// bytes of stderr are counted and never kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchanged {
+    pub outcome: Outcome,
+    /// Stdout, when the outcome is [`Outcome::Success`]; empty otherwise.
+    pub reply: Vec<u8>,
+    pub stdout_bytes: u64,
+    pub stderr_bytes: u64,
+}
+
+impl Exchanged {
+    /// An exchange that started nothing.
+    pub fn refused(refusal: Refusal) -> Self {
+        Self::ended(Outcome::Refused(refusal))
+    }
+
+    /// An exchange that read nothing of its program.
+    pub fn ended(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            reply: Vec::new(),
+            stdout_bytes: 0,
+            stderr_bytes: 0,
+        }
+    }
+}
+
 /// How a remote call waits between two attempts and draws the jitter of the wait: the real sleep and the real
 /// random draw, which a test replaces.
 #[derive(Clone, Copy)]
@@ -318,6 +407,16 @@ pub trait RunPrograms: Sync {
             io::ErrorKind::Unsupported,
             "streaming programs until asked to end",
         ))
+    }
+
+    /// Starts the program of `exchange` once, in a new session with no controlling terminal and in the process group
+    /// it leads, with only a pipe of the request as stdin and pipes as stdout and stderr. The request is written and
+    /// then closed while both outputs are drained, all at once. When the program ends, or the deadline, a
+    /// cancellation, or excess stdout stops it, its group is sent SIGTERM, then SIGKILL after the grace, and it is
+    /// reaped; pipes a descendant outside the group holds are not waited for. A failed exchange is never retried.
+    /// Implementations without this answer [`Refusal::Unsupported`] without starting a program.
+    fn exchange(&self, _: &Exchange<'_>) -> Exchanged {
+        Exchanged::refused(Refusal::Unsupported)
     }
 }
 
@@ -633,6 +732,323 @@ impl RunPrograms for OsPrograms {
         let _ = child.wait();
         Ok(ended)
     }
+
+    fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
+        if let Some(refusal) = refusal(exchange) {
+            return Exchanged::refused(refusal);
+        }
+        if (exchange.cancel)() {
+            return Exchanged::ended(Outcome::Cancelled);
+        }
+        match self.exchange_command(exchange).and_then(spawn_exchange) {
+            Ok((child, writer)) => pump(child, writer, exchange),
+            Err(error) => Exchanged::ended(Outcome::LaunchError(error.kind())),
+        }
+    }
+}
+
+/// Why `exchange` may not start, checked before anything is.
+fn refusal(exchange: &Exchange<'_>) -> Option<Refusal> {
+    let command = match exchange.args.first() {
+        Some(word) if !word.is_empty() => {
+            exchange.args.iter().any(|arg| arg.as_bytes().contains(&0))
+        }
+        _ => true,
+    };
+    if command {
+        Some(Refusal::Command)
+    } else if exchange.request.len() > exchange.limits.request {
+        Some(Refusal::Request)
+    } else {
+        None
+    }
+}
+
+impl OsPrograms {
+    /// The command of `exchange`: that of [`Program::Argv`] with its literal words, cwd and environment, its stdin
+    /// still null, made the leader of a new session.
+    fn exchange_command(&self, exchange: &Exchange<'_>) -> io::Result<std::process::Command> {
+        let mut command = self.command(&Call {
+            program: Program::Argv,
+            args: exchange.args,
+            cwd: exchange.cwd,
+            timeout: None,
+            env: exchange.env,
+            remove: exchange.remove,
+            stdin: Stdin::Null,
+            group: Group::Inherit,
+            interrupts: None,
+        })?;
+        // SAFETY: the hook runs in the forked child before `exec`. It makes one async-signal-safe system call,
+        // setsid(2), and on failure builds an `io::Error` from the raw errno, which allocates nothing and takes
+        // no lock. A failed setsid fails the spawn, so the program never runs in the dashboard's session.
+        unsafe {
+            command.pre_exec(|| {
+                rustix::process::setsid()
+                    .map(drop)
+                    .map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
+            });
+        }
+        Ok(command)
+    }
+}
+
+/// Starts `command` with a nonblocking request pipe as stdin and pipes as stdout and stderr, which are nonblocking
+/// on this side.
+fn spawn_exchange(mut command: std::process::Command) -> io::Result<(Child, io::PipeWriter)> {
+    let (reader, writer) = io::pipe()?;
+    rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)?;
+    let child = command
+        .stdin(reader)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // The command, and with it this process's read end of the request pipe, is gone before the first write.
+    drop(command);
+    Ok((child, writer))
+}
+
+/// What stopped the program of an exchange before it ended by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stopped {
+    Deadline,
+    Cancelled,
+    Limit,
+    /// The streams or the leader could not be watched.
+    Failed(io::ErrorKind),
+}
+
+/// The outcome of an exchange from what stopped it, whether its request was all delivered, and its exit. A stop
+/// wins, since it ended delivery too; then an undelivered request, even on exit 0; then the exit.
+fn exchange_outcome(stopped: Option<Stopped>, delivered: bool, exit: Option<Exit>) -> Outcome {
+    match (stopped, delivered, exit) {
+        (Some(Stopped::Cancelled), ..) => Outcome::Cancelled,
+        (Some(Stopped::Deadline), ..) => Outcome::Deadline,
+        (Some(Stopped::Limit), ..) => Outcome::Limit,
+        (Some(Stopped::Failed(kind)), ..) => Outcome::LaunchError(kind),
+        (None, false, _) => Outcome::IncompleteInput,
+        (None, true, Some(Exit::Code(0))) => Outcome::Success,
+        (None, true, Some(exit)) => Outcome::Exit(exit),
+        (None, true, None) => Outcome::Exit(Exit::Signal(9)),
+    }
+}
+
+/// The streams of an exchange's program, as this side holds them.
+struct Exchanging<'a> {
+    /// The request still to write; `None` once it is delivered or can no longer be.
+    input: Option<(io::PipeWriter, &'a [u8])>,
+    delivered: bool,
+    out: Option<std::process::ChildStdout>,
+    err: Option<std::process::ChildStderr>,
+    reply: Vec<u8>,
+    cap: usize,
+    stdout_bytes: u64,
+    stderr_bytes: u64,
+}
+
+impl Exchanging<'_> {
+    fn outputs_open(&self) -> bool {
+        self.out.is_some() || self.err.is_some()
+    }
+
+    /// Polls the open streams for at most `wait` and moves what is ready: `true` once stdout exceeds the cap.
+    fn pump_once(&mut self, wait: Duration) -> io::Result<bool> {
+        let (out_ready, err_ready, in_ready) = {
+            let mut fds = Vec::with_capacity(3);
+            if let Some(out) = &self.out {
+                fds.push(PollFd::new(out, PollFlags::IN));
+            }
+            if let Some(err) = &self.err {
+                fds.push(PollFd::new(err, PollFlags::IN));
+            }
+            if let Some((writer, _)) = &self.input {
+                fds.push(PollFd::new(writer, PollFlags::OUT));
+            }
+            match poll(&mut fds, Some(&timespec(wait))) {
+                Ok(_) | Err(Errno::INTR) => {}
+                Err(errno) => return Err(errno.into()),
+            }
+            let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
+            let out_ready = self.out.is_some() && ready.next().unwrap_or(false);
+            let err_ready = self.err.is_some() && ready.next().unwrap_or(false);
+            let in_ready = self.input.is_some() && ready.next().unwrap_or(false);
+            (out_ready, err_ready, in_ready)
+        };
+        if in_ready {
+            self.send()?;
+        }
+        if err_ready {
+            let mut discarded = Vec::new();
+            if read_some(self.err.as_mut(), &mut discarded)? {
+                self.err = None;
+            }
+            self.stderr_bytes += discarded.len() as u64;
+        }
+        if out_ready {
+            let before = self.reply.len();
+            if read_some(self.out.as_mut(), &mut self.reply)? {
+                self.out = None;
+            }
+            self.stdout_bytes += (self.reply.len() - before) as u64;
+            if self.reply.len() > self.cap {
+                self.reply.truncate(self.cap);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Writes what the request pipe takes now. The pipe is closed once the request is all written, which is its
+    /// delivery, and dropped without it when the program closed its end.
+    fn send(&mut self) -> io::Result<()> {
+        let Some((writer, bytes)) = self.input.as_mut() else {
+            return Ok(());
+        };
+        while !bytes.is_empty() {
+            match writer.write(bytes) {
+                Ok(count) => *bytes = &bytes[count..],
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    self.input = None;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.input = None;
+        self.delivered = true;
+        Ok(())
+    }
+}
+
+/// Whether the leader `child` has ended, without reaping it, so that its pid, and the id of its group, stay
+/// reserved until it is.
+fn leader_ended(child: &Child) -> io::Result<bool> {
+    let pid = Pid::from_child(child);
+    let options = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::NOHANG
+        | rustix::process::WaitIdOptions::NOWAIT;
+    match rustix::process::waitid(rustix::process::WaitId::Pid(pid), options) {
+        Ok(status) => {
+            Ok(status.is_some_and(|status| status.exited() || status.killed() || status.dumped()))
+        }
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// Drives a started exchange to its end: delivers the request, drains both outputs, watches the deadline, the
+/// cancellation, and the leader, then tears down the group and reaps the leader.
+fn pump(mut child: Child, writer: io::PipeWriter, exchange: &Exchange<'_>) -> Exchanged {
+    let deadline = Instant::now() + exchange.limits.deadline;
+    let mut streams = Exchanging {
+        input: Some((writer, exchange.request)),
+        delivered: false,
+        out: child.stdout.take(),
+        err: child.stderr.take(),
+        reply: Vec::new(),
+        cap: exchange.limits.reply,
+        stdout_bytes: 0,
+        stderr_bytes: 0,
+    };
+    // An empty request is delivered by closing the pipe.
+    let _ = streams.send();
+    let stopped = loop {
+        if (exchange.cancel)() {
+            break Some(Stopped::Cancelled);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break Some(Stopped::Deadline);
+        }
+        match streams.pump_once(STOP_POLL.min(remaining)) {
+            Ok(true) => break Some(Stopped::Limit),
+            Ok(false) => {}
+            Err(error) => break Some(Stopped::Failed(error.kind())),
+        }
+        match leader_ended(&child) {
+            Ok(true) => break None,
+            Ok(false) => {}
+            Err(error) => break Some(Stopped::Failed(error.kind())),
+        }
+    };
+    let stopped = stopped.or_else(|| drain_after_exit(&mut streams, deadline));
+    // A request not delivered by now never will be.
+    streams.input = None;
+    teardown(
+        &mut child,
+        &mut streams,
+        exchange.limits.grace,
+        stopped.is_some(),
+    );
+    let (stopped, exit) = match child.wait() {
+        Ok(status) => (stopped, exit_of(status)),
+        Err(error) => (stopped.or(Some(Stopped::Failed(error.kind()))), None),
+    };
+    let outcome = exchange_outcome(stopped, streams.delivered, exit);
+    Exchanged {
+        reply: if outcome == Outcome::Success {
+            streams.reply
+        } else {
+            Vec::new()
+        },
+        outcome,
+        stdout_bytes: streams.stdout_bytes,
+        stderr_bytes: streams.stderr_bytes,
+    }
+}
+
+/// Reads what the leader left in its outputs once it ended, for at most [`SLICE`] and never past the deadline; what
+/// a descendant still holds open is not waited for. `Some(Limit)` when stdout exceeds the cap meanwhile.
+fn drain_after_exit(streams: &mut Exchanging<'_>, deadline: Instant) -> Option<Stopped> {
+    let stop = (Instant::now() + SLICE).min(deadline);
+    while streams.outputs_open() {
+        let remaining = stop.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match streams.pump_once(remaining.min(EXIT_POLL)) {
+            Ok(true) => return Some(Stopped::Limit),
+            Ok(false) => {}
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+/// Ends the group the unreaped leader `child` leads. A stopped leader gets SIGTERM, then SIGKILL once it has ended
+/// and the outputs closed or the grace has passed, its outputs read meanwhile and never added to its reply. A leader
+/// that ended by itself leaves its group nothing to wait for: what remains goes straight to SIGKILL, and pipes still
+/// held are closed unread. The outputs are closed after.
+fn teardown(child: &mut Child, streams: &mut Exchanging<'_>, grace: Duration, stopped: bool) {
+    let group = Pid::from_child(child);
+    if stopped {
+        // The outcome is settled: what is read now is counted and dropped.
+        streams.cap = usize::MAX;
+        streams.reply.clear();
+        let _ = kill_process_group(group, Signal::TERM);
+        let until = Instant::now() + grace;
+        loop {
+            let ended = leader_ended(child).unwrap_or(true);
+            if ended && !streams.outputs_open() {
+                break;
+            }
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let pumped = streams.pump_once(remaining.min(EXIT_POLL));
+            streams.reply.clear();
+            if pumped.is_err() {
+                break;
+            }
+        }
+    }
+    // The unreaped leader keeps the id of the group from being given to another.
+    let _ = kill_process_group(group, Signal::KILL);
+    let _ = child.kill();
+    streams.out = None;
+    streams.err = None;
 }
 
 /// Refuses a call that defers the interrupt without a group that says what a pending one kills.
@@ -1482,5 +1898,102 @@ mod tests {
         let listing = "  12     1\n  13    12\n  14    13\n  15    12\n\nnot a line\n  x 12\n";
         assert_eq!(children_in_listing(listing, 12), vec![13, 15]);
         assert!(children_in_listing(listing, 99).is_empty());
+    }
+
+    const LIMITS: ExchangeLimits = ExchangeLimits {
+        request: 4,
+        reply: 4,
+        deadline: Duration::from_secs(1),
+        grace: Duration::from_millis(500),
+    };
+
+    fn exchange<'a>(args: &'a [&'a OsStr], request: &'a [u8]) -> Exchange<'a> {
+        Exchange {
+            args,
+            cwd: Path::new("/"),
+            env: &[],
+            remove: &[],
+            request,
+            limits: LIMITS,
+            cancel: &|| false,
+        }
+    }
+
+    #[test]
+    fn an_exchange_without_a_usable_command_or_with_an_excess_request_is_refused() {
+        let word = [OsStr::new("p")];
+        assert_eq!(refusal(&exchange(&[], b"")), Some(Refusal::Command));
+        assert_eq!(
+            refusal(&exchange(&[OsStr::new("")], b"")),
+            Some(Refusal::Command)
+        );
+        let nul = [OsStr::new("p"), OsStr::new("a\0b")];
+        assert_eq!(refusal(&exchange(&nul, b"")), Some(Refusal::Command));
+        assert_eq!(refusal(&exchange(&word, b"12345")), Some(Refusal::Request));
+        assert_eq!(refusal(&exchange(&word, b"1234")), None);
+    }
+
+    #[test]
+    fn a_refused_exchange_starts_nothing() {
+        let programs = OsPrograms::new(
+            &ProcessEnv::from_vars(Vec::<(OsString, OsString)>::new()),
+            false,
+        );
+        let word = [OsStr::new("/nonexistent/never")];
+        let cancelled = Exchange {
+            cancel: &|| true,
+            ..exchange(&word, b"")
+        };
+        assert_eq!(programs.exchange(&cancelled).outcome, Outcome::Cancelled);
+        assert_eq!(
+            programs.exchange(&exchange(&word, b"12345")).outcome,
+            Outcome::Refused(Refusal::Request)
+        );
+    }
+
+    #[test]
+    fn a_stop_outranks_an_undelivered_request_which_outranks_the_exit() {
+        let ok = Some(Exit::Code(0));
+        assert_eq!(
+            exchange_outcome(Some(Stopped::Cancelled), false, ok),
+            Outcome::Cancelled
+        );
+        assert_eq!(
+            exchange_outcome(Some(Stopped::Deadline), false, ok),
+            Outcome::Deadline
+        );
+        assert_eq!(
+            exchange_outcome(Some(Stopped::Limit), true, ok),
+            Outcome::Limit
+        );
+        assert_eq!(exchange_outcome(None, false, ok), Outcome::IncompleteInput);
+        assert_eq!(
+            exchange_outcome(None, false, Some(Exit::Code(3))),
+            Outcome::IncompleteInput
+        );
+        assert_eq!(
+            exchange_outcome(None, true, Some(Exit::Code(3))),
+            Outcome::Exit(Exit::Code(3))
+        );
+        assert_eq!(
+            exchange_outcome(None, true, Some(Exit::Signal(15))),
+            Outcome::Exit(Exit::Signal(15))
+        );
+        assert_eq!(exchange_outcome(None, true, ok), Outcome::Success);
+    }
+
+    #[test]
+    fn a_port_without_exchange_refuses_as_unsupported() {
+        struct Bare;
+        impl RunPrograms for Bare {
+            fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+                unreachable!()
+            }
+        }
+        let word = [OsStr::new("p")];
+        assert_eq!(
+            Bare.exchange(&exchange(&word, b"")),
+            Exchanged::refused(Refusal::Unsupported)
+        );
     }
 }
