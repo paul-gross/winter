@@ -68,7 +68,7 @@ exit 1 without starting the rest.
 ## Narrower runs
 
 While working on one thing, run less than a gate. [The verifiability matrix](../verification/matrix.md) has the command
-for each tier; one test file is a test target of its own:
+for each tier, and [testing.md](../standards/testing.md) says how one test file runs alone, as here:
 
 ```bash
 cargo test -p winter-workspace-core --test root

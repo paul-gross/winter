@@ -93,10 +93,10 @@ rename can be asked to land only on a free name or to exchange two entries atomi
 
 ### The program port
 
-The port runs git, `/bin/sh -c`, the `winter` CLI of a nested workspace (looked up in the child's `PATH`), or an
-argument vector. A call chooses its child's process group, a timeout, environment removals then overlays (for that call
-alone), and stdin. `run` and `stream_until` may carry `interrupts`, deferring the interrupt for their duration; `stream`
-takes neither.
+The port runs git, `/bin/sh -c`, the `winter-workspace` CLI of a nested workspace (looked up in the child's `PATH`), or
+an argument vector. A call chooses its child's process group, a timeout, environment removals then overlays (for that
+call alone), and stdin. `run` and `stream_until` may carry `interrupts`, deferring the interrupt for their duration;
+`stream` takes neither.
 
 Every child's environment is built from the invocation's snapshot, never inherited from the process: the binary removes
 tracing variables from the process environment, and an inherited one would differ in every traced run. The snapshot is
@@ -111,16 +111,18 @@ the final input until the child acknowledges the first part — the reset adapte
 Streaming uses one shared pipe for stdout and stderr, preserving write order, and enforces the deadline without a reader
 thread; EOF alone is not child exit.
 
+### Git calls on one repository
+
+Removals that a repository answer permits — prune's scan and removal, every git call of environment destroy, git's clean
+— run through `git::OwnRepository`, which drops inherited variables that locate a repository, so the answer and the
+removal both come from the repository at the path asked about.
+
 ### The provider host
 
 `run_with` builds one OS host per invocation, given the working directory and executable, and every provider call shares
 it. Its file half belongs in `files.rs` and its system half (`access(2)`, uid, `kill(2)`, clocks, sleep) in
 `programs.rs`; both are mechanical adapters with no provider policy. Adding a host method updates every implementation,
 `MemoryHost` included. HTTP is delegated unchanged to the binary's adapter; see [binary.md](./binary.md).
-
-Removals that a repository answer permits — prune's scan and removal, every git call of environment destroy, git's clean
-— run through `git::OwnRepository`, which drops inherited variables that locate a repository, so the answer and the
-removal both come from the repository at the path asked about.
 
 ## Concurrency
 
@@ -226,13 +228,15 @@ destination, and a staged copy whose skill file vanished fails rather than publi
 sharing with reconciliation the decision of which extensions get a block and how the refresh is reported. Because
 `WriteFiles::remove` grants no confinement, `prune::remove` rechecks each candidate's place and retention first.
 
+Component tests and the `setup` and `env-create` golden scenarios cover reconciliation; to watch a run end to end,
+including an interrupted one, use `workspace:manual` and `workspace:manual-interrupt` in
+[the verifiability matrix](../verification/matrix.md).
+
+## Environment reset
+
 `env_reset` resets an environment's worktrees to local remote-tracking main refs, separately from the root `reset` in
 `history/reset.rs`. It keeps publication evidence in the per-worktree plan and verifies target blobs locally before the
 first mutation. Checkout goes through a private `HEAD` from `ScratchFiles` with the real worktree and index, so the
 worktree keeps ownership of its branch; the Git adapter checks ownership, expected tips, and the publication ref in the
 transaction that moves the branch. A failed ref update can leave the index and files ahead of the branch, so it reports
 the stage that failed.
-
-Component tests and the `setup` and `env-create` golden scenarios cover reconciliation; to watch a run end to end,
-including an interrupted one, use `workspace:manual` and `workspace:manual-interrupt` in
-[the verifiability matrix](../verification/matrix.md).

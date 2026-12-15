@@ -7,18 +7,19 @@ The ways a change to this repository is shown correct. Its shape is owned by `ca
 
 Run from the repository root, after the [bootstrap](../tooling/development.md).
 
-| Method                      | Command                                          | Proves                                                               |
-| --------------------------- | ------------------------------------------------ | -------------------------------------------------------------------- |
-| `workspace:unit-test`       | `cargo test -p winter-workspace-core --lib`      | Pure rules, and the narrow mechanical adapter checks.                |
-| `workspace:component-test`  | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters. |
-| `workspace:executable-test` | `cargo test -p winter-workspace --tests`         | The process contract: streams, exit code, environment.               |
-| `workspace:architecture`    | `cargo test -p winter-workspace-dev`             | Package edges, library rules, the context tree, workflow, aliases.   |
-| `workspace:slice-gate`      | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.          |
-| `workspace:full-gate`       | `cargo dev gate full`                            | The slice gate plus every golden scenario.                           |
-| `workspace:scenario`        | `cargo scenarios`                                | The binary still does what each recorded scenario pins.              |
+| Method                        | Command                                          | Proves                                                                                                           |
+| ----------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `workspace:unit-test`         | `cargo test -p winter-workspace-core --lib`      | The library's pure rules, and its narrow mechanical adapter checks.                                              |
+| `workspace:unit-test-cli`     | `cargo test -p winter-workspace --bins`          | The same for the binary's own modules: interrupt, terminal, HTTP client, trace.                                  |
+| `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
+| `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
+| `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package edges, library rules, the context tree, workflow, aliases.                                               |
+| `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
+| `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
+| `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
 
-[testing.md](../standards/testing.md) says which tier a claim belongs to. One test file runs alone with `--test
-<subject>`.
+[testing.md](../standards/testing.md) says which tier a claim belongs to and how one test file runs alone.
 
 A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
 what no test can reach: watching the binary run against real programs and a real terminal.
@@ -107,6 +108,6 @@ after `down`.
 
 | Tool             | Use                                                                                                             |
 | ---------------- | --------------------------------------------------------------------------------------------------------------- |
-| `tool:format`    | `cargo dev fmt` — rewrites formatting; run it when the gate's `fmt` step fails.                                 |
+| `tool:format`    | `cargo dev fmt`; [development.md](../tooling/development.md#formatting) owns it.                                |
 | `tool:keep-tree` | `WINTER_TEST_KEEP=1` on any test command — keeps the isolated tree and prints its path.                         |
 | `tool:bless`     | `cargo dev bless` — records a scenario from the built binary; [scenarios.md](./scenarios.md) says when and how. |

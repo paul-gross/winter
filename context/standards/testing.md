@@ -14,7 +14,9 @@ tier is in [the verifiability matrix](../verification/matrix.md). Before plannin
 | Executable | `crates/cli/tests/<subject>.rs`  | The built binary                      | The process-level contract: streams, exit code, environment             |
 
 Choose the lowest tier that can make the claim. Each test file is named for its subject and is its own test target, so
-one file runs alone.
+one file runs alone with `--test <subject>`. A test file for a command is named after its command path,
+`<group>_<command>[_<aspect>].rs`, as `env_destroy_command.rs`, `repo_add.rs`, and `service_up.rs` are, which mirrors
+the command-path naming of [scenarios.md](../verification/scenarios.md).
 
 `crates/cli/tests/scenarios.rs` is the golden-scenario target, not a tier to add tests to; see
 [scenarios.md](../verification/scenarios.md).
@@ -78,7 +80,7 @@ A direct test of the program adapter calls `OsPrograms` with its tree's pinned s
 script it supplies and base utilities on the pinned `PATH`, solely to exercise the adapter. Its working directory,
 files, and children stay in its tree.
 
-- A test of `Program::Winter` or `Program::Argv` may give a call an overlay `PATH` of directories in its own tree, or
+- A test of `Program::Workspace` or `Program::Argv` may give a call an overlay `PATH` of directories in its own tree, or
   reach a stand-in by a path relative to the call's `cwd`.
 - A process-group test may run `setsid` from the pinned `PATH`.
 - Stdin inheritance is tested only in a guarded child fixture started through `invoke`, with stdin bytes the parent
@@ -107,6 +109,10 @@ Choose the fixture by the claim, not by the provider that happens to call it.
 | A completed child's output or exit, or a contained fixture    | Bounded `invoke`                                                                                       |
 | OS-host observation or signalling of a live child             | A local owned-child fixture under the [OS-host/program-port exception](#os-hostprogram-port-exception) |
 
+A test of a time bound holds its peer until the subject has ended and never waits out a stall of fixed length: it stops
+its `Collector` only after the child ends, so a subject that waits on its peer fails at `invoke`'s deadline rather than
+ending by itself.
+
 Real sleeps and clocks never decide provider or domain outcomes. Real deadlines may bound fixture readiness and cleanup,
 but they are not the clock of the behaviour under test; the owned-child tests in `crates/core/tests/provider_host.rs`
 show the distinction. A host-test plan states both boundaries — which fixture gives it a live child, and which clock
@@ -133,6 +139,20 @@ here before a test uses it.
   initializers. Release it before checking recovery with a fresh proxy snapshot, and assert no late request reached the
   owned endpoints. A socket-free initializer with a drop notification may test eventual cleanup; release its hold on
   failure too, and bound the wait.
+
+## Tests that trace
+
+A test that wants the binary to trace switches tracing on as
+[test-support.md](../architecture/test-support.md#tracing-in-a-tree) lists.
+
+- The certificate file it names is the compiled-in `crates/cli/tests/data/trust-root.pem`, a self-signed certificate
+  whose private key was discarded, written under its tree's `tmp/`. No test reads the committed file at run time,
+  completes a TLS handshake, or sets the certificate-directory variable. A test of a machine without certificates names
+  an empty file instead, and tracing is then unavailable.
+- The real exporter is built only in a child started through `invoke` under the pinned environment, never in a test
+  process, where it would read the developer's proxy, tracing, and certificate variables. Prefer the built binary as
+  that child, as `crates/cli/tests/trace.rs` does. Tracer tests in the test process go through `Tracer::with_exporter`
+  with a recording exporter that opens no socket.
 
 ## OS-host/program-port exception
 
@@ -173,6 +193,7 @@ it. A test:
 - Creates files only under its own tree and reaches no workspace or repository that is not a fixture there. It may read,
   never write, the committed `scenarios/`, copying what it needs into its tree. The only other filesystem reads outside
   the tree are the `/proc` reads of the [OS-host/program-port exception](#os-hostprogram-port-exception).
+- Writes a program it will start only with `TempTree::executable`, never with a write and a mode change of its own.
 - Starts a child only through `invoke`, `invoke_with_stdout`, or `Git`, by absolute path under the pinned environment.
   The exceptions are library calls through the program port and the direct adapter tests above, which look programs up
   on the pinned `PATH` or an overlay of its own tree, and the owned-child fixture of the OS-host exception. No shell

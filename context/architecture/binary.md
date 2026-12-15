@@ -32,9 +32,10 @@ and panic-hold adapters through the `Invocation`.
 
 `conclude` calls `run` inside an unwind catch, flushes stdout, writes the ending's diagnostic to stderr (with the
 backtrace of an internal failure), has the tracer end its span, and answers the exit code. A panic on `conclude`'s
-thread is not printed by the hook: it is stored and the invocation ends as an internal failure. Panics of the trace
-threads are stored the same way. A panic on any other thread goes to the previous hook, except while the library holds
-panics, when the hook keeps the report and `main` writes it on release.
+thread is not printed by the hook: it is stored and the invocation ends as an internal failure,
+`Termination::Internal(InternalError::Panic { .. })`, with an error line on stderr and exit code 1. Its unit tests check
+this. Panics of the trace threads are stored the same way. A panic on any other thread goes to the previous hook, except
+while the library holds panics, when the hook keeps the report and `main` writes it on release.
 
 ## Interrupts
 

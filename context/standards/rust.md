@@ -51,10 +51,8 @@ the invocation's `Log`.
 What the library knows of tracing is in `crates/core/src/trace.rs`: the settings, read from the environment snapshot,
 the `CommandTracer` port, and the one rule that lays a trace context over a child's environment. Every child that
 continues a trace (a nested CLI call, a provision handler, a hook, probe, or lint script) gets its context through that
-rule. The binary implements the port in `crates/cli/src/trace.rs`, the one source that names a tracing crate.
-
-Tracing never changes how an invocation ends: a failure or panic inside the tracer leaves tracing unavailable or the
-export failed, and nothing else.
+rule. The binary implements the port; [binary.md](../architecture/binary.md) owns that adapter and how a failed tracer
+ends nothing but tracing.
 
 ## Module files
 
@@ -75,10 +73,8 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
 
 ## Panics
 
-- A panic ends the invocation as the internal failure: the panic hook and `conclude` in `crates/cli/src/main.rs` turn it
-  into `Termination::Internal(InternalError::Panic { .. })`, with an error line on stderr and exit code 1. Its unit
-  tests check this.
-- Panics inside the binary's tracer are caught in `crates/cli/src/trace.rs` and by `conclude`, and only affect tracing.
+- How a panic ends the invocation, and what a tracer's panic affects, is owned by
+  [binary.md](../architecture/binary.md#startup-and-conclusion).
 - No library code outside a test module catches an unwind. A test module may, to report a panic of the code under test
   as its own failure, as the registry check of `crates/core/src/parse.rs` does.
 - A panic of a worker of `fan_out.rs` or of `dashboard/work.rs` is reported by the hook as it happens, and the joined

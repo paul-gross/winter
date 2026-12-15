@@ -22,9 +22,9 @@ canonical and made only of `A-Z a-z 0-9 / . _ -`.
 | `git-template/`          | Empty; `GIT_TEMPLATE_DIR`                                           |
 | `gitconfig`              | `GIT_CONFIG_GLOBAL`                                                 |
 
-Write a program the test will start with `TempTree::executable`, never with a write and a mode change of your own: a
-file the test process had open for writing can fail to start with `Text file busy` while other test threads start
-children. The helper refuses a path that is not below an entry of the root.
+`TempTree::executable` writes a program the test will start and makes it executable in one step, so that no file the
+test process had open for writing is started, which can fail with `Text file busy` while other test threads start
+children. It refuses a path that is not below an entry of the root.
 
 The tree is created in the system temporary directory, or in the one `WINTER_TEST_TMPDIR` names. Creation fails,
 creating nothing, when that directory or any above it holds `.winter/config.toml` or `.git`, or is a git directory, so
@@ -109,34 +109,24 @@ the test process. It binds only loopback, resolves no name, and holds no file.
   refused, and the port is given to no other system-chosen bind, a `Collector` included, for as long as the value lives.
   Hold it until every child given the endpoint has ended.
 
-A test of a time bound holds its peer until the subject has ended and never waits out a stall of fixed length: it stops
-the collector only after the child ends, so a subject that waits on its peer fails at `invoke`'s deadline rather than
-ending by itself.
-
 `decode_export` reads a protobuf trace export body into a `ReceivedExport` — string resource attributes, the scope name,
 and each `ReceivedSpan`. It is written by hand from the format's field numbers, so the package depends on no tracing
 crate and a test compares an exporter's output against an independent reading. It skips fields it does not read and
 errors on a message it cannot read through.
 
-## A test that wants a span
+## Tracing in a tree
 
-The pinned environment turns tracing off with `OTEL_SDK_DISABLED=true`. A test that wants the binary to trace sets,
-through `PinnedEnv::set`:
+The pinned environment turns tracing off with `OTEL_SDK_DISABLED=true`. Tracing is switched on through `PinnedEnv::set`
+with:
 
 - `OTEL_SDK_DISABLED` to `false`;
 - `WINTER_OTEL_EXPORTER_OTLP_ENDPOINT` to the endpoint of a `Collector` it started or a `RefusedEndpoint` it holds;
 - `SSL_CERT_FILE` to a certificate file it wrote under its tree's `tmp/`.
 
 The exporter reads its trust store when built, for `http` endpoints too, and with `SSL_CERT_FILE` set reads that file
-instead of the host's. The file holds `crates/cli/tests/data/trust-root.pem`, compiled into the test: a self-signed
-certificate whose private key was discarded. No test reads the committed file at run time or completes a TLS handshake,
-so the certificate judges nothing. A test of a machine without certificates names an empty file instead, and tracing is
-then unavailable. No test sets the certificate-directory variable.
-
-The real exporter is built only in a child started through `invoke` under the pinned environment, never in a test
-process, where it would read the developer's proxy, tracing, and certificate variables. Prefer the built binary as that
-child, as `crates/cli/tests/trace.rs` does. Tracer tests in the test process go through `Tracer::with_exporter` with a
-recording exporter that opens no socket.
+instead of the host's. The file's content and the rules for building the exporter are in
+[the HTTP adapter exception](../standards/testing.md#http-adapter-exception) and
+[Tests that trace](../standards/testing.md#tests-that-trace).
 
 ## Recorded scenarios
 

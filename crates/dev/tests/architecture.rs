@@ -194,6 +194,8 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
         architecture::matrix_command_ids(&matrix),
         [
             "workspace:unit-test",
+            "workspace:unit-test-cli",
+            "workspace:unit-test-support",
             "workspace:component-test",
             "workspace:executable-test",
             "workspace:architecture",
@@ -217,5 +219,14 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() 
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
+        let place = if id == "workspace:manual" {
+            "fresh directory under the system temporary directory"
+        } else {
+            "scratch workspace of `workspace:manual`"
+        };
+        assert!(
+            text.contains(place),
+            "{id} does not name where it runs: {place}"
+        );
     }
 }
