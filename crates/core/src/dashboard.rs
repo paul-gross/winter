@@ -872,7 +872,6 @@ pub(crate) struct Session<'h> {
     pub history: History,
     pub notices: Notices,
     /// The plugin sources found at launch. Nothing rebuilds it.
-    #[allow(dead_code, reason = "the inventory view reads the registry")]
     pub plugins: plugins::PluginRegistry,
     pub clock: Clock<'h>,
 }

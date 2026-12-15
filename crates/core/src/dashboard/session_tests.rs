@@ -25,7 +25,7 @@ use crate::context::{Invoked, RootOptions};
 use crate::files::{MemoryFiles, OsFiles, OsLogFiles, SessionFiles};
 use crate::logging::{Level, Log};
 use crate::process::{HoldPanics, Homes, Identity, ProcessEnv};
-use crate::programs::{Call, Exit, Finished, RunPrograms};
+use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
 use crate::services::host::MemoryHost;
 use crate::termination::Usage;
 use crate::trace::{CommandTracer, OperationSpan, RootSpan, TraceLog, roots};
@@ -415,15 +415,23 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What happened outside the dashboard, in order.
 #[derive(Default)]
-struct Events(Mutex<Vec<String>>);
+struct Events {
+    noted: Mutex<Vec<String>>,
+    started: Mutex<Vec<Program>>,
+}
 
 impl Events {
     fn note(&self, event: &str) {
-        locked(&self.0).push(event.to_owned());
+        locked(&self.noted).push(event.to_owned());
     }
 
     fn all(&self) -> Vec<String> {
-        locked(&self.0).clone()
+        locked(&self.noted).clone()
+    }
+
+    /// Every program a call started, in order.
+    fn programs(&self) -> Vec<Program> {
+        locked(&self.started).clone()
     }
 }
 
@@ -517,6 +525,7 @@ impl RunPrograms for Git<'_> {
     }
 
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        locked(&self.events.started).push(call.program);
         let args: Vec<_> = call
             .args
             .iter()
@@ -909,6 +918,8 @@ struct Rig {
     gate: Gate,
     interrupts: Interrupts,
     cwd: PathBuf,
+    /// The launch home, where personal plugins and grants are found.
+    home: Option<PathBuf>,
     source_override: Option<String>,
     behaviour: Behaviour,
     fault: Fault,
@@ -921,6 +932,7 @@ struct Ran {
     stdout: Vec<u8>,
     stderr: String,
     events: Vec<String>,
+    programs: Vec<Program>,
     seen: Seen,
 }
 
@@ -969,6 +981,7 @@ impl Rig {
             gate: Gate::default(),
             interrupts: Interrupts::new(),
             cwd: PathBuf::from("/ws"),
+            home: None,
             source_override: None,
             behaviour: Behaviour::Clean,
             fault: Fault::None,
@@ -1032,7 +1045,7 @@ impl Rig {
             source_override: self.source_override.clone(),
         };
         let homes = Homes {
-            own: None,
+            own: self.home.clone(),
             user: |_| None,
         };
         let mut stdin: &[u8] = &[];
@@ -1074,6 +1087,7 @@ impl Rig {
             stdout,
             stderr: String::from_utf8(stderr.written).expect("UTF-8 on stderr"),
             events: self.events.all(),
+            programs: self.events.programs(),
             seen: opener.seen.into_inner().expect("the record"),
         }
     }
@@ -1846,7 +1860,10 @@ fn the_footer_reads_the_natives_of_the_top_screen() {
     assert!(last_row(&ran.seen.snaps[0]).starts_with(
         "r Refresh  F Fetch all  I Setup all  P Pull all  M Merge {main}  t Cycle layout  q Quit"
     ));
-    assert_eq!(last_row(&ran.seen.snaps[1]), "q Quit  c Clear  r Refresh");
+    assert_eq!(
+        last_row(&ran.seen.snaps[1]),
+        "q Quit  c Clear  r Refresh  p Plugins"
+    );
 }
 
 #[test]
@@ -2222,4 +2239,179 @@ fn superseded_work_and_work_of_a_closed_screen_still_have_their_diagnostics_writ
     let mut written: Vec<&str> = ran.stderr.lines().collect();
     written.sort_unstable();
     assert_eq!(written, ["closed", "latest", "superseded"]);
+}
+
+const HOME: &str = "/home/me";
+
+fn escape<'r>() -> Step<'r> {
+    Step::Key(Key {
+        code: KeyCode::Esc,
+        modifiers: Modifiers::default(),
+    })
+}
+
+fn end<'r>() -> Step<'r> {
+    Step::Key(Key {
+        code: KeyCode::End,
+        modifiers: Modifiers::default(),
+    })
+}
+
+fn declaration(id: &str, command: &str) -> String {
+    format!(
+        "version = 1\nid = \"{id}\"\n[[actions]]\nid = \"open\"\ntitle = \"Open {id}\"\nkey = \"o\"\nscopes = [\"workspace\"]\nmode = \"background\"\ncommand = [\"{command}\", \"/marker\"]\n"
+    )
+}
+
+/// A rig whose history holds a failure, with plugins of every kind the inventory names.
+fn plugin_rig() -> Rig {
+    let mut rig =
+        configured("'workspace.open_log' = 'g'\n'plugin.codediff' = 'x'\n'plugin.nvim.open' = 'n'");
+    rig.behaviour = Behaviour::Broken;
+    rig.home = Some(PathBuf::from(HOME));
+    rig.files.put(
+        "/home/me/.config/winter/plugins/nvim/winter-plugin.toml",
+        declaration("nvim", "touch").as_bytes(),
+    );
+    rig.files.put(
+        "/ws/.winter/plugins/gitlab/winter-plugin.toml",
+        declaration("gitlab", "touch").as_bytes(),
+    );
+    rig.files.put(
+        "/ws/.winter/plugins/gitlab/plugin.py",
+        b"raise SystemExit\n",
+    );
+    rig
+}
+
+#[test]
+fn p_opens_the_plugin_inventory_and_escape_returns_to_the_same_history() {
+    let rig = plugin_rig();
+    let ran = rig.run(vec![
+        Step::Wait("git error"),
+        press('g'),
+        Step::Wait("Diagnostics"),
+        press('j'),
+        Step::Snap,
+        press('p'),
+        Step::Snap,
+        end(),
+        Step::Snap,
+        escape(),
+        Step::Snap,
+        press('p'),
+        press('q'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    let [list, top, bottom, back, again] = ran.seen.snaps.as_slice() else {
+        panic!("{:?}", ran.seen.snaps);
+    };
+    assert!(last_row(list).contains("p Plugins"), "{list}");
+    assert!(!list.contains("Plugin Inventory"));
+    assert!(top.contains("Plugin Inventory"), "{top}");
+    assert!(top.contains("nvim [personal] enabled"), "{top}");
+    assert!(
+        top.contains("/home/me/.config/winter/plugins/nvim"),
+        "{top}"
+    );
+    assert!(top.contains("winter-workspace context dashboard"), "{top}");
+    assert!(top.contains("not yet bound"), "{top}");
+    assert!(last_row(top).contains("Esc"), "{top}");
+    assert!(!last_row(top).contains("Plugins"), "{top}");
+    assert!(bottom.contains("unresolved binding"), "{bottom}");
+    assert!(bottom.contains("plugin.codediff = \"x\""), "{bottom}");
+    assert!(!bottom.contains("Binding plugin.nvim.open"), "{bottom}");
+    assert!(bottom.contains("legacy plugin.py"), "{bottom}");
+    assert_eq!(back, list);
+    assert!(!again.contains("Plugin Inventory"));
+    assert!(again.contains("Diagnostics"));
+    for screen in &ran.seen.screens {
+        assert!(
+            !screen.contains("touch") && !screen.contains("/marker"),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn the_inventory_says_why_a_workspace_source_is_not_enabled() {
+    let rig = plugin_rig();
+    let ran = rig.run(vec![
+        Step::Wait("git error"),
+        press('g'),
+        press('p'),
+        Step::Wait("gitlab [workspace] not granted"),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    let screen = &ran.seen.snaps[0];
+    assert!(screen.contains("no [[enable]] grant"), "{screen}");
+}
+
+#[test]
+fn the_inventory_writes_nothing_to_history_and_sanitizes_file_text() {
+    let rig = plugin_rig();
+    rig.files.put(
+        "/ws/.winter/plugins/bad/winter-plugin.toml",
+        b"version = 1\nid = \"bad\"\n[bogus\x1b[2J\n",
+    );
+    rig.files.put(
+        CONFIG_PATH,
+        format!("{CONFIG}[keybindings.bindings]\n'workspace.open_log' = 'g'\n\"plugin.a\\u001bb\" = 'x'\n").as_bytes(),
+    );
+    let ran = rig.run(vec![
+        Step::Wait("git error"),
+        press('g'),
+        press('p'),
+        end(),
+        Step::Snap,
+        escape(),
+        press('r'),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    for screen in &ran.seen.screens {
+        assert!(!screen.contains('\u{1b}'), "{screen:?}");
+    }
+    assert!(
+        ran.seen.snaps[0].contains("plugin.a^[b"),
+        "{}",
+        ran.seen.snaps[0]
+    );
+    assert!(ran.seen.snaps[1].contains("git"), "{}", ran.seen.snaps[1]);
+}
+
+#[test]
+fn a_plugin_added_after_launch_is_absent_after_refreshes_and_no_program_is_started() {
+    let rig = plugin_rig();
+    let ran = rig.run(vec![
+        Step::Wait("git error"),
+        Step::Do(Box::new(|| {
+            rig.files.put(
+                "/home/me/.config/winter/plugins/later/winter-plugin.toml",
+                declaration("later", "touch").as_bytes(),
+            );
+        })),
+        press('r'),
+        Step::Pass(Duration::from_secs(31)),
+        press('r'),
+        press('g'),
+        press('r'),
+        press('p'),
+        Step::Wait("nvim [personal] enabled"),
+        Step::Snap,
+        end(),
+        Step::Snap,
+        Step::Key(ctrl('c')),
+    ]);
+    ran.success();
+    for screen in &ran.seen.snaps {
+        assert!(!screen.contains("later"), "{screen}");
+    }
+    assert!(!ran.programs.is_empty());
+    assert!(ran.programs.iter().all(|program| *program == Program::Git));
 }

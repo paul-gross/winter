@@ -121,6 +121,9 @@ These movement keys and `q` are fixed screen keys, subject to the sequence behav
 Session failures appear newest first. Enter opens the selected failure; Esc or `q` closes its details.
 
 - `q`: quit from the list. `c`: clear the history. `r`: reread it.
+- `p`: open the plugin inventory, a scrollable list of every plugin declaration found at launch and why each is or is
+  not enabled (see [Plugins](#plugins)). Esc or `q` returns to the failure list with its rows, cursor, and scroll
+  unchanged. The inventory is not part of the failure history, and it never shows a plugin's command.
 - Arrows, PageUp, PageDown, Home, End, Ctrl+Home, and Ctrl+End: move and scroll.
 
 An active screen's new failure may also be shown for a few seconds at the bottom right. A matrix load failure discarded
@@ -131,6 +134,70 @@ after its screen closes or a newer request supersedes it is recorded in history 
 The Winter tab shows animated snow. `h` and `l` change its direction; `j` slows it down and `k` speeds it up.
 `[tui.dashboard] winter_fps` sets the target frame rate at launch. It accepts integers from 1 through 120 and falls
 back to 60 when absent or invalid.
+
+## Plugins
+
+A plugin is a directory with a `winter-plugin.toml` that declares actions. The dashboard finds every declaration once,
+at launch, and lists them in the plugin inventory (`p` in Diagnostics). **Plugin actions are listed but not yet bound
+or run:** no `plugin.*` key is active and the dashboard starts no plugin program.
+
+Sources, each a directory holding `winter-plugin.toml`:
+
+| Source | Location | Enabled by |
+| ------ | -------- | ---------- |
+| Personal | `~/.config/winter/plugins/<id>/`, symlinks included | Being installed there |
+| Workspace | `<workspace>/.winter/plugins/<id>/` | A grant |
+| Extension | The extension's project or standalone checkout, never an environment worktree | A grant, and the extension must be adopted under `adopt_extensions` |
+
+`~` is the home the dashboard was launched with; `XDG_CONFIG_HOME` is not consulted. For a personal or workspace
+plugin, the `id` in the declaration must equal its directory's name.
+
+A workspace or extension plugin runs code from a place the workspace controls, so it needs a grant in
+`~/.config/winter/dashboard.toml`. The workspace configuration never grants anything.
+
+```toml
+[[enable]]
+workspace = "/home/me/work/winter"
+directory = "/home/me/work/winter/.winter/plugins/gitlab"
+id = "gitlab"
+```
+
+- `workspace`, `directory`, and `id` are compared as written, with no `~`, variable, or link resolved. They must equal
+  the canonical workspace root, the canonical plugin directory, and the plugin's `id`.
+- A grant covers the code and the updates at that location. A directory that later leads somewhere else is not covered.
+- A grant file that cannot be read, is not TOML, or holds a record with a missing, unknown, or wrong-typed key, a
+  relative path, or an invalid id grants nothing. The inventory says so.
+- With no home, there are no personal plugins and no grants.
+
+Inventory labels:
+
+- `enabled`: the source is trusted and its declaration is valid. Its actions are listed.
+- `not granted`: a workspace or extension source with no matching grant.
+- `invalid`: a trusted source whose declaration cannot be used, with the reason.
+- `duplicate`: two or more trusted sources claim one id. Every claimant is disabled and each names the others' paths.
+  An ungranted source never disables an enabled one.
+- `not adopted`: an extension whose dashboard contribution adoption does not take.
+
+### Older Python plugins
+
+A `plugin.py` is never read, imported, or run. It is reported with its path in the inventory: in a personal or workspace
+plugin directory, in a standalone repository, and in an adopted extension, whether or not a `winter-plugin.toml` sits
+beside it. A `[keybindings.bindings]` id that starts with `plugin.` and names no enabled plugin's action is reported as
+an unresolved binding, with its key; this includes the old two-part form. Neither kind of report enters the failure
+history, and no other keybinding is affected.
+
+Replace each older registration with a declaration:
+
+| Older registration | Replacement |
+| ------------------ | ----------- |
+| Action callback | An `[[actions]]` entry whose command reads the selection. Use `mode = "terminal"` for a tool that needs the terminal. |
+| Decorator | An observation that returns styled text and an optional private target. |
+| Detail panel | A short observation, and an action that opens the detailed result. |
+| Click command | A separate command-line program, optionally bound to an action. The dashboard does not import the command. |
+| Textual screen | A separate terminal program started by a `mode = "terminal"` action. |
+
+An action is a shortcut inside the dashboard; a Click command is a program you run yourself. Observations are not yet
+run, so a decorator or detail panel has no working replacement until they are.
 
 ## Keybindings
 
@@ -165,7 +232,8 @@ The footer shows a label when the screen exposes that action as a native binding
 | `agent_matrix.setup` | Agent view | `I` | setup |
 
 `agent_matrix.setup` runs `winter-workspace setup`, which can change the workspace.
-Keybindings whose ids start with `plugin.` are ignored without a report; extensions do not register dashboard actions.
+Keybindings whose ids start with `plugin.` do not rebind anything yet: plugin actions are not bound, and the plugin
+inventory reports each such binding as unresolved (see [Plugins](#plugins)).
 An empty default means there is no binding until you configure one.
 
 ```toml
@@ -261,4 +329,6 @@ These take effect only when the dashboard is started again:
 
 - `[tui.dashboard] layout`.
 - `[keybindings]`: the keymap is loaded at launch, not rebuilt by a refresh.
+- Plugin sources, grants, and enablement: plugins are registered at launch, and neither a refresh nor the overview's
+  30-second reload rescans them. Restart the dashboard after adding, removing, or granting a plugin.
 - The launch configuration used by environment and repository drilldowns. Their `r` reads Git again.
