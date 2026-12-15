@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use winter_workspace_test_support::TempTree;
 use winter_workspace_test_support::scenario::{
-    Facility, FileMode, Malformed, Meta, Reference, Scenario, State, StdoutMode, discover,
+    Facility, FileMode, Malformed, Meta, Scenario, State, StdoutMode, discover,
 };
 
 /// The id of the scenario most tests write.
-const ID: &str = "ws-index/basic";
+const ID: &str = "env-index/basic";
 
 /// The smallest description that parses.
 const MINIMAL: &str =
@@ -74,9 +74,6 @@ name = "docker"
 exit = 3
 stdout = "done\n"
 env = ["WINTER_ENV", "WINTER_WORKSPACE_ROOT"]
-
-[deviation]
-decision = "decision:example/git-failure-rendering"
 "#;
 
 /// A scenarios root inside `tree`, created empty.
@@ -141,7 +138,6 @@ fn a_description_with_every_key_parses_to_its_values() {
     let tree = TempTree::new().expect("a tree is created");
     let dir = write_scenario(&scenarios_root(&tree), ID, EVERY_KEY);
     write_file(&dir, "stdin", "input\n");
-    std::fs::create_dir(dir.join("expected")).expect("expected/ is created");
 
     let scenario = Scenario::load(&dir).expect("the description parses");
 
@@ -228,11 +224,6 @@ fn a_description_with_every_key_parses_to_its_values() {
     assert_eq!(stub.exit, 3);
     assert_eq!(stub.stdout.as_deref(), Some("done\n"));
     assert_eq!(stub.env, ["WINTER_ENV", "WINTER_WORKSPACE_ROOT"]);
-
-    assert_eq!(
-        scenario.deviation.map(|deviation| deviation.decisions),
-        Some(vec!["decision:example/git-failure-rendering".to_owned()])
-    );
 }
 
 #[test]
@@ -253,7 +244,6 @@ fn a_minimal_description_parses_to_the_defaults() {
     assert!(step.env.is_empty());
     assert!(scenario.compare.files.is_empty());
     assert!(scenario.stubs.is_empty());
-    assert_eq!(scenario.deviation, None);
 }
 
 #[test]
@@ -309,10 +299,7 @@ fn an_unknown_key_is_malformed_at_every_level() {
             step_with("[[stub]]\nname = \"docker\"\nexit = 0\nstderr = \"\""),
             "stderr",
         ),
-        (
-            step_with("[deviation]\ndecision = \"d\"\nnote = \"n\""),
-            "note",
-        ),
+        (step_with("[deviation]\ndecision = \"d\""), "deviation"),
     ];
     for (description, key) in cases {
         let malformed = parse(&description).expect_err("the description is malformed");
@@ -349,11 +336,11 @@ fn an_unknown_facility_is_malformed() {
 #[test]
 fn an_invalid_scenario_name_is_malformed() {
     let tree = TempTree::new().expect("a tree is created");
-    let dir = write_scenario(&scenarios_root(&tree), "ws-index/Bad_Name", MINIMAL);
+    let dir = write_scenario(&scenarios_root(&tree), "env-index/Bad_Name", MINIMAL);
 
     let malformed = Scenario::load(&dir).expect_err("the name is invalid");
 
-    assert_names(&malformed, "ws-index/Bad_Name", "Bad_Name");
+    assert_names(&malformed, "env-index/Bad_Name", "Bad_Name");
 }
 
 #[test]
@@ -380,22 +367,6 @@ fn an_invalid_command_directory_name_is_malformed() {
 fn a_description_without_a_step_is_malformed() {
     assert_malformed("summary = \"s\"\n", "step");
     assert_malformed("summary = \"s\"\nstep = []\n", "step");
-}
-
-#[test]
-fn an_expectation_without_a_deviation_is_malformed() {
-    let tree = TempTree::new().expect("a tree is created");
-    let dir = write_scenario(&scenarios_root(&tree), ID, MINIMAL);
-    std::fs::create_dir(dir.join("expected")).expect("expected/ is created");
-
-    let malformed = Scenario::load(&dir).expect_err("the description is malformed");
-
-    assert_names(&malformed, ID, "expected");
-}
-
-#[test]
-fn a_deviation_without_an_expectation_is_malformed() {
-    assert_malformed(&step_with("[deviation]\ndecision = \"d\""), "deviation");
 }
 
 #[test]
@@ -517,7 +488,7 @@ fn a_remote_name_of_more_than_one_segment_is_malformed() {
 fn a_stdin_that_leaves_the_scenario_directory_is_malformed() {
     let tree = TempTree::new().expect("a tree is created");
     let root = scenarios_root(&tree);
-    write_file(&root, "ws-index/other/stdin", "input\n");
+    write_file(&root, "env-index/other/stdin", "input\n");
     let dir = write_scenario(&root, ID, &step_with("stdin = \"../other/stdin\""));
 
     let malformed = Scenario::load(&dir).expect_err("the description is malformed");
@@ -598,22 +569,17 @@ fn a_step_environment_value_under_the_root_token_parses() {
 }
 
 #[test]
-fn discovery_returns_the_scenario_ids_in_byte_order_and_ignores_the_reference() {
+fn discovery_returns_the_scenario_ids_in_byte_order() {
     let tree = TempTree::new().expect("a tree is created");
     let root = scenarios_root(&tree);
-    write_scenario(&root, "ws-index/b", MINIMAL);
-    write_scenario(&root, "ws-index/a-b", MINIMAL);
+    write_scenario(&root, "env-index/b", MINIMAL);
+    write_scenario(&root, "env-index/a-b", MINIMAL);
     write_scenario(&root, "repo-remove/basic", MINIMAL);
-    write_file(
-        &root,
-        "reference.toml",
-        "commit = \"0123456789abcdef0123456789abcdef01234567\"\n",
-    );
 
     let found = discover(&root).expect("the root is read");
 
     let ids: Vec<&str> = found.iter().map(|entry| entry.id.as_str()).collect();
-    assert_eq!(ids, ["repo-remove/basic", "ws-index/a-b", "ws-index/b"]);
+    assert_eq!(ids, ["env-index/a-b", "env-index/b", "repo-remove/basic"]);
     for entry in &found {
         assert_eq!(entry.state, State::Unrecorded, "{}", entry.id);
         assert_eq!(entry.dir, root.join(&entry.id));
@@ -677,9 +643,9 @@ fn discovery_reports_what_is_not_where_a_scenario_may_be() {
 fn discovery_reports_an_entry_of_a_command_directory_that_is_no_directory() {
     let tree = TempTree::new().expect("a tree is created");
     let root = scenarios_root(&tree);
-    write_scenario(&root, "ws-index/lists", MINIMAL);
-    write_file(&root, "ws-index/notes.txt", "stray\n");
-    std::os::unix::fs::symlink("lists", root.join("ws-index/linked")).expect("the link is made");
+    write_scenario(&root, "env-index/lists", MINIMAL);
+    write_file(&root, "env-index/notes.txt", "stray\n");
+    std::os::unix::fs::symlink("lists", root.join("env-index/linked")).expect("the link is made");
     write_file(&root, "only-a-file/scenario.toml", MINIMAL);
 
     let found = discover(&root).expect("the root is read");
@@ -688,18 +654,18 @@ fn discovery_reports_an_entry_of_a_command_directory_that_is_no_directory() {
     assert_eq!(
         ids,
         [
+            "env-index/linked",
+            "env-index/lists",
+            "env-index/notes.txt",
             "only-a-file",
-            "only-a-file/scenario.toml",
-            "ws-index/linked",
-            "ws-index/lists",
-            "ws-index/notes.txt"
+            "only-a-file/scenario.toml"
         ]
     );
-    assert_eq!(found[3].state, State::Unrecorded);
+    assert_eq!(found[1].state, State::Unrecorded);
     for (entry, key) in [
-        (&found[1], "scenario.toml"),
-        (&found[2], "linked"),
-        (&found[4], "notes.txt"),
+        (&found[4], "scenario.toml"),
+        (&found[0], "linked"),
+        (&found[2], "notes.txt"),
     ] {
         let State::Malformed(malformed) = &entry.state else {
             panic!("malformed: {entry:?}")
@@ -730,8 +696,8 @@ fn digest(dir: &Path) -> String {
 fn the_digest_is_equal_for_two_copies_of_a_scenario() {
     let tree = TempTree::new().expect("a tree is created");
     let root = scenarios_root(&tree);
-    let one = write_digested(&root, "ws-index/one");
-    let other = write_digested(&root, "ws-index/other");
+    let one = write_digested(&root, "env-index/one");
+    let other = write_digested(&root, "env-index/other");
 
     let digest = digest(&one);
 
@@ -826,36 +792,10 @@ fn the_digest_changes_with_the_description_a_dirty_file_and_a_stdin_file() {
     assert_eq!(seen.len(), 4);
 }
 
-#[test]
-fn the_reference_of_the_checkout_is_the_pinned_commit() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios");
-
-    let reference = Reference::load(&root).expect("reference.toml is read");
-
-    assert_eq!(reference.commit, "127cdf297685cfc06bd175f8cd9a9bff6799662a");
-    assert_eq!(reference.commit.len(), 40);
-}
-
-#[test]
-fn a_reference_with_another_key_or_no_commit_id_is_refused() {
-    let unknown =
-        Reference::parse("commit = \"b57b020e99e10a04d8bb621d0b03ddb2c983a090\"\nbranch = \"m\"\n")
-            .expect_err("the key is unknown");
-    assert_eq!(unknown.key, "branch");
-
-    let short = Reference::parse("commit = \"b57b020\"\n").expect_err("the id is short");
-    assert_eq!(short.key, "commit");
-
-    let absent = Reference::parse("").expect_err("the key is required");
-    assert_eq!(absent.key, "commit");
-}
-
 /// What a record's `meta.toml` holds.
 fn meta() -> Meta {
     Meta {
-        reference_commit: "b57b020e99e10a04d8bb621d0b03ddb2c983a090".to_owned(),
         git_version: "2.47.1".to_owned(),
-        reference_runtime: "winter 1.0 \"quoted\"".to_owned(),
         environment: "f9432b7bd6bfdb84a8badef0f46cffad82b76a81".to_owned(),
         description: "0123456789abcdef0123456789abcdef01234567".to_owned(),
     }
@@ -864,9 +804,7 @@ fn meta() -> Meta {
 #[test]
 fn a_meta_file_parses_to_its_values_and_is_written_back() {
     let text = "format = 1\n\
-                reference_commit = \"b57b020e99e10a04d8bb621d0b03ddb2c983a090\"\n\
                 git_version = \"2.47.1\"\n\
-                reference_runtime = 'winter 1.0 \"quoted\"'\n\
                 environment = \"f9432b7bd6bfdb84a8badef0f46cffad82b76a81\"\n\
                 description = \"0123456789abcdef0123456789abcdef01234567\"\n";
 
@@ -901,39 +839,4 @@ fn a_meta_file_of_another_format_or_with_a_bad_key_is_refused() {
     let absent = Meta::parse(&written.replace("git_version = \"2.47.1\"\n", ""))
         .expect_err("the key is required");
     assert_eq!(absent.key, "git_version");
-}
-
-#[test]
-fn a_deviation_names_one_decision_or_a_list_of_them() {
-    let tree = TempTree::new().expect("a tree is created");
-    let root = scenarios_root(&tree);
-    for (name, value, expected) in [
-        ("one", "\"a\"", vec!["a"]),
-        ("many", "[\"a\", \"b\"]", vec!["a", "b"]),
-    ] {
-        let id = format!("cmd/{name}");
-        let dir = write_scenario(
-            &root,
-            &id,
-            &step_with(&format!("[deviation]\ndecision = {value}")),
-        );
-        std::fs::create_dir(dir.join("expected")).expect("expected/ is created");
-
-        let scenario = Scenario::load(&dir).expect("the description parses");
-
-        assert_eq!(
-            scenario.deviation.map(|deviation| deviation.decisions),
-            Some(expected.into_iter().map(str::to_owned).collect())
-        );
-    }
-}
-
-#[test]
-fn a_deviation_decision_that_is_empty_repeated_or_not_a_string_is_malformed() {
-    for value in ["[]", "[\"a\", \"a\"]", "[\"a\", 1]", "1", "true"] {
-        assert_malformed(
-            &step_with(&format!("[deviation]\ndecision = {value}")),
-            "decision",
-        );
-    }
 }

@@ -1,0 +1,27 @@
+summary = "A removed standalone directory that holds no .git is retained, with its exclude block."
+
+[fixture]
+workspace_git = true
+
+[[fixture.remote]]
+name = "lib"
+
+[[fixture.remote.commit]]
+message = "Initial lib"
+files = { "README.md" = "lib fixture\n" }
+
+[[step]]
+args = ["setup"]
+stdout = "text"
+
+[[step]]
+args = ["repo", "remove", "standalone/lib", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["prune", "--dry-run", "--json"]
+stdout = "json"
+
+[[step]]
+args = ["prune", "--force"]
+stdout = "text"

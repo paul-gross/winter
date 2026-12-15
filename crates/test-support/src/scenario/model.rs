@@ -1,4 +1,4 @@
-//! The scenario description as types: `scenario.toml`, `reference.toml`, and `record/meta.toml`, the discovery
+//! The scenario description as types: `scenario.toml` and `record/meta.toml`, the discovery
 //! of scenario directories, and the description digest. Nothing here starts a process or creates a directory.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,14 +11,10 @@ use sha1::{Digest, Sha1};
 
 /// The description file of a scenario directory.
 const DESCRIPTION: &str = "scenario.toml";
-/// The file of the scenarios root that pins the reference.
-const REFERENCE: &str = "reference.toml";
 /// The directory of a scenario that holds its record.
 pub(super) const RECORD: &str = "record";
 /// The file of a record that says what it was made with, relative to the scenario directory.
 pub(super) const META: &str = "record/meta.toml";
-/// The directory of a scenario that holds the expectation of a registered deviation.
-pub(super) const EXPECTED: &str = "expected";
 /// The directories of a scenario whose files the digest covers, in digest order.
 const CONTENT_DIRECTORIES: [&str; 2] = ["files", "dirty"];
 /// The one record format.
@@ -46,7 +42,7 @@ impl fmt::Display for Malformed {
 
 impl std::error::Error for Malformed {}
 
-/// A key of `reference.toml` or `record/meta.toml` that breaks the format.
+/// A key of `record/meta.toml` that breaks the format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidKey {
     /// The key at fault; the file's name when the file is not TOML.
@@ -141,7 +137,6 @@ pub struct Scenario {
     pub steps: Vec<Step>,
     pub compare: Compare,
     pub stubs: Vec<Stub>,
-    pub deviation: Option<Deviation>,
 }
 
 /// The state a scenario starts from, built in this order: remotes, checkouts, worktrees, raw git calls, and
@@ -245,19 +240,11 @@ pub struct Stub {
     pub env: Vec<String>,
 }
 
-/// The registered deviation a scenario's expectation is written under.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Deviation {
-    /// The ids of the decisions the expectation relies on: one or more, each distinct.
-    pub decisions: Vec<String>,
-}
-
 impl Scenario {
     /// Parses the scenario directory `dir`, whose id is its last two components.
     ///
     /// The description is malformed when it is absent or not TOML, holds a key the format does not define,
-    /// lacks a required one, names an unknown facility, has no step, names a path that is not confined, or
-    /// has `expected/` without `[deviation]` or the reverse.
+    /// lacks a required one, names an unknown facility, has no step, or names a path that is not confined.
     pub fn load(dir: &Path) -> Result<Self, Malformed> {
         let name = dir.file_name().map(|name| name.to_string_lossy());
         let command = dir
@@ -298,7 +285,6 @@ impl Scenario {
             steps: description.steps,
             compare: description.compare,
             stubs: description.stubs,
-            deviation: description.deviation,
         })
     }
 
@@ -389,7 +375,7 @@ pub struct Discovered {
 }
 
 /// Every scenario under `root`, sorted by the bytes of its id: each directory exactly two levels under the
-/// root, with its state. `reference.toml` is no scenario. A directory one level down that holds no directory,
+/// root, with its state. A directory one level down that holds no directory,
 /// any other file of the root, a directory whose name is outside the pattern, and an entry of a command
 /// directory that is no directory, a link to one included, are reported as malformed.
 pub fn discover(root: &Path) -> io::Result<Vec<Discovered>> {
@@ -409,11 +395,9 @@ pub fn discover(root: &Path) -> io::Result<Vec<Discovered>> {
             scenario: None,
         };
         if !entry.file_type()?.is_dir() {
-            if command != REFERENCE {
-                found.push(not_a_scenario(
-                    "the scenarios root holds command directories and reference.toml alone",
-                ));
-            }
+            found.push(not_a_scenario(
+                "the scenarios root holds command directories alone",
+            ));
             continue;
         }
         if !is_directory_name(&command) {
@@ -473,39 +457,11 @@ pub fn discover(root: &Path) -> io::Result<Vec<Discovered>> {
     Ok(found)
 }
 
-/// The pinned reference, `reference.toml` of the scenarios root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reference {
-    /// The commit of the reference tool's checkout every record is made at: 40 hexadecimal digits.
-    pub commit: String,
-}
-
-impl Reference {
-    /// Parses the text of a `reference.toml`.
-    pub fn parse(text: &str) -> Result<Self, InvalidKey> {
-        let table = parse_toml(text, REFERENCE)?;
-        let top = Section::new(&table, "reference.toml", &["commit"])?;
-        Ok(Self {
-            commit: top.object_id("commit")?,
-        })
-    }
-
-    /// Reads `reference.toml` of the scenarios root `root`.
-    pub fn load(root: &Path) -> io::Result<Self> {
-        let path = root.join(REFERENCE);
-        Self::parse(&std::fs::read_to_string(&path)?).map_err(|error| invalid_data(&path, &error))
-    }
-}
-
 /// What a record was made with, `record/meta.toml` of a scenario directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
-    /// The commit of the reference the record was made at.
-    pub reference_commit: String,
     /// The version of the git the record ran with.
     pub git_version: String,
-    /// The first line the reference prints for its version.
-    pub reference_runtime: String,
     /// The digest of the pinned environment the record was made under.
     pub environment: String,
     /// The description digest of the scenario when it was recorded.
@@ -519,23 +475,14 @@ impl Meta {
         let top = Section::new(
             &table,
             "meta.toml",
-            &[
-                "format",
-                "reference_commit",
-                "git_version",
-                "reference_runtime",
-                "environment",
-                "description",
-            ],
+            &["format", "git_version", "environment", "description"],
         )?;
         let format = top.required_integer("format")?;
         if format != FORMAT {
             return Err(top.invalid("format", format!("{format} is not the format {FORMAT}")));
         }
         Ok(Self {
-            reference_commit: top.object_id("reference_commit")?,
             git_version: top.required_str("git_version")?.to_owned(),
-            reference_runtime: top.required_str("reference_runtime")?.to_owned(),
             environment: top.object_id("environment")?,
             description: top.object_id("description")?,
         })
@@ -551,11 +498,8 @@ impl Meta {
     pub fn to_toml(&self) -> String {
         let quoted = |value: &str| toml::Value::String(value.to_owned()).to_string();
         format!(
-            "format = {FORMAT}\nreference_commit = {}\ngit_version = {}\nreference_runtime = {}\n\
-             environment = {}\ndescription = {}\n",
-            quoted(&self.reference_commit),
+            "format = {FORMAT}\ngit_version = {}\nenvironment = {}\ndescription = {}\n",
             quoted(&self.git_version),
-            quoted(&self.reference_runtime),
             quoted(&self.environment),
             quoted(&self.description),
         )
@@ -694,31 +638,6 @@ fn is_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir())
 }
 
-/// The `decision` of a `[deviation]`: one string, or a non-empty list of distinct strings.
-fn parse_decisions(section: &Section<'_>) -> Result<Vec<String>, InvalidKey> {
-    let decisions = match section.table.get("decision") {
-        None => return Err(section.missing("decision")),
-        Some(toml::Value::String(decision)) => vec![decision.clone()],
-        Some(toml::Value::Array(_)) => section.strs("decision").map_err(|_| {
-            section.invalid("decision", "the value is not a string or a list of strings")
-        })?,
-        Some(_) => {
-            return Err(
-                section.invalid("decision", "the value is not a string or a list of strings")
-            );
-        }
-    };
-    if decisions.is_empty() {
-        return Err(section.invalid("decision", "the list names no decision"));
-    }
-    for (index, decision) in decisions.iter().enumerate() {
-        if decisions[..index].contains(decision) {
-            return Err(section.invalid("decision", format!("{decision:?} is named twice")));
-        }
-    }
-    Ok(decisions)
-}
-
 /// What `scenario.toml` holds.
 struct Description {
     summary: String,
@@ -727,7 +646,6 @@ struct Description {
     steps: Vec<Step>,
     compare: Compare,
     stubs: Vec<Stub>,
-    deviation: Option<Deviation>,
 }
 
 /// Parses `text`, the `scenario.toml` of the scenario directory `dir`.
@@ -736,15 +654,7 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
     let top = Section::new(
         &table,
         "the top level",
-        &[
-            "summary",
-            "needs",
-            "fixture",
-            "step",
-            "compare",
-            "stub",
-            "deviation",
-        ],
+        &["summary", "needs", "fixture", "step", "compare", "stub"],
     )?;
 
     let summary = top.required_str("summary")?.to_owned();
@@ -807,24 +717,6 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
         }
     }
 
-    let deviation = top
-        .section("deviation", &["decision"])?
-        .map(|section| {
-            Ok(Deviation {
-                decisions: parse_decisions(&section)?,
-            })
-        })
-        .transpose()?;
-    match (&deviation, is_directory(&dir.join(EXPECTED))) {
-        (Some(_), false) => {
-            return Err(top.invalid("deviation", "[deviation] is present without expected/"));
-        }
-        (None, true) => {
-            return Err(top.invalid("expected", "expected/ is present without [deviation]"));
-        }
-        _ => {}
-    }
-
     Ok(Description {
         summary,
         needs,
@@ -832,7 +724,6 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
         steps,
         compare,
         stubs,
-        deviation,
     })
 }
 

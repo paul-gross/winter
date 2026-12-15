@@ -6,4 +6,5 @@
 → standalone/
 [kit] exists at <ROOT>/ws/kit
 [winter-extensions] workspace excludes updated: kit
+[winter-extensions] exclude block kit created
 [winter-extensions] AGENTS.winter.md updated: kit

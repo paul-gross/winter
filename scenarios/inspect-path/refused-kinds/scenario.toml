@@ -1,0 +1,16 @@
+summary = "A kind that is empty, starts with a dot or has a slash or a non-ASCII letter is refused: exit 1, and the tree is unchanged."
+
+[[step]]
+args = ["inspect", "path", "../x"]
+
+[[step]]
+args = ["inspect", "path", ".x"]
+
+[[step]]
+args = ["inspect", "path", "a/b"]
+
+[[step]]
+args = ["inspect", "path", "é"]
+
+[[step]]
+args = ["inspect", "path", ""]

@@ -1,0 +1,9 @@
+REPO  RESULT
+web   reset-feature
+api   reset-feature
+
+Previous commits:
+  web: HEAD was at 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677, alpha at 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
+  api: HEAD was at 0156fd72eacb90729ce79299b06cfd50f29a4c64, alpha at 0156fd72eacb90729ce79299b06cfd50f29a4c64
+
+✓ Checked out alpha → {main} (2 to feature)

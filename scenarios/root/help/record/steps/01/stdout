@@ -1,38 +1,48 @@
-Usage: winter [OPTIONS] COMMAND [ARGS]...
+Manage a Winter workspace
 
-  Winter — workspace management CLI.
+Usage: winter-workspace [OPTIONS] [COMMAND]
+
+Getting started:
+  init        Create a workspace in the current directory
+  setup       Reconcile workspace repositories and managed content
+  dashboard   Launch the terminal dashboard
+
+Feature environments:
+  env         Manage feature environments
+  provision   Install dependencies, create resources and load data
+  service     Start, stop and inspect services
+
+Working with changes:
+  status      Show Git status across worktrees and repositories
+  diff        Show changes across selected worktrees
+  fetch       Fetch remote refs and fast-forward source checkouts
+  pull        Fetch and integrate matched project worktrees
+  push        Push commits to each worktree's upstream branch
+  merge       Merge a local ref into selected repositories
+
+Branch management:
+  checkout    Move unpinned worktrees to a feature branch and track it
+  connect     Track a branch on origin without moving worktrees
+  disconnect  Remove upstream tracking without moving worktrees
+  reset       Reset worktrees to a ref without changing upstream tracking
+  restack     Rebase a stack of dependent branches
+
+Workspace management:
+  repo        Manage the repositories of the workspace
+  standalone  Manage standalone repositories
+  prune       Remove obsolete managed checkouts, links and agent files
+
+Inspection and diagnostics:
+  inspect     Inspect workspace paths, configuration, and state
+  doctor      Check the workspace and report each result
+  lint        Run the lint checks over projects, feature envs, or changed files
+  context     Read built-in guidance or list topics with 'context topics'
 
 Options:
-  --version                       Show the version and exit.
-  --service-orchestrator PATH_OR_NAME
-                                  Override the service orchestrator for this
-                                  invocation. A local path (contains a path
-                                  separator or resolves to an existing
-                                  directory) short-circuits the registered-
-                                  extension lookup and reads that directory's
-                                  winter-ext.toml directly. A bare name falls
-                                  back to the registered-extension lookup.
-                                  Takes precedence over
-                                  WINTER_SERVICE_ORCHESTRATOR and
-                                  capabilities.service in .winter/config.toml.
-  -v, --verbose                   Enable DEBUG-level logging on stderr.
-                                  Equivalent to WINTER_LOG_LEVEL=DEBUG.
-                                  Diagnostics always go to stderr; --json
-                                  stdout stays pure JSON.
-  --help                          Show this message and exit.
+  -h, --help     Print help
+      --version  Print the version
+  -v, --verbose  Log at debug level on stderr; wins over WINTER_LOG_LEVEL
 
-Commands:
-  agents        Show the resolved model and effort for every installed...
-  capabilities  List every known capability slot — its bound provider,...
-  clean         Run each matched provision handler's declared `clean`...
-  dashboard     Launch the TUI dashboard.
-  doctor        Run preflight checks for the workspace and every...
-  env           Print the runtime environment variables for SCOPE as...
-  ext           Extension management commands.
-  graph         Print the module dependency graph declared in...
-  lint          Run convention lint checks over the project repos in a...
-  provision     Provision one or more feature envs matched by PATTERNS:...
-  repo          Manage repositories.
-  service       Control workspace services via the registered...
-  space         Print the winter-space directory for artifact KIND...
-  ws            Manage feature environments.
+Use 'winter-workspace help [command] [subcommand]' to learn about a command.
+
+WINTER_OTEL_EXPORTER_OTLP_ENDPOINT makes a command send a trace span; README.md says what is sent.

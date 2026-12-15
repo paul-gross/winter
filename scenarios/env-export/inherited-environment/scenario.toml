@@ -1,0 +1,5 @@
+summary = "inherited environment"
+
+[[step]]
+args = ["env", "export", "alpha", "--resolve"]
+env = { WINTER_ENV = "stale-caller" }

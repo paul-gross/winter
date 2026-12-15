@@ -124,7 +124,7 @@ pub enum OutputFault {
 /// Runs the command of `request.entry` in `root` and answers the values of its output, as [`read_output`] reads
 /// and filters them.
 ///
-/// With `shell = false` the declared command is split into words as Python's `shlex.split` does in POSIX mode
+/// With `shell = false` the declared command is split into words in the manner of a POSIX shell's word splitting
 /// without comments, the references of each word are then rendered, and the words are run as an argument vector,
 /// so a value is never split or read by a shell. Only a reference the declared command holds is rendered: text
 /// that reads as one once quotes or backslashes are removed, as `'$'{A}` does, is passed as it is. With
@@ -239,7 +239,7 @@ fn rendered(template: &str, visible: &[(String, String)]) -> Result<String, Look
 /// piece and starts the next.
 type Word = Vec<String>;
 
-/// The words of `command`, as Python's `shlex.split` gives them in POSIX mode without comments, or `None` for a
+/// The words of `command`, as POSIX shell word splitting gives them, without comments, or `None` for a
 /// quote that is not closed and for a backslash that ends the command.
 ///
 /// Words are separated by space, tab, carriage return, and newline, and by nothing else. Outside quotes a
@@ -827,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_split_into_the_words_python_splits_it_into() {
+    fn a_command_is_split_into_posix_shell_words() {
         let cases: [(&str, &[&str]); 18] = [
             ("", &[]),
             (" \t\r\n ", &[]),

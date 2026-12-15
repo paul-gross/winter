@@ -1,6 +1,4 @@
 format = 1
-reference_commit = "127cdf297685cfc06bd175f8cd9a9bff6799662a"
 git_version = "2.56.1"
-reference_runtime = "winter, version 0.1.0"
 environment = "f9432b7bd6bfdb84a8badef0f46cffad82b76a81"
-description = "25ce2386d451409a64fecc988c2df9d6ca0700d8"
+description = "0a7eafc067c7d1ed2c4b4070b9cfcc97f5d334db"

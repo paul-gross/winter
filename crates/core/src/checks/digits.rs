@@ -1,6 +1,6 @@
-//! The value of a decimal digit of any script, as the reference tool's `int()` reads it.
+//! The value of a decimal digit of any script, as the checks read an integer.
 
-/// The zero of every run of ten decimal digits (general category `Nd`) in Unicode 16.0, the reference tool's version;
+/// The zero of every run of ten decimal digits (general category `Nd`) in Unicode 16.0;
 /// each run holds the digits zero to nine in order.
 const ZEROS: [u32; 76] = [
     0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,

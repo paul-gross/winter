@@ -310,7 +310,7 @@ fn read_line_number(pairs: &[(String, Value)]) -> Option<i64> {
     }
 }
 
-/// `text` split into lines at the boundaries the reference tool's `splitlines` uses; no line keeps its ending.
+/// `text` split into lines at the boundaries the usual line-break characters; no line keeps its ending.
 pub(crate) fn lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;

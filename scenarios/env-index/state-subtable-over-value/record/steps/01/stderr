@@ -1,0 +1,5 @@
+error: cannot load <ROOT>/ws/.winter/state.toml: TOML parse error at line 4, column 12
+  |
+4 | [env_index.feature-x]
+  |            ^^^^^^^^^
+duplicate key

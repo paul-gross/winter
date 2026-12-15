@@ -1,0 +1,1 @@
+error: [capabilities] is no longer read: configure the service provider in .winter/config/service-<backend>/config.toml instead

@@ -1,0 +1,4 @@
+summary = "env index --help before an unknown option prints the help of env index and exits 0."
+
+[[step]]
+args = ["env", "index", "--help", "--bogus"]

@@ -1,1 +1,1 @@
-Error: provision selector 'feature.db' resolves to a 'resource' handler, but --stage 'data' was given.
+error: --name 'feature.db' selects a handler of the resource stage, not of --stage data

@@ -1,0 +1,4 @@
+summary = "offset redaction"
+
+[[step]]
+args = ["env", "export", "workspace"]

@@ -1,0 +1,6 @@
+skipping bad in dependency graph — cannot read winter-ext.toml: TOML parse error at line 2, column 6
+  |
+2 | this is not toml
+  |      ^
+key with no value, expected `=`
+

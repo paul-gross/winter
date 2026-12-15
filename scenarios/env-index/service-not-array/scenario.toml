@@ -1,0 +1,5 @@
+summary = "A service that is a string and not an array is refused as a removed key: the lookup fails and prints no document."
+
+[[step]]
+args = ["env", "index", "two", "--json"]
+stdout = "json"

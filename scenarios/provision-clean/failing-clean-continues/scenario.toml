@@ -1,0 +1,8 @@
+summary = "A failing clean lets the next handler run."
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha", "--stage", "resource"]
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha", "--stage", "resource", "--json"]
+stdout = "json"

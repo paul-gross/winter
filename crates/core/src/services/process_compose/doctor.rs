@@ -66,7 +66,7 @@ pub(crate) fn read_version(stdout: &[u8]) -> Option<String> {
     })
 }
 
-/// Whether `version` is at or above [`MIN_VERSION`] in Version order, the `sort -V` order of the reference: its
+/// Whether `version` is at or above [`MIN_VERSION`] in Version order, the `sort -V` order: its
 /// dot-separated fields compared as numbers from the left, empty fields dropped, a version that stops short of
 /// the other's fields being the lower.
 pub(crate) fn at_least_min(version: &str) -> bool {

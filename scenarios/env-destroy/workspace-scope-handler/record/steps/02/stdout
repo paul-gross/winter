@@ -1,0 +1,13 @@
+→ alpha
+[alpha] provision_teardown_started data → resource
+[alpha] provision_subtarget_started
+[alpha] $ project/data[feature-environment]
+[alpha] data destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[alpha] provision_handler_done destroy
+[alpha] provision_subtarget_started
+[alpha] provision_handler_warn workspace-scope handler shared by every environment — skipped; select it with --name workspace.db
+[alpha] provision_teardown_finished ok
+[api] worktree removed at <ROOT>/ws/alpha/api
+[alpha] env directory removed at <ROOT>/ws/alpha
+[alpha] workspace excludes updated: removed /alpha/
+✓ alpha done

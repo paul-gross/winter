@@ -1,0 +1,1 @@
+error: standalone repository tools: path must be a relative path with no `..` segment: ../tools

@@ -1,9 +1,0 @@
-→ projects/
-[winter] workspace excludes updated: /projects/
-[winter] workspace excludes updated: /.winter/logs/
-✓ projects/ done
-→ standalone/
-[lib] cloned to <ROOT>/ws/lib
-[lib] $ rm -rf .git
-[winter-extensions] workspace excludes updated: lib
-✓ standalone/ done

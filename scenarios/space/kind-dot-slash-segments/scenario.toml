@@ -1,4 +1,0 @@
-summary = "A kind directory of ./a//b/ is normalised lexically: exit 0, and the tree is unchanged."
-
-[[step]]
-args = ["space", "scores"]

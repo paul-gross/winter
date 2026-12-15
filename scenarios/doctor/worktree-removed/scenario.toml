@@ -53,10 +53,3 @@ args = ["doctor"]
 
 [compare]
 message_text = ["/message"]
-
-[deviation]
-decision = [
-  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
-  "decision:running-environments/service-orchestration/doctor-provider-sources",
-]
-

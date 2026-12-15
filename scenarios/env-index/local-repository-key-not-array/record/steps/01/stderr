@@ -1,0 +1,1 @@
+error: standalone_repository in .winter/config.local.toml must be an array, found a value of type string

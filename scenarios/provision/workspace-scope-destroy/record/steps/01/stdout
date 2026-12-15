@@ -1,16 +1,18 @@
+Destroying 'workspace': resource (shared by alpha, beta; runs once)
+
+[resource]
+! project/resource[workspace] db — workspace-scope handler shared by every environment — skipped; select it with --name workspace.db
+
+Done.
 Destroying 'alpha': resource
 
 [resource]
-  [destroy] project/resource[workspace] (cwd=<ROOT>/ws)
-    resource destroy env=unset pwd=<ROOT>/ws worktree=absent
-  ✓ project/resource[workspace] → exit 0
+(no handlers declared for 'resource')
 
 Done.
 Destroying 'beta': resource
 
 [resource]
-  [destroy] project/resource[workspace] (cwd=<ROOT>/ws)
-    resource destroy env=unset pwd=<ROOT>/ws worktree=absent
-  ✓ project/resource[workspace] → exit 0
+(no handlers declared for 'resource')
 
 Done.

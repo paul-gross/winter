@@ -1,1 +1,1 @@
-Error: unknown scope `tools` — expected a project-repo name, an env name, --all, or --changed
+error: unknown scope `tools` — expected a project-repo name, an env name, --all, or --changed

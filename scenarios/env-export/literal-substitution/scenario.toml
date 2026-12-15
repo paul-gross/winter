@@ -1,0 +1,4 @@
+summary = "literal substitution"
+
+[[step]]
+args = ["env", "export", "workspace", "--resolve"]

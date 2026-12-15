@@ -1,2 +1,0 @@
-resource destroy env=unset pwd=<ROOT>/ws worktree=absent
-resource destroy env=unset pwd=<ROOT>/ws worktree=absent

@@ -1,0 +1,5 @@
+summary = "A project_repository in the shared file that is a string and no array is refused when the configuration is loaded, and nothing is written."
+
+[[step]]
+args = ["env", "index", "two", "--json"]
+stdout = "json"

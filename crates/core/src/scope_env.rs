@@ -321,7 +321,7 @@ pub fn print(
     }
 }
 
-/// Python's shlex.quote safe alphabet, preserving every other byte inside single quotes.
+/// The safe alphabet of shell quoting, preserving every other byte inside single quotes.
 pub(crate) fn quote(value: &str) -> String {
     if !value.is_empty()
         && value

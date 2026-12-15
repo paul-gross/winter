@@ -1,5 +1,5 @@
 //! `status`: source checkouts, worktrees, and a standalone cloned from fixture remotes, run through the host's
-//! git, with every document judged against a copy of the reference's v1 schema.
+//! git, with every document judged against a copy of the v1 schema.
 
 use std::fs;
 use std::io::{self, Write};
@@ -20,7 +20,7 @@ mod stand_in_git;
 
 use in_process::{Ended, InProcess};
 
-/// The reference's `schemas/ws-status-v1.json`, byte for byte.
+/// The `schemas/ws-status-v1.json`, byte for byte.
 const SCHEMA: &str = include_str!("data/ws-status-v1.json");
 
 fn schema() -> Value {

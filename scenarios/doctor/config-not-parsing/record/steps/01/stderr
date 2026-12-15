@@ -1,1 +1,5 @@
-error: reading <ROOT>/ws/.winter/config.toml — Expected ']]' at the end of an array declaration (at line 1, column 21)
+error: cannot load <ROOT>/ws/.winter/config.toml: TOML parse error at line 1, column 21
+  |
+1 | [[project_repository
+  |                     ^
+unclosed array table, expected `]]`

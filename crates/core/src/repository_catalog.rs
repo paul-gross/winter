@@ -430,7 +430,7 @@ fn write_block(
     }
 }
 
-/// A character of a word, as Python's `\w`: a letter or digit of any script, or `_`.
+/// A character of a word, as a regex `\w`: a letter or digit of any script, or `_`.
 fn is_word(c: char) -> bool {
     c == '_' || c.is_alphanumeric()
 }

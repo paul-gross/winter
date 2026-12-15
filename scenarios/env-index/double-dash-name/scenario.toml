@@ -1,0 +1,5 @@
+summary = "After -- a token spelled like an option is the name: env index looks up the name \"--json\"."
+
+[[step]]
+args = ["env", "index", "--json", "--", "--json"]
+stdout = "json"

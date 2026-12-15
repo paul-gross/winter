@@ -1,0 +1,8 @@
+summary = "Cleaning by name a handler with no clean command runs nothing and says so."
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha", "--name", "feature.db"]
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha", "--name", "feature.db", "--json"]
+stdout = "json"

@@ -1,0 +1,5 @@
+summary = "The verbose flag at the root leaves the JSON document of env index alone on stdout."
+
+[[step]]
+args = ["-v", "env", "index", "feature-x", "--json"]
+stdout = "json"

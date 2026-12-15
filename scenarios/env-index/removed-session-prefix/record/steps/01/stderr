@@ -1,0 +1,1 @@
+error: session_prefix is no longer read: declare service_prefix instead

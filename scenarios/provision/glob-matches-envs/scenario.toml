@@ -15,13 +15,13 @@ remote = "api"
 path = "projects/api"
 
 [[step]]
-args = ["ws", "init", "beta"]
+args = ["env", "create", "beta"]
 
 [[step]]
-args = ["ws", "init", "alto"]
+args = ["env", "create", "alto"]
 
 [[step]]
-args = ["ws", "init", "alpha"]
+args = ["env", "create", "alpha"]
 
 [[step]]
 args = ["provision", "a*"]
@@ -29,10 +29,3 @@ args = ["provision", "a*"]
 [[step]]
 args = ["provision", "a*", "--json"]
 stdout = "json"
-
-[deviation]
-decision = [
-  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
-  "decision:running-environments/resource-provisioning/partial-run-reporting",
-  "decision:running-environments/resource-provisioning/handler-identification",
-]

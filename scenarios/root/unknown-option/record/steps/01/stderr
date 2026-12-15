@@ -1,4 +1,3 @@
-Usage: winter [OPTIONS] COMMAND [ARGS]...
-Try 'winter --help' for help.
-
-Error: No such option: --bogus Did you mean --verbose?
+error: unknown option '--bogus'
+Usage: winter-workspace [OPTIONS] [COMMAND]
+For help, run 'winter-workspace --help'.

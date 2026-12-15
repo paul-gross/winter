@@ -55,13 +55,12 @@
 //! [`replay_all`] replays every entry discovery reports under a scenarios root, or those the filters
 //! choose, and each ends in exactly one way. It is deferred, and nothing is run for it, when it needs a
 //! facility that is not in [`SUPPORTED`], whether it has a record or not. It fails without a tree and
-//! without a start of the executable when it is malformed, has no `record/`, has a step that is refused without a tree, has a record that is stale or
-//! does not read whole, or has an expectation that cannot be laid over its record. Otherwise its fixture
-//! is built in a tree of its own, and it fails when the fixture is not built or is not the one the record
-//! holds from before its first step, when a step gives no observation, or when
-//! [`compare::differences`] finds a difference from the record, under the expectation of
-//! [`compare::overlay`] where the scenario has one. It passes when none of that is so. A step gets the
-//! pinned environment of its tree and its own additions, and nothing from the caller.
+//! without a start of the executable when it is malformed, has no `record/`, has a step that is refused
+//! without a tree, or has a record that is stale or does not read whole. Otherwise its fixture is built in
+//! a tree of its own, and it fails when the fixture is not built or is not the one the record holds from
+//! before its first step, when a step gives no observation, or when [`compare::differences`] finds a
+//! difference from the record. It passes when none of that is so. A step gets the pinned environment of
+//! its tree and its own additions, and nothing from the caller.
 //!
 //! A record reads whole when `record/` holds `meta.toml` and `steps` alone, `steps` one directory for each
 //! described step, and each of those the exit file, both streams, the canonical JSON only where the step
@@ -92,11 +91,8 @@ use super::compare::{
     self, Difference, Dimension, EXIT_CODE_FILE, STDERR_FILE, STDOUT_FILE, STDOUT_JSON_FILE,
     StepRecord,
 };
-use super::dialect::rust_args;
 use super::fixture::{self, FixtureError, ROOT_TOKEN, Writable};
-use super::model::{
-    self, Discovered, Facility, Meta, Reference, Scenario, State, StdoutMode, Step,
-};
+use super::model::{self, Discovered, Facility, Meta, Scenario, State, StdoutMode, Step};
 use super::normalize;
 use super::record::{CALLS_DIRECTORY, STEPS_DIRECTORY};
 use super::snapshot::{self, AFTER, BEFORE, Snapshot, SnapshotError};
@@ -270,22 +266,6 @@ pub fn run_steps(
     run_steps_within(scenario, tree, executable, extra_env, deadline)
 }
 
-/// Replay the recorded steps with the Rust CLI grammar for stream-level checks.
-pub fn run_rust_steps(
-    scenario: &Scenario,
-    tree: &TempTree,
-    executable: &Path,
-) -> Result<Vec<StepRecord>, RunFailure> {
-    run_steps_in(
-        scenario,
-        tree,
-        executable,
-        &[],
-        tree.invocation(executable).timeout,
-        Dialect::Rust,
-    )
-}
-
 /// As [`run_steps`], with `deadline` as how long each step may run.
 pub fn run_steps_within(
     scenario: &Scenario,
@@ -293,30 +273,6 @@ pub fn run_steps_within(
     executable: &Path,
     extra_env: &[(String, String)],
     deadline: Duration,
-) -> Result<Vec<StepRecord>, RunFailure> {
-    run_steps_in(
-        scenario,
-        tree,
-        executable,
-        extra_env,
-        deadline,
-        Dialect::Verbatim,
-    )
-}
-
-#[derive(Clone, Copy)]
-enum Dialect {
-    Verbatim,
-    Rust,
-}
-
-fn run_steps_in(
-    scenario: &Scenario,
-    tree: &TempTree,
-    executable: &Path,
-    extra_env: &[(String, String)],
-    deadline: Duration,
-    dialect: Dialect,
 ) -> Result<Vec<StepRecord>, RunFailure> {
     if let Some(refused) = refused(scenario, extra_env) {
         return Err(refused);
@@ -336,14 +292,9 @@ fn run_steps_in(
         let depth = cwd
             .strip_prefix(tree.root())
             .map_or(0, |below| below.components().count());
-        let args = match dialect {
-            Dialect::Verbatim => std::borrow::Cow::Borrowed(step.args.as_slice()),
-            Dialect::Rust => rust_args(&step.args),
-        };
-        if let Some(reason) = step
-            .args
+        let args = &step.args;
+        if let Some(reason) = args
             .iter()
-            .chain(args.iter())
             .find_map(|arg| refused_arg(arg).or_else(|| leaving_arg(arg, depth)))
         {
             return Err(RunFailure::Refused {
@@ -595,7 +546,7 @@ const SHOWN_LINES: usize = 40;
 pub struct ReplayOptions {
     /// The executable every step runs: an absolute path.
     pub executable: PathBuf,
-    /// The directory that holds the command directories and `reference.toml`.
+    /// The directory that holds the command directories.
     pub scenarios_root: PathBuf,
     /// A scenario is replayed when its id contains one of these; every scenario when there is none.
     pub filters: Vec<String>,
@@ -661,15 +612,6 @@ impl Failure {
 /// `out`, and answers how each scenario ended. Something failed exactly when `failed` of the answer holds
 /// an entry. What cannot be written to `out` is not written; the answer is the same.
 pub fn replay_all(options: &ReplayOptions, out: &mut dyn io::Write) -> ReplayReport {
-    replay(options, out, Dialect::Verbatim)
-}
-
-/// Replays against the Rust CLI, translating the reference argv of each step.
-pub fn replay_rust(options: &ReplayOptions, out: &mut dyn io::Write) -> ReplayReport {
-    replay(options, out, Dialect::Rust)
-}
-
-fn replay(options: &ReplayOptions, out: &mut dyn io::Write, dialect: Dialect) -> ReplayReport {
     let root = &options.scenarios_root;
     let mut report = ReplayReport::default();
     let found = match selected(root, &options.filters) {
@@ -686,7 +628,6 @@ fn replay(options: &ReplayOptions, out: &mut dyn io::Write, dialect: Dialect) ->
             Vec::new()
         }
     };
-    let reference = Reference::load(root).map_err(|error| error.to_string());
 
     let next = AtomicUsize::new(0);
     let (send, receive) = mpsc::channel();
@@ -694,12 +635,11 @@ fn replay(options: &ReplayOptions, out: &mut dyn io::Write, dialect: Dialect) ->
     std::thread::scope(|scope| {
         for _ in 0..options.jobs.clamp(1, found.len().max(1)) {
             let send = send.clone();
-            let (next, found, reference) = (&next, &found, &reference);
+            let (next, found) = (&next, &found);
             scope.spawn(move || {
                 while let Some(entry) = found.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let replayed = catch_unwind(AssertUnwindSafe(|| {
-                        replay_one(entry, reference, &options.executable, dialect)
-                    }));
+                    let replayed =
+                        catch_unwind(AssertUnwindSafe(|| replay_one(entry, &options.executable)));
                     let verdict = replayed.unwrap_or_else(|_| lost("the replay panicked"));
                     if send.send((entry.id.as_str(), verdict)).is_err() {
                         break;
@@ -839,14 +779,8 @@ fn lost(reason: &str) -> Verdict {
     Verdict::Failed(Failure::of(vec![lost]))
 }
 
-/// Replays `entry` with `executable`. `reference` is the pinned reference of the root, or why it does not
-/// read.
-fn replay_one(
-    entry: &Discovered,
-    reference: &Result<Reference, String>,
-    executable: &Path,
-    dialect: Dialect,
-) -> Verdict {
+/// Replays `entry` with `executable`.
+fn replay_one(entry: &Discovered, executable: &Path) -> Verdict {
     let (scenario, has_record) = match standing(entry) {
         Standing::Malformed(found) => return Verdict::Failed(Failure::of(vec![found])),
         Standing::Deferred(missing) => return Verdict::Deferred(missing),
@@ -863,7 +797,7 @@ fn replay_one(
         );
         return Verdict::Failed(Failure::of(vec![unrecorded]));
     }
-    let recorded = match stored(scenario, reference) {
+    let recorded = match stored(scenario) {
         Ok(recorded) => recorded,
         Err(differences) => return Verdict::Failed(Failure::of(differences)),
     };
@@ -885,7 +819,7 @@ fn replay_one(
         scenario,
         tree: &tree,
     };
-    let (mut differences, streams) = observed(scenario, &recorded, &tree, executable, dialect);
+    let (mut differences, streams) = observed(scenario, &recorded, &tree, executable);
     drop(writable);
     if differences.is_empty() {
         return match tree.discard() {
@@ -907,13 +841,9 @@ fn replay_one(
     })
 }
 
-/// What `scenario` is held to: its record, read whole, with its expectation laid over it when it has one.
-/// Fails with the differences of a scenario that may not be run or whose record is stale or does not read;
-/// nothing was started and no tree created.
-fn stored(
-    scenario: &Scenario,
-    reference: &Result<Reference, String>,
-) -> Result<Vec<StepRecord>, Vec<Difference>> {
+/// What `scenario` is held to: its record, read whole. Fails with the differences of a scenario that may
+/// not be run or whose record is stale or does not read; nothing was started and no tree created.
+fn stored(scenario: &Scenario) -> Result<Vec<StepRecord>, Vec<Difference>> {
     match refused(scenario, &[]) {
         Some(RunFailure::Refused { step, key, reason }) => {
             let refused = malformed(key, format!("step {step}: {reason}"));
@@ -935,25 +865,16 @@ fn stored(
     };
     let meta =
         Meta::load(&scenario.dir).map_err(|error| unreadable(model::META, error.to_string()))?;
-    let reference = reference
-        .as_ref()
-        .map_err(|error| unreadable("reference.toml", error.clone()))?;
     let description = scenario
         .description_digest()
         .map_err(|error| unreadable("description", error.to_string()))?;
     let environment = PinnedEnv::for_root(&String::from_utf8_lossy(ROOT_TOKEN)).digest();
-    let stale = compare::stale_record(&meta, reference, &environment, &description);
+    let stale = compare::stale_record(&meta, &environment, &description);
     if !stale.is_empty() {
         return Err(stale);
     }
 
-    let recorded = stored_steps(scenario).map_err(|unread| vec![unread])?;
-    if scenario.deviation.is_none() {
-        return Ok(recorded);
-    }
-    let refused = |reason: String| vec![malformed(model::EXPECTED, reason)];
-    let expected = expectation(scenario).map_err(refused)?;
-    compare::overlay(&recorded, &expected).map_err(|error| refused(error.to_string()))
+    stored_steps(scenario).map_err(|unread| vec![unread])
 }
 
 /// The names of the entries of `directory`.
@@ -1105,62 +1026,6 @@ fn stored_calls(directory: &Path) -> Result<Vec<Call>, (PathBuf, String)> {
     Ok(calls)
 }
 
-/// The files of `expected/` of `scenario`, by the number of their step and by their path under the
-/// directory of the step. Fails, naming the entry, for one that is neither `steps`, a step directory
-/// named as a record names one, nor a regular file or a directory below such a one. No link is followed.
-fn expectation(scenario: &Scenario) -> Result<BTreeMap<u32, BTreeMap<String, Vec<u8>>>, String> {
-    fn gather(
-        directory: &Path,
-        prefix: &str,
-        files: &mut BTreeMap<String, Vec<u8>>,
-    ) -> Result<(), String> {
-        for name in names(directory)? {
-            let path = directory.join(&name);
-            let relative = match prefix {
-                "" => name,
-                prefix => format!("{prefix}/{name}"),
-            };
-            let kind = path
-                .symlink_metadata()
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            if kind.is_dir() {
-                gather(&path, &relative, files)?;
-            } else {
-                files.insert(relative, regular(&path)?);
-            }
-        }
-        Ok(())
-    }
-
-    let expected = scenario.dir.join(model::EXPECTED);
-    if let Some(stray) = names(&expected)?
-        .iter()
-        .find(|name| *name != STEPS_DIRECTORY)
-    {
-        return Err(format!(
-            "{} is no entry of an expectation",
-            expected.join(stray).display()
-        ));
-    }
-    let steps = expected.join(STEPS_DIRECTORY);
-    let mut found = BTreeMap::new();
-    for name in names(&steps)? {
-        let directory = steps.join(&name);
-        let number = name
-            .parse::<u32>()
-            .ok()
-            .filter(|number| *number > 0 && format!("{number:02}") == name)
-            .ok_or_else(|| format!("{} is not named as a step is", directory.display()))?;
-        if !directory.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
-            return Err(format!("{} is no directory", directory.display()));
-        }
-        let mut files = BTreeMap::new();
-        gather(&directory, "", &mut files)?;
-        found.insert(number, files);
-    }
-    Ok(found)
-}
-
 /// Builds the fixture of `scenario` in `tree`, runs its steps there with `executable`, and answers every
 /// difference from `recorded`, with what the steps the differences name wrote.
 ///
@@ -1171,7 +1036,6 @@ fn observed(
     recorded: &[StepRecord],
     tree: &TempTree,
     executable: &Path,
-    dialect: Dialect,
 ) -> (Vec<Difference>, Vec<Streams>) {
     let unbuilt = |subject: &str, error: String| {
         difference(Dimension::Fixture, None, subject, NOTHING.to_owned(), error)
@@ -1195,17 +1059,14 @@ fn observed(
     }
 
     let deadline = tree.invocation(executable).timeout;
-    let observed = match run_steps_in(scenario, tree, executable, &[], deadline, dialect) {
+    let observed = match run_steps_within(scenario, tree, executable, &[], deadline) {
         Ok(observed) => observed,
         Err(failure) => {
             let (unobserved, streams) = unobserved(failure, recorded, tree.root());
             return (vec![unobserved], streams.into_iter().collect());
         }
     };
-    let differences = match dialect {
-        Dialect::Verbatim => compare::differences(scenario, recorded, &observed),
-        Dialect::Rust => compare::rust_differences(scenario, recorded, &observed),
-    };
+    let differences = compare::differences(scenario, recorded, &observed);
     let named: BTreeSet<u32> = differences.iter().filter_map(|found| found.step).collect();
     let streams = named
         .into_iter()

@@ -1,0 +1,1 @@
+error: [env.vars] is no longer read: use [env.feature.vars] or [env.workspace.vars] instead; it holds API_URL, REGION

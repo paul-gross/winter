@@ -1,4 +1,4 @@
-summary = "An extension manifest whose agents_dir is not a string is an agent source failure where the reference ends in a traceback."
+summary = "An extension manifest whose agents_dir is not a string is an agent source failure."
 
 [fixture]
 workspace_git = true
@@ -40,10 +40,3 @@ args = ["doctor"]
 
 [compare]
 message_text = ["/message"]
-
-[deviation]
-decision = [
-  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
-  "decision:running-environments/service-orchestration/doctor-provider-sources",
-  "decision:reference-crashes",
-]

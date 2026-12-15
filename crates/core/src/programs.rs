@@ -830,7 +830,7 @@ impl OsPrograms {
         }
     }
 
-    /// Kills a program that outlived its timeout, as GitPython's `kill_process` does: the direct children of
+    /// Kills a program that outlived its timeout: the direct children of
     /// `child` are listed with `ps -A -o pid= -o ppid=`, then `child` is sent SIGKILL, then each of them. A missing
     /// `ps`, a failed listing, and a failed kill are ignored.
     fn kill_tree(&self, child: &mut Child, cwd: &Path) {
@@ -1105,7 +1105,7 @@ pub(crate) fn is_timeout_ending(call: &Call<'_>, finished: &Finished) -> bool {
     })
 }
 
-/// What a timed-out call answers as its stderr, as GitPython words it: the command and the whole seconds of the
+/// What a timed-out call answers as its stderr: the command and the whole seconds of the
 /// timeout. The command of [`Program::Argv`] is its arguments, the first of which names the program.
 pub(crate) fn timeout_line(call: &Call<'_>, timeout: Duration) -> String {
     let program = (call.program != Program::Argv).then(|| call.program.name().into());

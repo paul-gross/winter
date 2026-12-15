@@ -90,7 +90,7 @@ fn warn(diagnostics: &mut Diagnostics<'_>, message: &str) {
     );
 }
 
-/// `text` as Python's `float()` parses it: surrounding blanks allowed, and an underscore allowed between two
+/// `text` as a decimal float: surrounding blanks allowed, and an underscore allowed between two
 /// digits. The infinities and `nan` parse too.
 fn parse_float(text: &str) -> Option<f64> {
     let text = text.trim();
@@ -107,7 +107,7 @@ fn parse_float(text: &str) -> Option<f64> {
     text.replace('_', "").parse().ok()
 }
 
-/// A float as Python's `repr` writes it, for the values a non-positive timeout can be: `-1.0`, `0.0`, `-inf`,
+/// A float in its shortest round-trip form, for the values a non-positive timeout can be: `-1.0`, `0.0`, `-inf`,
 /// and an exponent with a sign and two digits at least.
 fn float_repr(value: f64) -> String {
     let text = format!("{value:?}");

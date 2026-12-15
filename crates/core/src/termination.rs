@@ -298,7 +298,7 @@ pub(crate) fn panic_text(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("a worker panicked")
 }
 
-/// A float as Python's `repr` renders it: the shortest round-trip digits, an exponent written `e+20` or `e-05`.
+/// A float in its shortest round-trip form: an exponent written `e+20` or `e-05`.
 pub(crate) fn float_repr(number: f64) -> String {
     if number.is_nan() {
         return "nan".to_owned();
@@ -317,7 +317,7 @@ pub(crate) fn float_repr(number: f64) -> String {
     format!("{mantissa}e{sign}{digits:0>2}")
 }
 
-/// The value as Python's `repr` writes a string: in single quotes, or in double quotes when it holds a
+/// The value as a quoted string literal: in single quotes, or in double quotes when it holds a
 /// single quote and no double quote, with the quote, the backslash, and the non-printable characters escaped.
 pub(crate) fn repr(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {
@@ -350,7 +350,7 @@ pub(crate) fn repr(value: &str) -> String {
     out
 }
 
-/// Whether Python's `str.isprintable` holds for the character, as far as the standard library tells.
+/// Whether the character is printable, as far as the standard library tells.
 fn is_printable(c: char) -> bool {
     !c.is_control()
         && !matches!(c as u32, 0xa0 | 0xad | 0x2028 | 0x2029 | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfeff)
@@ -3579,7 +3579,7 @@ mod tests {
     }
 
     #[test]
-    fn repr_quotes_as_python_does() {
+    fn repr_quotes_a_string_literal() {
         assert_eq!(repr("a"), "'a'");
         assert_eq!(repr("it's"), "\"it's\"");
         assert_eq!(repr("it's \"x\""), "'it\\'s \"x\"'");

@@ -239,7 +239,7 @@ fn substitute(
     Ok(out)
 }
 
-/// The `http_get` check of `url`, split as Python's `urllib.parse.urlsplit` splits it.
+/// The `http_get` check of `url`, split into scheme, host, port, and path as a URL.
 fn http_get(url: &str) -> Result<Value, InvalidPort> {
     let parts = urlsplit(url);
     let port = match parts.port()? {

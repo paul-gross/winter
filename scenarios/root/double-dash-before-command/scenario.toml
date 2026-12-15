@@ -1,7 +1,4 @@
 summary = "A -- before a command name is a usage error: exit 2, and nothing is looked up."
 
 [[step]]
-args = ["--", "ws", "index", "feature-x"]
-
-[deviation]
-decision = "decision:parallel-workspaces/component-runtime/double-dash-before-command"
+args = ["--", "env", "index", "feature-x"]

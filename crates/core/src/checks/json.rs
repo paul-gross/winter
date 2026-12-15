@@ -1,4 +1,4 @@
-//! The reader of one JSON line, as the reference tool's `json.loads` reads it, and the text its `str()` gives.
+//! The reader of one JSON line and the text it gives a value.
 //!
 //! The reader is of its own because it accepts `NaN`, `Infinity`, and `-Infinity`, and keeps an integer of any
 //! length whole; `serde_json` does neither without a feature that every module of the crate would then share.
@@ -66,7 +66,7 @@ impl Value {
         }
     }
 
-    /// The name of the value's type, as the reference tool names it.
+    /// The name of the value's type.
     pub(super) fn type_name(&self) -> &'static str {
         match self {
             Value::Null => "NoneType",

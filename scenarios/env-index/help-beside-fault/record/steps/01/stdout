@@ -1,0 +1,10 @@
+Print the port-offset index for a feature env name
+
+Usage: winter-workspace env index [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  The feature env name; it need not name an existing environment
+
+Options:
+      --json  Print the result as one JSON document
+  -h, --help  Print help

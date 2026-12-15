@@ -1,14 +1,12 @@
-{"action":"destroy","env":"alpha","subtargets":["resource"],"type":"started"}
+{"action":"destroy","env":"workspace","envs":["alpha","beta"],"subtargets":["resource"],"type":"started"}
 {"subtarget":"resource","type":"subtarget_started"}
-{"action":"destroy","cwd":"<ROOT>/ws","label":"project/resource[workspace]","type":"execution_started"}
-{"label":"project/resource[workspace]","line":"resource destroy env=unset pwd=<ROOT>/ws worktree=absent","type":"execution_output_line"}
-{"action":"destroy","exit_status":0,"label":"project/resource[workspace]","type":"execution_completed"}
-{"action":"destroy","exit_status":0,"runs":[{"cwd":"<ROOT>/ws","exit_status":0}],"scope":"workspace","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
-{"aborted_at":null,"status":"ok","type":"finished"}
-{"action":"destroy","env":"beta","subtargets":["resource"],"type":"started"}
+{"message":"workspace-scope handler shared by every environment — skipped; select it with --name workspace.db","name":"db","notice":"shared_skipped","scope":"workspace","source":"project","subtarget":"resource","type":"handler_warn"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}
+{"action":"destroy","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
 {"subtarget":"resource","type":"subtarget_started"}
-{"action":"destroy","cwd":"<ROOT>/ws","label":"project/resource[workspace]","type":"execution_started"}
-{"label":"project/resource[workspace]","line":"resource destroy env=unset pwd=<ROOT>/ws worktree=absent","type":"execution_output_line"}
-{"action":"destroy","exit_status":0,"label":"project/resource[workspace]","type":"execution_completed"}
-{"action":"destroy","exit_status":0,"runs":[{"cwd":"<ROOT>/ws","exit_status":0}],"scope":"workspace","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
-{"aborted_at":null,"status":"ok","type":"finished"}
+{"subtarget":"resource","type":"no_handlers"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}
+{"action":"destroy","env":"beta","envs":["beta"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"subtarget":"resource","type":"no_handlers"}
+{"aborted_at":null,"not_attempted":[],"status":"ok","stop":null,"type":"finished"}

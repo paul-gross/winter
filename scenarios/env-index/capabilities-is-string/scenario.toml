@@ -1,0 +1,5 @@
+summary = "A capabilities that is a string is refused as a removed key: the lookup fails and prints no document."
+
+[[step]]
+args = ["env", "index", "two", "--json"]
+stdout = "json"

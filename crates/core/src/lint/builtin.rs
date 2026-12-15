@@ -271,7 +271,7 @@ const CORE_MODULES: [&str; 3] = ["winter", "winter-cli", WORKSPACE];
 /// The characters a reference may not directly follow, and the module name before `:/`.
 static REF: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     fancy_regex::Regex::new(r"(?<![A-Za-z0-9_./-])([a-z][a-z0-9-]*):/")
-        .expect("the reference pattern is valid")
+        .expect("the pattern is valid")
 });
 
 /// An `@` import and the path after it, which runs to white space or a backtick.

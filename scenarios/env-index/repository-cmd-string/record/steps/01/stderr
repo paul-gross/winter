@@ -1,0 +1,1 @@
+error: cmd of the project repository api must be an array of strings, found a value of type string

@@ -1,0 +1,4 @@
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"nul","file":"bad\u0000path","line":null,"message":"bad path","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"check":"lint-ignore","file":".winter/config.toml","line":null,"message":"stale ignore rule — workspace [lint.ignore] paths = \"**\" suppressed no finding","remediation":"Delete the rule. An ignore that suppresses nothing is a false claim about the repo.","source":"core","status":"warn","type":"finding"}
+{"contributors":4,"fails":1,"ignored":0,"total":2,"type":"finished","warns":1}

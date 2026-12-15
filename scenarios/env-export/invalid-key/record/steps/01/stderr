@@ -1,0 +1,1 @@
+error: env.workspace.vars.A-B: the key must be a variable name, matching ^[A-Za-z_][A-Za-z0-9_]*$

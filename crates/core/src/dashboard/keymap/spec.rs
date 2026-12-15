@@ -30,7 +30,7 @@ pub(crate) fn parse(spec: &str, leader: &[Key]) -> Result<KeySpec, KeySpecError>
     items(spec, Some(leader)).map(|keys| KeySpec { keys })
 }
 
-/// The key spec a `[keybindings.bindings]` value stands for: the reference's `str()` of the value for a string, a
+/// The key spec a `[keybindings.bindings]` value stands for: the plain text of the value for a string, a
 /// number, and a boolean, and the TOML text of any other.
 pub(crate) fn spec_text(value: &ConfigValue) -> String {
     let decoded = toml::from_str::<toml::Table>(&format!("v = {}", value.text))
@@ -243,7 +243,7 @@ fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
     chars.next().is_none().then_some(first)
 }
 
-/// Python's `str.isalpha` of one character. `char::is_alphabetic` also takes letter numbers and marks.
+/// Whether one character is a letter by Unicode category. `char::is_alphabetic` also takes letter numbers and marks.
 fn is_letter(c: char) -> bool {
     matches!(
         get_general_category(c),
@@ -255,7 +255,7 @@ fn is_letter(c: char) -> bool {
     )
 }
 
-/// Whether `text` is empty or all white space as Python's `str.isspace` counts it, which takes U+001C to U+001F.
+/// Whether `text` is empty or all white space, which includes U+001C to U+001F.
 fn is_blank(text: &str) -> bool {
     text.chars()
         .all(|c| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_letter_is_what_python_counts_as_one() {
+    fn a_letter_is_a_unicode_letter_category() {
         let cases = [
             ("<S-ß>", char_key('ß')),
             ("<S-ẞ>", char_key('ẞ')),

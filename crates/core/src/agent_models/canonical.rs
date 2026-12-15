@@ -84,7 +84,7 @@ pub fn parse(text: &str, stem: &str) -> Result<CanonicalAgent, ParseError> {
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, line)| line.trim_matches(is_python_space) == "---")
+        .find(|(_, line)| line.trim_matches(is_strippable_space) == "---")
         .map(|(index, _)| index)
         .ok_or(ParseError::Unclosed)?;
     let frontmatter = lines[1..closing].join("\n");
@@ -333,12 +333,12 @@ pub fn known_agents(
     known
 }
 
-/// Whether Python's `str.strip` strips the character: Unicode white space and the separators U+001C to U+001F.
-fn is_python_space(character: char) -> bool {
+/// Whether the character is stripped from the ends of a line: Unicode white space and the separators U+001C to U+001F.
+fn is_strippable_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
 
-/// Whether Python reads the value as false: null, `false`, a zero number, or an empty string, byte string,
+/// Whether the value reads as false: null, `false`, a zero number, or an empty string, byte string,
 /// sequence, mapping, or set.
 fn is_false(value: &YamlValue) -> bool {
     match value {

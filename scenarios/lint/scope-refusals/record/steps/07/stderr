@@ -1,1 +1,1 @@
-Error: --changed must run inside a git repository (cwd: <ROOT>/ws)
+error: --changed must run inside a git repository (cwd: <ROOT>/ws)

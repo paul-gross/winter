@@ -12,15 +12,9 @@ use winter_workspace_test_support::scenario::Facility;
 use winter_workspace_test_support::scenario::compare::{Difference, Dimension};
 use winter_workspace_test_support::scenario::record::{RecordOptions, record};
 use winter_workspace_test_support::scenario::runner::{
-    ReplayOptions, ReplayReport, list, replay_all, replay_rust,
+    ReplayOptions, ReplayReport, list, replay_all,
 };
 use winter_workspace_test_support::{Exit, TempTree, invoke};
-
-/// The commit the reference of every root is pinned at.
-const COMMIT: &str = "b57b020e99e10a04d8bb621d0b03ddb2c983a090";
-
-/// Another commit a reference may be pinned at.
-const OTHER_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// Names the fixture a child test process was started to run. A fixture does nothing without its own name here.
 const FIXTURE_VARIABLE: &str = "WINTER_TEST_FIXTURE";
@@ -45,14 +39,12 @@ struct Root {
 }
 
 impl Root {
-    /// A root that holds its reference and nothing else.
+    /// A root that holds nothing.
     fn new() -> Self {
         let host = TempTree::new().expect("a tree for the scenarios root");
         let root = host.root().join("tmp/scenarios");
         std::fs::create_dir_all(&root).expect("the scenarios root is created");
-        let written = Self { host, root };
-        written.file("reference.toml", &format!("commit = \"{COMMIT}\"\n"));
-        written
+        Self { host, root }
     }
 
     /// Writes `content` to `path` of the root, with the directories on the way.
@@ -87,9 +79,6 @@ impl Root {
         let options = RecordOptions {
             executable: PathBuf::from("/bin/sh"),
             extra_env: Vec::new(),
-            redactions: Vec::new(),
-            reference_commit: COMMIT.to_owned(),
-            reference_runtime: "stand-in 1".to_owned(),
             rerecord: false,
             keep: false,
         };
@@ -175,88 +164,6 @@ fn recorded_scenarios_replayed_with_the_same_stand_in_pass_in_the_order_of_their
     for id in ["a-cmd/one", "a-cmd/two", "b-cmd/one"] {
         assert_eq!(root.runs(id), 3, "{id}");
     }
-}
-
-#[test]
-fn rust_replay_translates_every_step_but_recording_and_stub_calls_keep_reference_argv() {
-    let root = Root::new();
-    let id = "doctor/remediation";
-    root.file(
-        &format!("{id}/scenario.toml"),
-        r#"
-summary = "Setup creates an environment, then doctor reports it."
-[[step]]
-args = ["ws", "init", "alpha"]
-[[step]]
-args = ["-v", "doctor", "--json"]
-stdout = "json"
-[[stub]]
-name = "winter"
-exit = 0
-stdout = ""
-"#,
-    );
-    let scripts = [
-        ("reference", "ws init", "winter ws init"),
-        ("rust", "env create", "winter-workspace env create"),
-        ("wrong", "env create", "winter-workspace setup"),
-    ];
-    for (name, create, remediation) in scripts {
-        let script = format!(
-            r#"#!/bin/sh
-case "$*" in
-    '{create} alpha') mkdir alpha ;;
-    '-v doctor --json')
-        test -d alpha || exit 3
-        winter ws init alpha || exit 4
-        printf '%s\n' '{{"type":"probe_result","remediation":"Run `{remediation} alpha` to reconcile worktrees.","status":"warn"}}' ;;
-    *) exit 2 ;;
-esac
-"#,
-        );
-        root.host
-            .executable(&root.host.root().join("bin").join(name), &script)
-            .expect("write stand-in");
-    }
-    record(
-        &root.root.join(id),
-        &RecordOptions {
-            executable: root.host.root().join("bin/reference"),
-            extra_env: Vec::new(),
-            redactions: Vec::new(),
-            reference_commit: COMMIT.to_owned(),
-            reference_runtime: "stand-in 1".to_owned(),
-            rerecord: false,
-            keep: false,
-        },
-    )
-    .expect("record with the original argv");
-    let record = root.root.join(id).join("record/steps/02");
-    let stdout = std::fs::read_to_string(record.join("stdout.json")).expect("recorded JSON");
-    let calls =
-        std::fs::read_to_string(record.join("calls/001.json")).expect("recorded winter call");
-    assert!(stdout.contains("`winter ws init alpha`"), "{stdout}");
-    let call: serde_json::Value = serde_json::from_str(&calls).expect("valid recorded call");
-    assert_eq!(call["argv"], serde_json::json!(["ws", "init", "alpha"]));
-
-    let mut options = ReplayOptions {
-        executable: root.host.root().join("bin/rust"),
-        scenarios_root: root.root.clone(),
-        filters: Vec::new(),
-        jobs: 1,
-    };
-    let mut out = Vec::new();
-    let report = replay_rust(&options, &mut out);
-    assert_eq!(report.passed, [id], "{}", String::from_utf8_lossy(&out));
-
-    options.executable = root.host.root().join("bin/wrong");
-    let report = replay_rust(&options, &mut Vec::new());
-    let [difference] = failed(&report, id) else {
-        panic!("expected one JSON difference: {report:?}");
-    };
-    assert_eq!(difference.dimension, Dimension::Json);
-    assert_eq!(difference.step, Some(2));
-    assert_eq!(difference.subject, "/remediation");
 }
 
 #[test]
@@ -500,20 +407,7 @@ fn a_record_that_does_not_read_whole_fails_naming_the_entry_and_is_not_run() {
 }
 
 #[test]
-fn a_record_made_at_another_commit_or_of_another_description_is_stale_and_not_run() {
-    let root = Root::new();
-    root.recorded(&["a-cmd/one"]);
-    root.file("reference.toml", &format!("commit = \"{OTHER_COMMIT}\"\n"));
-
-    let (report, _) = root.replay();
-
-    let differences = failed(&report, "a-cmd/one");
-    assert_eq!(differences.len(), 1, "{differences:?}");
-    assert_eq!(differences[0].dimension, Dimension::StaleRecord);
-    assert_eq!(differences[0].subject, "reference_commit");
-    assert_eq!(differences[0].recorded, COMMIT);
-    assert_eq!(differences[0].observed, OTHER_COMMIT);
-
+fn a_record_of_another_description_is_stale_and_not_run() {
     let root = Root::new();
     root.recorded(&["a-cmd/one"]);
     root.file("a-cmd/one/files/added.txt", "added\n");
@@ -524,17 +418,6 @@ fn a_record_made_at_another_commit_or_of_another_description_is_stale_and_not_ru
     assert_eq!(differences.len(), 1, "{differences:?}");
     assert_eq!(differences[0].dimension, Dimension::StaleRecord);
     assert_eq!(differences[0].subject, "description");
-    assert_eq!(root.runs("a-cmd/one"), 2);
-
-    let root = Root::new();
-    root.recorded(&["a-cmd/one"]);
-    std::fs::remove_file(root.root.join("reference.toml")).expect("the reference is removed");
-
-    let (report, _) = root.replay();
-
-    let differences = failed(&report, "a-cmd/one");
-    assert_eq!(differences[0].dimension, Dimension::StaleRecord);
-    assert_eq!(differences[0].subject, "reference.toml");
     assert_eq!(root.runs("a-cmd/one"), 2);
 }
 
@@ -583,67 +466,6 @@ fn a_root_without_a_scenario_reports_none_and_a_root_that_is_not_there_fails() {
         output.ends_with("scenarios: 0 passed, 1 failed, 0 deferred\n"),
         "{output}"
     );
-}
-
-/// Writes and records a scenario with a registered deviation whose expectation is the files `expected`,
-/// by their path under `expected/`.
-fn deviating(root: &Root, id: &str, expected: &[(&str, &str)]) {
-    for (path, content) in expected {
-        root.file(&format!("{id}/expected/{path}"), content);
-    }
-    root.describe(id, "", "[deviation]\ndecision = \"decision:a/b\"\n");
-    root.record(id);
-}
-
-#[test]
-fn a_scenario_with_an_expectation_is_held_to_it_and_not_to_its_record() {
-    let root = Root::new();
-    deviating(&root, "a-cmd/one", &[("steps/01/exit-code", "3\n")]);
-
-    let (report, output) = root.replay();
-
-    assert_eq!(
-        lines(&output),
-        [
-            "FAILED a-cmd/one",
-            "  a-cmd/one: Exit, step 1, exit-code",
-            "    recorded: 3",
-            "    observed: 0",
-            "scenarios: 0 passed, 1 failed, 0 deferred",
-        ]
-    );
-    assert_eq!(failed(&report, "a-cmd/one").len(), 1);
-
-    root.differ("a-cmd/one");
-
-    let (report, output) = root.replay();
-
-    assert_eq!(
-        output,
-        "ok a-cmd/one\nscenarios: 1 passed, 0 failed, 0 deferred\n"
-    );
-    assert_eq!(report.passed, ["a-cmd/one"]);
-}
-
-#[test]
-fn an_expectation_that_holds_what_none_may_fails_and_is_not_run() {
-    for path in [
-        "steps/01/before/tree.txt",
-        "steps/02/exit-code",
-        "steps/1/exit-code",
-        "notes.txt",
-    ] {
-        let root = Root::new();
-        deviating(&root, "a-cmd/one", &[(path, "0\n")]);
-
-        let (report, _) = root.replay();
-
-        let differences = failed(&report, "a-cmd/one");
-        assert_eq!(differences.len(), 1, "{differences:?}");
-        assert_eq!(differences[0].dimension, Dimension::Malformed, "{path}");
-        assert_eq!(differences[0].subject, "expected", "{path}");
-        assert_eq!(root.runs("a-cmd/one"), 2, "{path}");
-    }
 }
 
 #[test]

@@ -21,13 +21,10 @@ use winter_workspace_test_support::scenario::{Facility, Meta, Scenario};
 use winter_workspace_test_support::{Exit, Observation, TempTree, invoke};
 
 /// The id of the scenario every test writes.
-const ID: &str = "ws-index/basic";
+const ID: &str = "env-index/basic";
 
 /// The name of the stand-in script among the files of a scenario.
 const STAND_IN: &str = "stand-in";
-
-/// A commit a record may name as the one of its reference.
-const COMMIT: &str = "b57b020e99e10a04d8bb621d0b03ddb2c983a090";
 
 /// Names the fixture a child test process was started to run. A fixture does nothing without its own name here.
 const FIXTURE_VARIABLE: &str = "WINTER_TEST_FIXTURE";
@@ -127,9 +124,6 @@ fn options() -> RecordOptions {
     RecordOptions {
         executable: PathBuf::from("/bin/sh"),
         extra_env: Vec::new(),
-        redactions: Vec::new(),
-        reference_commit: COMMIT.to_owned(),
-        reference_runtime: "stand-in 1".to_owned(),
         rerecord: false,
         keep: false,
     }
@@ -344,8 +338,6 @@ fn a_record_of_two_steps_holds_what_each_step_did_and_what_it_was_made_with() {
             .description_digest()
             .expect("a description digest")
     );
-    assert_eq!(meta.reference_commit, COMMIT);
-    assert_eq!(meta.reference_runtime, "stand-in 1");
     assert!(
         meta.git_version
             .starts_with(|first: char| first.is_ascii_digit()),
@@ -740,47 +732,6 @@ fn the_working_directory_a_step_prints_is_recorded_under_the_root_token() {
     assert_eq!(written.stored("steps/01/stdout"), b"<ROOT>/ws\n");
 }
 
-#[test]
-fn a_redaction_replaces_its_path_in_everything_that_is_stored() {
-    let script = "echo @HOST@/elsewhere/out\necho @HOST@/elsewhere/err >&2\n\
-                  echo @HOST@/elsewhere/file > made\nln -s @HOST@/elsewhere/link link\n";
-    let written = Written::new(script, &format!("{ONE_STEP}{ONE_STEP}"));
-    let elsewhere = written.outside().join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).expect("the directory is created");
-    let options = RecordOptions {
-        redactions: vec![(elsewhere.clone(), "<ELSEWHERE>".to_owned())],
-        ..options()
-    };
-
-    record(&written.dir, &options).expect("the scenario records");
-
-    assert_eq!(written.stored("steps/01/stdout"), b"<ELSEWHERE>/out\n");
-    assert_eq!(written.stored("steps/01/stderr"), b"<ELSEWHERE>/err\n");
-    assert_eq!(
-        written.stored("steps/01/after/files/ws/made"),
-        b"<ELSEWHERE>/file\n"
-    );
-    let listing = String::from_utf8(written.stored("steps/02/after/tree.txt")).expect("text");
-    assert!(
-        listing.contains("l ws/link -> <ELSEWHERE>/link\n"),
-        "{listing}"
-    );
-    let record = written.dir.join("record");
-    for (path, content) in files(&record) {
-        let content = content.as_deref().unwrap_or_default();
-        assert!(!holds(content, &elsewhere), "{path}");
-    }
-    // The file the second step wrote again as it was is listed under the hash of what is stored.
-    let read = |path: &str, previous: Option<&Snapshot>| {
-        Snapshot::read(&record.join(path), previous).expect("a stored snapshot")
-    };
-    let before = read("steps/01/before", None);
-    let after = read("steps/01/after", Some(&before));
-    let before = read("steps/02/before", Some(&after));
-    let after = read("steps/02/after", Some(&before));
-    assert_eq!(after.files, BTreeMap::new());
-}
-
 /// [`ONE_STEP`] over a fixture with the read-only directory `locked`.
 const LOCKED: &str = "[fixture]\nread_only = [\"locked\"]\n[[step]]\nargs = [\"stand-in\"]\n";
 
@@ -1043,24 +994,6 @@ fn a_scenario_that_needs_a_facility_the_runner_lacks_is_not_recorded() {
 
     assert!(
         matches!(&error, RecordError::Deferred(missing) if *missing == [Facility::Pty]),
-        "{error:?}"
-    );
-    assert!(!written.has_record());
-    assert!(!written.marker().exists());
-}
-
-#[test]
-fn a_record_names_a_reference_commit_its_meta_file_reads() {
-    let written = Written::new(MARKED, ONE_STEP);
-    let options = RecordOptions {
-        reference_commit: "main".to_owned(),
-        ..options()
-    };
-
-    let error = record(&written.dir, &options).expect_err("no record");
-
-    assert!(
-        matches!(&error, RecordError::Meta(invalid) if invalid.key == "reference_commit"),
         "{error:?}"
     );
     assert!(!written.has_record());

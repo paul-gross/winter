@@ -1,0 +1,4 @@
+[hooker] ✗ hook on_env_destroy (exit 3)
+[hooker] ERROR: hook on_env_destroy exited with code 3
+[feat] ERROR: aborting destroy — on_env_destroy hook failed and --strict was set
+✗ feat failed

@@ -1,7 +1,6 @@
 //! The architecture rules of the repository: which packages the workspace has and how they may depend on one
-//! another, what a library source may name, what a command file may name, which files may not name the reference
-//! tool, what the CI workflow and the Cargo aliases hold, and what the contributor documents link to, contain,
-//! and tell a reader to run.
+//! another, what a library source may name, what a command file may name, what the CI workflow and the Cargo aliases hold,
+//! and what the contributor documents link to and tell a reader to run.
 //!
 //! Each rule is a function over inputs its caller passes in and answers the violations it finds; an empty answer
 //! is a pass. Nothing here reads a file or starts a process: the integration test of this package gathers the
@@ -175,45 +174,13 @@ const CONTEXT_TREE: &str = "context/";
 /// The name of the document that routes to the others of its directory.
 const INDEX: &str = "index.md";
 
-/// What no contributor document may contain, matched as substrings without regard to ASCII case. The documents
-/// describe how to build this repository and nothing else.
-const SCOPE_TOKENS: [&str; 8] = [
-    "python",
-    "uv run",
-    "uv sync",
-    "pytest",
-    "pip install",
-    "tools/winter-cli",
-    ".venv",
-    "skills/",
-];
-
-/// The one document of the context tree the scope rule does not read.
-const SCOPE_EXEMPT: &str = "context/verification/scenarios.md";
-
-/// The variable that carries the path of the reference tool. Only the development driver knows it.
-const REFERENCE_VARIABLE: &str = "WINTER_REFERENCE_BIN";
-
-/// The directories no file of which may contain [`REFERENCE_VARIABLE`], each with its separator.
-const WITHOUT_REFERENCE_VARIABLE: [&str; 3] =
-    ["crates/cli/", "crates/core/", "crates/test-support/"];
-
-/// The language of the reference tool, matched without regard to ASCII case. The code that builds fixtures,
-/// runs steps, records, and replays cannot name it.
-const REFERENCE_LANGUAGE: &str = "python";
-
-/// The directory no file of which may contain [`REFERENCE_LANGUAGE`], with its separator, and the one file
-/// outside it that may not either.
-const WITHOUT_REFERENCE_LANGUAGE: (&str, &str) =
-    ("crates/test-support/", "crates/cli/tests/scenarios.rs");
-
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
-/// package. `cargo scenarios` also takes one filter, and `cargo dev record` is named without its arguments.
+/// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
 const DOCUMENTED_COMMANDS: [&str; 6] = [
     "cargo dev gate slice",
     "cargo dev gate full",
     "cargo dev fmt",
-    "cargo dev record",
+    "cargo dev bless",
     "cargo scenarios",
     "cargo fetch --locked",
 ];
@@ -324,19 +291,6 @@ pub enum Violation {
         line: usize,
         target: String,
     },
-    /// A contributor document contains a scope token. `line` counts from 1.
-    ScopeToken {
-        file: String,
-        line: usize,
-        token: &'static str,
-    },
-    /// A file that may not name the reference tool's variable or its language contains one of the two. `line`
-    /// counts from 1.
-    ReferenceName {
-        file: String,
-        line: usize,
-        token: &'static str,
-    },
     /// A contributor document tells a reader to run a command that is not a documented one. `line` counts
     /// from 1.
     UnknownCommand {
@@ -435,18 +389,6 @@ impl fmt::Display for Violation {
                 write!(
                     f,
                     "{file}:{line}: the link to `{target}` names no file of the checkout"
-                )
-            }
-            Self::ScopeToken { file, line, token } => {
-                write!(
-                    f,
-                    "{file}:{line}: `{token}` is outside what a contributor document describes"
-                )
-            }
-            Self::ReferenceName { file, line, token } => {
-                write!(
-                    f,
-                    "{file}:{line}: `{token}` names the reference tool, which no file here may"
                 )
             }
             Self::UnknownCommand {
@@ -861,65 +803,6 @@ pub fn links_resolve(file: &str, text: &str, files: &BTreeSet<String>) -> Vec<Vi
         .collect()
 }
 
-/// The scope tokens of one contributor document. The recorded-scenario document is not read: it describes
-/// the tool the scenarios are recorded from. The manual agents exercise alone may name its interpreter,
-/// which supplies a PTY and checks fixture results; every other token stays forbidden there.
-pub fn scope_tokens(file: &str, text: &str) -> Vec<Violation> {
-    if file == SCOPE_EXEMPT {
-        return Vec::new();
-    }
-    let mut violations = Vec::new();
-    let mut manual_agents = false;
-    for (index, line) in text.lines().enumerate() {
-        let line = line.to_ascii_lowercase();
-        if file == "context/verification/matrix.md" && line.starts_with("### ") {
-            manual_agents = line == "### `workspace:manual-agents`";
-        }
-        for token in SCOPE_TOKENS {
-            if line.contains(token) && !(manual_agents && token == "python") {
-                violations.push(Violation::ScopeToken {
-                    file: file.to_owned(),
-                    line: index + 1,
-                    token,
-                });
-            }
-        }
-    }
-    violations
-}
-
-/// What `text`, the text of the file `file`, holds of the two names that keep the reference tool apart: the
-/// variable that carries its path, in a file under the binary's, the library's, or the support package's
-/// directory, and its language, in any letter case, in a file under the support package's directory or in
-/// the replay target. `file` is a path from the repository root, with `/` between components. A file
-/// elsewhere is not read.
-///
-/// The scan is over the text as it stands, source, test, comment, or data alike, and a line is reported once
-/// for each name it holds.
-pub fn reference_names(file: &str, text: &str) -> Vec<Violation> {
-    let variable = WITHOUT_REFERENCE_VARIABLE
-        .iter()
-        .any(|directory| file.starts_with(directory));
-    let (directory, target) = WITHOUT_REFERENCE_LANGUAGE;
-    let language = file.starts_with(directory) || file == target;
-    let mut violations = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let found = [
-            (variable && line.contains(REFERENCE_VARIABLE)).then_some(REFERENCE_VARIABLE),
-            (language && line.to_ascii_lowercase().contains(REFERENCE_LANGUAGE))
-                .then_some(REFERENCE_LANGUAGE),
-        ];
-        for token in found.into_iter().flatten() {
-            violations.push(Violation::ReferenceName {
-                file: file.to_owned(),
-                line: index + 1,
-                token,
-            });
-        }
-    }
-    violations
-}
-
 /// The lines inside the fenced code blocks of `text` that are not blank, trimmed, each with its number from 1.
 pub fn fenced_lines(text: &str) -> Vec<(usize, String)> {
     let mut fenced = false;
@@ -1048,7 +931,7 @@ pub fn matrix_manual_methods(text: &str) -> Vec<(String, String)> {
     methods
 }
 
-/// Whether `command` is one a contributor document may tell a reader to run: a gate command, the record command
+/// Whether `command` is one a contributor document may tell a reader to run: a gate command, the bless command
 /// without arguments, `cargo scenarios` with or without one filter, or a `cargo test -p` call that names a
 /// workspace package.
 fn is_documented_command(command: &str) -> bool {
@@ -2299,167 +2182,6 @@ Runs in a scratch copy of the checkout.
     }
 
     #[test]
-    fn a_document_that_names_the_test_runner_of_another_language_is_named() {
-        let text = "# Testing\n\nRun PyTest first.\n";
-
-        let violations = scope_tokens("context/standards/testing.md", text);
-
-        assert_eq!(
-            violations,
-            [Violation::ScopeToken {
-                file: "context/standards/testing.md".to_owned(),
-                line: 3,
-                token: "pytest",
-            }]
-        );
-        assert!(rendered(&violations)[0].starts_with("context/standards/testing.md:3: `pytest`"));
-    }
-
-    #[test]
-    fn an_entry_point_that_names_another_tool_runner_is_named() {
-        let text = "## Standing rules\n\n- Run `uv run check` before handing a change over.\n";
-
-        assert_eq!(
-            scope_tokens("AGENTS.md", text),
-            [Violation::ScopeToken {
-                file: "AGENTS.md".to_owned(),
-                line: 3,
-                token: "uv run",
-            }]
-        );
-    }
-
-    #[test]
-    fn the_recorded_scenario_document_alone_is_not_read_for_scope() {
-        let text = "The reference tool is written in python.\n";
-
-        assert_eq!(scope_tokens("context/verification/scenarios.md", text), []);
-        assert_eq!(
-            scope_tokens("context/verification/matrix.md", text).len(),
-            1
-        );
-        assert_eq!(scope_tokens("context/scenarios.md", text).len(), 1);
-    }
-
-    #[test]
-    fn the_manual_agents_fixture_alone_may_name_its_interpreter() {
-        let text = "python\n### `workspace:manual-agents`\npython\npytest\n### `workspace:manual-other`\npython\n";
-        let violations = scope_tokens("context/verification/matrix.md", text);
-        assert_eq!(violations.len(), 3);
-        assert!(scope_tokens("context/other.md", text).len() == 4);
-    }
-
-    #[test]
-    fn every_scope_token_is_found_in_any_letter_case() {
-        for token in SCOPE_TOKENS {
-            let text = format!("Before {} after.\n", token.to_ascii_uppercase());
-
-            let found: Vec<&str> = scope_tokens("README.md", &text)
-                .into_iter()
-                .map(|violation| match violation {
-                    Violation::ScopeToken { token, .. } => token,
-                    other => panic!("{other:?}"),
-                })
-                .collect();
-
-            assert!(found.contains(&token), "{token}: {found:?}");
-        }
-    }
-
-    #[test]
-    fn a_document_without_a_scope_token_passes() {
-        assert_eq!(scope_tokens("README.md", "Build with `cargo build`.\n"), []);
-    }
-
-    #[test]
-    fn the_variable_of_the_reference_is_named_under_the_library_the_binary_and_the_support_package()
-    {
-        let text = "fn f() {}\n// reads WINTER_REFERENCE_BIN\n";
-
-        for file in [
-            "crates/core/src/process.rs",
-            "crates/cli/tests/root.rs",
-            "crates/test-support/src/scenario/record.rs",
-        ] {
-            let violations = reference_names(file, text);
-
-            assert_eq!(
-                violations,
-                [Violation::ReferenceName {
-                    file: file.to_owned(),
-                    line: 2,
-                    token: "WINTER_REFERENCE_BIN",
-                }]
-            );
-            assert!(rendered(&violations)[0].starts_with(&format!("{file}:2: ")));
-        }
-    }
-
-    #[test]
-    fn the_language_of_the_reference_is_named_under_the_support_package_and_in_the_replay_target() {
-        let text = "fn f() {}\n\nconst SEED: &str = \"PYTHONHASHSEED\";\n";
-
-        for file in [
-            "crates/test-support/src/env.rs",
-            "crates/cli/tests/scenarios.rs",
-        ] {
-            let violations = reference_names(file, text);
-
-            assert_eq!(
-                violations,
-                [Violation::ReferenceName {
-                    file: file.to_owned(),
-                    line: 3,
-                    token: "python",
-                }]
-            );
-            assert!(rendered(&violations)[0].starts_with(&format!("{file}:3: `python`")));
-        }
-    }
-
-    #[test]
-    fn the_language_of_the_reference_is_found_in_any_letter_case_and_in_data() {
-        for text in ["python", "Python 3", "a PyThOn b"] {
-            assert_eq!(
-                reference_names("crates/test-support/Cargo.toml", text).len(),
-                1,
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_product_may_name_the_language_of_the_reference_where_a_contract_of_its_own_does() {
-        let text = "env.remove(\"PYTHONPATH\");\n";
-
-        for file in [
-            "crates/core/src/process.rs",
-            "crates/core/src/commands/doctor.rs",
-            "crates/cli/src/main.rs",
-            "crates/cli/tests/root.rs",
-        ] {
-            assert_eq!(reference_names(file, text), [], "{file}");
-        }
-    }
-
-    #[test]
-    fn the_driver_may_name_both() {
-        let text = "const A: &str = \"WINTER_REFERENCE_BIN\"; // python\n";
-
-        assert_eq!(reference_names("crates/dev/src/record.rs", text), []);
-        assert_eq!(reference_names("AGENTS.md", text), []);
-    }
-
-    #[test]
-    fn a_line_that_holds_both_names_is_reported_for_each() {
-        let text = "WINTER_REFERENCE_BIN=/x/python\n";
-
-        let violations = reference_names("crates/test-support/tests/scenario_record.rs", text);
-
-        assert_eq!(violations.len(), 2, "{violations:?}");
-    }
-
-    #[test]
     fn the_lines_of_fenced_blocks_are_read_without_the_fences_and_blank_lines() {
         let text = "Bootstrap:\n\n```bash\ncargo fetch --locked\n\n  cargo dev gate slice\n```\n\nThen `cargo build`.\n\n~~~\ncargo dev fmt\n~~~\n";
 
@@ -2479,7 +2201,7 @@ Runs in a scratch copy of the checkout.
             "cargo dev gate slice",
             "cargo dev gate full",
             "cargo dev fmt",
-            "cargo dev record",
+            "cargo dev bless",
             "cargo scenarios",
             "cargo scenarios some-filter",
             "cargo fetch --locked",
@@ -2503,8 +2225,8 @@ Runs in a scratch copy of the checkout.
             "cargo test --workspace",
             "cargo test -p winter-workspace-extra",
             "cargo dev gate",
-            "cargo dev record ws-index/alias-suggested",
-            "cargo dev record --all-missing",
+            "cargo dev bless env-index/alias-suggested",
+            "cargo dev bless --all-missing",
             "cargo dev fmt --check",
             "cargo scenarios --list",
             "cargo fetch",

@@ -1,12 +1,1 @@
-[
-  {
-    "name": "context",
-    "type": "standalone",
-    "path": "<ROOT>/ws/.winter/ext/context"
-  },
-  {
-    "name": "tools",
-    "type": "standalone",
-    "path": "<ROOT>/ws/tools"
-  }
-]
+[{"name":"context","path":"<ROOT>/ws/.winter/ext/context","type":"standalone"},{"name":"tools","path":"<ROOT>/ws/tools","type":"standalone"}]

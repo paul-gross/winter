@@ -1,0 +1,4 @@
+WORKTREE   RESULT  REF
+alpha/web  reset   main~1
+alpha/api  reset   main~1
+would reset 2 worktree(s) to main~1 (hard)

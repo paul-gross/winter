@@ -10,5 +10,4 @@ d ws/alpha
 f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/alpha/.keep
 d ws/beta
 f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/beta/.keep
-f - f57d56f07e054f9dde3badfca7864a2c5d44a39a ws/handler.log
 f - 5413a874089892302f4238763bcbd7710df30aa5 ws/handler.sh

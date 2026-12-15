@@ -1,0 +1,11 @@
+{"action":"clean","env":"alpha","envs":["alpha"],"subtargets":["resource"],"type":"started"}
+{"subtarget":"resource","type":"subtarget_started"}
+{"action":"clean","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"clean","exit_status":3,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"clean","exit_status":1,"name":"db","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":3}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"action":"clean","cwd":"<ROOT>/ws/alpha","label":"project/resource[feature-environment]","type":"execution_started"}
+{"label":"project/resource[feature-environment]","line":"resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent","type":"execution_output_line"}
+{"action":"clean","exit_status":0,"label":"project/resource[feature-environment]","type":"execution_completed"}
+{"action":"clean","exit_status":0,"name":"cache","runs":[{"cwd":"<ROOT>/ws/alpha","exit_status":0}],"scope":"feature-environment","service_check":null,"source":"project","subtarget":"resource","type":"handler_result"}
+{"aborted_at":null,"not_attempted":[],"status":"error","stop":null,"type":"finished"}

@@ -1,4 +1,4 @@
-{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
-{"source": "api", "check": "manifest", "status": "fail", "message": "reading winter-ext.toml \u2014 reading <ROOT>/ws/projects/api/winter-ext.toml \u2014 Expected ']' at the end of a table declaration (at line 1, column 9)", "file": null, "line": null, "remediation": null, "type": "finding"}
-{"source": "core", "check": "lint-ignore", "status": "fail", "message": "cannot read winter-ext.toml \u2014 reading <ROOT>/ws/projects/api/winter-ext.toml \u2014 Expected ']' at the end of a table declaration (at line 1, column 9)", "file": "projects/api/winter-ext.toml", "line": null, "remediation": "Fix the ignore declaration \u2014 as written it suppresses nothing.", "type": "finding"}
-{"type": "finished", "contributors": 4, "total": 2, "fails": 2, "warns": 0, "ignored": 0}
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"manifest","file":null,"line":null,"message":"cannot read winter-ext.toml: TOML parse error at line 1, column 9\n  |\n1 | [invalid\n  |         ^\nunclosed table, expected `]`\n","remediation":null,"source":"api","status":"fail","type":"finding"}
+{"check":"lint-ignore","file":"projects/api/winter-ext.toml","line":null,"message":"cannot read winter-ext.toml — TOML parse error at line 1, column 9\n  |\n1 | [invalid\n  |         ^\nunclosed table, expected `]`\n","remediation":"Fix the ignore declaration — as written it suppresses nothing.","source":"core","status":"fail","type":"finding"}
+{"contributors":4,"fails":2,"ignored":0,"total":2,"type":"finished","warns":0}

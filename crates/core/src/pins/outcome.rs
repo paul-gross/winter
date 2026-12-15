@@ -63,7 +63,7 @@ pub struct PinOutcome {
     pub pin_ref: String,
 }
 
-/// `error` as Python's `str()` of the reference's repo error renders it: the message, then each detail that
+/// `error` as text: the message, then each detail that
 /// is present on a line of its own indented by two spaces: `$ <program> <subcommand> <args>`, `cwd: <cwd>`,
 /// `exit <n>` (with `(killed by signal <s>)` for a negative exit), and `stderr: <stderr, trimmed>`. The lines
 /// are joined by `\n`, with none after the last.

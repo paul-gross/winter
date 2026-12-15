@@ -1,0 +1,1 @@
+error: `prune --json` needs `--force` or `--dry-run`

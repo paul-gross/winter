@@ -1,0 +1,4 @@
+{"type":"pull_started"}
+{"ahead":0,"behind":0,"commits":1,"pin_ref":"","repo":"api","result":"fast_forwarded","scope":"alpha","type":"repo_synced"}
+{"ahead":0,"behind":0,"commits":0,"pin_ref":"","repo":"web","result":"autostash_failed","scope":"alpha","type":"repo_synced"}
+{"success":false,"type":"pull_completed"}

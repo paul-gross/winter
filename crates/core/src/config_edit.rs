@@ -110,7 +110,7 @@ pub(crate) struct NewBlock<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NotArrayOfTables;
 
-/// The table of a new block: each key only when its condition holds, in the order of the reference tool.
+/// The table of a new block: each key only when its condition holds, in a fixed order.
 pub(crate) fn block_table(block: &NewBlock<'_>) -> Table {
     let mut table = Table::new();
     let mut put = |key: &str, value: Option<&str>| {

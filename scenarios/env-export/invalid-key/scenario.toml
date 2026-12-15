@@ -1,0 +1,4 @@
+summary = "invalid key"
+
+[[step]]
+args = ["env", "export", "workspace"]

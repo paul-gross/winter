@@ -1,5 +1,1 @@
-{
-  "removed": true,
-  "kind": "project",
-  "name": "api"
-}
+{"kind":"project","name":"api","removed":true}

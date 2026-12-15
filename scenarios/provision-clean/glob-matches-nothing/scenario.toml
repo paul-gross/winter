@@ -1,0 +1,7 @@
+summary = "A glob that matches no environment ends the clean with a line and exit 0."
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "zz*"]
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "zz*", "--json"]

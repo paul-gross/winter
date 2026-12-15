@@ -1,2 +1,2 @@
-{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
-{"type": "finished", "contributors": 4, "total": 0, "fails": 0, "warns": 0, "ignored": 2}
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"contributors":4,"fails":0,"ignored":2,"total":0,"type":"finished","warns":0}

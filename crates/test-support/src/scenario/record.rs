@@ -14,19 +14,13 @@
 //! text and stderr are not compared, and a JSON output that is no stream of JSON values in either run is
 //! refused as the difference the comparison reports for it.
 //!
-//! What is stored has the root of its tree replaced already, by the runner and the snapshot. After that,
-//! every redaction of the options replaces its path, as bytes, by its token: in both streams, in the
-//! content of every stored file, in the target of every link, and in every line of a repository's
-//! section. The canonical form of a JSON output is made again from the redacted stdout, and the hash of a
-//! file whose content a redaction changed is the hash of what is stored, on every line that lists that
-//! content. A path of the tree is not redacted, and neither is the content of a file that is as the
-//! fixture made it, of which a record stores the hash alone.
+//! What is stored has the root of its tree replaced already, by the runner and the snapshot. The content
+//! of a file that is as the fixture made it is not stored: a record keeps the hash alone.
 //!
 //! A record is written whole or not at all: into a directory beside `record/`, read back as a stored
 //! snapshot is read, and only then moved into place, over the record that was there when re-recording was
-//! asked for. `expected/` is neither read nor written.
+//! asked for.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::Permissions;
 use std::io::{self, Write};
@@ -38,11 +32,9 @@ use super::compare::{
     self, Difference, EXIT_CODE_FILE, STDERR_FILE, STDOUT_FILE, STDOUT_JSON_FILE, StepRecord,
 };
 use super::fixture::{self, FixtureError, ROOT_TOKEN, Writable};
-use super::model::{self, Facility, InvalidKey, Malformed, Meta, Scenario};
-use super::normalize;
+use super::model::{self, Facility, Malformed, Meta, Scenario};
 use super::runner::{self, RunFailure};
-use super::snapshot::{self, AFTER, BEFORE, EntryKind, Snapshot, SnapshotError};
-use super::stub::Call;
+use super::snapshot::{AFTER, BEFORE, Snapshot, SnapshotError};
 use crate::env::PinnedEnv;
 use crate::git::{Git, GitError};
 use crate::tree::TempTree;
@@ -64,12 +56,6 @@ pub struct RecordOptions {
     /// Additions to the environment of every step, after the step's own. Every `<ROOT>` of a value becomes
     /// the root of the tree the step runs in. They are not part of the digest of the environment.
     pub extra_env: Vec<(String, String)>,
-    /// Each path, as bytes, becomes its token in everything that is stored, after the root is replaced.
-    pub redactions: Vec<(PathBuf, String)>,
-    /// The commit of the reference the record is made at, as `meta.toml` states it.
-    pub reference_commit: String,
-    /// The first line the reference prints for its version, as `meta.toml` states it.
-    pub reference_runtime: String,
     /// Replace a record that is there.
     pub rerecord: bool,
     /// Leave both trees on disk and name them on stderr.
@@ -93,8 +79,6 @@ pub enum RecordError {
     Run(RunFailure),
     /// The two runs differ: the first difference, under the rules of the comparison.
     Unstable(Difference),
-    /// What the record would say it was made with does not read as a `meta.toml`.
-    Meta(InvalidKey),
     /// Git did not tell its version.
     Git(GitError),
     /// The content a step stored for `path` holds the root of its tree, which is replaced only in content
@@ -130,7 +114,6 @@ impl fmt::Display for RecordError {
                     difference.observed
                 )
             }
-            Self::Meta(invalid) => write!(f, "the record has no meta.toml: {invalid}"),
             Self::Git(error) => write!(f, "git did not tell its version: {error}"),
             Self::HoldsRoot { step, path } => write!(
                 f,
@@ -148,7 +131,6 @@ impl std::error::Error for RecordError {
             Self::Malformed(malformed) => Some(malformed),
             Self::Fixture(error) => Some(error),
             Self::Run(failure) => Some(failure),
-            Self::Meta(invalid) => Some(invalid),
             Self::Git(error) => Some(error),
             Self::Snapshot(error) => Some(error),
             Self::Io { error, .. } => Some(error),
@@ -203,15 +185,12 @@ pub fn record(scenario_dir: &Path, options: &RecordOptions) -> Result<(), Record
         move |error| RecordError::Io { path, error }
     };
     let mut meta = Meta {
-        reference_commit: options.reference_commit.clone(),
         git_version: String::new(),
-        reference_runtime: options.reference_runtime.clone(),
         environment: PinnedEnv::for_root(&String::from_utf8_lossy(ROOT_TOKEN)).digest(),
         description: scenario
             .description_digest()
             .map_err(unread(scenario_dir))?,
     };
-    Meta::parse(&meta.to_toml()).map_err(RecordError::Meta)?;
 
     let run = || -> Result<(Held, Vec<StepRecord>), RecordError> {
         let tree = fixture::build(&scenario).map_err(|error| match error {
@@ -243,8 +222,6 @@ pub fn record(scenario_dir: &Path, options: &RecordOptions) -> Result<(), Record
         .trim_start_matches(GIT_VERSION_PREFIX)
         .to_owned();
 
-    let first = redacted(first, &scenario, &options.redactions);
-    let second = redacted(second, &scenario, &options.redactions);
     let before = |steps: &[StepRecord]| steps.first().map(|step| step.before.clone());
     let fixture = match (before(&first), before(&second)) {
         (Some(first), Some(second)) => compare::fixture(&first, &second),
@@ -334,106 +311,6 @@ impl Drop for Held<'_> {
             std::mem::forget(tree);
         }
     }
-}
-
-/// `steps`, the steps of `scenario` as one run observed them, with every redaction applied: each path, as
-/// bytes, replaced by its token, as the module describes.
-fn redacted(
-    steps: Vec<StepRecord>,
-    scenario: &Scenario,
-    redactions: &[(PathBuf, String)],
-) -> Vec<StepRecord> {
-    if redactions.is_empty() {
-        return steps;
-    }
-    let bytes = |content: &[u8]| {
-        redactions
-            .iter()
-            .fold(content.to_vec(), |content, (path, token)| {
-                normalize::replace(&content, path.as_os_str().as_bytes(), token.as_bytes())
-            })
-    };
-    let text = |text: &str| String::from_utf8_lossy(&bytes(text.as_bytes())).into_owned();
-    let call = |call: Call| Call {
-        program: text(&call.program),
-        argv: call.argv.iter().map(|arg| text(arg)).collect(),
-        cwd: text(&call.cwd),
-        env: call
-            .env
-            .iter()
-            .map(|(name, value)| (name.clone(), text(value)))
-            .collect(),
-        stdin_bytes: call.stdin_bytes,
-    };
-
-    // A hash stands for a content, so one content a redaction changes has one new hash wherever it is
-    // listed, at the step that stored it and at every later one.
-    let mut hashes = BTreeMap::new();
-    for step in &steps {
-        for content in step.before.files.values().chain(step.after.files.values()) {
-            let (was, is) = (
-                snapshot::hash_of(content),
-                snapshot::hash_of(&bytes(content)),
-            );
-            if was != is {
-                hashes.insert(was, is);
-            }
-        }
-    }
-    let state = |snapshot: Snapshot, previous: Option<&Snapshot>| {
-        let mut snapshot = snapshot;
-        for entry in &mut snapshot.tree {
-            match &mut entry.kind {
-                EntryKind::Directory => {}
-                EntryKind::File { hash, .. } => {
-                    if let Some(is) = hashes.get(hash) {
-                        hash.clone_from(is);
-                    }
-                }
-                EntryKind::Link { target } => *target = text(target),
-            }
-        }
-        for repository in &mut snapshot.git {
-            for block in &mut repository.blocks {
-                for line in &mut block.lines {
-                    *line = text(line);
-                }
-            }
-        }
-        // Two contents a redaction makes one leave the later of them with nothing to store.
-        let implied: Vec<String> = snapshot::implied(&snapshot.tree, previous)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        snapshot.files = std::mem::take(&mut snapshot.files)
-            .into_iter()
-            .filter(|(path, _)| implied.contains(path))
-            .map(|(path, content)| (path, bytes(&content)))
-            .collect();
-        snapshot
-    };
-
-    let mut redacted = Vec::with_capacity(steps.len());
-    let mut previous: Option<Snapshot> = None;
-    for (step, described) in steps.into_iter().zip(&scenario.steps) {
-        let stdout = bytes(&step.stdout);
-        let stdout_json = normalize::stdout_json(&stdout, described.stdout)
-            .ok()
-            .flatten();
-        let before = state(step.before, previous.as_ref());
-        let after = state(step.after, Some(&before));
-        previous = Some(after.clone());
-        redacted.push(StepRecord {
-            exit: step.exit,
-            stdout,
-            stderr: bytes(&step.stderr),
-            stdout_json,
-            before,
-            after,
-            calls: step.calls.into_iter().map(call).collect(),
-        });
-    }
-    redacted
 }
 
 /// Writes `steps` and `meta` to `directory` as a record, and reads every snapshot of it back.

@@ -451,7 +451,7 @@ itself, and not from whether `winter-ext.toml` is present, which `Extension::man
 already weighs. A new contribution kind is a [shared edit](#what-stays-a-shared-edit), not a test in the step.
 
 One step departs from this as its specification gives: `agent_models::overrides::check_overrides` asks `adopts` under
-the `all` mode when the workspace's mode is `none`, because it reads agents under `none` as the reference does, though
+the `all` mode when the workspace's mode is `none`, because it reads agents under `none` too, though
 nothing is projected there.
 
 For extension contributions, `extensions::load_manifest` is the shared reader for `winter-ext.toml`; pass the

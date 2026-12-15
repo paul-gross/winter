@@ -8,7 +8,7 @@ f - 1d24755b0d3253e319edf27f004f4233a657d7dd ws/.winter/config.toml
 f - 08962db9f7274e2a05080e9faf1c8ecbf4f1efa8 ws/.winter/state.toml
 d ws/alpha
 f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/alpha/.keep
-f - b6969822bc6b9233182a5a09910a287a2642f0a5 ws/handler.log
+f - 3eb5f3c66972433c0f70651d16a70e8dbbb7383e ws/handler.log
 f - 5413a874089892302f4238763bcbd7710df30aa5 ws/handler.sh
 d ws/tools
 d ws/tools/ext

@@ -1,0 +1,1 @@
+error: name of the project repository https://fixture.invalid/api.git must be a string, found a value of type integer

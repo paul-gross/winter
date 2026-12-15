@@ -1,7 +1,6 @@
 
 [core]
   ✓ git binary — git 2.56
-  ✓ python version — python 3.14
   ✓ .winter/config.toml — parses
   ✓ project repo: api — <ROOT>/ws/projects/api
   ✓ standalone repo: kit — <ROOT>/ws/kit
@@ -13,10 +12,10 @@
   ✓ registry drift — 1 registered, 1 on disk — consistent
 
 [kit]
-  ✗ manifest — reading winter-ext.toml — Invalid scope 'bogus' in provision.dependency[0] in 'kit'. Must be one of: 'workspace', 'feature-environment', 'feature-worktree'.
+  ✗ manifest — [provision] is no longer read: provisioning is declared in the workspace configuration's [provision] table
 
-[provision]
-  ✗ provision manifest: kit — Invalid scope 'bogus' in provision.dependency[0] in 'kit'. Must be one of: 'feature-environment', 'feature-worktree', 'workspace'.
+[services]
+  ! providers — no service provider is active
 
 [skills]
   ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
@@ -31,6 +30,3 @@
   ✓ agent copies: codex — 0 agent(s) in sync
   ✓ agent copies: opencode — 0 agent(s) in sync
   ✓ agent names: uniqueness — all canonical agent names are unique across extensions
-
-[capabilities]
-  ! slot: service — no provider installed

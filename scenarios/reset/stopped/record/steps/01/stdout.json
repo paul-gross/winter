@@ -1,0 +1,4 @@
+{"dry_run":false,"mode":"hard","ref":"main~1","type":"reset_started"}
+{"env":"alpha","error":"reset failed for web\n  $ git reset --hard main~1 --\n  cwd: <ROOT>/ws/alpha/web\n  exit 128\n  stderr: fatal: Unable to create '<ROOT>/ws/projects/web/.git/worktrees/web/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale","previous":null,"ref":"main~1","repo":"web","result":"failed","type":"repo_reset"}
+{"env":"alpha","error":null,"previous":null,"ref":"main~1","repo":"api","result":"unattempted","type":"repo_reset"}
+{"success":false,"type":"reset_completed"}

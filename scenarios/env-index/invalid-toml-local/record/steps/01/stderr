@@ -1,0 +1,5 @@
+error: cannot load <ROOT>/ws/.winter/config.local.toml: TOML parse error at line 1, column 22
+  |
+1 | env_aliases = ["two",
+  |                      ^
+unclosed array, expected `]`

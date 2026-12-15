@@ -1,0 +1,1 @@
+error: scope 'alpha' has the recorded index 2: it is the buffer slot, which is never assigned

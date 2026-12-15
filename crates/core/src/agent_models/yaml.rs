@@ -290,7 +290,8 @@ impl YamlMapping {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum YamlError {
     /// The text is no document `safe_load` builds: a syntax error, with the library's message, a tag its constructor
-    /// does not know, a key Python cannot hash, `<<` where nothing merges, or a value that contains itself.
+    /// does not know, a key that is not hashable (a list, a mapping, or a set), `<<` where nothing merges, or a
+    /// value that contains itself.
     #[error("{0}")]
     Refused(String),
     /// A scalar its type cannot be built from: a date out of range, or `!!int x`.
@@ -298,8 +299,8 @@ pub enum YamlError {
     Unbuildable(String),
 }
 
-/// Reads the one document of `text` as PyYAML 6.0's `safe_load` reads it: the implicit resolvers of its
-/// `yaml/resolver.py` type each plain scalar, and its safe constructors build each value. An empty text is null.
+/// Reads the one document of `text` with the semantics of a YAML 1.1 safe load: the implicit resolvers of the
+/// standard resolver set type each plain scalar, and the safe constructors build each value. An empty text is null.
 pub fn read_yaml(text: &str) -> Result<YamlValue, YamlError> {
     match compose(text)? {
         None => Ok(YamlValue::Null),
@@ -307,11 +308,11 @@ pub fn read_yaml(text: &str) -> Result<YamlValue, YamlError> {
     }
 }
 
-/// How deep a document nests before it is refused; the reference runs out of recursion well past any agent file.
+/// How deep a document nests before it is refused.
 const MAX_DEPTH: usize = 200;
 
 /// How many values and merged entries one read builds before it is refused: an alias is the value it names, so a
-/// chain of aliases grows exponentially where Python shares one object.
+/// chain of aliases grows exponentially where the value is shared.
 const MAX_BUILT: usize = 1_000_000;
 
 const STR: &str = "tag:yaml.org,2002:str";
@@ -473,8 +474,8 @@ fn begin(open: &mut HashSet<usize>, depth: usize, anchor: usize) -> Result<(), Y
     Ok(())
 }
 
-/// How PyYAML's resolver types a plain scalar: the tag of the first implicit resolver, in the order `resolver.py`
-/// registers them, whose pattern matches the whole text; a string when none does.
+/// How the resolver types a plain scalar: the tag of the first implicit resolver, in the order the resolvers are
+/// tried, whose pattern matches the whole text; a string when none does.
 fn implicit_tag(text: &str) -> &'static str {
     static RESOLVERS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         let pattern = |tag, pattern: &str| {
@@ -525,7 +526,7 @@ fn kind(node: &Node) -> &'static str {
     }
 }
 
-/// The tag a node carries once PyYAML's composer has resolved it. A tag of `!` and a plain scalar with none are
+/// The tag a node carries once composition has resolved it. A tag of `!` and a plain scalar with none are
 /// resolved by their text; a quoted or block scalar with none is a string.
 fn effective_tag(node: &Node) -> String {
     match node {
@@ -709,7 +710,7 @@ impl Constructor {
     }
 }
 
-/// Whether Python cannot hash the value: a list, a dict, or a set.
+/// Whether the value is not hashable: a list, a mapping, or a set.
 fn is_unhashable(value: &YamlValue) -> bool {
     matches!(
         value,
@@ -769,9 +770,9 @@ fn add(left: &[u32], right: &[u32]) -> Vec<u32> {
     sum
 }
 
-/// Python's `int(text, radix)` for a radix of 2, 8, 10, or 16: surrounding white space, a sign, the radix's own
+/// Reads an integer for a radix of 2, 8, 10, or 16: surrounding white space, a sign, the radix's own
 /// prefix, and then digits, with no underscore, as the callers drop those first.
-fn python_int(text: &str, radix: u32) -> Option<YamlInt> {
+fn parse_radix_int(text: &str, radix: u32) -> Option<YamlInt> {
     let text = text.trim();
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -812,15 +813,15 @@ fn construct_int(text: &str) -> Result<YamlValue, YamlError> {
     } else if value == "0" {
         YamlInt::from(0)
     } else if let Some(digits) = value.strip_prefix("0b") {
-        python_int(digits, 2).ok_or_else(unreadable)?
+        parse_radix_int(digits, 2).ok_or_else(unreadable)?
     } else if let Some(digits) = value.strip_prefix("0x") {
-        python_int(digits, 16).ok_or_else(unreadable)?
+        parse_radix_int(digits, 16).ok_or_else(unreadable)?
     } else if value.starts_with('0') {
-        python_int(value, 8).ok_or_else(unreadable)?
+        parse_radix_int(value, 8).ok_or_else(unreadable)?
     } else if value.contains(':') {
         let mut limbs: Vec<u32> = Vec::new();
         for part in value.split(':') {
-            let digit = python_int(part, 10).ok_or_else(unreadable)?;
+            let digit = parse_radix_int(part, 10).ok_or_else(unreadable)?;
             if digit.is_negative() {
                 return Err(unreadable());
             }
@@ -829,7 +830,7 @@ fn construct_int(text: &str) -> Result<YamlValue, YamlError> {
         }
         YamlInt::from_parts(false, limbs)
     } else {
-        python_int(value, 10).ok_or_else(unreadable)?
+        parse_radix_int(value, 10).ok_or_else(unreadable)?
     };
     Ok(YamlValue::Int(YamlInt::from_parts(
         negative != magnitude.is_negative(),
@@ -876,7 +877,7 @@ static TIMESTAMP_PARTS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the timestamp pattern is a valid regex")
 });
 
-/// `SafeConstructor.construct_yaml_timestamp`: a date, or a date and time held as Python's `datetime` holds it.
+/// `construct_yaml_timestamp`: a date, or a date and time with its offset applied.
 fn construct_timestamp(text: &str) -> Result<YamlValue, YamlError> {
     let unreadable = || unbuildable(format!("'{text}' is no timestamp"));
     let parts = TIMESTAMP_PARTS

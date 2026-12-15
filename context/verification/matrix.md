@@ -18,7 +18,7 @@ Run from the repository root, after the bootstrap of [development.md](../tooling
 | `workspace:architecture`    | `cargo test -p winter-workspace-dev`             | Package edges, library output rules, context-tree rules, workflow and aliases.  | The change adds a package, an edge, or a context document. |
 | `workspace:slice-gate`      | `cargo dev gate slice`                           | Formatting, lints, and every test but the recorded scenarios pass.              | Always, before handing a change over.                      |
 | `workspace:full-gate`       | `cargo dev gate full`                            | The branch agrees with every recorded scenario.                                 | Before a merge and before a release.                       |
-| `workspace:scenario`        | `cargo scenarios`                                | Equality with the recorded reference in exit code, JSON, and state.             | The behaviour exists in the reference tool.                |
+| `workspace:scenario`        | `cargo scenarios`                                | Equality with the recorded scenarios in exit code, JSON, and state.             | The behaviour is pinned by a recorded scenario.            |
 
 A test file narrower than a row is selected with `--test <subject>` in place of `--test '*'`, or of `--tests` in the
 `workspace:executable-test` row. That row does not select the recorded-scenario target, which belongs to the full gate.
@@ -2006,8 +2006,7 @@ bootstrap orchestration, `setup`, `env create <env>`, `setup --all`, `env_create
 lines of extensions, `hooks.rs`, `scripts.rs`, the projection or retraction of extension skills or agents,
 `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
-development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers;
-this method is not new recorded-reference parity.
+development workspace, or use real remotes. Automated coverage remains in the unit, component, and executable tiers.
 
 **Verification plan.** Include this manual method when planning workspace skill projection or interrupted-bootstrap
 recovery, alongside the applicable automated methods. Read-only work returns a plan for an authorized run, not a claim
@@ -5097,4 +5096,4 @@ directory: `cd "$root"`, then
 | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `tool:format`    | `cargo dev fmt` — rewrites formatting; run before the slice gate when its `fmt` step fails.                        |
 | `tool:keep-tree` | `WINTER_TEST_KEEP=1` on any test command — keeps the isolated tree and prints its path.                            |
-| `tool:record`    | `cargo dev record` — records a scenario with the reference tool; [scenarios.md](./scenarios.md) says when and how. |
+| `tool:bless`     | `cargo dev bless` — records a scenario with the built binary; [scenarios.md](./scenarios.md) says when and how.    |

@@ -1,2 +1,2 @@
-{"type": "started", "scope": "changed", "label": "changed (api)", "paths": ["<ROOT>/ws/projects/api/committed.md"]}
-{"type": "finished", "contributors": 3, "total": 0, "fails": 0, "warns": 0, "ignored": 0}
+{"label":"changed (api)","paths":["<ROOT>/ws/projects/api/committed.md"],"scope":"changed","type":"started"}
+{"contributors":3,"fails":0,"ignored":0,"total":0,"type":"finished","warns":0}

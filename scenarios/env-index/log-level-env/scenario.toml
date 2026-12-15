@@ -1,0 +1,6 @@
+summary = "WINTER_LOG_LEVEL=DEBUG leaves the JSON document of env index alone on stdout."
+
+[[step]]
+args = ["env", "index", "feature-x", "--json"]
+stdout = "json"
+env = { WINTER_LOG_LEVEL = "DEBUG" }

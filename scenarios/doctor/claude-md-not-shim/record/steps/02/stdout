@@ -1,7 +1,6 @@
 
 [core]
   ✓ git binary — git 2.56
-  ✓ python version — python 3.14
   ✓ .winter/config.toml — parses
   ✓ project repo: api — <ROOT>/ws/projects/api
   ✗ AGENTS.md shim — CLAUDE.md is not the @AGENTS.md shim (body has drifted back or shim points elsewhere)
@@ -10,6 +9,9 @@
 [port]
   ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
   ✓ registry drift — 0 registered, 0 on disk — consistent
+
+[services]
+  ! providers — no service provider is active
 
 [skills]
   ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
@@ -24,6 +26,3 @@
   ✓ agent copies: codex — 0 agent(s) in sync
   ✓ agent copies: opencode — 0 agent(s) in sync
   ✓ agent names: uniqueness — all canonical agent names are unique across extensions
-
-[capabilities]
-  ! slot: service — no provider installed

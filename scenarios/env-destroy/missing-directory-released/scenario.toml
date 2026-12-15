@@ -1,0 +1,15 @@
+summary = "Destroying a recorded environment whose directory is gone releases its index."
+
+[[fixture.remote]]
+name = "api"
+
+[[fixture.remote.commit]]
+message = "Initial api"
+files = { "README.md" = "api fixture\n" }
+
+[[fixture.checkout]]
+remote = "api"
+path = "projects/api"
+
+[[step]]
+args = ["env", "destroy", "beta"]

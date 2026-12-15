@@ -1,4 +1,3 @@
-Usage: winter [OPTIONS] COMMAND [ARGS]...
-Try 'winter --help' for help.
-
-Error: No such command 'nope'.
+error: unknown command 'nope'
+Usage: winter-workspace [OPTIONS] [COMMAND]
+For help, run 'winter-workspace --help'.

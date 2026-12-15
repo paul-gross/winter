@@ -4,7 +4,7 @@
 url = "https://fixture.invalid/api.git"
 # after api
 
-# second: web
+# third: docs
 [[project_repository]]
 name = "docs"
 url = "https://fixture.invalid/docs.git"

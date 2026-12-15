@@ -1,6 +1,6 @@
-{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/web/file.md", "line": null, "remediation": null, "type": "finding"}
-{"type": "finished", "contributors": 4, "total": 1, "fails": 1, "warns": 0, "ignored": 2}
-{"type": "started", "scope": "repo", "label": "repo: web", "paths": ["<ROOT>/ws/projects/web"]}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/two.md", "line": null, "remediation": null, "type": "finding"}
-{"type": "finished", "contributors": 4, "total": 1, "fails": 1, "warns": 0, "ignored": 2}
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/web/file.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}
+{"label":"repo: web","paths":["<ROOT>/ws/projects/web"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/api/two.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}

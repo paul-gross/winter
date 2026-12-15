@@ -1,0 +1,4 @@
+summary = "env without a command exits 2, and nothing is started."
+
+[[step]]
+args = ["env"]

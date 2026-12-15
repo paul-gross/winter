@@ -1,0 +1,1 @@
+error: env.workspace.vars.WINTER_TOKEN: a command entry cannot be declared under a WINTER_ key

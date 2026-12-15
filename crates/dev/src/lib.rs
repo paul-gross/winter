@@ -1,9 +1,9 @@
 //! The development driver of the repository. Its one entry is [`main_with`]; the binary target only calls it.
 
 pub mod architecture;
+pub mod bless;
 mod fmt;
 mod gate;
-pub mod record;
 mod step;
 
 use std::ffi::OsString;
@@ -14,16 +14,16 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev record <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
-const SCENARIOS: &str = "scenarios";
+pub(crate) const SCENARIOS: &str = "scenarios";
 
 /// Runs the driver command that `args` names and returns the process exit code.
 ///
 /// `env` looks up one variable of the driver's environment and `root` is the repository root. The commands
 /// are `gate slice`, `gate full`, and `fmt`; each answers 0 when every step it ran passed and 1 otherwise.
-/// `record`, with the arguments after it, is [`record::run`] over the scenarios of the repository.
+/// `bless`, with the arguments after it, is [`bless::run`] over the scenarios of the repository.
 /// Arguments that name no command the driver has are unknown and answer 2.
 pub fn main_with(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>, root: &Path) -> u8 {
     main_to(args, env, root, &mut std::io::stderr())
@@ -37,9 +37,9 @@ fn main_to(
     err: &mut dyn Write,
 ) -> u8 {
     if let Some((command, rest)) = args.split_first()
-        && command == "record"
+        && command == "bless"
     {
-        return record::run(rest, env, &root.join(SCENARIOS), err);
+        return bless::run(rest, env, root, err);
     }
     let words: Vec<Option<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let command = match words.as_slice() {
@@ -131,7 +131,7 @@ mod tests {
             &["gate", "nope"],
             &["gate", "slice", "more"],
             &["fmt", "--check"],
-            &["recorded"],
+            &["blessed"],
         ] {
             let mut err = Vec::new();
 

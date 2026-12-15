@@ -1,0 +1,4 @@
+summary = "A kind ending in a line break is refused with exit 1."
+
+[[step]]
+args = ["inspect", "path", "scores\n"]

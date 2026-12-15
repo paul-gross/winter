@@ -1,0 +1,2 @@
+kit: agent rev: `tools` has no codex equivalent and is dropped; set `codex.sandbox_mode` to restrict it
+kit: agent rev: `tools` has no opencode equivalent and is dropped; set `opencode.permission` to restrict it

@@ -1,4 +1,4 @@
-summary = "An extension's skills and agents that ws init never projected are reported as drift by doctor."
+summary = "An extension's skills and agents that setup never projected are reported as drift by doctor."
 
 [fixture]
 workspace_git = true
@@ -23,10 +23,3 @@ args = ["doctor"]
 
 [compare]
 message_text = ["/message"]
-
-
-[deviation]
-decision = [
-  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
-  "decision:running-environments/service-orchestration/doctor-provider-sources",
-]

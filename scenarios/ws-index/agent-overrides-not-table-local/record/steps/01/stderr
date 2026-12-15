@@ -1,1 +1,0 @@
-error: [agent_model_overrides] in config.local.toml must be a table, got str

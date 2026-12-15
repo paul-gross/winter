@@ -3,7 +3,7 @@
 //! answered as the list of their differences. No difference means the observation agrees with the record.
 //!
 //! Nothing here reads a file, starts a process, or looks at a tree: [`differences`], [`fixture`],
-//! [`stale_record`], and [`overlay`] take values and answer values.
+//! and [`stale_record`] take values and answer values.
 //!
 //! [`differences`] compares, step by step and in this order: the exit; the JSON output of a step whose
 //! stdout mode stores JSON; and of the state after the step its listing, the content of its files, and the
@@ -36,10 +36,10 @@
 //! `stdout.json` is the canonical form of its own stdout is therefore read again from that stdout, with
 //! every number kept as it is written and every member of an object kept: integers beyond 64 bits, a
 //! repeated key, and a line `{"$text": …}` against a line that is not JSON all differ. A side whose
-//! `stdout.json` is not that form, as a record whose `stdout.json` an expectation replaced, is read from
-//! its `stdout.json` as that is written, with its numbers and members kept likewise. Each side is read on
-//! its own, so what the canonical form merges in an observation still differs from an expectation, and
-//! an expectation states a number as the observation prints it, not as the canonical form rounds it.
+//! `stdout.json` is not that form, as a record that was edited by hand, is read from its `stdout.json`
+//! as that is written, with its numbers and members kept likewise. Each side is read on its own, so what
+//! the canonical form merges in an observation still differs from a record that states it unmerged, and
+//! such a record states a number as the observation prints it, not as the canonical form rounds it.
 //!
 //! Numbers compare by their value as decimals of any length, so `1`, `1.0`, and `1e0` are equal, and
 //! `0.1` and `0.10000000000000000001`, which are one floating-point number, are not. An object compares
@@ -79,13 +79,10 @@
 //! A file an `ignore` rule leaves out still shows in the `status` block of its repository.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::path::PathBuf;
 
-use super::dialect;
-use super::model::{self, Compare, FileMode, Meta, Reference, Scenario, StdoutMode};
+use super::model::{self, Compare, FileMode, Meta, Scenario, StdoutMode};
 use super::normalize;
-use super::snapshot::{self, Entry, EntryKind, Repository, Snapshot, SnapshotError};
+use super::snapshot::{self, Entry, EntryKind, Repository, Snapshot};
 use super::stub::Call;
 use crate::process::Exit;
 
@@ -202,23 +199,6 @@ pub fn differences(
     recorded: &[StepRecord],
     observed: &[StepRecord],
 ) -> Vec<Difference> {
-    differences_for(scenario, recorded, observed, false)
-}
-
-pub(super) fn rust_differences(
-    scenario: &Scenario,
-    recorded: &[StepRecord],
-    observed: &[StepRecord],
-) -> Vec<Difference> {
-    differences_for(scenario, recorded, observed, true)
-}
-
-fn differences_for(
-    scenario: &Scenario,
-    recorded: &[StepRecord],
-    observed: &[StepRecord],
-    rust: bool,
-) -> Vec<Difference> {
     let rules = match Rules::new(&scenario.compare) {
         Ok(rules) => rules,
         Err(malformed) => return malformed,
@@ -262,10 +242,7 @@ fn differences_for(
             );
         }
         if step.stdout != StdoutMode::Text {
-            let guidance = rust
-                .then(|| dialect::Guidance::for_args(&step.args))
-                .flatten();
-            comparison.json(number, step.stdout, recorded, observed, guidance);
+            comparison.json(number, step.stdout, recorded, observed);
         }
         comparison.tree(number, &recorded.after, &observed.after);
         comparison.files(number, &recorded.after, &observed.after, &contents);
@@ -309,22 +286,11 @@ pub fn fixture(recorded: &Snapshot, built: &Snapshot) -> Option<Difference> {
     })
 }
 
-/// One difference for each of the three things `meta`, the `meta.toml` of a record, says the record was
-/// made with and that is no longer so: the commit of `reference`, the digest `environment` of the pinned
-/// environment, and the digest `description` of the scenario's description. Empty when the record is
-/// current.
-pub fn stale_record(
-    meta: &Meta,
-    reference: &Reference,
-    environment: &str,
-    description: &str,
-) -> Vec<Difference> {
+/// One difference for each of the two things `meta`, the `meta.toml` of a record, says the record was
+/// made with and that is no longer so: the digest `environment` of the pinned environment, and the digest
+/// `description` of the scenario's description. Empty when the record is current.
+pub fn stale_record(meta: &Meta, environment: &str, description: &str) -> Vec<Difference> {
     [
-        (
-            "reference_commit",
-            &meta.reference_commit,
-            &*reference.commit,
-        ),
         ("environment", &meta.environment, environment),
         ("description", &meta.description, description),
     ]
@@ -338,163 +304,6 @@ pub fn stale_record(
         observed: current.to_owned(),
     })
     .collect()
-}
-
-/// Why an expectation could not be laid over a record.
-#[derive(Debug)]
-pub enum ExpectationError {
-    /// The expectation names a step the record does not hold.
-    NoStep { step: u32 },
-    /// The expectation holds a file that is none an expectation replaces.
-    NotReplaced { step: u32, file: String },
-    /// A file of the expectation does not read as what it replaces.
-    Unreadable {
-        step: u32,
-        file: String,
-        reason: &'static str,
-    },
-    /// The state after a step, with the expectation laid over it, does not read as a stored snapshot.
-    Snapshot { step: u32, error: SnapshotError },
-}
-
-impl fmt::Display for ExpectationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoStep { step } => {
-                write!(
-                    f,
-                    "the expectation names step {step}, which the record lacks"
-                )
-            }
-            Self::NotReplaced { step, file } => write!(
-                f,
-                "the expectation of step {step} holds {file}, which is no file an expectation replaces"
-            ),
-            Self::Unreadable { step, file, reason } => {
-                write!(f, "{file} of the expectation of step {step}: {reason}")
-            }
-            Self::Snapshot { step, error } => {
-                write!(f, "the expected state after step {step}: {error}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ExpectationError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Snapshot { error, .. } => Some(error),
-            Self::NoStep { .. } | Self::NotReplaced { .. } | Self::Unreadable { .. } => None,
-        }
-    }
-}
-
-/// `recorded` with `expected` laid over it: the files of `expected/steps/<nn>/`, by the number of the
-/// step and by their path under its directory, as the bytes they hold, each replacing the file of the
-/// record at the same path.
-///
-/// An expectation replaces what a step produced: the exit file, `stdout`, `stderr`, `stdout.json`, and
-/// under `after/` the listing, the sections of the repositories, and stored content, whose paths are in
-/// the stored form. Any other file, one under `before/` included, is refused.
-///
-/// The state after a step whose listing or stored content the expectation replaces is read as a stored
-/// snapshot is, against the state before the step: the content of a file the laid-over listing implies
-/// is taken from the expectation, else from the record, and has to hash to the value on its line; content
-/// of the expectation that the listing does not imply fails; and content of the record that it no longer
-/// implies is left out.
-pub fn overlay(
-    recorded: &[StepRecord],
-    expected: &BTreeMap<u32, BTreeMap<String, Vec<u8>>>,
-) -> Result<Vec<StepRecord>, ExpectationError> {
-    let mut steps = recorded.to_vec();
-    for (&number, files) in expected {
-        let index = usize::try_from(number).ok().and_then(|n| n.checked_sub(1));
-        let step = index
-            .and_then(|index| steps.get_mut(index))
-            .ok_or(ExpectationError::NoStep { step: number })?;
-        overlay_step(number, step, files)?;
-    }
-    Ok(steps)
-}
-
-/// Lays `files`, the expectation of the step `number`, over `step`.
-fn overlay_step(
-    number: u32,
-    step: &mut StepRecord,
-    files: &BTreeMap<String, Vec<u8>>,
-) -> Result<(), ExpectationError> {
-    let after = |name: &str| format!("{}/{name}", snapshot::AFTER);
-    let (tree_file, git_file) = (after(snapshot::TREE_FILE), after(snapshot::GIT_FILE));
-    let content_prefix = after(&format!("{}/", snapshot::FILES_DIRECTORY));
-    let place =
-        |source: &str, file: &str| PathBuf::from(format!("{source}/steps/{number:02}/{file}"));
-    let unreadable = |file: &str, reason| ExpectationError::Unreadable {
-        step: number,
-        file: file.to_owned(),
-        reason,
-    };
-    let stored = |error| ExpectationError::Snapshot {
-        step: number,
-        error,
-    };
-    let text = |file: &str, content: &[u8]| {
-        String::from_utf8(content.to_vec()).map_err(|_| unreadable(file, "the file is not UTF-8"))
-    };
-
-    let mut tree = None;
-    let mut contents = BTreeMap::new();
-    for (file, content) in files {
-        if file == EXIT_CODE_FILE {
-            step.exit = parse_exit(&text(file, content)?)
-                .ok_or_else(|| unreadable(file, "not a code or a signal on one line"))?;
-        } else if file == STDOUT_FILE {
-            step.stdout = content.clone();
-        } else if file == STDERR_FILE {
-            step.stderr = content.clone();
-        } else if file == STDOUT_JSON_FILE {
-            step.stdout_json = Some(text(file, content)?);
-        } else if *file == tree_file {
-            let listing = snapshot::parse_tree(&place("expected", file), &text(file, content)?);
-            tree = Some(listing.map_err(stored)?);
-        } else if *file == git_file {
-            let sections = snapshot::parse_git(&place("expected", file), &text(file, content)?);
-            step.after.git = sections.map_err(stored)?;
-        } else if let Some(path) = file.strip_prefix(&content_prefix) {
-            let path = snapshot::tree_path(path)
-                .filter(|path| !path.is_empty())
-                .ok_or_else(|| unreadable(file, "the path is not in the stored form"))?;
-            contents.insert(path, content.clone());
-        } else {
-            return Err(ExpectationError::NotReplaced {
-                step: number,
-                file: file.clone(),
-            });
-        }
-    }
-
-    if tree.is_none() && contents.is_empty() {
-        return Ok(());
-    }
-    let tree = tree.unwrap_or_else(|| step.after.tree.clone());
-    let expected: BTreeSet<String> = contents.keys().cloned().collect();
-    for path in snapshot::implied(&tree, Some(&step.before)) {
-        if let Some(content) = step.after.files.get(path) {
-            contents
-                .entry(path.to_owned())
-                .or_insert_with(|| content.clone());
-        }
-    }
-    let location = |path: &str| {
-        let source = match expected.contains(path) {
-            true => "expected",
-            false => "record",
-        };
-        place(source, &content_prefix).join(snapshot::stored_path(path))
-    };
-    snapshot::held(&tree, &contents, Some(&step.before), &location).map_err(stored)?;
-    step.after.tree = tree;
-    step.after.files = contents;
-    Ok(())
 }
 
 /// One token of a message-text pointer.
@@ -1084,55 +893,6 @@ fn member<'v>(value: &'v Json, key: &str) -> Option<&'v Json> {
         .map(|(_, value)| value)
 }
 
-/// The unique member of an object, with the same duplicate-key check as [`member`].
-fn member_mut<'v>(value: &'v mut Json, key: &str) -> Option<&'v mut Json> {
-    let Json::Object(members) = value else {
-        return None;
-    };
-    let mut found = members.iter_mut().filter(|(name, _)| name == key);
-    found
-        .next()
-        .filter(|_| found.next().is_none())
-        .map(|(_, value)| value)
-}
-
-/// Keep the parsed stream and its fidelity; change only the expected guidance field.
-fn rust_guidance(items: &mut [Item], guidance: dialect::Guidance) {
-    for item in items {
-        let Item::Document(event) = item else {
-            continue;
-        };
-        let Some(Json::Text(kind)) = member(event, TYPE_KEY) else {
-            continue;
-        };
-        match (guidance, kind.as_str()) {
-            (dialect::Guidance::Doctor, "probe_result") => replace_guidance(
-                member_mut(event, "remediation"),
-                dialect::doctor_remediation,
-            ),
-            (dialect::Guidance::Provision, "finished") => {
-                let stop = member_mut(event, "stop").filter(|stop| {
-                    matches!(member(stop, "kind"), Some(Json::Text(kind)) if kind == "precondition")
-                });
-                replace_guidance(
-                    stop.and_then(|stop| member_mut(stop, "message")),
-                    dialect::provision_precondition,
-                );
-            }
-            _ => {}
-        }
-    }
-}
-
-fn replace_guidance(field: Option<&mut Json>, normalize: fn(&str) -> Option<String>) {
-    if let Some(Json::Text(text)) = field
-        && let Some(expected) = normalize(text)
-    {
-        *text = expected;
-    }
-}
-
-/// The value at the pointer `tokens` of `value`, when there is exactly one.
 fn at<'v>(value: &'v Json, tokens: &[String]) -> Option<&'v Json> {
     tokens.iter().try_fold(value, |value, token| match value {
         Json::Array(items) => {
@@ -1345,14 +1105,7 @@ impl Comparison {
         }
     }
 
-    fn json(
-        &mut self,
-        step: u32,
-        mode: StdoutMode,
-        recorded: &StepRecord,
-        observed: &StepRecord,
-        guidance: Option<dialect::Guidance>,
-    ) {
+    fn json(&mut self, step: u32, mode: StdoutMode, recorded: &StepRecord, observed: &StepRecord) {
         /// The values of one side: those of its stdout where its `stdout.json` is the canonical form of
         /// it, and those of its `stdout.json` otherwise.
         fn read(side: &StepRecord, mode: StdoutMode) -> Option<Result<Vec<Item>, &str>> {
@@ -1362,7 +1115,7 @@ impl Comparison {
             let text = side.stdout_json.as_deref()?;
             Some(stored_items(text, mode).ok_or(text))
         }
-        let (mut recorded, observed) = match (read(recorded, mode), read(observed, mode)) {
+        let (recorded, observed) = match (read(recorded, mode), read(observed, mode)) {
             (Some(Ok(recorded)), Some(Ok(observed))) => (recorded, observed),
             (recorded, observed) => {
                 let shown = |side: Option<Result<Vec<Item>, &str>>| match side {
@@ -1382,9 +1135,6 @@ impl Comparison {
             }
         };
 
-        if let Some(guidance) = guidance {
-            rust_guidance(&mut recorded, guidance);
-        }
         for item in &recorded {
             if let Item::Document(value) = item {
                 self.mark_message_text(&mut Vec::new(), value);

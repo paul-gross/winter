@@ -166,7 +166,7 @@ fn normalized(time: OffsetDateTime) -> String {
     )
 }
 
-/// Python-style ISO dates and date-times, with naive times interpreted as UTC and fractions truncated
+/// ISO dates and date-times, with naive times interpreted as UTC and fractions truncated
 /// to microseconds. The year floor applies to the supplied date, before conversion to UTC.
 pub(crate) fn parse_time(text: &str) -> Option<OffsetDateTime> {
     let extended = text.as_bytes().get(4) == Some(&b'-');
@@ -303,7 +303,7 @@ mod tests {
     use super::{normalized, parse_time};
 
     #[test]
-    fn python_iso_forms_and_fractional_offsets() {
+    fn iso_forms_and_fractional_offsets() {
         for (input, expected) in [
             ("20260101", "2026-01-01T00:00:00.000000Z"),
             ("2026-W01-4", "2026-01-01T00:00:00.000000Z"),

@@ -1,1 +1,1 @@
-Error: --seed requires an explicit --stage resource
+error: --seed requires --stage resource

@@ -10,7 +10,4 @@ stdout = "json"
 [[compare.file]]
 path = "ws/.winter/config.toml"
 mode = "bytes"
-reason = "decision:parallel-workspaces/repository-catalog/refused-edits leaves the refused file byte-unchanged"
-
-[deviation]
-decision = "decision:parallel-workspaces/repository-catalog/refused-edits"
+reason = "A refused edit leaves the file byte-unchanged."

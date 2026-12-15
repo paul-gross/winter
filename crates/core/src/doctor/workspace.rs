@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shim_passes_when_claude_md_is_the_import_alone_trimmed_as_python_does() {
+    fn the_shim_passes_when_claude_md_is_the_import_alone_trimmed() {
         let files = base()
             .with("/ws/AGENTS.md", b"x")
             .with("/ws/CLAUDE.md", "\u{1c}@AGENTS.md\n".as_bytes());

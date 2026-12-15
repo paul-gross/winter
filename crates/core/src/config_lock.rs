@@ -1,6 +1,6 @@
 //! The lock file of a workspace: its reader, its upsert, and the errors of reading it.
 //!
-//! The file keeps the reference tool's format, and the bytes written are the reference's for the same entries.
+//! The file keeps its established format, so the bytes written for the same entries stay the same.
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind};
@@ -58,7 +58,7 @@ pub struct LockEntry {
 /// or is not valid TOML is [`LockError::Load`], a `version` that is not `1`, `1.0`, or `true` (or is absent) is
 /// [`LockError::UnsupportedVersion`], and a `[[standalone]]` entry without a field, with an unknown `kind`, or
 /// with a field that is no scalar is [`LockError::MalformedEntry`]. A field that is an integer, a float, or a
-/// boolean reads as Python's `str()` renders it. Of two entries of one name the later is kept.
+/// boolean reads as its plain decimal or `true`/`false` text. Of two entries of one name the later is kept.
 pub fn read_lock(
     files: &dyn ReadFiles,
     root: &Path,
@@ -151,7 +151,7 @@ fn parse(path: &Path, bytes: Option<&[u8]>) -> Result<BTreeMap<String, LockEntry
             block
                 .as_table()
                 .and_then(|table| table.get(field))
-                .and_then(python_str)
+                .and_then(scalar_text)
                 .ok_or_else(|| malformed(LockEntryFault::MissingField { field }))
         };
         let name = field("name")?;
@@ -173,8 +173,8 @@ fn parse(path: &Path, bytes: Option<&[u8]>) -> Result<BTreeMap<String, LockEntry
     Ok(entries)
 }
 
-/// The text Python's `str()` gives a scalar TOML value; `None` for an array or a table.
-fn python_str(value: &toml::Value) -> Option<String> {
+/// The plain text of a scalar TOML value; `None` for an array or a table.
+fn scalar_text(value: &toml::Value) -> Option<String> {
     match value {
         toml::Value::String(text) => Some(text.clone()),
         toml::Value::Integer(number) => Some(number.to_string()),
@@ -203,7 +203,7 @@ fn serialise<'e>(entries: impl Iterator<Item = &'e LockEntry>) -> String {
     text
 }
 
-/// `value` as a TOML basic string, escaped as the reference's writer escapes it.
+/// `value` as a TOML basic string, escaped for a quoted TOML key or value.
 fn basic_string(value: &str) -> String {
     let mut quoted = String::with_capacity(value.len() + 2);
     quoted.push('"');
@@ -356,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scalar_field_reads_as_pythons_str_gives_it() {
+    fn a_scalar_field_reads_as_its_plain_text() {
         let read =
             read_text(&lock_with("ref = 1.5\nkind = \"branch\"\ncommit = 123\n")).expect("a lock");
         assert_eq!(read["n"].commit, "123");

@@ -1,4 +1,3 @@
-Usage: winter ws index [OPTIONS] NAME
-Try 'winter ws index --help' for help.
-
-Error: No such option: -v
+error: unknown option '-v'
+Usage: winter-workspace env index [OPTIONS] <NAME>
+For help, run 'winter-workspace env index --help'.

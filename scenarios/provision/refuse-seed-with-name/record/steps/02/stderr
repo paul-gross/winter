@@ -1,1 +1,1 @@
-Error: --seed cannot be combined with --name
+error: --seed cannot be used with --name

@@ -1,0 +1,5 @@
+summary = "A pinned project is listed like any other."
+
+[[step]]
+args = ["inspect", "worktrees", "--json"]
+stdout = "json"

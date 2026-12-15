@@ -14,4 +14,4 @@ stdout = "json"
 [[compare.file]]
 path = "ws/.winter/*.toml"
 mode = "toml"
-reason = "decision:toml-parity"
+reason = "The formatting and key order of the written TOML are not pinned."

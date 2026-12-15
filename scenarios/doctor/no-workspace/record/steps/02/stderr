@@ -1,1 +1,1 @@
-error: Could not find workspace root from <ROOT>/ws. Expected to find a .winter/config.toml in a parent.
+error: no workspace found: no .winter/config.toml at or above <ROOT>/ws

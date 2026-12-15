@@ -1,4 +1,4 @@
-summary = "A handler an extension manifest declares is collected by the reference alone."
+summary = "A handler an extension manifest declares is collected."
 
 [[step]]
 args = ["provision", "alpha"]
@@ -6,11 +6,3 @@ args = ["provision", "alpha"]
 [[step]]
 args = ["provision", "alpha", "--json"]
 stdout = "json"
-
-[deviation]
-decision = [
-  "decision:workspace-provision-handlers",
-  "decision:running-environments/resource-provisioning/shared-cleanup-policy",
-  "decision:running-environments/resource-provisioning/partial-run-reporting",
-  "decision:running-environments/resource-provisioning/handler-identification",
-]

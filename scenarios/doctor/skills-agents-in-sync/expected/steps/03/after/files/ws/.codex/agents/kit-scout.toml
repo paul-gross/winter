@@ -1,4 +1,0 @@
-name = "scout"
-description = "Explores the code"
-model = "gpt-6.2-sol"
-developer_instructions = "Explore the code."

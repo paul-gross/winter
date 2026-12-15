@@ -1,13 +1,15 @@
 
 [core]
   ✓ git binary — git 2.56
-  ✓ python version — python 3.14
   ✓ .winter/config.toml — parses
   ✓ standalone repo: kit — <ROOT>/ws/kit
 
 [port]
   ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
   ✓ registry drift — 0 registered, 0 on disk — consistent
+
+[services]
+  ! providers — no service provider is active
 
 [skills]
   ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
@@ -23,7 +25,4 @@
   ! agent copies: opencode — missing copy: kit-rev.md (canonical source exists, copy absent); missing copy: kit-scout.md (canonical source exists, copy absent)
   ✓ agent names: uniqueness — all canonical agent names are unique across extensions
 
-[capabilities]
-  ! slot: service — no provider installed
-
-! 7 warn / 17 total
+! 7 warn / 16 total

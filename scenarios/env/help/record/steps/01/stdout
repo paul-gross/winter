@@ -1,0 +1,16 @@
+Manage feature environments
+
+Usage: winter-workspace env [COMMAND]
+
+Commands:
+  clean    Remove untracked files and directories from matched worktrees
+  create   Create or reconcile one feature environment
+  destroy  Tear down each feature environment the patterns select
+  export   Print a scope's environment as shell export lines
+  index    Print the port-offset index for a feature env name
+  list     List all feature envs
+  reset    Reset unpinned worktrees to their origin main branches and disconnect them
+  show     Show a scope's layout, tracking, and service state
+
+Options:
+  -h, --help  Print help

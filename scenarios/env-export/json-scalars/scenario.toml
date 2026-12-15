@@ -1,0 +1,4 @@
+summary = "json scalars"
+
+[[step]]
+args = ["env", "export", "workspace", "--resolve"]

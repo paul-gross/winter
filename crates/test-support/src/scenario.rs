@@ -4,7 +4,6 @@
 //! executable, and the record of one written when two runs agree.
 
 pub mod compare;
-mod dialect;
 pub mod fixture;
 mod model;
 pub mod normalize;
@@ -14,7 +13,7 @@ pub mod snapshot;
 pub mod stub;
 
 pub use model::{
-    Checkout, Commit, Compare, Deviation, Discovered, Facility, FanOut, FileMode, FileRule,
-    Fixture, GitCall, InvalidKey, Malformed, Meta, Reference, Remote, Scenario, State, StdoutMode,
-    Step, Stub, Worktree, discover,
+    Checkout, Commit, Compare, Discovered, Facility, FanOut, FileMode, FileRule, Fixture, GitCall,
+    InvalidKey, Malformed, Meta, Remote, Scenario, State, StdoutMode, Step, Stub, Worktree,
+    discover,
 };

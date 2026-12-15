@@ -1,0 +1,4 @@
+{"dry_run":false,"mode":"hard","ref":"main~1","type":"reset_started"}
+{"env":"alpha","error":null,"previous":"0b2113ea687ad6831b68baf0f3e217d7acc39029","ref":"main~1","repo":"web","result":"reset","type":"repo_reset"}
+{"env":"alpha","error":null,"previous":"c4ce17ad97b4b92f7fa32434034e8faddac41b89","ref":"main~1","repo":"api","result":"reset","type":"repo_reset"}
+{"success":true,"type":"reset_completed"}

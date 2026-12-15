@@ -1,4 +1,4 @@
-summary = "A state.toml that does not parse fails the registry-reading rows where the reference reads it as an empty registry."
+summary = "A state.toml that does not parse fails the registry-reading rows."
 
 [fixture]
 workspace_git = true
@@ -40,10 +40,3 @@ args = ["doctor"]
 
 [compare]
 message_text = ["/message"]
-
-[deviation]
-decision = [
-  "decision:agent-ready-operation/workspace-diagnostics/python-probe",
-  "decision:running-environments/service-orchestration/doctor-provider-sources",
-  "decision:parallel-workspaces/workspace-configuration/state-read-failures",
-]

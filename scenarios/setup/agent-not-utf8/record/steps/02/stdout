@@ -1,0 +1,6 @@
+{"target":"projects/","type":"target_started"}
+{"success":true,"target":"projects/","type":"target_completed"}
+{"target":"standalone/","type":"target_started"}
+{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"error":"<ROOT>/ws/kit/agents/zed.md — the file is not UTF-8","repo":"kit","type":"repo_error"}
+{"success":false,"target":"standalone/","type":"target_completed"}

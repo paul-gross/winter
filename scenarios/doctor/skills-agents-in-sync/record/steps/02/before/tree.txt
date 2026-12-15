@@ -13,7 +13,7 @@ l ws/.claude/skills/kit-alpha -> ../../kit/skills/alpha
 d ws/.codex
 d ws/.codex/agents
 f - 463bb7e950af84cfb32cc2d72b685e9a2d418189 ws/.codex/agents/kit-rev.toml
-f - 227dffeed055d7572cd71e6ac8d02e6cd51ab93a ws/.codex/agents/kit-scout.toml
+f - 5595b39111ca065ee96d7422dfe1d41226101049 ws/.codex/agents/kit-scout.toml
 d ws/.codex/skills
 l ws/.codex/skills/kit-alpha -> ../../kit/skills/alpha
 d ws/.git

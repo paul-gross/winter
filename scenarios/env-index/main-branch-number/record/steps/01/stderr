@@ -1,0 +1,1 @@
+error: main_branch must be a string, found a value of type integer

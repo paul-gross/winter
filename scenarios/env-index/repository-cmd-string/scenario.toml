@@ -1,0 +1,5 @@
+summary = "A repository whose cmd is a string and not an array of strings fails the load: exit 1."
+
+[[step]]
+args = ["env", "index", "feature-x", "--json"]
+stdout = "json"

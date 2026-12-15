@@ -1,1 +1,1 @@
-Error: winter provision: malformed required_services token 'db'. Expected format: 'workspace/<service>' or 'alpha/<service>'.
+error: handler project/data[feature-environment] named 'seed': required service 'db': it must be <scope>/<service> with both parts non-empty

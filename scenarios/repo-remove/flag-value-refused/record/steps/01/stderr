@@ -1,1 +1,3 @@
-Error: Option '--json' does not take a value.
+error: unexpected argument: "--json" "x"
+Usage: winter-workspace repo remove [OPTIONS] <TARGET>
+For help, run 'winter-workspace repo remove --help'.

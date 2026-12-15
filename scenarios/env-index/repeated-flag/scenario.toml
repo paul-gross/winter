@@ -1,0 +1,4 @@
+summary = "A root flag given twice is a usage error: exit 2, and nothing is looked up."
+
+[[step]]
+args = ["-v", "-v", "env", "index", "feature-x"]

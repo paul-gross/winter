@@ -299,28 +299,6 @@ lines. One provider's end does not end the others, and the first failure is the 
 active provider, which is every workspace without a provider configuration, it exits 1. Read
 `winter-workspace context service/logs`.
 
-## Migrating commands
-
-These spellings apply to `winter-workspace`. Calls delegated to the installed `winter` use that executable's interface.
-
-| Previous spelling | Current spelling |
-| --- | --- |
-| `ws init [--all]` | `setup [--all]` |
-| `ws init NAME` | `env create NAME` |
-| `ws list`, `ws destroy`, `ws clean`, `ws index` | `env list`, `env destroy`, `env clean`, `env index` |
-| `env SCOPE [--resolve]` | `env export SCOPE [--resolve]` |
-| `clean PATTERNS...` | `provision clean PATTERNS... --confirm-clean` (or `--dry-run`) |
-| `provision clean` to provision an environment named `clean` | `provision -- clean` |
-| `ws status`, `ws diff`, `ws fetch`, `ws pull`, `ws push`, `ws checkout`, `ws connect`, `ws disconnect`, `ws reset`, `ws restack`, `ws prune` | Drop `ws`; the command now runs at the root |
-| `ws merge REF TARGET...` | `merge TARGET... REF`; for standalones only, `merge --standalone REF` |
-| `ws update`, `ws update --freeze` | `standalone update`, `standalone freeze` |
-| `ws worktrees`, `ws fingerprint` | `inspect worktrees`, `inspect fingerprint` |
-| `graph`, `agents`, `space` | `inspect dependencies`, `inspect agents`, `inspect path` |
-| `context setup` and `context setup/...` for onboarding | `context guide` and `context guide/...` |
-
-Command topics follow their new paths, such as `context env/create` and `context status`. Use `context setup`
-for reconciliation. Other commands keep their spellings, including the `service start` and `service stop` aliases.
-
 ## Tracing, exit codes, and logging
 
 ### Tracing

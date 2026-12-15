@@ -1,0 +1,8 @@
+summary = "Only handlers with a clean command run; the others are not selected."
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha"]
+
+[[step]]
+args = ["provision", "clean", "--confirm-clean", "alpha", "--json"]
+stdout = "json"

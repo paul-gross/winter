@@ -1,0 +1,3 @@
+error: option '--verbose' is given more than once
+Usage: winter-workspace [OPTIONS] [COMMAND]
+For help, run 'winter-workspace --help'.

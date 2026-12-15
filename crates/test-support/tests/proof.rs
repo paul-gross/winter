@@ -1,12 +1,12 @@
-//! Proof that a wrong implementation is caught: recorded `ws-index` and `repo-remove` scenarios of the
+//! Proof that a wrong implementation is caught: recorded `env-index` and `repo-remove` scenarios of the
 //! repository, copied into a scenarios root of a tree of the test and replayed there with a stand-in for
 //! the binary.
 //!
 //! The stand-in is a shell script the test writes. It prints a document the test chose and exits with a
 //! code the test chose, whatever its arguments are. A stand-in for `repo remove` may first replace the
 //! configuration file of the workspace it is started in with a text the test chose, or create an empty
-//! file there; every other stand-in writes no file. The scenarios of the repository are read and never written, and no test starts the
-//! tool that made their records.
+//! file there; every other stand-in writes no file. The scenarios of the repository are read and never
+//! written.
 
 use std::path::{Path, PathBuf};
 
@@ -18,15 +18,15 @@ use winter_workspace_test_support::scenario::runner::{ReplayOptions, ReplayRepor
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
 
 /// A name that hashes to a slot under the default configuration, with nothing recorded.
-const HASHED: &str = "ws-index/hashed-suggested";
+const HASHED: &str = "env-index/hashed-suggested";
 
 /// The same name, with another name recorded at the slot it hashes to.
-const SLOT_TAKEN: &str = "ws-index/suggested-slot-taken";
+const SLOT_TAKEN: &str = "env-index/suggested-slot-taken";
 
 /// The last block of a configuration without comments beside a repository header is removed.
 const LAST_BLOCK: &str = "repo-remove/removes-last-block";
 
-/// A middle block is removed under the registered deviation: the scenario has an expectation.
+/// A middle block of the configuration is removed.
 const MIDDLE_BLOCK: &str = "repo-remove/removes-middle-block";
 
 /// The configuration file `repo remove` edits, as a snapshot names it: from the root of a tree.
@@ -45,7 +45,7 @@ const LOCAL_CONFIGURATION: &str = "ws/.winter/config.local.toml";
 /// The same file from the workspace directory.
 const LOCAL_CONFIGURATION_IN_WORKSPACE: &str = ".winter/config.local.toml";
 
-/// Where a step of a record or of an expectation stores that file as the step left it.
+/// Where a step of a record stores that file as the step left it.
 const CONFIGURATION_STORED: &str = "after/files/ws/.winter/config.toml";
 
 /// A write of the configuration file that is not the one replay compares with differs in the line of
@@ -71,26 +71,6 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-/// The files under `directory`, each as its path from there, sorted.
-fn files_under(directory: &Path) -> Vec<String> {
-    fn collect(directory: &Path, prefix: &str, found: &mut Vec<String>) {
-        for entry in std::fs::read_dir(directory).expect("a directory") {
-            let entry = entry.expect("an entry");
-            let name = entry.file_name();
-            let path = format!("{prefix}{}", name.to_str().expect("a name that is text"));
-            if entry.file_type().expect("a file type").is_dir() {
-                collect(&entry.path(), &format!("{path}/"), found);
-            } else {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    collect(directory, "", &mut found);
-    found.sort();
-    found
-}
-
 /// What a stand-in does in the workspace it is started in before it prints.
 enum Writes<'a> {
     Nothing,
@@ -111,17 +91,12 @@ struct Copied {
 }
 
 impl Copied {
-    /// A root that holds the reference of the repository and the scenario `id`.
+    /// A root that holds the scenario `id`.
     fn new(id: &'static str) -> Self {
         let host = TempTree::new().expect("a tree for the scenarios root");
         let root = host.root().join("tmp/scenarios");
         let scenarios = Path::new(SCENARIOS);
         copy(&scenarios.join(id), &root.join(id));
-        std::fs::copy(
-            scenarios.join("reference.toml"),
-            root.join("reference.toml"),
-        )
-        .expect("the reference is copied");
         Self {
             host,
             root,
@@ -130,25 +105,10 @@ impl Copied {
         }
     }
 
-    /// The content of `file` of the one step under `directory` of the scenario.
-    fn stored(&self, directory: &str, file: &str) -> String {
-        let path = self
-            .root
-            .join(self.id)
-            .join(directory)
-            .join("steps/01")
-            .join(file);
-        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-    }
-
     /// The content of `file` of the record of the one step.
     fn recorded(&self, file: &str) -> String {
-        self.stored("record", file)
-    }
-
-    /// The content of `file` of the expectation of the one step.
-    fn expected(&self, file: &str) -> String {
-        self.stored("expected", file)
+        let path = self.root.join(self.id).join("record/steps/01").join(file);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
     /// The document the record holds as the output of the step.
@@ -337,7 +297,6 @@ fn a_stand_in_that_answers_the_slot_after_the_taken_one_differs_at_the_index() {
 #[test]
 fn a_stand_in_that_writes_the_recorded_file_of_the_last_block_passes() {
     let mut copied = Copied::new(LAST_BLOCK);
-    assert!(!copied.root.join(LAST_BLOCK).join("expected").exists());
     let recorded = copied.recorded(CONFIGURATION_STORED);
     assert!(
         recorded.ends_with("url = \"https://fixture.invalid/api.git\"\n\n"),
@@ -368,43 +327,15 @@ fn a_stand_in_that_writes_one_other_byte_differs_in_the_file_and_its_listing() {
 }
 
 #[test]
-fn a_stand_in_that_writes_the_expected_file_of_the_middle_block_passes() {
-    let mut copied = Copied::new(MIDDLE_BLOCK);
-    let expected = copied.expected(CONFIGURATION_STORED);
-    assert!(expected.contains("\n# third: docs\n"), "{expected:?}");
-    assert!(!expected.contains("# second: web"), "{expected:?}");
-    assert_eq!(
-        files_under(&copied.root.join(MIDDLE_BLOCK).join("expected")),
-        [
-            format!("steps/01/{CONFIGURATION_STORED}"),
-            "steps/01/after/tree.txt".to_owned()
-        ]
-    );
-    let recorded = copied.recorded(CONFIGURATION_STORED);
-    assert_eq!(expected.lines().count(), recorded.lines().count());
-    let lines_that_differ: Vec<(&str, &str)> = expected
-        .lines()
-        .zip(recorded.lines())
-        .filter(|(expected, recorded)| expected != recorded)
-        .collect();
-    assert_eq!(lines_that_differ, [("# third: docs", "# second: web")]);
-
-    let report = copied.replay_writing(&expected);
-
-    assert_passed(&report, MIDDLE_BLOCK);
-}
-
-/// What the tool that made the record wrote is not what the expectation holds: its own behaviour fails.
-#[test]
-fn a_stand_in_that_writes_the_recorded_file_of_the_middle_block_differs_from_the_expectation() {
+fn a_stand_in_that_writes_the_recorded_file_of_the_middle_block_passes() {
     let mut copied = Copied::new(MIDDLE_BLOCK);
     let recorded = copied.recorded(CONFIGURATION_STORED);
-    assert!(recorded.contains("\n# second: web\n"), "{recorded:?}");
-    assert!(!recorded.contains("# third: docs"), "{recorded:?}");
+    assert!(recorded.contains("\n# third: docs\n"), "{recorded:?}");
+    assert!(!recorded.contains("# second: web"), "{recorded:?}");
 
     let report = copied.replay_writing(&recorded);
 
-    assert_eq!(named(failed(&report, MIDDLE_BLOCK)), WRITTEN_FILE_DIFFERS);
+    assert_passed(&report, MIDDLE_BLOCK);
 }
 
 #[test]

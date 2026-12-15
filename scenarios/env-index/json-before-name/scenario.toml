@@ -1,0 +1,5 @@
+summary = "The --json flag of env index may stand before the name."
+
+[[step]]
+args = ["env", "index", "--json", "feature-x"]
+stdout = "json"

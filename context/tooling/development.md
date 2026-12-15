@@ -59,7 +59,7 @@ per scenario, its differences under a scenario that failed, and a last line with
 failed, and were deferred. Without a scenario directory it reports zero scenarios and passes. It fails when a scenario
 that is not deferred differs from its record, runs past its deadline, or has no record or one that is stale or does not
 read whole, when a scenario is malformed, and when `scenarios/` holds anything else that is no scenario directory: only
-`reference.toml` and command directories at the root, and only scenario directories in a command directory.
+only command directories at the root, and only scenario directories in a command directory.
 
 The target is run alone with `cargo scenarios [FILTER]... [--list]`. A filter keeps the entries whose id contains it.
 Every other entry is left out of the report, a malformed one included: it is not replayed and not counted, so it does

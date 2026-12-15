@@ -125,7 +125,7 @@ fn fits(path: &Path) -> bool {
 }
 
 /// The directory the fallback socket lives under: a non-empty `XDG_RUNTIME_DIR`, else the first writable
-/// temporary directory as Python's `tempfile.gettempdir` chooses, ending at the working directory.
+/// temporary directory ending at the working directory.
 fn runtime_dir(call: &Invocation<'_, '_>) -> Result<PathBuf, PcFailure> {
     let set = |name: &str| call.snapshot.get(name).filter(|value| !value.is_empty());
     if let Some(dir) = set("XDG_RUNTIME_DIR") {

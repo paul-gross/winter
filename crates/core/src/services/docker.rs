@@ -632,9 +632,9 @@ const DEFAULT_POLL_INTERVAL: f64 = 2.0;
 /// The longest the gate sleeps before it looks at the interrupts again.
 const INTERRUPT_SLICE: Duration = Duration::from_millis(100);
 
-/// Reads `text` as Python's `float()` does: surrounding whitespace ignored, underscores allowed between
+/// Reads `text` as a lenient float: surrounding whitespace ignored, underscores allowed between
 /// digits, NaN and infinity accepted.
-fn python_float(text: &str) -> Option<f64> {
+fn lenient_float(text: &str) -> Option<f64> {
     let text = text.trim();
     if text.contains('_') {
         let bytes = text.as_bytes();
@@ -679,7 +679,7 @@ impl Gate {
         };
         let interval = match raw {
             None => DEFAULT_POLL_INTERVAL,
-            Some(raw) => python_float(&raw).ok_or_else(|| {
+            Some(raw) => lenient_float(&raw).ok_or_else(|| {
                 failure(
                     1,
                     format!("{POLL_INTERVAL_VARIABLE} is not a number of seconds: {raw:?}"),
@@ -692,7 +692,7 @@ impl Gate {
         })
     }
 
-    /// How long to wait with `left` of the budget: `min(interval, left)` as Python's `min` answers it.
+    /// How long to wait with `left` of the budget: the smaller of `interval` and `left`.
     fn wait(&self, left: Duration) -> Result<Duration, ProviderFailure> {
         let seconds = if left.as_secs_f64() < self.interval {
             left.as_secs_f64()
@@ -3130,9 +3130,9 @@ mod tests {
             assert_eq!(gated.answer.expect_err("a failure").exit, 1, "{value:?}");
             assert_eq!((gated.started, gated.polls), (0, 0), "{value:?}");
         }
-        assert_eq!(python_float("1_0.5"), Some(10.5));
-        assert!(python_float("nan").is_some_and(f64::is_nan));
-        assert_eq!(python_float("inf"), Some(f64::INFINITY));
+        assert_eq!(lenient_float("1_0.5"), Some(10.5));
+        assert!(lenient_float("nan").is_some_and(f64::is_nan));
+        assert_eq!(lenient_float("inf"), Some(f64::INFINITY));
     }
 
     #[test]

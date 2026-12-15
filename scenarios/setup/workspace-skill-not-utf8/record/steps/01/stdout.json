@@ -1,0 +1,5 @@
+{"target":"projects/","type":"target_started"}
+{"action":"workspace_excludes_updated","detail":"/projects/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"action":"workspace_excludes_updated","detail":"/.winter/logs/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"error":"<ROOT>/ws/skills/note/SKILL.md: SKILL.md is not UTF-8","repo":"workspace","type":"repo_error"}
+{"success":false,"target":"projects/","type":"target_completed"}

@@ -1,6 +1,5 @@
 //! The comparison of a record with an observation: what each dimension reports and names, what the rules of
-//! a scenario relax, what a rule that does not read or relaxes nothing is answered with, and how an
-//! expectation is laid over a record. Every value is built in memory; no tree and no process is used.
+//! a scenario relax, what a rule that does not read or relaxes nothing is answered with. Every value is built in memory; no tree and no process is used.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -8,15 +7,14 @@ use std::path::PathBuf;
 use sha1::{Digest, Sha1};
 use winter_workspace_test_support::Exit;
 use winter_workspace_test_support::scenario::compare::{
-    Difference, Dimension, ExpectationError, StepRecord, differences, fixture, overlay,
-    stale_record,
+    Difference, Dimension, StepRecord, differences, fixture, stale_record,
 };
 use winter_workspace_test_support::scenario::normalize;
 use winter_workspace_test_support::scenario::snapshot::{
-    Block, Entry, EntryKind, Repository, RepositoryKind, Snapshot, SnapshotError,
+    Block, Entry, EntryKind, Repository, RepositoryKind, Snapshot,
 };
 use winter_workspace_test_support::scenario::{
-    Compare, FanOut, FileMode, FileRule, Fixture, Meta, Reference, Scenario, StdoutMode, Step,
+    Compare, FanOut, FileMode, FileRule, Fixture, Meta, Scenario, StdoutMode, Step,
 };
 
 /// The file every state holds, unchanged by the step unless a test says otherwise.
@@ -55,7 +53,6 @@ fn scenario(modes: &[StdoutMode], compare: Compare) -> Scenario {
             .collect(),
         compare,
         stubs: Vec::new(),
-        deviation: None,
     }
 }
 
@@ -462,7 +459,7 @@ fn a_stdout_json_that_is_absent_or_does_not_read_is_a_difference() {
 
 #[test]
 fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
-    // An expectation that replaces `stdout.json` leaves the stdout of the record beside it.
+    // A record whose `stdout.json` was edited by hand leaves its stdout beside it.
     let recorded = StepRecord {
         calls: Vec::new(),
         stdout_json: Some("{\"index\":41}\n".to_owned()),
@@ -479,7 +476,7 @@ fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
     );
 
     // The observation is still read from its stdout, so what the canonical form merges differs from the
-    // expectation: an integer beyond 64 bits, a repeated key, and an object at `$text` against a line.
+    // edited record: an integer beyond 64 bits, a repeated key, and an object at `$text` against a line.
     let subjects = |stored: &str, observed: &str, mode: StdoutMode| -> Vec<String> {
         let expecting = StepRecord {
             calls: Vec::new(),
@@ -1418,304 +1415,26 @@ fn another_number_of_steps_than_the_scenario_describes_is_one_difference() {
     }
 }
 
-/// The files of the expectation of one step.
-fn expectation(step: u32, files: &[(&str, &[u8])]) -> BTreeMap<u32, BTreeMap<String, Vec<u8>>> {
-    let files = files
-        .iter()
-        .map(|(file, content)| ((*file).to_owned(), content.to_vec()))
-        .collect();
-    BTreeMap::from([(step, files)])
-}
-
-#[test]
-fn an_expected_exit_replaces_the_recorded_one() {
-    let record = [step("", StdoutMode::Text)];
-    let expected = overlay(&record, &expectation(1, &[("exit-code", b"1\n")])).expect("it reads");
-    let scenario = scenario(&[StdoutMode::Text], Compare::default());
-    let as_expected = [StepRecord {
-        calls: Vec::new(),
-        exit: Exit::Code(1),
-        ..record[0].clone()
-    }];
-
-    assert_eq!(differences(&scenario, &expected, &as_expected), []);
-    let found = differences(&scenario, &expected, &record);
-    assert_eq!(named(&found), [(Dimension::Exit, Some(1), "exit-code")]);
-    assert_eq!(
-        (found[0].recorded.as_str(), found[0].observed.as_str()),
-        ("1", "0")
-    );
-
-    // Nothing else of the record changes, and a record without an expectation is as it was.
-    assert_eq!(expected, as_expected);
-    assert_eq!(
-        overlay(&record, &BTreeMap::new()).expect("it reads"),
-        record
-    );
-}
-
-#[test]
-fn expected_output_and_repositories_replace_the_recorded_ones() {
-    let record = [step("{\"index\": 40}", StdoutMode::Json)];
-    let git = "repository\n    ws/projects/alpha\n    kind: main\nhead\n    unborn\n";
-    let expected = overlay(
-        &record,
-        &expectation(
-            1,
-            &[
-                ("stdout", b"expected text"),
-                ("stderr", b"expected error"),
-                ("stdout.json", b"{\"index\":41}\n"),
-                ("after/git.txt", git.as_bytes()),
-            ],
-        ),
-    )
-    .expect("it reads");
-
-    assert_eq!(expected[0].stdout, b"expected text");
-    assert_eq!(expected[0].stderr, b"expected error");
-    assert_eq!(expected[0].stdout_json.as_deref(), Some("{\"index\":41}\n"));
-    assert_eq!(
-        expected[0].after.git[0].blocks,
-        [block("head", &["unborn"])]
-    );
-    assert_eq!(expected[0].after.tree, record[0].after.tree);
-
-    let scenario = scenario(&[StdoutMode::Json], Compare::default());
-    let found = differences(&scenario, &expected, &record);
-    assert_eq!(
-        named(&found),
-        [
-            (Dimension::Json, Some(1), "/index"),
-            (Dimension::Git, Some(1), REPOSITORY),
-            (Dimension::Git, Some(1), "ws/projects/alpha head"),
-        ]
-    );
-}
-
-#[test]
-fn expected_content_and_its_listing_replace_the_recorded_state() {
-    let (recorded_content, expected_content) = (b"# second: web\n", b"# third: docs\n");
-    let record = [step_with(with_file(base(), CONFIG, recorded_content))];
-    let listing = with_file(base(), CONFIG, expected_content).tree_text();
-    let files = expectation(
-        1,
-        &[
-            ("after/tree.txt", listing.as_bytes()),
-            ("after/files/ws/.winter/config.toml", expected_content),
-        ],
-    );
-    let expected = overlay(&record, &files).expect("it reads");
-    let scenario = scenario(
-        &[StdoutMode::Text],
-        file_rules(&[(CONFIG, FileMode::Bytes)]),
-    );
-
-    let as_expected = [step_with(with_file(base(), CONFIG, expected_content))];
-    assert_eq!(expected, as_expected);
-    assert_eq!(differences(&scenario, &expected, &as_expected), []);
-    let found = differences(&scenario, &expected, &record);
-    assert_eq!(
-        named(&found),
-        [
-            (Dimension::Tree, Some(1), CONFIG),
-            (Dimension::Files, Some(1), CONFIG)
-        ]
-    );
-
-    // A listing alone under which the step did not change the file: the content of the record is left out.
-    let unchanged = expectation(1, &[("after/tree.txt", base().tree_text().as_bytes())]);
-    let expected = overlay(&record, &unchanged).expect("it reads");
-    assert_eq!(expected, [step_with(base())]);
-
-    // Content the record stored, and the expectation does not replace, is taken from the record.
-    let both = with_file(
-        with_file(base(), CONFIG, recorded_content),
-        STATE,
-        b"one = 1\n",
-    );
-    let record = [step_with(both.clone())];
-    let listing = with_file(both, STATE, b"one = 2\n").tree_text();
-    let files = expectation(
-        1,
-        &[
-            ("after/tree.txt", listing.as_bytes()),
-            ("after/files/ws/.winter/state.toml", b"one = 2\n"),
-        ],
-    );
-    let expected = overlay(&record, &files).expect("it reads");
-    assert_eq!(expected[0].after.files[CONFIG], recorded_content);
-    assert_eq!(expected[0].after.files[STATE], b"one = 2\n");
-}
-
-#[test]
-fn a_stored_path_of_an_expectation_is_read_in_its_stored_form() {
-    let record = [step_with(base())];
-    let listing = with_file(base(), "ws/.gitignore", b"target\n").tree_text();
-    let files = expectation(
-        1,
-        &[
-            ("after/tree.txt", listing.as_bytes()),
-            ("after/files/ws/%2Egitignore", b"target\n"),
-        ],
-    );
-    let expected = overlay(&record, &files).expect("it reads");
-    assert_eq!(expected[0].after.files["ws/.gitignore"], b"target\n");
-
-    let files = expectation(
-        1,
-        &[
-            ("after/tree.txt", listing.as_bytes()),
-            ("after/files/ws/.gitignore", b"target\n"),
-        ],
-    );
-    let error = overlay(&record, &files).expect_err("no stored form");
-    assert!(
-        matches!(&error, ExpectationError::Unreadable { step: 1, file, .. }
-            if file == "after/files/ws/.gitignore"),
-        "{error}"
-    );
-}
-
-#[test]
-fn an_expectation_that_does_not_read_as_a_stored_snapshot_is_refused() {
-    let content = b"# second: web\n";
-    let record = [step_with(with_file(base(), CONFIG, content))];
-    let changed = with_file(base(), CONFIG, b"# third: docs\n").tree_text();
-    let added = with_file(with_file(base(), CONFIG, content), STATE, b"one = 1\n").tree_text();
-    let refused = |files: &[(&str, &[u8])]| match overlay(&record, &expectation(1, files)) {
-        Err(ExpectationError::Snapshot { step: 1, error }) => error,
-        other => panic!("{other:?}"),
-    };
-
-    // Content without its listing, and a listing without its content, do not hash to their lines.
-    let error = refused(&[("after/files/ws/.winter/config.toml", b"# third: docs\n")]);
-    assert!(
-        matches!(&error, SnapshotError::Altered { path, .. } if path == CONFIG),
-        "{error}"
-    );
-    assert!(
-        error.to_string().contains("expected/steps/01/after/files"),
-        "{error}"
-    );
-    let error = refused(&[("after/tree.txt", changed.as_bytes())]);
-    assert!(
-        matches!(&error, SnapshotError::Altered { path, .. } if path == CONFIG),
-        "{error}"
-    );
-    assert!(
-        error.to_string().contains("record/steps/01/after/files"),
-        "{error}"
-    );
-
-    // A listing that implies content nothing holds, and content that no line implies.
-    let error = refused(&[("after/tree.txt", added.as_bytes())]);
-    assert!(
-        matches!(&error, SnapshotError::Absent { path, .. } if path == STATE),
-        "{error}"
-    );
-    let error = refused(&[("after/files/ws/.winter/state.toml", b"one = 1\n")]);
-    assert!(
-        matches!(&error, SnapshotError::Unimplied { path, .. } if path == STATE),
-        "{error}"
-    );
-    let error = refused(&[
-        ("after/tree.txt", base().tree_text().as_bytes()),
-        ("after/files/ws/.winter/config.toml", b"# empty\n"),
-    ]);
-    assert!(
-        matches!(&error, SnapshotError::Unimplied { path, .. } if path == CONFIG),
-        "{error}"
-    );
-
-    // A listing and sections that are none.
-    let error = refused(&[("after/tree.txt", b"x ws\n")]);
-    assert!(
-        matches!(error, SnapshotError::Stored { line: 1, .. }),
-        "{error}"
-    );
-    let error = refused(&[("after/git.txt", b"head\n    unborn\n")]);
-    assert!(matches!(error, SnapshotError::Stored { .. }), "{error}");
-}
-
-#[test]
-fn an_expectation_of_no_step_or_of_a_file_it_does_not_replace_is_refused() {
-    let record = [step("", StdoutMode::Text)];
-    for step in [0, 2] {
-        let error = overlay(&record, &expectation(step, &[("exit-code", b"1\n")]))
-            .expect_err("no such step");
-        assert!(matches!(error, ExpectationError::NoStep { step: named } if named == step));
-    }
-    for file in [
-        "before/tree.txt",
-        "before/git.txt",
-        "before/files/ws/a",
-        "calls/001.json",
-        "after",
-        "after/files",
-        "exit",
-        "meta.toml",
-    ] {
-        let error = overlay(&record, &expectation(1, &[(file, b"")])).expect_err("not replaced");
-        assert!(
-            matches!(&error, ExpectationError::NotReplaced { step: 1, file: named } if named == file),
-            "{error}"
-        );
-    }
-    for (file, content) in [
-        ("exit-code", &b"one\n"[..]),
-        ("exit-code", b""),
-        ("exit-code", b"1\n2\n"),
-        ("exit-code", &[0xff]),
-        ("stdout.json", &[0xff]),
-        ("after/tree.txt", &[0xff]),
-        ("after/git.txt", &[0xff]),
-        ("after/files/", b""),
-    ] {
-        let error = overlay(&record, &expectation(1, &[(file, content)])).expect_err("unreadable");
-        assert!(
-            matches!(&error, ExpectationError::Unreadable { step: 1, file: named, .. } if named == file),
-            "{error}"
-        );
-    }
-    let signal =
-        overlay(&record, &expectation(1, &[("exit-code", b"signal:9")])).expect("it reads");
-    assert_eq!(signal[0].exit, Exit::Signal(9));
-}
-
 #[test]
 fn a_record_made_with_something_else_is_stale() {
     let hex = |digit: &str| digit.repeat(40);
     let meta = Meta {
-        reference_commit: hex("a"),
         git_version: "2.47.1".to_owned(),
-        reference_runtime: "winter 1".to_owned(),
         environment: hex("b"),
         description: hex("c"),
     };
-    let reference = |commit: String| Reference { commit };
 
-    assert_eq!(
-        stale_record(&meta, &reference(hex("a")), &hex("b"), &hex("c")),
-        []
-    );
-    for (commit, environment, description, subject) in [
-        ("d", "b", "c", "reference_commit"),
-        ("a", "d", "c", "environment"),
-        ("a", "b", "d", "description"),
-    ] {
-        let found = stale_record(
-            &meta,
-            &reference(hex(commit)),
-            &hex(environment),
-            &hex(description),
-        );
+    assert_eq!(stale_record(&meta, &hex("b"), &hex("c")), []);
+    for (environment, description, subject) in
+        [("d", "c", "environment"), ("b", "d", "description")]
+    {
+        let found = stale_record(&meta, &hex(environment), &hex(description));
         assert_eq!(named(&found), [(Dimension::StaleRecord, None, subject)]);
         assert_ne!(found[0].recorded, found[0].observed);
         assert_eq!(found[0].observed, hex("d"));
     }
-    let found = stale_record(&meta, &reference(hex("d")), &hex("d"), &hex("d"));
-    assert_eq!(found.len(), 3);
+    let found = stale_record(&meta, &hex("d"), &hex("d"));
+    assert_eq!(found.len(), 2);
 }
 
 #[test]

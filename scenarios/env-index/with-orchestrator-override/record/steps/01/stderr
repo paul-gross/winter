@@ -1,0 +1,3 @@
+error: unknown option '--service-orchestrator'
+Usage: winter-workspace [OPTIONS] [COMMAND]
+For help, run 'winter-workspace --help'.

@@ -1,0 +1,33 @@
+
+[core]
+  ✓ git binary — git 2.56
+  ✓ .winter/config.toml — parses
+  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ env: alpha — 1 worktrees consistent
+  ✓ extension symlinks — no orphaned symlinks
+  ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
+
+[port]
+  ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
+  ✓ registry drift — 1 registered, 1 on disk — consistent
+
+[services]
+  ! providers — no service provider is active
+
+[skills]
+  ✓ workspace skill discoverability: claude-code — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: codex — 0 workspace skill(s) in sync
+  ✓ workspace skill discoverability: opencode — 0 workspace skill(s) in sync
+  ✓ skill discoverability: claude-code — 1 skill(s) in sync
+  ✓ skill discoverability: codex — 1 skill(s) in sync
+  ✓ skill discoverability: opencode — 1 skill(s) in sync
+  ! skill source: kit/skills/alpha/SKILL.md — <ROOT>/ws/kit/skills/alpha/SKILL.md is not UTF-8
+
+[agents]
+  ✓ agent copies: claude-code — 0 agent(s) in sync
+  ✓ agent copies: codex — 0 agent(s) in sync
+  ✓ agent copies: opencode — 0 agent(s) in sync
+  ✓ agent names: uniqueness — all canonical agent names are unique across extensions
+
+! 2 warn / 21 total

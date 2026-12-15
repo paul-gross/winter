@@ -1,4 +1,4 @@
-summary = "A standalone with path, prefix, ref, main branch, two git excludes, and a command writes every key in the reference's order."
+summary = "A standalone with path, prefix, ref, main branch, two git excludes, and a command writes every key in a fixed order."
 
 [fixture]
 workspace_git = true
@@ -10,4 +10,4 @@ stdout = "json"
 [[compare.file]]
 path = "ws/.winter/*.toml"
 mode = "toml"
-reason = "decision:toml-parity"
+reason = "The formatting and key order of the written TOML are not pinned."

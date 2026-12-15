@@ -1,6 +1,5 @@
 {"type":"started"}
 {"message":"git 2.56","name":"git binary","remediation":null,"source":"core","status":"pass","type":"probe_result"}
-{"message":"python 3.14","name":"python version","remediation":null,"source":"core","status":"pass","type":"probe_result"}
 {"message":"parses","name":".winter/config.toml","remediation":null,"source":"core","status":"pass","type":"probe_result"}
 {"message":"<ROOT>/ws/projects/api","name":"project repo: api","remediation":null,"source":"core","status":"pass","type":"probe_result"}
 {"message":"<ROOT>/ws/kit","name":"standalone repo: kit","remediation":null,"source":"core","status":"pass","type":"probe_result"}
@@ -10,6 +9,7 @@
 {"message":"1 registered, 1 on disk — consistent","name":"registry drift","remediation":null,"source":"port","status":"pass","type":"probe_result"}
 {"message":"tool present","name":"tool","remediation":null,"source":"kit","status":"pass","type":"probe_result"}
 {"message":"cache cold","name":"cache","remediation":"warm the cache","source":"kit","status":"warn","type":"probe_result"}
+{"message":"no service provider is active","name":"providers","remediation":"to activate a provider, create its configuration: <ROOT>/ws/.winter/config/service-docker/config.toml, <ROOT>/ws/.winter/config/service-process-compose/config.toml, <ROOT>/ws/.winter/config/service-tmux/config.toml","source":"services","status":"warn","type":"probe_result"}
 {"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: claude-code","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
 {"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: codex","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
 {"message":"0 workspace skill(s) in sync","name":"workspace skill discoverability: opencode","remediation":null,"source":"skills","status":"pass","type":"probe_result"}
@@ -20,5 +20,4 @@
 {"message":"0 agent(s) in sync","name":"agent copies: codex","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
 {"message":"0 agent(s) in sync","name":"agent copies: opencode","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
 {"message":"all canonical agent names are unique across extensions","name":"agent names: uniqueness","remediation":null,"source":"agents","status":"pass","type":"probe_result"}
-{"message":"no provider installed","name":"slot: service","remediation":null,"source":"capabilities","status":"warn","type":"probe_result"}
-{"fails":0,"total":22,"type":"finished","warns":2}
+{"fails":0,"total":21,"type":"finished","warns":2}

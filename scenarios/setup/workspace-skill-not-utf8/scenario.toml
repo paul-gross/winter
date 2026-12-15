@@ -1,0 +1,12 @@
+summary = "A workspace SKILL.md that is not UTF-8 is reported as a workspace error, fails the projects target, and the run goes on to its end, exiting 1."
+
+[fixture]
+workspace_git = true
+
+[[step]]
+args = ["setup", "--json"]
+stdout = "json-lines"
+
+[[step]]
+args = ["setup", "--json"]
+stdout = "json-lines"

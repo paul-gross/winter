@@ -1,0 +1,3 @@
+! standalone_clone   <ROOT>/ws/lib   [block lib]
+  (not a git clone (delete by hand if intentional))
+  skip   lib (not a git clone (delete by hand if intentional))

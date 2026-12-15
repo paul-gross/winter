@@ -1,1 +1,1 @@
-Error: --pinned only applies to project repos
+error: --pinned applies to project repositories only

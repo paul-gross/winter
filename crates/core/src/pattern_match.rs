@@ -1,7 +1,7 @@
 //! Repository selection patterns: the shape a command accepts, and the match of a name against a glob.
 //!
-//! Pure: it reads nothing and writes nothing. The match is the one Python 3.14's `fnmatch.fnmatchcase`
-//! makes, so a pattern selects here what it selects in the reference tool.
+//! Pure: it reads nothing and writes nothing. The match is `fnmatchcase` semantics: `*`, `?`, `[seq]` and `[!seq]`,
+//! case-sensitive, with no special treatment of path separators or leading dots.
 
 use crate::termination::SelectionError;
 
@@ -221,7 +221,7 @@ fn matches(name: &[char], parts: &[Part]) -> bool {
 mod tests {
     use super::*;
 
-    /// Asserts each `(pattern, name, expected)` case, as Python 3.14 answers `fnmatchcase(name, pattern)`.
+    /// Asserts each `(pattern, name, expected)` case, matching the glob semantics described above.
     fn check(cases: &[(&str, &str, bool)]) {
         for (pattern, name, expected) in cases {
             assert_eq!(

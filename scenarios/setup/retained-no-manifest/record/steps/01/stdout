@@ -1,0 +1,9 @@
+→ projects/
+[winter] workspace excludes updated: /projects/
+[winter] workspace excludes updated: /.winter/logs/
+✓ projects/ done
+→ standalone/
+[plain] cloned to <ROOT>/ws/plain
+[winter-extensions] workspace excludes updated: plain
+[winter-extensions] exclude block plain created
+✓ standalone/ done

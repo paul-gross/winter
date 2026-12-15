@@ -1,0 +1,48 @@
+Manage a Winter workspace
+
+Usage: winter-workspace [OPTIONS] [COMMAND]
+
+Getting started:
+  init        Create a workspace in the current directory
+  setup       Reconcile workspace repositories and managed content
+  dashboard   Launch the terminal dashboard
+
+Feature environments:
+  env         Manage feature environments
+  provision   Install dependencies, create resources and load data
+  service     Start, stop and inspect services
+
+Working with changes:
+  status      Show Git status across worktrees and repositories
+  diff        Show changes across selected worktrees
+  fetch       Fetch remote refs and fast-forward source checkouts
+  pull        Fetch and integrate matched project worktrees
+  push        Push commits to each worktree's upstream branch
+  merge       Merge a local ref into selected repositories
+
+Branch management:
+  checkout    Move unpinned worktrees to a feature branch and track it
+  connect     Track a branch on origin without moving worktrees
+  disconnect  Remove upstream tracking without moving worktrees
+  reset       Reset worktrees to a ref without changing upstream tracking
+  restack     Rebase a stack of dependent branches
+
+Workspace management:
+  repo        Manage the repositories of the workspace
+  standalone  Manage standalone repositories
+  prune       Remove obsolete managed checkouts, links and agent files
+
+Inspection and diagnostics:
+  inspect     Inspect workspace paths, configuration, and state
+  doctor      Check the workspace and report each result
+  lint        Run the lint checks over projects, feature envs, or changed files
+  context     Read built-in guidance or list topics with 'context topics'
+
+Options:
+  -h, --help     Print help
+      --version  Print the version
+  -v, --verbose  Log at debug level on stderr; wins over WINTER_LOG_LEVEL
+
+Use 'winter-workspace help [command] [subcommand]' to learn about a command.
+
+WINTER_OTEL_EXPORTER_OTLP_ENDPOINT makes a command send a trace span; README.md says what is sent.

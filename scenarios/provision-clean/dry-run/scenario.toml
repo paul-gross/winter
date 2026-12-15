@@ -1,0 +1,8 @@
+summary = "A dry run of a clean shows the plan and runs nothing."
+
+[[step]]
+args = ["provision", "clean", "alpha", "--dry-run"]
+
+[[step]]
+args = ["provision", "clean", "alpha", "--dry-run", "--json"]
+stdout = "json"

@@ -24,9 +24,8 @@ Then follow [context/index.md](./context/index.md).
   [tier rules](./context/standards/testing.md#tiers) for permitted host checks and time control. No test resolves a name.
   The driver's own tests in
   `crates/dev/` test the tooling: those of the gates and of the architecture rules read the checkout and start Cargo,
-  and those of the record command run in an isolated tree that holds a stand-in checkout, and start git and a stand-in
-  executable there.
-- Nothing in the repository starts the reference tool; `cargo dev record` alone is handed its path.
+  and those of the bless command run in an isolated tree that holds a stand-in executable, and start git and that
+  stand-in there.
 - The built binary, however it is started outside the tests and the gates, `cargo run` included, runs only with its
   working directory inside an isolated tree, a scratch workspace under a temporary directory, or a scratch copy of the
   checkout under a temporary directory, and only where no directory at or above the working directory holds a

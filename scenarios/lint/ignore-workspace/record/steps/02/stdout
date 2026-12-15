@@ -1,10 +1,10 @@
-{"type": "started", "scope": "repo", "label": "repo: api", "paths": ["<ROOT>/ws/projects/api"]}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/web/file.md", "line": null, "remediation": null, "type": "finding"}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/one.md", "line": null, "remediation": null, "type": "ignored", "rule": "workspace [lint.ignore] paths = \"projects/api/one.md\""}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/two.md", "line": null, "remediation": null, "type": "ignored", "rule": "workspace [lint.ignore.repo.\"api\"] paths = \"two.md\""}
-{"type": "finished", "contributors": 4, "total": 1, "fails": 1, "warns": 0, "ignored": 2}
-{"type": "started", "scope": "repo", "label": "repo: web", "paths": ["<ROOT>/ws/projects/web"]}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/two.md", "line": null, "remediation": null, "type": "finding"}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/api/one.md", "line": null, "remediation": null, "type": "ignored", "rule": "workspace [lint.ignore] paths = \"projects/api/one.md\""}
-{"source": "project", "check": "x", "status": "fail", "message": "", "file": "projects/web/file.md", "line": null, "remediation": null, "type": "ignored", "rule": "workspace [lint.ignore] repos = \"web\""}
-{"type": "finished", "contributors": 4, "total": 1, "fails": 1, "warns": 0, "ignored": 2}
+{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/web/file.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"check":"x","file":"projects/api/one.md","line":null,"message":"","remediation":null,"rule":"workspace [lint.ignore] paths = \"projects/api/one.md\"","source":"project","status":"fail","type":"ignored"}
+{"check":"x","file":"projects/api/two.md","line":null,"message":"","remediation":null,"rule":"workspace [lint.ignore.repo.\"api\"] paths = \"two.md\"","source":"project","status":"fail","type":"ignored"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}
+{"label":"repo: web","paths":["<ROOT>/ws/projects/web"],"scope":"repo","type":"started"}
+{"check":"x","file":"projects/api/two.md","line":null,"message":"","remediation":null,"source":"project","status":"fail","type":"finding"}
+{"check":"x","file":"projects/api/one.md","line":null,"message":"","remediation":null,"rule":"workspace [lint.ignore] paths = \"projects/api/one.md\"","source":"project","status":"fail","type":"ignored"}
+{"check":"x","file":"projects/web/file.md","line":null,"message":"","remediation":null,"rule":"workspace [lint.ignore] repos = \"web\"","source":"project","status":"fail","type":"ignored"}
+{"contributors":4,"fails":1,"ignored":2,"total":1,"type":"finished","warns":0}

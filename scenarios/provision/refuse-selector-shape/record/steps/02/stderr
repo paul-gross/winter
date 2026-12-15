@@ -1,1 +1,1 @@
-Error: Invalid provision selector 'feature'. Expected '<scope>.<name>' where <scope> is one of: 'workspace', 'feature', 'worktree'.
+error: invalid --name 'feature': expected <scope>.<name> with both parts non-empty

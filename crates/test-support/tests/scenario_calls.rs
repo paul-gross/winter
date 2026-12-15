@@ -15,7 +15,6 @@ use winter_workspace_test_support::scenario::runner::{ReplayOptions, replay_all,
 use winter_workspace_test_support::scenario::stub::Call;
 use winter_workspace_test_support::{Exit, TempTree};
 
-const COMMIT: &str = "b57b020e99e10a04d8bb621d0b03ddb2c983a090";
 const ID: &str = "a-cmd/calls";
 
 /// A scenarios root, with one scenario that has one step running the stand-in.
@@ -30,7 +29,6 @@ impl Root {
         let root = host.root().join("tmp/scenarios");
         std::fs::create_dir_all(&root).expect("the root is created");
         let this = Self { host, root };
-        this.file("reference.toml", &format!("commit = \"{COMMIT}\"\n"));
         let description = format!("summary = \"s\"\n[[step]]\nargs = [\"stand-in\"]\n{stubs}");
         this.file(&format!("{ID}/scenario.toml"), &description);
         let script = script.replace("@HOST@", this.outside().to_str().expect("text"));
@@ -90,9 +88,6 @@ fn options() -> RecordOptions {
     RecordOptions {
         executable: PathBuf::from("/bin/sh"),
         extra_env: Vec::new(),
-        redactions: Vec::new(),
-        reference_commit: COMMIT.to_owned(),
-        reference_runtime: "stand-in 1".to_owned(),
         rerecord: false,
         keep: false,
     }
