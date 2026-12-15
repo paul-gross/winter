@@ -43,6 +43,11 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
+#[allow(
+    dead_code,
+    reason = "the declaration decoder precedes the registry that reads it"
+)]
+mod plugin_manifest;
 mod programs;
 mod services;
 mod tabs;
