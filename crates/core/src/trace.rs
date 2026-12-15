@@ -258,7 +258,7 @@ pub(crate) mod roots {
     pub const REFRESH_STANDALONE: &str = "dashboard refresh standalone";
     pub const LOAD_REPO_DETAIL: &str = "dashboard load repo detail";
     pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
-    pub const WS_INIT: &str = "dashboard setup";
+    pub const SETUP: &str = "dashboard setup";
 }
 
 /// The operation span of a tracer that records nothing.
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(operation.child_context(), None);
         assert_eq!(root.tracer().child_context(), None);
         NoTrace.session_started();
-        assert!(NoTrace.root(roots::WS_INIT).is_none());
+        assert!(NoTrace.root(roots::SETUP).is_none());
     }
 
     #[test]

@@ -380,7 +380,7 @@ fn init_quit_restores_terminal_before_joining_and_discards_the_result() {
     assert!(
         locked(&rig.roots.opened)
             .iter()
-            .any(|r| r.name == roots::WS_INIT && r.ended)
+            .any(|r| r.name == roots::SETUP && r.ended)
     );
 }
 
@@ -411,7 +411,7 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
     assert_eq!(
         snaps[1]
             .lines()
-            .filter(|line| line.contains("00:00:00") && line.contains("AgentMatrixScreen.ws_"))
+            .filter(|line| line.contains("00:00:00") && line.contains("AgentMatrixScreen.set"))
             .count(),
         1,
         "{}",
@@ -499,7 +499,7 @@ fn accepted_session_init_discards_both_record_and_notice_bytes() {
     let rig = Rig::new();
     let screen = Stub::new(|screen, work| {
         if !std::mem::replace(&mut screen.begun, true) {
-            work.start_mutating(SESSION, WorkKind::Init, roots::WS_INIT, |_, out| {
+            work.start_mutating(SESSION, WorkKind::Init, roots::SETUP, |_, out| {
                 diagnostics::record(
                     out.err,
                     out.log,
@@ -563,7 +563,7 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
             .count(),
         4
     );
-    assert_eq!(roots.iter().filter(|r| r.name == roots::WS_INIT).count(), 2);
+    assert_eq!(roots.iter().filter(|r| r.name == roots::SETUP).count(), 2);
 }
 
 #[test]

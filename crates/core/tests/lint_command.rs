@@ -79,7 +79,7 @@ fn keys(value: &Value) -> Vec<&str> {
 
 #[test]
 fn the_json_events_of_a_scope_run_from_started_to_finished_with_exactly_their_keys() {
-    let f = Fixture::new(&finding("ws-check", "fail"), "");
+    let f = Fixture::new(&finding("workspace-check", "fail"), "");
 
     let ended = f.run(&["alpha", "--json"]);
 
@@ -160,7 +160,7 @@ fn an_ignored_event_is_written_only_with_show_ignored_and_the_count_is_always_gi
 
 #[test]
 fn every_scope_is_reported_before_a_failure_ends_the_run_and_warnings_alone_succeed() {
-    let failing = Fixture::new(&finding("ws-check", "fail"), "");
+    let failing = Fixture::new(&finding("workspace-check", "fail"), "");
     let ended = failing.run(&["api", "web", "--json"]);
     let events = ended.events(1, "two failing scopes");
     let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
@@ -174,7 +174,7 @@ fn every_scope_is_reported_before_a_failure_ends_the_run_and_warnings_alone_succ
     assert_eq!(events[3]["label"], "repo: web");
     assert!(matches!(ended.termination, Termination::Reported));
 
-    let warning = Fixture::new(&finding("ws-check", "warn"), "");
+    let warning = Fixture::new(&finding("workspace-check", "warn"), "");
     let ended = warning.run(&["api", "web", "--json"]);
     ended.events(0, "two warning scopes");
     assert!(matches!(ended.termination, Termination::Success));
@@ -253,7 +253,7 @@ fn globs_that_match_nothing_write_one_line_and_succeed_under_json_too() {
 
 #[test]
 fn the_human_report_puts_a_warning_footer_on_stdout_and_a_failing_one_on_stderr() {
-    let warning = Fixture::new(&finding("ws-check", "warn"), "");
+    let warning = Fixture::new(&finding("workspace-check", "warn"), "");
     let ended = warning.run(&["alpha"]);
     ended.assert_success("a warning scope");
     assert!(
@@ -262,7 +262,7 @@ fn the_human_report_puts_a_warning_footer_on_stdout_and_a_failing_one_on_stderr(
         ended.stdout
     );
     assert!(
-        ended.stdout.contains("\n[project]\n  ! ws-check\n"),
+        ended.stdout.contains("\n[project]\n  ! workspace-check\n"),
         "{}",
         ended.stdout
     );
@@ -272,10 +272,14 @@ fn the_human_report_puts_a_warning_footer_on_stdout_and_a_failing_one_on_stderr(
         ended.stdout
     );
 
-    let failing = Fixture::new(&finding("ws-check", "fail"), "");
+    let failing = Fixture::new(&finding("workspace-check", "fail"), "");
     let ended = failing.run(&["alpha"]);
     ended.assert_reported_report("a failing scope");
-    assert!(ended.stdout.contains("  ✗ ws-check\n"), "{}", ended.stdout);
+    assert!(
+        ended.stdout.contains("  ✗ workspace-check\n"),
+        "{}",
+        ended.stdout
+    );
     assert!(!ended.stdout.contains("finding(s)"), "{}", ended.stdout);
     assert_eq!(ended.stderr, "\n✗ 1 fail / 0 warn / 1 finding(s)\n");
 }

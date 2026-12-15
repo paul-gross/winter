@@ -1129,7 +1129,7 @@ mod tests {
 
     #[test]
     fn a_directory_name_is_lowercase_digits_and_dashes() {
-        for name in ["ws-index", "doctor", "0", "a-"] {
+        for name in ["env-index", "doctor", "0", "a-"] {
             assert!(is_directory_name(name), "{name}");
         }
         for name in ["", "-a", "Ws", "a_b", "a.b", "a/b"] {

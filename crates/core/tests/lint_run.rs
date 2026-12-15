@@ -213,7 +213,7 @@ fn completed(end: Result<LintEnd, LintError>) -> bool {
 
 const ALPHA_EVENTS: [&str; 4] = [
     "started env: alpha",
-    "finding project/ws-check Warn",
+    "finding project/workspace-check Warn",
     "finding px/ext-check Fail",
     "finished 5/2/1/1/0",
 ];
@@ -221,7 +221,7 @@ const ALPHA_EVENTS: [&str; 4] = [
 #[test]
 fn a_scope_reports_its_own_findings_then_the_extensions_then_its_counts() {
     let f = Fixture::extended(
-        &finding("ws-check", "warn"),
+        &finding("workspace-check", "warn"),
         &finding("ext-check", "fail"),
         "",
     );
@@ -233,7 +233,7 @@ fn a_scope_reports_its_own_findings_then_the_extensions_then_its_counts() {
 #[test]
 fn names_run_their_scopes_one_after_another_in_the_order_given() {
     let f = Fixture::extended(
-        &finding("ws-check", "warn"),
+        &finding("workspace-check", "warn"),
         &finding("ext-check", "fail"),
         "",
     );
@@ -242,7 +242,7 @@ fn names_run_their_scopes_one_after_another_in_the_order_given() {
     let block = |label: &str| {
         [
             format!("started {label}"),
-            "finding project/ws-check Warn".to_owned(),
+            "finding project/workspace-check Warn".to_owned(),
             "finding px/ext-check Fail".to_owned(),
             "finished 5/2/1/1/0".to_owned(),
         ]
@@ -257,7 +257,7 @@ fn names_run_their_scopes_one_after_another_in_the_order_given() {
 #[test]
 fn a_warning_extension_finding_does_not_fail_the_run() {
     let f = Fixture::extended(
-        &finding("ws-check", "warn"),
+        &finding("workspace-check", "warn"),
         &finding("ext-check", "warn"),
         "",
     );
@@ -330,7 +330,7 @@ fn scripts_see_the_hosts_executable_and_the_scopes_paths_whatever_a_rule_covers(
 #[test]
 fn adopt_extensions_none_leaves_the_extension_out() {
     let f = Fixture::extended(
-        &finding("ws-check", "warn"),
+        &finding("workspace-check", "warn"),
         &format!("echo x >> '{}/ran'", "$WINTER_WORKSPACE_DIR"),
         "",
     );
@@ -347,12 +347,12 @@ fn adopt_extensions_none_leaves_the_extension_out() {
 
 #[test]
 fn a_manifest_that_does_not_load_adds_a_failing_outcome_and_the_rest_still_report() {
-    let f = Fixture::extended(&finding("ws-check", "warn"), "", "");
+    let f = Fixture::extended(&finding("workspace-check", "warn"), "", "");
     f.manifest("lint = ['check.sh']\n[provision]\n");
     let (end, seen) = f.seen(&named(&["alpha"]));
     assert!(completed(end));
     assert!(
-        seen.contains(&"finding project/ws-check Warn".to_owned()),
+        seen.contains(&"finding project/workspace-check Warn".to_owned()),
         "{seen:?}"
     );
     assert!(
@@ -389,8 +389,8 @@ fn a_rule_that_matches_a_finding_ignores_it_after_the_findings_and_counts_it_apa
     let f = Fixture::extended(
         &format!(
             "{}\n{}",
-            finding("ws-check", "pass"),
-            finding("ws-other", "warn")
+            finding("workspace-check", "pass"),
+            finding("workspace-other", "warn")
         ),
         "echo '{\"check\": \"ext-check\", \"status\": \"fail\", \"file\": \"ext/x.md\"}'",
         "\n[lint.ignore]\npaths = 'ext/**'\n",
@@ -400,8 +400,8 @@ fn a_rule_that_matches_a_finding_ignores_it_after_the_findings_and_counts_it_apa
     assert_eq!(
         seen[1..],
         [
-            "finding project/ws-check Pass",
-            "finding project/ws-other Warn",
+            "finding project/workspace-check Pass",
+            "finding project/workspace-other Warn",
             "ignored px/ext-check workspace [lint.ignore] paths = \"ext/**\"",
             "finished 5/2/0/1/1"
         ]
@@ -533,7 +533,7 @@ fn an_err_of_the_sink_stops_the_run_and_nothing_more_runs() {
 #[test]
 fn runs_that_write_nothing_change_no_file_of_the_fixture() {
     let f = Fixture::extended(
-        &finding("ws-check", "warn"),
+        &finding("workspace-check", "warn"),
         &finding("ext-check", "fail"),
         "\n[lint.ignore]\npaths = 'ext/**'\n",
     );

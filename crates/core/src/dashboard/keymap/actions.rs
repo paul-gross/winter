@@ -29,15 +29,10 @@ const fn action(
 use ScreenKind::{Agents, Standalone, Workspace, Worktree};
 pub(crate) const ACTIONS: &[Action] = &[
     action("workspace.refresh", Workspace, "r", Some("Refresh")),
-    action("workspace.ws_fetch_all", Workspace, "F", Some("Fetch all")),
-    action("workspace.ws_init_all", Workspace, "I", Some("Init all")),
-    action("workspace.ws_pull_all", Workspace, "P", Some("Pull all")),
-    action(
-        "workspace.ws_merge_all",
-        Workspace,
-        "M",
-        Some("Merge {main}"),
-    ),
+    action("workspace.fetch_all", Workspace, "F", Some("Fetch all")),
+    action("workspace.setup_all", Workspace, "I", Some("Setup all")),
+    action("workspace.pull_all", Workspace, "P", Some("Pull all")),
+    action("workspace.merge_all", Workspace, "M", Some("Merge {main}")),
     action("workspace.open_log", Workspace, "", None),
     action(
         "workspace.cycle_layout",
@@ -61,7 +56,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("standalone.open_log", Standalone, "", None),
     action("standalone.back", Standalone, "q", Some("Back")),
     action("agent_matrix.refresh", Agents, "r", Some("Refresh")),
-    action("agent_matrix.ws_init", Agents, "I", Some("setup")),
+    action("agent_matrix.setup", Agents, "I", Some("setup")),
 ];
 
 #[cfg(test)]
@@ -73,15 +68,10 @@ mod tests {
     fn registry_has_the_ordered_actions_and_parseable_defaults() {
         let expected = [
             ("workspace.refresh", Workspace, "r", Some("Refresh")),
-            ("workspace.ws_fetch_all", Workspace, "F", Some("Fetch all")),
-            ("workspace.ws_init_all", Workspace, "I", Some("Init all")),
-            ("workspace.ws_pull_all", Workspace, "P", Some("Pull all")),
-            (
-                "workspace.ws_merge_all",
-                Workspace,
-                "M",
-                Some("Merge {main}"),
-            ),
+            ("workspace.fetch_all", Workspace, "F", Some("Fetch all")),
+            ("workspace.setup_all", Workspace, "I", Some("Setup all")),
+            ("workspace.pull_all", Workspace, "P", Some("Pull all")),
+            ("workspace.merge_all", Workspace, "M", Some("Merge {main}")),
             ("workspace.open_log", Workspace, "", None),
             (
                 "workspace.cycle_layout",
@@ -105,7 +95,7 @@ mod tests {
             ("standalone.open_log", Standalone, "", None),
             ("standalone.back", Standalone, "q", Some("Back")),
             ("agent_matrix.refresh", Agents, "r", Some("Refresh")),
-            ("agent_matrix.ws_init", Agents, "I", Some("setup")),
+            ("agent_matrix.setup", Agents, "I", Some("setup")),
         ];
         let actual: Vec<_> = ACTIONS
             .iter()

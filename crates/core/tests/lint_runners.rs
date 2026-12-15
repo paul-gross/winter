@@ -185,7 +185,7 @@ case!(
              printf '%s|%s|%s|%s\\n' \"${{WINTER_EXT_DIR-unset}}\" \"${{WINTER_EXT_PREFIX-unset}}\" \"${{WINTER_EXT_CONFIG_DIR-unset}}\" \"${{WINTER_SERVICE_PREFIX-unset}}\" > {to}.ext"
             )
         };
-        f.script("workspace.sh", &observe("ws-seen"));
+        f.script("workspace.sh", &observe("workspace-seen"));
         f.manifest("ext", "prefix = 'px'\nlint = ['check.sh']\n");
         f.script("ext/check.sh", &observe("ext-seen"));
         let paths = vec![f.root().join("a"), f.root().join("b/c")];
@@ -214,9 +214,9 @@ case!(
         let root = f.root().display().to_string();
         let common = format!("{}|changed|{root}|{root}\n", f.cli().display());
         let joined = format!("{}\n{}", paths[0].display(), paths[1].display());
-        assert_eq!(f.read("ws-seen"), common);
-        assert_eq!(f.read("ws-seen.paths"), joined);
-        assert_eq!(f.read("ws-seen.ext"), "unset|unset|unset|unset\n");
+        assert_eq!(f.read("workspace-seen"), common);
+        assert_eq!(f.read("workspace-seen.paths"), joined);
+        assert_eq!(f.read("workspace-seen.ext"), "unset|unset|unset|unset\n");
         assert_eq!(f.read("ext-seen"), common);
         assert_eq!(f.read("ext-seen.paths"), joined);
         assert_eq!(

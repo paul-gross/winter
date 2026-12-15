@@ -143,7 +143,7 @@ mod tests {
         assert_eq!(native_of(ScreenKind::History, plain('r')), None);
         assert_eq!(
             native_of(ScreenKind::Agents, plain('I')),
-            Some(ActionId("agent_matrix.ws_init"))
+            Some(ActionId("agent_matrix.setup"))
         );
         assert_eq!(native_of(ScreenKind::Agents, plain('i')), None);
     }
@@ -182,7 +182,7 @@ mod tests {
             pairs(&[
                 ("r", "Refresh"),
                 ("F", "Fetch all"),
-                ("I", "Init all"),
+                ("I", "Setup all"),
                 ("P", "Pull all"),
                 ("M", "Merge {main}"),
                 ("t", "Cycle layout"),

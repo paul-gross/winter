@@ -1844,7 +1844,7 @@ fn the_footer_reads_the_natives_of_the_top_screen() {
 
     ran.success();
     assert!(last_row(&ran.seen.snaps[0]).starts_with(
-        "r Refresh  F Fetch all  I Init all  P Pull all  M Merge {main}  t Cycle layout  q Quit"
+        "r Refresh  F Fetch all  I Setup all  P Pull all  M Merge {main}  t Cycle layout  q Quit"
     ));
     assert_eq!(last_row(&ran.seen.snaps[1]), "q Quit  c Clear  r Refresh");
 }

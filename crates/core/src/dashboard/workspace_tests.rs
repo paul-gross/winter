@@ -282,7 +282,7 @@ fn key(code: KeyCode) -> Key {
 fn merging_all_starts_immediately() {
     run(&Rig::new("repos-as-rows"), |run| {
         run.open();
-        run.action("workspace.ws_merge_all");
+        run.action("workspace.merge_all");
         assert_eq!(run.next().1.kind, WorkKind::Repository);
     });
 }
@@ -436,7 +436,7 @@ fn layouts_show_projects_and_environments_and_footer_has_only_supported_actions(
                 [
                     ("r".into(), "Refresh"),
                     ("F".into(), "Fetch all"),
-                    ("I".into(), "Init all"),
+                    ("I".into(), "Setup all"),
                     ("P".into(), "Pull all"),
                     ("M".into(), "Merge {main}"),
                     ("t".into(), "Cycle layout"),

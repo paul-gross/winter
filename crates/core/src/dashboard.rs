@@ -1191,7 +1191,7 @@ mod tests {
             "Own"
         );
         let mut s = screen();
-        s.unhandled = vec!["workspace.ws_merge_all"];
+        s.unhandled = vec!["workspace.merge_all"];
         assert_eq!(
             texts(&s, ScreenKind::Workspace),
             ["r", "F", "I", "P", "t", "q"]

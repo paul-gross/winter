@@ -47,7 +47,7 @@ pub(super) fn execute(
             },
         )
         .map_err(|error| error.to_string()),
-        Operation::Init => env_create::init_all(
+        Operation::Setup => env_create::init_all(
             &ports,
             read.env,
             worker.homes,
@@ -117,7 +117,7 @@ pub(super) fn execute(
 
 impl Report {
     fn completed(&mut self, success: bool) {
-        self.success = if matches!(self.operation, Operation::Init) {
+        self.success = if matches!(self.operation, Operation::Setup) {
             success
         } else {
             self.errors == 0 && (success || self.blocked > 0)
@@ -353,7 +353,7 @@ mod tests {
 
     fn report() -> Report {
         Report {
-            operation: Operation::Init,
+            operation: Operation::Setup,
             success: true,
             processed: 0,
             blocked: 0,

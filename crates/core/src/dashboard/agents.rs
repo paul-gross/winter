@@ -364,7 +364,7 @@ impl Screen for AgentView {
         session: &mut Session<'_>,
         work: &mut Work<'_, '_>,
     ) -> Transition {
-        if action.0 == "agent_matrix.ws_init" {
+        if action.0 == "agent_matrix.setup" {
             init::start(session, work);
         } else if action.0 == "agent_matrix.refresh" {
             self.load(work);
@@ -372,7 +372,7 @@ impl Screen for AgentView {
         Transition::Stay
     }
     fn handles(&self, action: ActionId) -> bool {
-        matches!(action.0, "agent_matrix.refresh" | "agent_matrix.ws_init")
+        matches!(action.0, "agent_matrix.refresh" | "agent_matrix.setup")
     }
     fn takes(&self, key: Key) -> bool {
         let key = super::keymap::spec::normalize(key);

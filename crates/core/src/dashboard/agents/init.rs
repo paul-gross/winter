@@ -89,7 +89,7 @@ pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
         "Running winter-workspace setup…",
         5,
     );
-    work.start_mutating(SESSION, WorkKind::Init, roots::WS_INIT, run);
+    work.start_mutating(SESSION, WorkKind::Init, roots::SETUP, run);
 }
 
 fn run(ports: &MutatingPorts<'_>, diagnostics: &mut Diagnostics<'_>) -> Outcome {
@@ -172,7 +172,7 @@ pub(crate) fn finish(end: InitEnd, session: &mut Session<'_>) {
             history::record_notified(
                 session,
                 Failure {
-                    location: "AgentMatrixScreen.ws_init".to_owned(),
+                    location: "AgentMatrixScreen.setupinit".to_owned(),
                     repository: None,
                     cause: Cause::Other(message),
                     title,

@@ -660,7 +660,7 @@ mod tests {
                 (7, WorkKind::Detail),
             ] {
                 let (gate, task) = gated(0);
-                work.start(screen, kind, roots::WS_INIT, task);
+                work.start(screen, kind, roots::SETUP, task);
                 gate.send(()).expect("the task waits");
             }
             let tickets: Vec<Ticket> = (0..3)

@@ -35,7 +35,7 @@ environment, a legend, and the services of each environment.
   revision. Pull and merge are fast-forward only and do not autostash. These operations run in the background.
 
 The completion notice lists up to ten target exceptions, followed by the processed count and any remaining exception
-count. Fetch counts Fetched source and standalone results; Init counts completed targets; Pull counts Synced checkout
+count. Fetch counts Fetched source and standalone results; Setup counts completed targets; Pull counts Synced checkout
 results, so refresh-only exceptions do not increment it; Merge counts reported repository results. These counts include
 unchanged, blocked, and failed results where reported, not just successes; absent matches are not included. Expected
 blockers such as divergence and local changes are warnings, including local changes blocking a branch-pinned standalone
@@ -140,10 +140,10 @@ The footer shows a label when the screen exposes that action as a native binding
 | Action | Screen | Default | Footer |
 | ------ | ------ | ------- | ------ |
 | `workspace.refresh` | Workspace | `r` | Refresh |
-| `workspace.ws_fetch_all` | Workspace | `F` | Fetch all |
-| `workspace.ws_init_all` | Workspace | `I` | Init all |
-| `workspace.ws_pull_all` | Workspace | `P` | Pull all |
-| `workspace.ws_merge_all` | Workspace | `M` | Merge {main} |
+| `workspace.fetch_all` | Workspace | `F` | Fetch all |
+| `workspace.setup_all` | Workspace | `I` | Setup all |
+| `workspace.pull_all` | Workspace | `P` | Pull all |
+| `workspace.merge_all` | Workspace | `M` | Merge {main} |
 | `workspace.open_log` | Workspace | `` | none |
 | `workspace.cycle_layout` | Workspace | `t` | Cycle layout |
 | `workspace.open_agent_matrix` | Workspace | `` | none |
@@ -162,9 +162,9 @@ The footer shows a label when the screen exposes that action as a native binding
 | `standalone.open_log` | Repository | `` | none |
 | `standalone.back` | Repository | `q` | Back |
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
-| `agent_matrix.ws_init` | Agent view | `I` | setup |
+| `agent_matrix.setup` | Agent view | `I` | setup |
 
-`agent_matrix.ws_init` runs `winter-workspace setup`, which can change the workspace.
+`agent_matrix.setup` runs `winter-workspace setup`, which can change the workspace.
 Keybindings whose ids start with `plugin.` are ignored without a report; extensions do not register dashboard actions.
 An empty default means there is no binding until you configure one.
 

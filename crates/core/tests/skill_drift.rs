@@ -69,7 +69,7 @@ fn issues(root: &Path, vendor: Vendor, scope: SkillScope) -> Vec<SkillIssue> {
     of(&drift(root).0, vendor, scope).issues.clone()
 }
 
-const WS: SkillScope = SkillScope::Workspace;
+const WORKSPACE: SkillScope = SkillScope::Workspace;
 const EXT: SkillScope = SkillScope::Extensions;
 
 #[test]
@@ -93,7 +93,7 @@ fn a_removed_link_is_missing_and_a_link_without_source_is_orphaned() {
     fs::remove_file(f.root.join(".claude/skills/ws-a")).unwrap();
     symlink("../../skills/z", f.root.join(".claude/skills/ws-z")).unwrap();
     assert_eq!(
-        issues(&f.root, Vendor::Claude, WS),
+        issues(&f.root, Vendor::Claude, WORKSPACE),
         [
             SkillIssue::Missing("ws-a".into()),
             SkillIssue::Orphaned("ws-z".into())
@@ -136,18 +136,18 @@ fn a_changed_source_asset_makes_the_copy_stale_and_a_dangling_copy_missing() {
     let f = fixture("");
     write(&f.root.join("skills/a/asset.txt"), "changed");
     assert_eq!(
-        issues(&f.root, Vendor::Opencode, WS),
+        issues(&f.root, Vendor::Opencode, WORKSPACE),
         [SkillIssue::CopyStale("ws-a".into())]
     );
     let copy = f.root.join(".opencode/skill/ws-a");
     fs::remove_dir_all(&copy).unwrap();
     assert_eq!(
-        issues(&f.root, Vendor::Opencode, WS),
+        issues(&f.root, Vendor::Opencode, WORKSPACE),
         [SkillIssue::Missing("ws-a".into())]
     );
     symlink("../../nowhere", &copy).unwrap();
     assert_eq!(
-        issues(&f.root, Vendor::Opencode, WS),
+        issues(&f.root, Vendor::Opencode, WORKSPACE),
         [SkillIssue::CopyMissing("ws-a".into())]
     );
 }
@@ -175,7 +175,7 @@ fn under_none_extension_drift_is_empty_and_workspace_drift_is_reported() {
     fs::remove_file(f.root.join(".claude/skills/ws-a")).unwrap();
     let (all, _) = drift(&f.root);
     assert_eq!(all.len(), 3);
-    assert!(all.iter().all(|d| d.scope == WS));
+    assert!(all.iter().all(|d| d.scope == WORKSPACE));
     assert_eq!(all[0].issues, [SkillIssue::Missing("ws-a".into())]);
 }
 
@@ -226,7 +226,7 @@ fn a_source_that_is_not_utf8_gives_an_error_and_no_issue() {
             path: f.root.join("skills/a/SKILL.md")
         }]
     );
-    assert_eq!(of(&all, Vendor::Opencode, WS).issues, []);
+    assert_eq!(of(&all, Vendor::Opencode, WORKSPACE).issues, []);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn a_copy_that_cannot_be_listed_gives_an_error_and_no_issue() {
         return; // running with privileges that ignore modes
     }
     assert_eq!(errors, [DriftError::SkillUnreadable { path: copy }]);
-    assert_eq!(of(&all, Vendor::Opencode, WS).issues, []);
+    assert_eq!(of(&all, Vendor::Opencode, WORKSPACE).issues, []);
 }
 
 #[test]

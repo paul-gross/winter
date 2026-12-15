@@ -15,7 +15,7 @@ mod run;
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Fetch,
-    Init,
+    Setup,
     Pull,
     Merge,
 }
@@ -23,10 +23,10 @@ pub(super) enum Operation {
 impl Operation {
     pub(super) fn from_action(action: ActionId) -> Option<Self> {
         match action.0 {
-            "workspace.ws_fetch_all" => Some(Self::Fetch),
-            "workspace.ws_init_all" => Some(Self::Init),
-            "workspace.ws_pull_all" => Some(Self::Pull),
-            "workspace.ws_merge_all" => Some(Self::Merge),
+            "workspace.fetch_all" => Some(Self::Fetch),
+            "workspace.setup_all" => Some(Self::Setup),
+            "workspace.pull_all" => Some(Self::Pull),
+            "workspace.merge_all" => Some(Self::Merge),
             _ => None,
         }
     }
@@ -34,7 +34,7 @@ impl Operation {
     fn label(self) -> &'static str {
         match self {
             Self::Fetch => "fetch --all",
-            Self::Init => "setup --all",
+            Self::Setup => "setup --all",
             Self::Pull => "pull --all",
             Self::Merge => "merge '*/*' '{main}' --all",
         }
@@ -134,7 +134,7 @@ impl WorkspaceScreen {
     ) {
         let root = match operation {
             Operation::Fetch => "dashboard fetch --all",
-            Operation::Init => "dashboard setup --all",
+            Operation::Setup => "dashboard setup --all",
             Operation::Pull => "dashboard pull --all",
             Operation::Merge => "dashboard merge */* {main} --all",
         };
@@ -167,7 +167,7 @@ impl WorkspaceScreen {
         work: &mut Work<'_, '_>,
     ) {
         self.operation = None;
-        if matches!(report.operation, Operation::Init) {
+        if matches!(report.operation, Operation::Setup) {
             session.init.reconciled();
         }
         let (severity, _) = report.summary();

@@ -10,7 +10,7 @@ use winter_workspace_test_support::scenario::{Malformed, Scenario};
 use winter_workspace_test_support::{Git, GitError, TempTree};
 
 /// The id of the scenario every test writes.
-const ID: &str = "ws-index/basic";
+const ID: &str = "env-index/basic";
 
 const CONFIG: &str =
     "# kept as written\n[projects.alpha]\nurl = \"https://fixture.invalid/alpha.git\"\n";

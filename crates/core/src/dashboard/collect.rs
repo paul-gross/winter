@@ -1195,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn every_worktree_reads_as_ws_status_reads_it() {
+    fn every_worktree_reads_as_status_reads_it() {
         let files = workspace();
         let programs = Script::healthy();
         let seen = overview_of(&files, &programs).expect("an overview");

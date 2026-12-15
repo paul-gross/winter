@@ -53,7 +53,7 @@ struct Written {
 /// and a link whose target holds the root.
 fn written() -> Written {
     let host = TempTree::new().expect("a tree for the scenario directory");
-    let dir = host.root().join("tmp/scenarios/ws-index/basic");
+    let dir = host.root().join("tmp/scenarios/env-index/basic");
     let files = dir.join("files");
     std::fs::create_dir_all(files.join(".winter")).expect("the scenario directory is created");
     let description = format!("summary = \"s\"\n{FIXTURE}\n[[step]]\nargs = [\"doctor\"]\n");

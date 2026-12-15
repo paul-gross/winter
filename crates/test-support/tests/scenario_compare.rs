@@ -36,8 +36,8 @@ fn sha1(content: &[u8]) -> String {
 /// A scenario of one step for each of `modes`, under the rules `compare`.
 fn scenario(modes: &[StdoutMode], compare: Compare) -> Scenario {
     Scenario {
-        id: "ws-index/basic".to_owned(),
-        dir: PathBuf::from("scenarios/ws-index/basic"),
+        id: "env-index/basic".to_owned(),
+        dir: PathBuf::from("scenarios/env-index/basic"),
         summary: "s".to_owned(),
         needs: Vec::new(),
         fixture: Fixture::default(),

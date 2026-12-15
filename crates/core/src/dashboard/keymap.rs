@@ -350,13 +350,13 @@ mod tests {
 
     #[test]
     fn agent_init_can_be_remapped_to_lowercase_i() {
-        let mut map = Keymap::build(&config(&[("agent_matrix.ws_init", "i")])).unwrap();
+        let mut map = Keymap::build(&config(&[("agent_matrix.setup", "i")])).unwrap();
         let i = keys("i")[0];
         assert_eq!(
             map.feed(ScreenKind::Agents, i, Duration::ZERO),
             [Fed::Key {
                 key: i,
-                native: Some(ActionId("agent_matrix.ws_init"))
+                native: Some(ActionId("agent_matrix.setup"))
             }]
         );
         assert_eq!(map.native(ScreenKind::Agents, keys("I")[0]), None);
@@ -550,7 +550,7 @@ mod tests {
             [
                 ("r", "Refresh"),
                 ("F", "Fetch all"),
-                ("I", "Init all"),
+                ("I", "Setup all"),
                 ("P", "Pull all"),
                 ("M", "Merge {main}"),
                 ("t", "Cycle layout"),
