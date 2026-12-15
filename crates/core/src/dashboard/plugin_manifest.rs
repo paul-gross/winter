@@ -47,6 +47,7 @@ pub(crate) enum Mode {
 pub(crate) struct Command(Vec<String>);
 
 impl Command {
+    #[allow(dead_code, reason = "program exchange reads it")]
     pub(crate) fn argv(&self) -> &[String] {
         &self.0
     }
@@ -60,6 +61,7 @@ impl fmt::Debug for Command {
 
 /// What lets an action run.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "program exchange reads it")]
 pub(crate) enum Readiness {
     Ready,
     /// The action requires an observer this host cannot resolve; it stays inert.
@@ -79,6 +81,7 @@ pub(crate) struct Action {
 
 impl Action {
     /// Observers are not supported yet, so any prerequisite leaves the action inert.
+    #[allow(dead_code, reason = "program exchange reads it")]
     pub(crate) fn readiness(&self) -> Readiness {
         match &self.requires {
             None => Readiness::Ready,
@@ -213,7 +216,7 @@ impl fmt::Display for Rejection {
 
 /// Why a whole declaration is unusable.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FileFailure {
+pub enum FileFailure {
     /// Not TOML, at a one-based line.
     Syntax {
         line: usize,
@@ -231,7 +234,7 @@ pub(crate) enum FileFailure {
 
 /// A failed declaration: the id when it could be read, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Failure {
+pub struct Failure {
     pub id: Option<String>,
     pub failure: FileFailure,
 }
@@ -502,7 +505,7 @@ fn decode_observation(
     })
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

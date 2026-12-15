@@ -101,6 +101,7 @@ impl Rig {
             launch: config_load::load(&self.files, Path::new("/ws")).unwrap(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&self.host, UtcOffset::from_hms(5, 30, 0).unwrap()),
         }
     }

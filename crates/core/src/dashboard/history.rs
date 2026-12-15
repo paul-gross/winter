@@ -735,6 +735,7 @@ mod tests {
             launch: config_load::load(&files, Path::new("/ws")).expect("a workspace"),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(host, offset),
         }
     }
