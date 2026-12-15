@@ -178,7 +178,8 @@ impl Rejection {
 
 impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let key = safe(&self.key);
+        // A key is plugin text and may hold a line feed, which `safe` keeps.
+        let key = safe(&self.key).replace('\n', "\\n");
         match &self.subject {
             Subject::Entry { kind, index, id } => {
                 write!(f, "{}[{index}]", kind.array())?;
@@ -186,6 +187,12 @@ impl fmt::Display for Rejection {
                     write!(f, " (id {id})")?;
                 }
                 write!(f, ": ")?;
+            }
+            Subject::Contribution if self.problem == Problem::WrongType => {
+                write!(
+                    f,
+                    "contribution `{key}` must be an array of tables: skipped"
+                )?;
             }
             Subject::Contribution => write!(f, "contribution `{key}` is not supported: skipped")?,
             Subject::TopLevel => write!(f, "top-level key `{key}` is not supported: skipped")?,
@@ -841,6 +848,30 @@ mode = "background"
         assert_eq!(decoded.manifest.observations.len(), 1);
         assert_eq!(decoded.manifest.observations[0].scopes, [Scope::Worktree]);
         assert_eq!(decoded.rejections.len(), 1);
+    }
+
+    #[test]
+    fn a_known_array_of_the_wrong_type_is_not_called_unsupported() {
+        let text = format!("actions = 3\n{}", "version = 1\nid = \"p\"\n").replacen(
+            "version = 1\nid = \"p\"\n",
+            "",
+            1,
+        );
+        let text = format!("version = 1\nid = \"p\"\n{text}");
+        let [rejection] = rejected(&text).try_into().unwrap();
+        let shown = rejection.to_string();
+        assert!(shown.contains("must be an array of tables"), "{shown}");
+        assert!(!shown.contains("not supported"), "{shown}");
+    }
+
+    #[test]
+    fn a_line_feed_in_an_unknown_key_is_escaped_when_reported() {
+        let text = action("").replace(
+            "mode = \"background\"",
+            "mode = \"background\"\n\"a\\nb\" = 1",
+        );
+        let [rejection] = rejected(&text).try_into().unwrap();
+        assert!(!rejection.to_string().contains('\n'));
     }
 
     #[test]
