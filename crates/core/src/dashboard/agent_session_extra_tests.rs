@@ -398,6 +398,9 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
         press('1'),
         press('4'),
         Step::Snap,
+        press('j'),
+        enter(),
+        Step::Snap,
         Step::Key(ctrl('q')),
     ]);
     ran.success();
@@ -418,6 +421,12 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
         snaps[1]
     );
     assert!(snaps[1].contains("AgentMatrixScreen.ope"));
+    // The list column cuts the location short; the details show the whole value.
+    let location = snaps[2]
+        .lines()
+        .find_map(|line| line.split_once("Location")?.1.split_whitespace().next())
+        .expect("a location line");
+    assert_eq!(location, "AgentMatrixScreen.setup");
     assert!(rig.files.writes().is_empty());
 }
 

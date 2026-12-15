@@ -1,4 +1,4 @@
-//! Nested workspaces end to end: the built binary drives each workspace, with a `winter` fixture translating
+//! Nested workspaces end to end: the built binary drives each workspace, with a `winter-workspace` fixture translating
 //! the installed CLI's commands at the nested boundary.
 
 use std::fs;
@@ -99,7 +99,7 @@ fn outer_holding(
         builder = builder.remote(name, vec![seed]);
     }
     builder.build().expect("a workspace");
-    install_winter(&tree);
+    install_workspace(&tree);
     tree
 }
 
@@ -110,8 +110,8 @@ fn one_level(settings: &str) -> TempTree {
     outer(&[("child", child)], &[], &["api"])
 }
 
-/// Records the arguments of each child call before running the built binary as `winter`.
-fn install_winter(tree: &TempTree) {
+/// Records the arguments of each child call before running the built binary as `winter-workspace`.
+fn install_workspace(tree: &TempTree) {
     let script = format!(
         "#!/bin/sh\n\
          here=$(pwd -P)\n\
@@ -122,11 +122,11 @@ fn install_winter(tree: &TempTree) {
          exit $code\n",
         journal = tree.root().join("calls/winter").display(),
     );
-    tree.executable(&tree.root().join("bin/winter"), &script)
-        .expect("the built binary as winter");
+    tree.executable(&tree.root().join("bin/winter-workspace"), &script)
+        .expect("the built binary as winter-workspace");
 }
 
-/// What `winter` noted since the last [`forget_runs`], each directory from the outer workspace.
+/// What `winter-workspace` noted since the last [`forget_runs`], each directory from the outer workspace.
 fn runs(tree: &TempTree) -> Vec<String> {
     let root = format!("{}/", tree.workspace_dir().display());
     fs::read_to_string(tree.root().join("calls/winter"))
@@ -142,7 +142,7 @@ fn forget_runs(tree: &TempTree) {
 
 /// The built binary with `args` in the directory `relative` of the outer workspace, under the pinned
 /// environment with `extra` set.
-fn winter_with(
+fn workspace_with(
     tree: &TempTree,
     relative: &str,
     args: &[&str],
@@ -157,13 +157,13 @@ fn winter_with(
     invoke(invocation).expect("an observation")
 }
 
-fn winter(tree: &TempTree, relative: &str, args: &[&str]) -> Observation {
-    winter_with(tree, relative, args, &[])
+fn workspace(tree: &TempTree, relative: &str, args: &[&str]) -> Observation {
+    workspace_with(tree, relative, args, &[])
 }
 
-/// [`winter`] of a run that must exit 0; its stdout.
+/// [`workspace`] of a run that must exit 0; its stdout.
 fn succeed(tree: &TempTree, relative: &str, args: &[&str]) -> String {
-    let run = winter(tree, relative, args);
+    let run = workspace(tree, relative, args);
     assert_eq!(run.exit, Exit::Code(0), "{relative} {args:?}: {run:?}");
     String::from_utf8(run.stdout).expect("UTF-8")
 }
@@ -184,7 +184,7 @@ fn events_of(run: &Observation, code: i32) -> Vec<Value> {
 
 /// [`events_of`] a run of `args` in the outer workspace.
 fn events(tree: &TempTree, args: &[&str], code: i32) -> Vec<Value> {
-    events_of(&winter(tree, "", args), code)
+    events_of(&workspace(tree, "", args), code)
 }
 
 /// The error of each `repo_error` event of `repo`.
@@ -206,7 +206,7 @@ fn position_of(events: &[Value], action: &str) -> usize {
 
 /// The row of the worktree of `repo` in the env `alpha` of the outer `status --json`, which exits `code`.
 fn outer_row(tree: &TempTree, repo: &str, code: i32) -> Value {
-    let run = winter(tree, "", &["status", "--json"]);
+    let run = workspace(tree, "", &["status", "--json"]);
     assert_eq!(run.exit, Exit::Code(code), "{run:?}");
     let status: Value = serde_json::from_slice(&run.stdout).expect("a document");
     status["environments"][0]["worktrees"]
@@ -439,7 +439,7 @@ fn a_child_env_that_cannot_be_torn_down_keeps_the_outer_env_until_it_can() {
 
     assert_eq!(
         errors(&kept, "child"),
-        ["nested `winter env destroy one` exited with code 1"]
+        ["nested `winter-workspace env destroy one` exited with code 1"]
     );
     assert_eq!(
         errors(&kept, "alpha"),
@@ -475,13 +475,16 @@ fn a_failed_stop_of_the_childs_services_keeps_the_outer_env() {
         .find(|event| event["type"] == "cmd_completed")
         .unwrap_or_else(|| panic!("no completed command: {events:?}"));
     assert_eq!(stop["repo"], "child", "{stop}");
-    assert_eq!(stop["command"], "winter service down workspace", "{stop}");
+    assert_eq!(
+        stop["command"], "winter-workspace service down workspace",
+        "{stop}"
+    );
     let code = stop["returncode"].as_i64().expect("a return code");
     assert_ne!(code, 0, "{stop}");
     assert_eq!(
         errors(&events, "child"),
         [format!(
-            "nested `winter service down workspace` exited with code {code}"
+            "nested `winter-workspace service down workspace` exited with code {code}"
         )]
     );
     assert_eq!(
@@ -507,13 +510,13 @@ fn a_run_whose_own_root_is_on_the_chain_starts_no_nested_command() {
     let chain = [("WINTER_NESTED_CHAIN", root.as_str())];
     let refusal = |name: &str| {
         format!(
-            "this winter resolved workspace {root}, which an enclosing nested call already runs in; refusing to \
+            "this winter-workspace resolved workspace {root}, which an enclosing nested call already runs in; refusing to \
              run the nested workspace at {root}/alpha/{name} from it"
         )
     };
 
-    let status = winter_with(&tree, "", &["status", "--json"], &chain);
-    let init = winter_with(&tree, "", &["env", "create", "alpha", "--json"], &chain);
+    let status = workspace_with(&tree, "", &["status", "--json"], &chain);
+    let init = workspace_with(&tree, "", &["env", "create", "alpha", "--json"], &chain);
 
     assert_eq!(status.exit, Exit::Code(1), "{status:?}");
     let status: Value = serde_json::from_slice(&status.stdout).expect("a document");

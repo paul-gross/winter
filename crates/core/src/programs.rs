@@ -91,8 +91,9 @@ pub enum Program {
     Git,
     /// `/bin/sh -c`, with the command line supplied as the first argument.
     Shell,
-    /// The `winter` CLI, looked up in the `PATH` the child receives.
-    Winter,
+    /// This tool, `winter-workspace`, looked up in the `PATH` the child receives. A nested workspace is driven
+    /// by it.
+    Workspace,
     /// The program the first argument names, started with the others as its arguments and no shell in between.
     /// A word that holds `/` is that path, relative to the working directory of the call; any other is looked up
     /// in the `PATH` the child receives. The child is given the word as its own name.
@@ -106,7 +107,7 @@ impl Program {
         match self {
             Self::Git => "git",
             Self::Shell => "/bin/sh",
-            Self::Winter => "winter",
+            Self::Workspace => "winter-workspace",
             Self::Argv => "argv",
         }
     }
@@ -367,14 +368,14 @@ impl OsPrograms {
     }
 
     /// The file `call` starts, by `executable`. The shell is `/bin/sh`. Git is searched for in the `PATH` of the
-    /// snapshot, and `winter` in the `PATH` the child receives: that of `call.env` when it sets one, its last
+    /// snapshot, and `winter-workspace` in the `PATH` the child receives: that of `call.env` when it sets one, its last
     /// when it sets several, else the snapshot's. The file of [`Program::Argv`] is its first argument: that path
     /// when it holds `/`, else the file of that name in the `PATH` of the composed environment of the child.
     fn locate(&self, call: &Call<'_>, executable: &dyn Fn(&Path) -> bool) -> io::Result<PathBuf> {
         let path = match call.program {
             Program::Shell => return Ok(PathBuf::from(call.program.name())),
             Program::Git => self.path.as_deref(),
-            Program::Winter => call
+            Program::Workspace => call
                 .env
                 .iter()
                 .rfind(|(name, _)| *name == OsStr::new("PATH"))
@@ -1369,14 +1370,14 @@ mod tests {
     }
 
     const HELD: [&str; 4] = [
-        "/venv/bin/winter",
+        "/venv/bin/winter-workspace",
         "/venv/bin/git",
-        "/later/winter",
+        "/later/winter-workspace",
         "/later/git",
     ];
 
     #[test]
-    fn winter_is_found_past_the_virtual_environment_the_scrub_dropped() {
+    fn workspace_is_found_past_the_virtual_environment_the_scrub_dropped() {
         let scrub = crate::nested::scrubbed(&virtual_snapshot());
         let env: Vec<(&OsStr, &OsStr)> = scrub
             .env
@@ -1384,31 +1385,31 @@ mod tests {
             .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
             .collect();
 
-        let (program, asked) = located(Program::Winter, &env, &HELD);
+        let (program, asked) = located(Program::Workspace, &env, &HELD);
 
-        assert_eq!(program, Some(PathBuf::from("/later/winter")));
-        assert_eq!(asked, [Path::new("/later/winter")]);
+        assert_eq!(program, Some(PathBuf::from("/later/winter-workspace")));
+        assert_eq!(asked, [Path::new("/later/winter-workspace")]);
     }
 
     #[test]
-    fn winter_without_a_path_of_its_own_is_searched_for_in_that_of_the_snapshot() {
+    fn workspace_without_a_path_of_its_own_is_searched_for_in_that_of_the_snapshot() {
         let other = [(OsStr::new("HOME"), OsStr::new("/home/a"))];
 
-        let (program, _) = located(Program::Winter, &other, &HELD);
+        let (program, _) = located(Program::Workspace, &other, &HELD);
 
-        assert_eq!(program, Some(PathBuf::from("/venv/bin/winter")));
+        assert_eq!(program, Some(PathBuf::from("/venv/bin/winter-workspace")));
     }
 
     #[test]
-    fn the_last_path_a_call_sets_is_the_one_winter_is_searched_for_in() {
+    fn the_last_path_a_call_sets_is_the_one_workspace_is_searched_for_in() {
         let env = [
             (OsStr::new("PATH"), OsStr::new("/venv/bin")),
             (OsStr::new("PATH"), OsStr::new("/later")),
         ];
 
-        let (program, _) = located(Program::Winter, &env, &HELD);
+        let (program, _) = located(Program::Workspace, &env, &HELD);
 
-        assert_eq!(program, Some(PathBuf::from("/later/winter")));
+        assert_eq!(program, Some(PathBuf::from("/later/winter-workspace")));
     }
 
     #[test]

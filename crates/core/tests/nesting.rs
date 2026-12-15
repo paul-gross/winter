@@ -1,4 +1,4 @@
-//! `Nesting` against a stand-in `winter` in the `bin/` of an isolated tree: the refusals made before a child
+//! `Nesting` against a stand-in `winter-workspace` in the `bin/` of an isolated tree: the refusals made before a child
 //! starts, the status read that verifies a child, the state read from it, and the commands run in it.
 
 use std::ffi::OsStr;
@@ -14,7 +14,7 @@ use winter_workspace_test_support::TempTree;
 
 const STATUS_CALL: &str = "status --json";
 
-/// An outer workspace at `workspace/` of a tree and the nested one at `workspace/alpha/child`, with a stand-in `winter` that
+/// An outer workspace at `workspace/` of a tree and the nested one at `workspace/alpha/child`, with a stand-in `winter-workspace` that
 /// notes each start. A status read writes the document and ends as the test last set; any other call also notes
 /// each of its arguments apart and runs what the test last set for a command.
 struct Fixture {
@@ -44,11 +44,11 @@ fn fixture() -> Fixture {
         calls = fixture.tree.root().join("calls").display(),
         root = fixture.tree.root().display(),
     );
-    let stand_in = fixture.tree.root().join("bin/winter");
+    let stand_in = fixture.tree.root().join("bin/winter-workspace");
     fixture
         .tree
         .executable(&stand_in, &script)
-        .expect("a stand-in winter");
+        .expect("a stand-in winter-workspace");
     fixture.writes(&document(&fixture.child));
     fixture.ends("exit 0");
     fixture.commands("exit 0");
@@ -184,7 +184,7 @@ fn a_status_that_ends_otherwise_fails_with_the_call_and_the_childs_stderr() {
                 message: RepoMessage::NestedStatusFailed {
                     root: fixture.child.clone()
                 },
-                program: Some("winter".to_owned()),
+                program: Some("winter-workspace".to_owned()),
                 subcommand: Some("status".to_owned()),
                 args: vec!["--json".to_owned()],
                 cwd: Some(fixture.child.clone()),
@@ -274,7 +274,7 @@ fn a_root_reported_through_a_link_to_the_child_verifies() {
 }
 
 #[test]
-fn no_winter_on_the_path_is_not_started() {
+fn no_workspace_binary_on_the_path_is_not_started() {
     let fixture = fixture();
     let empty = fixture.tree.root().join("home").display().to_string();
 
@@ -284,7 +284,7 @@ fn no_winter_on_the_path_is_not_started() {
         matches!(
             &error.message,
             RepoMessage::NestedNotStarted { command, root, .. }
-                if command == "winter status --json" && *root == fixture.child
+                if command == "winter-workspace status --json" && *root == fixture.child
         ),
         "{error:?}"
     );
@@ -726,7 +726,7 @@ fn a_run_whose_child_cannot_be_started_names_the_command() {
             let broken = format!("#!{}\n", fixture.tree.root().join("absent").display());
             fixture
                 .tree
-                .executable(&fixture.tree.root().join("bin/winter"), &broken)
+                .executable(&fixture.tree.root().join("bin/winter-workspace"), &broken)
                 .expect("a stand-in that cannot start");
             let args = ["setup"].map(OsStr::new);
             nesting.run(&fixture.child, &args, &mut |line| panic!("no line: {line}"))
@@ -737,7 +737,7 @@ fn a_run_whose_child_cannot_be_started_names_the_command() {
         matches!(
             &error.message,
             RepoMessage::NestedNotStarted { command, root, .. }
-                if command == "winter setup" && *root == fixture.child
+                if command == "winter-workspace setup" && *root == fixture.child
         ),
         "{error:?}"
     );

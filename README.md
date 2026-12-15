@@ -4,7 +4,8 @@ This repository is the Rust source of the `winter-workspace` binary. `winter-wor
 root commands and lists `env`, `inspect`, `repo`, `service`, and `standalone`. Use `help GROUP`, `help GROUP COMMAND`,
 or `GROUP COMMAND --help` to drill down. `provision` runs on its own and has a `clean` subcommand.
 Run `winter-workspace context` for the [guidance hub](./crates/core/topics/root.md) or `winter-workspace context guide`
-for the [setup walkthrough and related guides](./crates/core/topics/guide.md). The binary is distinct from the installed `winter`.
+for the [setup walkthrough and related guides](./crates/core/topics/guide.md). A nested workspace is driven by the
+`winter-workspace` found on `PATH`.
 
 ## Building
 
@@ -35,8 +36,8 @@ writes the lock and configuration.
 `prune` removes directories, links, and files of the workspace it finds there and rewrites its exclude file.
 `connect` and `disconnect` write the git configuration of the worktrees of that workspace.
 `env destroy` removes worktrees, environment directories, exclude blocks, and index records of the workspace it finds
-there, stops the services of the environments it destroys and removes their provider state, and uses the installed
-`winter` for teardown in nested workspaces.
+there, stops the services of the environments it destroys and removes their provider state, and uses the `winter-workspace`
+found on `PATH` for teardown in nested workspaces.
 `reset` moves the branches, indexes, and tracked files of the worktrees of that workspace.
 `env clean` removes the untracked files and directories of the worktrees of that workspace.
 `restack` rewrites a chain of environment branches and can leave a worktree mid-rebase for manual recovery.
@@ -109,8 +110,8 @@ uncommitted or unpushed work, and with more than one pattern or any glob it asks
 removes that work, `--dry-run` only reports, naming also the nested environments that would be destroyed and the nested
 workspaces whose services would be stopped, and `--json` prints one event per line. A nested workspace that cannot be
 read keeps its environment, with `--force` too. Before anything is removed, each nested workspace's environments are
-destroyed by the installed `winter env destroy`, and then its workspace services are stopped by `winter service down workspace`
-where it holds a service provider's
+destroyed by the `winter-workspace env destroy` found on `PATH`, and then its workspace services are stopped by
+`winter-workspace service down workspace` where it holds a service provider's
 configuration file, `.winter/config/service-<backend>/config.toml` or its old `winter-service-<backend>/` counterpart; a
 failure of either keeps the environment, with `--force` too. It exits 1 when any environment failed. Like the other
 mutating commands, it must only be exercised in the scratch locations permitted by [AGENTS.md](./AGENTS.md). Read

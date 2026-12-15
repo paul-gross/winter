@@ -172,7 +172,7 @@ pub(crate) fn finish(end: InitEnd, session: &mut Session<'_>) {
             history::record_notified(
                 session,
                 Failure {
-                    location: "AgentMatrixScreen.setupinit".to_owned(),
+                    location: "AgentMatrixScreen.setup".to_owned(),
                     repository: None,
                     cause: Cause::Other(message),
                     title,

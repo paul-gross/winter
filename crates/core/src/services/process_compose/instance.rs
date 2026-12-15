@@ -125,7 +125,8 @@ fn fits(path: &Path) -> bool {
 }
 
 /// The directory the fallback socket lives under: a non-empty `XDG_RUNTIME_DIR`, else the first writable
-/// temporary directory ending at the working directory.
+/// directory of `TMPDIR`, `TEMP`, `TMP` (each when non-empty, and relative to the working directory when not
+/// absolute), `/tmp`, `/var/tmp`, `/usr/tmp`, and then the working directory.
 fn runtime_dir(call: &Invocation<'_, '_>) -> Result<PathBuf, PcFailure> {
     let set = |name: &str| call.snapshot.get(name).filter(|value| !value.is_empty());
     if let Some(dir) = set("XDG_RUNTIME_DIR") {

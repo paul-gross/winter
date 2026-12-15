@@ -414,7 +414,7 @@ fn wait_for_dependencies(
     Ok(true)
 }
 
-/// One `winter service status <pattern> --json` read: whether the service of `pattern` is ready. A read that
+/// One `winter-workspace service status <pattern> --json` read: whether the service of `pattern` is ready. A read that
 /// cannot be started is a failure; one that ends otherwise than with a status document naming the service is
 /// not ready.
 fn poll_ready(call: &Invocation<'_, '_>, pattern: &str) -> Result<bool, ProviderFailure> {
@@ -425,12 +425,12 @@ fn poll_ready(call: &Invocation<'_, '_>, pattern: &str) -> Result<bool, Provider
         OsStr::new("--json"),
     ];
     let mut poll = helper_call(&args, call.root);
-    poll.program = Program::Winter;
+    poll.program = Program::Workspace;
     poll.group = Group::Shared;
     poll.interrupts = Some(call.interrupts);
     let finished = call.programs.run(&poll).map_err(|error| {
         refusal(format!(
-            "could not start `winter service status {pattern} --json` to wait for dependency {pattern}: {error}"
+            "could not start `winter-workspace service status {pattern} --json` to wait for dependency {pattern}: {error}"
         ))
     })?;
     if finished.exit != Exit::Code(0) {
@@ -1098,7 +1098,7 @@ mod tests {
         assert!(polls[1] < api);
         assert_eq!(started.host.monotonic(), Duration::from_secs(1));
         let poll = &programs.calls()[polls[0]];
-        assert_eq!(poll.program, "winter");
+        assert_eq!(poll.program, "winter-workspace");
         assert_eq!(poll.line, "service status alpha/db --json");
         assert_eq!(poll.cwd, "/ws");
         assert!(poll.shared && poll.interruptible && poll.null_stdin);
@@ -1184,13 +1184,16 @@ mod tests {
             0,
             (
                 "service status",
-                Err(io::Error::new(io::ErrorKind::NotFound, "no winter")),
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no winter-workspace",
+                )),
             ),
         );
         let started = start_budget(host(), &programs, &declared(), Duration::from_secs(30));
 
         let message = failure(&started);
-        assert!(message.contains("winter") && message.contains("alpha/db"));
+        assert!(message.contains("winter-workspace") && message.contains("alpha/db"));
         assert_eq!(started.host.monotonic(), Duration::ZERO);
     }
 

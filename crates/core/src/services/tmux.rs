@@ -323,14 +323,14 @@ mod tests {
             provider.down(&mut call, &target, &launch).expect("down");
 
             let started = programs.started.lock().unwrap().clone();
-            let allowed = ["tmux", "/bin/sh", HOOK, "pgrep", "ps", "winter"];
+            let allowed = ["tmux", "/bin/sh", HOOK, "pgrep", "ps", "winter-workspace"];
             for program in &started {
                 assert!(
                     allowed.iter().any(|name| program.ends_with(name)),
                     "{program} is none of {allowed:?}"
                 );
             }
-            for program in ["tmux", "pgrep", "winter", HOOK] {
+            for program in ["tmux", "pgrep", "winter-workspace", HOOK] {
                 assert!(
                     started.iter().any(|held| held.ends_with(program)),
                     "{program} was not started: {started:?}"

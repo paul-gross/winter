@@ -341,14 +341,17 @@ fn run(
 }
 
 #[test]
-fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
+fn workspace_is_the_file_in_the_path_the_call_gives_its_child() {
     let tree = TempTree::new().expect("an isolated tree");
     let stub = |directory: &str| {
         let bin = tree.root().join(directory);
         std::fs::create_dir_all(&bin).expect("a bin directory");
-        let winter = bin.join("winter");
-        tree.executable(&winter, &format!("#!/bin/sh\nprintf '%s' '{directory}'\n"))
-            .expect("a stub");
+        let workspace = bin.join("winter-workspace");
+        tree.executable(
+            &workspace,
+            &format!("#!/bin/sh\nprintf '%s' '{directory}'\n"),
+        )
+        .expect("a stub");
         bin.into_os_string()
     };
     // `bin/` of a tree is first on its pinned `PATH`.
@@ -365,7 +368,7 @@ fn winter_is_the_file_in_the_path_the_call_gives_its_child() {
     let run = |env: &[(&OsStr, &OsStr)]| {
         programs
             .run(&Call {
-                program: Program::Winter,
+                program: Program::Workspace,
                 args: &[],
                 cwd: tree.root(),
                 timeout: Some(Duration::from_secs(5)),

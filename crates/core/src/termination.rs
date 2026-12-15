@@ -1474,38 +1474,38 @@ pub enum RepoMessage {
     NestedServicesNotStopped { env: String },
     /// `own` is the workspace this invocation resolved; `root` is the nested workspace it was to run.
     #[error(
-        "this winter resolved workspace {}, which an enclosing nested call already runs in; refusing to run the nested workspace at {} from it",
+        "this winter-workspace resolved workspace {}, which an enclosing nested call already runs in; refusing to run the nested workspace at {} from it",
         .own.display(),
         .root.display()
     )]
     OwnRootOnChain { own: PathBuf, root: PathBuf },
     #[error(
-        "nested workspace at {} is already being run by an enclosing winter call; refusing to re-enter it",
+        "nested workspace at {} is already being run by an enclosing winter-workspace call; refusing to re-enter it",
         .root.display()
     )]
     RootOnChain { root: PathBuf },
     #[error(
-        "nested workspace at {} has no .winter/config.toml; refusing to run winter there",
+        "nested workspace at {} has no .winter/config.toml; refusing to run winter-workspace there",
         .root.display()
     )]
     NoNestedConfig { root: PathBuf },
-    #[error("`winter status --json` failed in the nested workspace at {}", .root.display())]
+    #[error("`winter-workspace status --json` failed in the nested workspace at {}", .root.display())]
     NestedStatusFailed { root: PathBuf },
     /// `cause` is the text of the error that kept the output from being read.
     #[error(
-        "`winter status --json` in the nested workspace at {} did not write JSON: {cause}",
+        "`winter-workspace status --json` in the nested workspace at {} did not write JSON: {cause}",
         .root.display()
     )]
     NestedStatusNotJson { root: PathBuf, cause: String },
     /// `detail` names the field and what it held.
     #[error(
-        "`winter status --json` in the nested workspace at {} wrote an unexpected document: {detail}",
+        "`winter-workspace status --json` in the nested workspace at {} wrote an unexpected document: {detail}",
         .root.display()
     )]
     NestedStatusShape { root: PathBuf, detail: String },
     /// `reported` is `None` when the status document names no workspace root.
     #[error(
-        "winter in {} resolved {}, not the nested workspace; refusing to run it",
+        "winter-workspace in {} resolved {}, not the nested workspace; refusing to run it",
         .root.display(),
         resolved(.reported)
     )]
@@ -3267,44 +3267,44 @@ mod tests {
                     own: "/ws".into(),
                     root: root.clone(),
                 },
-                "this winter resolved workspace /ws, which an enclosing nested call already runs in; refusing to run the nested workspace at /ws/alpha/child from it",
+                "this winter-workspace resolved workspace /ws, which an enclosing nested call already runs in; refusing to run the nested workspace at /ws/alpha/child from it",
             ),
             (
                 RepoMessage::RootOnChain { root: root.clone() },
-                "nested workspace at /ws/alpha/child is already being run by an enclosing winter call; refusing to re-enter it",
+                "nested workspace at /ws/alpha/child is already being run by an enclosing winter-workspace call; refusing to re-enter it",
             ),
             (
                 RepoMessage::NoNestedConfig { root: root.clone() },
-                "nested workspace at /ws/alpha/child has no .winter/config.toml; refusing to run winter there",
+                "nested workspace at /ws/alpha/child has no .winter/config.toml; refusing to run winter-workspace there",
             ),
             (
                 RepoMessage::NestedRootMismatch {
                     root: root.clone(),
                     reported: Some("/ws".into()),
                 },
-                "winter in /ws/alpha/child resolved workspace /ws, not the nested workspace; refusing to run it",
+                "winter-workspace in /ws/alpha/child resolved workspace /ws, not the nested workspace; refusing to run it",
             ),
             (
                 RepoMessage::NestedRootMismatch {
                     root: root.clone(),
                     reported: None,
                 },
-                "winter in /ws/alpha/child resolved no workspace, not the nested workspace; refusing to run it",
+                "winter-workspace in /ws/alpha/child resolved no workspace, not the nested workspace; refusing to run it",
             ),
             (
                 RepoMessage::NestedNotStarted {
-                    command: "winter setup".into(),
+                    command: "winter-workspace setup".into(),
                     root,
                     cause: "no such file".into(),
                 },
-                "`winter setup` could not start in /ws/alpha/child",
+                "`winter-workspace setup` could not start in /ws/alpha/child",
             ),
             (
                 RepoMessage::NestedCommandFailed {
-                    command: "winter setup".into(),
+                    command: "winter-workspace setup".into(),
                     returncode: 2,
                 },
-                "nested `winter setup` exited with code 2",
+                "nested `winter-workspace setup` exited with code 2",
             ),
         ];
         for (message, text) in cases {
@@ -3318,21 +3318,21 @@ mod tests {
         let cases = [
             (
                 RepoMessage::NestedStatusFailed { root: root.clone() },
-                "`winter status --json` failed in the nested workspace at /ws/alpha/child",
+                "`winter-workspace status --json` failed in the nested workspace at /ws/alpha/child",
             ),
             (
                 RepoMessage::NestedStatusNotJson {
                     root: root.clone(),
                     cause: "expected value at line 1".into(),
                 },
-                "`winter status --json` in the nested workspace at /ws/alpha/child did not write JSON: expected value at line 1",
+                "`winter-workspace status --json` in the nested workspace at /ws/alpha/child did not write JSON: expected value at line 1",
             ),
             (
                 RepoMessage::NestedStatusShape {
                     root: root.clone(),
                     detail: "projects is {}; expected array".into(),
                 },
-                "`winter status --json` in the nested workspace at /ws/alpha/child wrote an unexpected document: projects is {}; expected array",
+                "`winter-workspace status --json` in the nested workspace at /ws/alpha/child wrote an unexpected document: projects is {}; expected array",
             ),
             (
                 RepoMessage::NestedConfigUnreadable {

@@ -37,10 +37,10 @@ existing environments, read `winter-workspace context setup`.
 
 ## A nested project
 
-The worktree of a project that declares `nested` is a workspace of its own. Delegation uses the separate `winter`
-executable on `PATH`:
+The worktree of a project that declares `nested` is a workspace of its own. A nested workspace is driven by the
+`winter-workspace` found on `PATH`, through its `status --json`, `setup`, and `env destroy`:
 
-1. Verify it: `winter status --json`, run there, must report that directory as its workspace root.
+1. Verify it: `winter-workspace status --json`, run there, must report that directory as its workspace root.
 2. Write its `.winter/config.local.toml` in one locked update:
    - `base_port`: split the environment's port band into equal slices, one for the parent and one for each nested
      project in configuration order. Use the start of the project's own slice.
@@ -51,7 +51,7 @@ executable on `PATH`:
 
    Every other key and comment is kept, and a key no longer delegated or inherited stays. A changed `base_port` is
    reported before the file is written.
-3. Run `winter setup` there, without a target, streaming its output. It creates no nested feature environment.
+3. Run `winter-workspace setup` there, without a target, streaming its output. It creates no nested feature environment.
 
 The child configuration is not written and the delegated setup does not run when verification fails, configuration
 is not TOML, the nested workspace needs more ports than its slice holds (`(envs_per_workspace + 1) x ports_per_env`),

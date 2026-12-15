@@ -16,9 +16,9 @@ whole workspace. A matched worktree that is missing on disk, or is no git reposi
 
 ## Nested workspaces
 
-A worktree of a project declared `nested = true` holds a workspace of its own. For each such row, `winter status
---json` is run in the worktree, after the worktrees of every environment are probed and at most 8 at once, with the
-`winter` found on `PATH`. A nested workspace that cannot be read is reported on its own row; the other rows and the
+A worktree of a project declared `nested = true` holds a workspace of its own. For each such row, `winter-workspace
+status --json` is run in the worktree, after the worktrees of every environment are probed and at most 8 at once, with
+the `winter-workspace` found on `PATH`. A nested workspace that cannot be read is reported on its own row; the other rows and the
 command go on.
 
 In the text, each such row has a line under its environment's table, which counts the environments the nested workspace

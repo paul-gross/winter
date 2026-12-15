@@ -310,7 +310,8 @@ fn read_line_number(pairs: &[(String, Value)]) -> Option<i64> {
     }
 }
 
-/// `text` split into lines at the boundaries the usual line-break characters; no line keeps its ending.
+/// `text` split into lines at each of `\n`, `\r`, `\r\n`, `\v`, `\f`, `\x1c` to `\x1e`, `\x85`, U+2028, and U+2029; no
+/// line keeps its ending, and no empty line follows a final one.
 pub(crate) fn lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;

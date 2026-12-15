@@ -20,7 +20,7 @@ mod stand_in_git;
 
 use in_process::{Ended, InProcess};
 
-/// The v1 status schema, byte for byte.
+/// The v1 status schema the documents are checked against.
 const SCHEMA: &str = include_str!("data/status-v1.json");
 
 fn schema() -> Value {
@@ -629,7 +629,7 @@ fn a_refused_event_ends_the_run_with_no_document() {
 
 /// A workspace of the environments given, with the projects `api`, declared nested, and `web`. Each
 /// worktree of `api` ignores `.winter/`, where its nested workspace keeps its configuration, and a stand-in
-/// `winter` notes each start and writes the document the test left for the directory it is started in.
+/// `winter-workspace` notes each start and writes the document the test left for the directory it is started in.
 struct Nested {
     tree: TempTree,
     root: PathBuf,
@@ -656,8 +656,8 @@ impl Nested {
             "#!/bin/sh\npwd -P >>'{}'\ncat .winter/document\n",
             tree.root().join("calls/winter").display()
         );
-        tree.executable(&tree.root().join("bin/winter"), &script)
-            .expect("a stand-in winter");
+        tree.executable(&tree.root().join("bin/winter-workspace"), &script)
+            .expect("a stand-in winter-workspace");
         Self { tree, root }
     }
 
@@ -773,7 +773,7 @@ fn a_nested_workspace_without_a_config_is_unreadable_on_its_row_alone_and_exits_
     fixture.child("beta", json!([]));
     let child = fixture.path("alpha/api");
     let message = format!(
-        "nested workspace at {child} has no .winter/config.toml; refusing to run winter there"
+        "nested workspace at {child} has no .winter/config.toml; refusing to run winter-workspace there"
     );
 
     let (document, ended) = fixture.document();

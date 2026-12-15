@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/paul-gross/winter/blob/master/tools/winter-cli/schemas/ws-status-v1.json",
+  "$id": "https://github.com/paul-gross/winter/blob/master/crates/core/tests/data/status-v1.json",
   "title": "StatusSnapshot",
   "description": "JSON output of `winter status --json` (schema_version 1). All diagnostics go to stderr; this document appears on stdout only.",
   "type": "object",
@@ -208,7 +208,7 @@
         },
         "unpushed": {
           "type": "boolean",
-          "description": "true when the nested workspace holds work that exists nowhere else, at any depth; the rule is in the status reference. Does not change the status exit code; ws destroy refuses on it without --force."
+          "description": "true when the nested workspace holds work that exists nowhere else, at any depth; the rule is in the status reference. Does not change the status exit code; env destroy refuses on it without --force."
         },
         "error": {
           "type": ["string", "null"],

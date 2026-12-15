@@ -3,7 +3,7 @@
 //! run in a verified child.
 //!
 //! The environment comes from the snapshot of the invocation and the tracer port alone. [`Nesting`] reads the
-//! files of a child and starts its `winter` through the ports it is handed; it writes nothing itself.
+//! files of a child and starts its `winter-workspace` through the ports it is handed; it writes nothing itself.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -114,7 +114,7 @@ pub fn child_environment(
 /// The nested calls of one invocation. One value serves every such call, across the threads of a fan-out, and
 /// remembers which roots a status read has verified; nothing is remembered beyond it.
 ///
-/// Every method that starts the child's `winter` first runs the preflight, which starts nothing: this
+/// Every method that starts the child's `winter-workspace` first runs the preflight, which starts nothing: this
 /// invocation's own root must not be on the chain it was started with, nor must the child's root, and the child
 /// must hold `.winter/config.toml`. Every failure is a [`RepoError`] whose `cwd` is the child's root.
 pub struct Nesting<'p> {
@@ -160,7 +160,7 @@ impl<'p> Nesting<'p> {
         self.read_status(root, resolved).map(drop)
     }
 
-    /// Runs `winter` with `args` in the nested workspace at `root`, once [`Nesting::ensure_verified`] passes for
+    /// Runs `winter-workspace` with `args` in the nested workspace at `root`, once [`Nesting::ensure_verified`] passes for
     /// it. The arguments reach the child as given, through no shell. Its stdout and stderr are one stream, handed
     /// to `line` a line at a time as it arrives, decoded with invalid bytes replaced. Answers the exit code, or
     /// minus the number of the signal that ended the child; a child that ends in failure is not an error here.
@@ -248,7 +248,7 @@ impl<'p> Nesting<'p> {
         self.verified.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `winter status --json` in `root` and answers its document, once that has the shape of schema
+    /// Runs `winter-workspace status --json` in `root` and answers its document, once that has the shape of schema
     /// version 1 and reports `resolved` as its root; `resolved` is then verified. Exit 1 is how a status with
     /// something to report ends, so it is read as exit 0 is.
     fn read_status(&self, root: &Path, resolved: PathBuf) -> Result<Value, Box<RepoError>> {
@@ -291,7 +291,7 @@ impl<'p> Nesting<'p> {
         self.start(root, &args, |call| self.ports.programs.run(call))
     }
 
-    /// Starts `winter` with `args` in `root` the way `how` does, with the environment of a child, the stdin of
+    /// Starts `winter-workspace` with `args` in `root` the way `how` does, with the environment of a child, the stdin of
     /// the invocation, and no timeout.
     fn start<T>(
         &self,
@@ -307,7 +307,7 @@ impl<'p> Nesting<'p> {
             .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
             .collect();
         how(&Call {
-            program: Program::Winter,
+            program: Program::Workspace,
             args,
             cwd: root,
             timeout: None,
@@ -318,7 +318,7 @@ impl<'p> Nesting<'p> {
             interrupts: None,
         })
         .map_err(|error| {
-            let mut command = Program::Winter.name().to_owned();
+            let mut command = Program::Workspace.name().to_owned();
             for arg in args {
                 command.push(' ');
                 command.push_str(&arg.to_string_lossy());
@@ -420,7 +420,7 @@ fn status_failed(root: &Path, finished: &Finished) -> Box<RepoError> {
         message: RepoMessage::NestedStatusFailed {
             root: root.to_owned(),
         },
-        program: Some(Program::Winter.name().to_owned()),
+        program: Some(Program::Workspace.name().to_owned()),
         subcommand: args.next(),
         args: args.collect(),
         cwd: Some(root.to_owned()),
@@ -469,7 +469,7 @@ mod tests {
             .collect();
         OsPrograms::new(&snapshot, false)
             .composed(&Call {
-                program: Program::Winter,
+                program: Program::Workspace,
                 args: &[],
                 cwd: Path::new("/child"),
                 timeout: None,
@@ -498,7 +498,7 @@ mod tests {
 
     impl Recording {
         fn note(&self, call: &Call<'_>) {
-            assert_eq!(call.program, Program::Winter);
+            assert_eq!(call.program, Program::Workspace);
             self.0.lock().expect("the calls").push((
                 call.args.iter().map(|&arg| arg.to_owned()).collect(),
                 call.cwd.to_owned(),

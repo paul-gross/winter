@@ -1,5 +1,5 @@
 //! The nested step of `env create <env>` and `setup --all`, with real git, a nested project that is cloned from
-//! a fixture remote, and a stand-in `winter` in the `bin/` of the isolated tree.
+//! a fixture remote, and a stand-in `winter-workspace` in the `bin/` of the isolated tree.
 
 use std::fs;
 use std::path::PathBuf;
@@ -65,7 +65,7 @@ fn fixture(
         builder = builder.remote(name, vec![seed]).project(name);
     }
     builder.build().expect("a workspace");
-    stand_in_winter(&tree);
+    stand_in_workspace(&tree);
     tree
 }
 
@@ -80,9 +80,9 @@ fn one_child() -> TempTree {
     )
 }
 
-/// A `winter` that notes each start, answers a status read with the root it runs in, or the one in the file
+/// A `winter-workspace` that notes each start, answers a status read with the root it runs in, or the one in the file
 /// `reported`, and ends a `setup` with the code in the file `ending`.
-fn stand_in_winter(tree: &TempTree) {
+fn stand_in_workspace(tree: &TempTree) {
     let root = tree.root().display();
     let script = format!(
         "#!/bin/sh\n\
@@ -97,8 +97,8 @@ fn stand_in_winter(tree: &TempTree) {
          echo child-init\n\
          exit \"$(cat '{root}/ending' 2>/dev/null || echo 0)\"\n"
     );
-    tree.executable(&tree.root().join("bin/winter"), &script)
-        .expect("a stand-in winter");
+    tree.executable(&tree.root().join("bin/winter-workspace"), &script)
+        .expect("a stand-in winter-workspace");
 }
 
 /// Each start of the stand-in, as `<directory>|<arguments>`.
@@ -210,7 +210,7 @@ fn a_nested_project_is_delegated_to_and_then_reconciled() {
     );
     let rows = of(&events, "child");
     assert_eq!(rows[1]["location"], json!(path(&tree, "alpha/child")));
-    assert_eq!(rows[2]["command"], "winter setup");
+    assert_eq!(rows[2]["command"], "winter-workspace setup");
     assert_eq!(rows[3]["line"], "child-init");
     assert_eq!(rows[4]["returncode"], 0);
     let mut expected = table(PARENT_GIT);
@@ -242,7 +242,7 @@ fn a_repeat_reports_no_write_and_reconciles_the_child_again() {
     assert!(
         ended
             .stdout
-            .contains("[child] $ winter setup\n[child] child-init\n"),
+            .contains("[child] $ winter-workspace setup\n[child] child-init\n"),
         "{}",
         ended.stdout
     );
@@ -636,7 +636,7 @@ fn a_child_init_that_fails_fails_its_repository_and_the_others_go_on() {
 
     assert_eq!(
         message(&tree, &events, "child"),
-        "nested `winter setup` exited with code 1 (failed at nested)"
+        "nested `winter-workspace setup` exited with code 1 (failed at nested)"
     );
     assert_eq!(
         kinds(&events, "web"),
@@ -650,7 +650,7 @@ fn a_child_init_that_fails_fails_its_repository_and_the_others_go_on() {
 }
 
 #[test]
-fn a_failing_command_of_the_nested_project_starts_no_winter() {
+fn a_failing_command_of_the_nested_project_starts_no_nested_workspace() {
     let tree = fixture(
         PARENT,
         &project("child", "nested = true\ncmd = ['false']\n"),
@@ -666,7 +666,7 @@ fn a_failing_command_of_the_nested_project_starts_no_winter() {
 }
 
 #[test]
-fn bare_init_starts_no_winter_and_loads_the_nested_project_as_no_extension() {
+fn bare_init_starts_no_nested_workspace_and_loads_the_nested_project_as_no_extension() {
     let tree = one_child();
 
     InProcess::in_tree(&tree, &["setup", "--json"])

@@ -1632,7 +1632,7 @@ mod tests {
 
     impl RunPrograms for Gated {
         fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
-            assert_eq!(call.program, Program::Winter);
+            assert_eq!(call.program, Program::Workspace);
             let name = call.cwd.file_name().expect("a repository");
             let position: usize = name.to_str().expect("text")[1..].parse().expect("a number");
             let mut reads = self.reads.lock().expect("the reads");

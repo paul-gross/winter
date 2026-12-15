@@ -1,5 +1,5 @@
 {"target":"alpha","type":"target_started"}
-{"action":"worktree_created","detail":"","location":"<ROOT>/workspace/alpha/api","repo":"api","type":"repo_action"}
 {"action":"worktree_created","detail":"","location":"<ROOT>/workspace/alpha/lab","repo":"lab","type":"repo_action"}
-{"error":"nested workspace at <ROOT>/workspace/alpha/lab has no .winter/config.toml; refusing to run winter there\n  cwd: <ROOT>/workspace/alpha/lab (failed at nested)","repo":"lab","type":"repo_error"}
+{"action":"worktree_created","detail":"","location":"<ROOT>/workspace/alpha/api","repo":"api","type":"repo_action"}
+{"error":"nested workspace at <ROOT>/workspace/alpha/lab has no .winter/config.toml; refusing to run winter-workspace there\n  cwd: <ROOT>/workspace/alpha/lab (failed at nested)","repo":"lab","type":"repo_error"}
 {"success":false,"target":"alpha","type":"target_completed"}

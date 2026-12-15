@@ -1,4 +1,4 @@
-//! `destroy` of an environment that holds nested workspaces, against the host's git and a stand-in `winter`
+//! `destroy` of an environment that holds nested workspaces, against the host's git and a stand-in `winter-workspace`
 //! that answers each status read and each retiring command: what refuses the teardown, what `force` does and
 //! does not bypass, what a dry run previews, and what is run in a child.
 
@@ -42,7 +42,7 @@ struct Fixture {
 }
 
 /// A workspace whose environment `alpha` holds a worktree of the plain project `api` and of the nested projects
-/// `child` and `other`, with a stand-in `winter` whose status read of each holds nothing.
+/// `child` and `other`, with a stand-in `winter-workspace` whose status read of each holds nothing.
 fn fixture() -> Fixture {
     let tree = TempTree::new().expect("an isolated tree");
     let mut config = String::new();
@@ -85,8 +85,8 @@ fn fixture() -> Fixture {
         documents = documents.display(),
         exits = exits.display(),
     );
-    tree.executable(&tree.root().join("bin/winter"), &script)
-        .expect("a stand-in winter");
+    tree.executable(&tree.root().join("bin/winter-workspace"), &script)
+        .expect("a stand-in winter-workspace");
     let fixture = Fixture { tree, root };
     for name in ["child", "other"] {
         fixture.holds(name, json!([]), json!([]));
@@ -94,8 +94,8 @@ fn fixture() -> Fixture {
     fixture
 }
 
-/// The arguments of every program call, in order, a `winter` call marked as one, and the return of each
-/// streamed `winter` call.
+/// The arguments of every program call, in order, a `winter-workspace` call marked as one, and the return of each
+/// streamed `winter-workspace` call.
 struct Recording(OsPrograms, Arc<Mutex<Vec<String>>>);
 
 impl Recording {
@@ -106,7 +106,7 @@ impl Recording {
             .map(|&arg| OsStr::to_string_lossy(arg))
             .collect();
         let program = match call.program {
-            Program::Winter => "winter ",
+            Program::Workspace => "winter-workspace ",
             _ => "",
         };
         let line = format!("{program}{}", args.join(" "));
@@ -123,14 +123,14 @@ impl RunPrograms for Recording {
     fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
         self.note(call);
         let exit = self.0.stream(call, line);
-        if matches!(call.program, Program::Winter) {
+        if matches!(call.program, Program::Workspace) {
             self.1.lock().expect("the calls").push(RETURNED.to_owned());
         }
         exit
     }
 }
 
-/// The entry of [`Recording`] for a `winter` call that has ended.
+/// The entry of [`Recording`] for a `winter-workspace` call that has ended.
 const RETURNED: &str = "returned";
 
 struct Ran {
@@ -151,10 +151,10 @@ impl Ran {
             .collect()
     }
 
-    fn winter_calls(&self) -> Vec<&str> {
+    fn workspace_calls(&self) -> Vec<&str> {
         self.calls
             .iter()
-            .filter(|call| call.starts_with("winter "))
+            .filter(|call| call.starts_with("winter-workspace "))
             .map(String::as_str)
             .collect()
     }
@@ -333,7 +333,7 @@ impl Fixture {
             "{:?}",
             ran.calls
         );
-        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
+        assert_eq!(ran.workspace_calls(), ["winter-workspace status --json"; 2]);
     }
 }
 
@@ -434,7 +434,10 @@ fn force_destroys_the_child_envs_that_hold_work_and_its_preview_destroys_none() 
 
         assert!(preview.success, "{changes}: {:?}", preview.events);
         assert_eq!(preview.errors(), []);
-        assert_eq!(preview.winter_calls(), ["winter status --json"; 2]);
+        assert_eq!(
+            preview.workspace_calls(),
+            ["winter-workspace status --json"; 2]
+        );
 
         let ran = f.destroy(true, false);
 
@@ -460,7 +463,7 @@ fn a_child_that_reports_another_root_keeps_the_environment_even_under_force() {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(errors[0].0, "child");
         let mismatch = format!(
-            "nested workspace state — winter in {} resolved workspace {}, not the nested workspace; \
+            "nested workspace state — winter-workspace in {} resolved workspace {}, not the nested workspace; \
              refusing to run it",
             f.root.join("alpha/child").display(),
             elsewhere.display(),
@@ -481,7 +484,7 @@ fn a_child_that_reports_another_root_keeps_the_environment_even_under_force() {
             "{:?}",
             ran.calls
         );
-        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
+        assert_eq!(ran.workspace_calls(), ["winter-workspace status --json"; 2]);
     }
 }
 
@@ -530,10 +533,10 @@ fn every_child_is_read_before_anything_is_destroyed_or_removed() {
     let last_read = ran
         .calls
         .iter()
-        .rposition(|call| call == "winter status --json")
+        .rposition(|call| call == "winter-workspace status --json")
         .expect("a status read");
     let removal = position("worktree remove").expect("a removal");
-    let first_destroy = position("winter env destroy").expect("a child destroy");
+    let first_destroy = position("winter-workspace env destroy").expect("a child destroy");
     assert!(last_read < first_destroy, "{:?}", ran.calls);
     assert!(first_destroy < removal, "{:?}", ran.calls);
 }
@@ -566,9 +569,12 @@ fn each_child_env_is_destroyed_and_the_services_stopped_before_anything_is_remov
     );
     let root = f.root.join("alpha/child");
     let commands = [
-        ("winter env destroy a", "env destroy a"),
-        ("winter env destroy b", "env destroy b"),
-        ("winter service down workspace", "service down workspace"),
+        ("winter-workspace env destroy a", "env destroy a"),
+        ("winter-workspace env destroy b", "env destroy b"),
+        (
+            "winter-workspace service down workspace",
+            "service down workspace",
+        ),
     ];
     let mut expected = Vec::new();
     for (command, args) in commands {
@@ -646,7 +652,10 @@ fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force()
         &ran,
         &before,
         &[
-            ("child", "nested `winter env destroy a` exited with code 1"),
+            (
+                "child",
+                "nested `winter-workspace env destroy a` exited with code 1",
+            ),
             (
                 "alpha",
                 "aborting destroy — a nested env could not be destroyed; keeping the env.",
@@ -713,7 +722,7 @@ fn services_that_cannot_be_stopped_keep_the_environment_even_under_force() {
         &[
             (
                 "child",
-                "nested `winter service down workspace` exited with code 1",
+                "nested `winter-workspace service down workspace` exited with code 1",
             ),
             (
                 "alpha",
@@ -865,7 +874,7 @@ fn a_dry_run_previews_each_child_env_then_the_service_stop_before_the_worktrees(
         f.starts(),
         [f.status_start("child"), f.status_start("other")]
     );
-    assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
+    assert_eq!(ran.workspace_calls(), ["winter-workspace status --json"; 2]);
     assert_eq!(f.files(), before);
 }
 
@@ -931,7 +940,7 @@ fn a_provider_configuration_that_cannot_be_looked_at_fails_the_preview_and_keeps
             errors[0].1.contains(&provider.display().to_string()),
             "{errors:?}"
         );
-        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
+        assert_eq!(ran.workspace_calls(), ["winter-workspace status --json"; 2]);
         assert_eq!(f.files(), before);
     }
 }
@@ -946,7 +955,7 @@ fn a_child_configuration_that_is_not_toml_does_not_fail_the_preview_of_its_servi
     // The audit reads the configuration of each child as it reads its status, so the file of `child` goes bad
     // at the status read of `other`, which comes after.
     let local = f.child_root("child").join(".winter/config.local.toml");
-    let script = f.tree.root().join("bin/winter");
+    let script = f.tree.root().join("bin/winter-workspace");
     let spoil = format!(
         "#!/bin/sh\n[ \"${{PWD##*/}}\" = other ] && printf 'not toml' >'{}'\n",
         local.display()

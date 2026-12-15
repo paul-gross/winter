@@ -1,5 +1,5 @@
 {"target":"alpha","type":"target_started"}
 {"action":"worktree_created","detail":"","location":"<ROOT>/workspace/alpha/lab","repo":"lab","type":"repo_action"}
 {"action":"worktree_created","detail":"","location":"<ROOT>/workspace/alpha/api","repo":"api","type":"repo_action"}
-{"error":"this winter resolved workspace <ROOT>/workspace, which an enclosing nested call already runs in; refusing to run the nested workspace at <ROOT>/workspace/alpha/lab from it\n  cwd: <ROOT>/workspace/alpha/lab (failed at nested)","repo":"lab","type":"repo_error"}
+{"error":"this winter-workspace resolved workspace <ROOT>/workspace, which an enclosing nested call already runs in; refusing to run the nested workspace at <ROOT>/workspace/alpha/lab from it\n  cwd: <ROOT>/workspace/alpha/lab (failed at nested)","repo":"lab","type":"repo_error"}
 {"success":false,"target":"alpha","type":"target_completed"}

@@ -186,7 +186,7 @@ pub(crate) fn retire_envs(
             let destroyed = call(
                 nesting,
                 child,
-                &format!("winter env destroy {env}"),
+                &format!("winter-workspace env destroy {env}"),
                 &forwarded.destroy_args(env),
                 &format!("nested env {env}"),
                 sink,
@@ -213,7 +213,7 @@ pub(crate) fn stop_services(
     sink: &mut dyn FnMut(InitEvent),
 ) -> bool {
     const CONTEXT: &str = "nested workspace services";
-    let command = format!("winter {}", SERVICE_DOWN.join(" "));
+    let command = format!("winter-workspace {}", SERVICE_DOWN.join(" "));
     let mut stopped = true;
     for child in children {
         let repo = &child.project.common.name;
@@ -244,7 +244,7 @@ pub(crate) fn stop_services(
     stopped
 }
 
-/// Runs `winter` with `args` in `child`, between the start and the completion of `command`, with its lines as
+/// Runs `winter-workspace` with `args` in `child`, between the start and the completion of `command`, with its lines as
 /// they arrive. Answers whether it exited 0. A call that cannot be made has no completion, and its error
 /// follows `context`.
 fn call(
@@ -333,7 +333,7 @@ mod tests {
         }
 
         fn stream(&self, _: &Call<'_>, _: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
-            Err(StreamError::Start(io::Error::other("no winter")))
+            Err(StreamError::Start(io::Error::other("no winter-workspace")))
         }
     }
 
@@ -442,9 +442,9 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "web $ winter env destroy a",
+                "web $ winter-workspace env destroy a",
                 "web error: nested env a",
-                "web $ winter service down workspace",
+                "web $ winter-workspace service down workspace",
                 "web error: nested workspace services",
                 "api error: nested workspace services",
             ]

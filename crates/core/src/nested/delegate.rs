@@ -13,7 +13,7 @@ use crate::workspace_files::{CONFIG_FILE, LOCAL_CONFIG_FILE};
 use super::{Nesting, config_unreadable, refusal, unreadable};
 
 /// The command of the child's reconciliation, as its events and its failure name it.
-const CHILD_INIT: &str = "winter setup";
+const CHILD_INIT: &str = "winter-workspace setup";
 /// The outer local keys a child inherits when its entry names none.
 const INHERITED_BY_DEFAULT: &str = "git";
 
@@ -118,7 +118,7 @@ fn layered(committed: &toml::Table, local_after: &toml::Table, key: &str, defaul
 
 /// The nested step of one env worktree: verifies the child workspace at `root`, writes the values the parent
 /// delegates and the settings it passes down into the child's local configuration, and runs the child's bare
-/// `winter setup`.
+/// `winter-workspace setup`.
 ///
 /// `project` declares `nested`, and the index of `env` is the one the state file of `workspace` records by now.
 /// A refusal writes nothing and starts no `setup`. A slice that moves is reported before the write.
@@ -390,7 +390,7 @@ fn written_detail(
     detail
 }
 
-/// Runs the child's bare `winter setup`, handing each of its lines to `sink`.
+/// Runs the child's bare `winter-workspace setup`, handing each of its lines to `sink`.
 fn child_init(
     nesting: &Nesting<'_>,
     repo: &str,
