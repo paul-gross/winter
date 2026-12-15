@@ -16,7 +16,7 @@ pub(crate) const SUPPORTED_VERSION: i64 = 1;
 
 /// Where an action or observation applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Scope {
+pub enum Scope {
     Workspace,
     Environment,
     Worktree,

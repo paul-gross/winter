@@ -19,9 +19,10 @@ use super::widgets::{
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
-use super::detail::{StandaloneDetail, TableTarget, WorktreeDetail};
+use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
+use super::selection::FocusIdentity;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
 use super::work::{Done, Outcome, Work, WorkKind};
@@ -434,31 +435,19 @@ impl WorkspaceScreen {
         }
     }
 
-    fn open(&self) -> Transition {
+    /// What the cursor names, from the snapshot shown: logical identities only, never the row or column offsets
+    /// they were found at.
+    fn focused(&self) -> FocusIdentity {
         let Some(o) = self.overview() else {
-            return Transition::Stay;
+            return FocusIdentity::None;
         };
         if self.focus == Focus::Table {
             return o
                 .table
                 .get(self.table_cursor)
-                .map_or(Transition::Stay, |row| {
-                    let standalone_start = o
-                        .table
-                        .len()
-                        .saturating_sub(o.workspace.config.standalone_repositories.len());
-                    let target = if self.table_cursor == 0 {
-                        TableTarget::Root
-                    } else if self.table_cursor < standalone_start {
-                        TableTarget::Implicit
-                    } else {
-                        TableTarget::Standalone
-                    };
-                    Transition::Push(Box::new(StandaloneDetail::for_target(
-                        row.name.clone(),
-                        Arc::clone(&self.launch),
-                        target,
-                    )))
+                .map_or(FocusIdentity::None, |row| FocusIdentity::Table {
+                    name: row.name.clone(),
+                    kind: row.kind,
                 });
         }
         let (row, col) = self.grid_cursor;
@@ -477,14 +466,37 @@ impl WorkspaceScreen {
             ),
             _ => (None, None),
         };
-        match env {
-            Some(env) => Transition::Push(Box::new(WorktreeDetail::new(
+        match (env, project) {
+            (Some(env), Some(project)) => FocusIdentity::Worktree {
+                environment: env.name.clone(),
+                repository: project.name.clone(),
+            },
+            (Some(env), None) => FocusIdentity::Environment {
+                environment: env.name.clone(),
+            },
+            (None, Some(_)) => FocusIdentity::Workspace,
+            (None, None) => FocusIdentity::None,
+        }
+    }
+
+    fn open(&self) -> Transition {
+        match self.focused() {
+            FocusIdentity::Table { name, kind } => Transition::Push(Box::new(
+                StandaloneDetail::for_target(name, Arc::clone(&self.launch), kind),
+            )),
+            FocusIdentity::Worktree {
+                environment,
+                repository,
+            } => Transition::Push(Box::new(WorktreeDetail::new(
                 next_screen_id(),
-                &env.name,
-                project.map_or("", |p| p.name.as_str()),
+                &environment,
+                &repository,
                 Arc::clone(&self.launch),
             ))),
-            None => Transition::Stay,
+            FocusIdentity::Environment { environment } => Transition::Push(Box::new(
+                WorktreeDetail::new(next_screen_id(), &environment, "", Arc::clone(&self.launch)),
+            )),
+            FocusIdentity::Workspace | FocusIdentity::None => Transition::Stay,
         }
     }
 }
@@ -753,6 +765,10 @@ impl Screen for WorkspaceScreen {
     }
     fn kind(&self) -> ScreenKind {
         ScreenKind::Workspace
+    }
+
+    fn focus_identity(&self) -> FocusIdentity {
+        self.focused()
     }
 
     fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
@@ -1305,6 +1321,7 @@ mod tests {
         Read::Ok(Probed {
             row: r,
             unborn: false,
+            identity: crate::status::HeadIdentity::default(),
         })
     }
 

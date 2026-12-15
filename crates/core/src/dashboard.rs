@@ -46,6 +46,7 @@ pub(crate) mod keys;
 pub(crate) mod plugin_manifest;
 pub(crate) mod plugins;
 mod programs;
+pub(crate) mod selection;
 mod services;
 mod tabs;
 pub(crate) mod terminal;
@@ -724,6 +725,12 @@ pub(crate) trait Screen {
     fn id(&self) -> u64;
 
     fn kind(&self) -> ScreenKind;
+
+    /// What the focused area of the screen names, from the snapshot the screen shows; none while it has none.
+    #[allow(dead_code, reason = "focus bindings read it")]
+    fn focus_identity(&self) -> selection::FocusIdentity {
+        selection::FocusIdentity::None
+    }
 
     /// Changes in the visible body independent of input, completions and the footer.
     fn needs_redraw(&mut self, _last: Duration, _now: Duration) -> bool {
