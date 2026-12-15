@@ -1,8 +1,8 @@
 # Standards
 
-The rules Rust code and tests in this repository are held to, and which of them a check enforces.
+The rules finished code and tests are held to. Back to the [context root](../index.md).
 
-| Document                   | Read when                                                     |
-| -------------------------- | ------------------------------------------------------------- |
-| [rust.md](./rust.md)       | You write or review Rust in the library or the binary, including worker diagnostics. |
-| [testing.md](./testing.md) | You plan or write a test, including [provider or OS-host fixtures](./testing.md#choosing-provider-and-host-fixtures), or determine permitted host access. |
+| Document                   | Read when                                                                                |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| [rust.md](./rust.md)       | You write or review Rust in the library or the binary.                                   |
+| [testing.md](./testing.md) | You plan, write, or review a test: its tier, fixtures, and clock, and what it may touch. |

@@ -1,18 +1,11 @@
 # Contributor context
 
-What a contributor reads before changing this repository.
+What a contributor reads to change this repository. The standing rules in [AGENTS.md](../AGENTS.md) come first.
 
-## Read the repository entrypoint first
-
-If you entered here without opening [AGENTS.md](../AGENTS.md) from this checkout, read it now before following any
-route below, including for verification planning. It owns the standing safety rules; this index does not replace it.
-Return here after that read.
-
-## Choose an area
-
-| Area                                    | Read when                                                                   |
-| --------------------------------------- | --------------------------------------------------------------------------- |
-| [architecture](./architecture/index.md) | You locate or plan code or test scaffolding, or need to know where a change belongs. |
-| [standards](./standards/index.md)       | You plan or write tests, or need the rules that Rust code and tests are held to. |
-| [tooling](./tooling/index.md)           | You need to run something: the bootstrap, a gate, the formatter.            |
-| [verification](./verification/index.md) | You verify a feature or recovery behavior: select and follow its matrix methods, including manual exercises, not automated tests alone. |
+| Area                                    | Read when                                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [architecture](./architecture/index.md) | You plan a change or its tests and need to know where it goes and what may depend on what. |
+| [workflows](./workflows/index.md)       | You add a command, a domain module, an error, or a dependency.                             |
+| [standards](./standards/index.md)       | You write or review Rust or tests.                                                         |
+| [verification](./verification/index.md) | You plan or report how a change is verified, or want to see it work by running the binary. |
+| [tooling](./tooling/index.md)           | You set up a checkout, run a gate, or read a gate failure.                                 |

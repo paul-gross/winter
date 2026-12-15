@@ -1,6 +1,6 @@
 # Tooling
 
-The commands a contributor runs in a checkout.
+The commands a contributor runs in a checkout. Back to the [context root](../index.md).
 
 | Document                           | Read when                                                  |
 | ---------------------------------- | ---------------------------------------------------------- |
