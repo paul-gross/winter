@@ -38,7 +38,7 @@ pub enum Termination {
         help: String,
     },
     Command(Box<CommandError>),
-    /// `ws status` could not collect its snapshot.
+    /// `status` could not collect its snapshot.
     StatusCollection(Box<StatusCollectionError>),
     Config(Box<ConfigError>),
     /// A program run on a repository failed; the diagnostic is the message and the details of the call.
@@ -182,10 +182,8 @@ pub enum UsageError {
 /// A rule of option combination that a command enforces after parsing.
 #[derive(Debug, thiserror::Error)]
 pub enum UsageRule {
-    #[error("--force only applies with --freeze")]
-    ForceWithoutFreeze,
-    #[error("--autostash does not apply with --freeze")]
-    AutostashWithFreeze,
+    #[error("provision clean needs --confirm-clean or --dry-run")]
+    UnconfirmedCleanup,
 }
 
 /// A selection a command refuses: a pattern, or a combination of the modes it selects by.
@@ -474,7 +472,7 @@ pub enum DashboardError {
     Terminal(#[source] std::io::Error),
 }
 
-/// A refusal of `provision` or `clean` before any phase starts.
+/// A refusal of `provision` or `provision clean` before any phase starts.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProvisionCommandError {
     #[error("--reset and --destroy are mutually exclusive")]
@@ -520,7 +518,7 @@ pub enum ProvisionCommandError {
         given: Stage,
     },
     #[error(
-        "environment {env} does not exist (expected {}); run `winter ws init {env}`",
+        "environment {env} does not exist (expected {}); run `winter-workspace env create {env}`",
         .path.display()
     )]
     EnvMissing { env: String, path: PathBuf },
@@ -564,7 +562,7 @@ fn named(name: &Option<String>) -> String {
         .unwrap_or_default()
 }
 
-/// Any failure while `ws status` collects its snapshot: a command error, a configuration error, a repo error, or
+/// Any failure while `status` collects its snapshot: a command error, a configuration error, a repo error, or
 /// an unexpected one. Its text is that of the failure.
 #[derive(Debug, thiserror::Error)]
 #[error("{source}")]
@@ -1353,7 +1351,7 @@ pub enum RepoMessage {
     #[error("unresolvable ref {} at {}: not a branch, tag, or commit SHA", repr(.r#ref), .path.display())]
     UnresolvableRef { r#ref: String, path: PathBuf },
     #[error(
-        "refusing to re-pin {}: working tree has uncommitted changes; commit or stash first (or run `winter ws fetch {name}` to sync refs)",
+        "refusing to re-pin {}: working tree has uncommitted changes; commit or stash first (or run `winter-workspace fetch --standalone` to sync refs)",
         repr(.name)
     )]
     DirtyRePin { name: String },
@@ -1404,7 +1402,7 @@ pub enum RepoMessage {
         reason: UnsafeReason,
     },
     /// `path` is where the source checkout of the project `name` would be.
-    #[error("source checkout missing at {}. Run `winter ws init` first.", .path.display())]
+    #[error("source checkout missing at {}. Run `winter-workspace setup` first.", .path.display())]
     SourceCheckoutMissing { name: String, path: PathBuf },
     /// `path` is the checkout of the repository `name`, and git does not take it for a repository of its own.
     #[error("checkout at {} is not a git repository", .path.display())]
@@ -1881,14 +1879,14 @@ mod tests {
 
     fn usage_of_index() -> Usage {
         Usage {
-            line: "Usage: winter-workspace ws index [OPTIONS] <NAME>".to_owned(),
-            help_command: "winter-workspace ws index --help".to_owned(),
+            line: "Usage: winter-workspace env index [OPTIONS] <NAME>".to_owned(),
+            help_command: "winter-workspace env index --help".to_owned(),
         }
     }
 
     fn usage_with(fault: ParseFault) -> UsageError {
         UsageError::Parse {
-            command_path: vec!["ws".to_owned(), "index".to_owned()],
+            command_path: vec!["env".to_owned(), "index".to_owned()],
             usage: usage_of_index(),
             fault,
         }
@@ -2256,7 +2254,7 @@ mod tests {
             assert!(error_line.contains(carried), "{name}: {diagnostic}");
             assert_eq!(*usage_line, usage.line, "{name}");
             assert!(
-                help_line.contains("winter-workspace ws index --help"),
+                help_line.contains("winter-workspace env index --help"),
                 "{name}: {diagnostic}"
             );
         }
@@ -3156,7 +3154,7 @@ mod tests {
             ),
             (
                 RepoMessage::DirtyRePin { name: "a".into() },
-                "refusing to re-pin 'a': working tree has uncommitted changes; commit or stash first (or run `winter ws fetch a` to sync refs)",
+                "refusing to re-pin 'a': working tree has uncommitted changes; commit or stash first (or run `winter-workspace fetch --standalone` to sync refs)",
             ),
             (
                 RepoMessage::NotPinned {
@@ -3467,7 +3465,7 @@ mod tests {
         assert_eq!(ending.exit_code(), 1);
         assert_eq!(
             ending.diagnostic().as_deref(),
-            Some("error: `ws clean --json` needs `--force` or `--dry-run`")
+            Some("error: `env clean --json` needs `--force` or `--dry-run`")
         );
     }
 
@@ -3549,11 +3547,11 @@ mod tests {
 
         assert_eq!(
             initialized.to_string(),
-            "/ws/.winter/config.toml already exists; run `winter-workspace ws init` to reconcile it"
+            "/ws/.winter/config.toml already exists; run `winter-workspace setup` to reconcile it"
         );
         assert_eq!(
             BootstrapError::JsonNeedsForce.to_string(),
-            "`ws prune --json` needs `--force` or `--dry-run`"
+            "`prune --json` needs `--force` or `--dry-run`"
         );
     }
 
@@ -3728,7 +3726,7 @@ mod tests {
                     name: "api".into(),
                     path: PathBuf::from("/ws/projects/api"),
                 },
-                "source checkout missing at /ws/projects/api. Run `winter ws init` first.",
+                "source checkout missing at /ws/projects/api. Run `winter-workspace setup` first.",
             ),
             (
                 RepoMessage::NotAWorktreeOf {
@@ -3871,30 +3869,22 @@ mod tests {
 
     #[test]
     fn a_usage_rule_renders_the_three_part_diagnostic() {
-        let usage = || Usage {
-            line: "usage: x".into(),
-            help_command: "x --help".into(),
+        let error = UsageError::Rule {
+            command_path: vec!["provision".into(), "clean".into()],
+            usage: Usage {
+                line: "Usage: winter-workspace provision clean <PATTERNS>...".into(),
+                help_command: "winter-workspace provision clean --help".into(),
+            },
+            rule: UsageRule::UnconfirmedCleanup,
         };
-        for (rule, text) in [
-            (
-                UsageRule::ForceWithoutFreeze,
-                "--force only applies with --freeze",
-            ),
-            (
-                UsageRule::AutostashWithFreeze,
-                "--autostash does not apply with --freeze",
-            ),
-        ] {
-            let error = UsageError::Rule {
-                command_path: vec![],
-                usage: usage(),
-                rule,
-            };
-            assert_eq!(
-                error.to_string(),
-                format!("{ERROR_MARKER}{text}\nusage: x\nFor help, run 'x --help'.")
-            );
-        }
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{ERROR_MARKER}provision clean needs --confirm-clean or --dry-run\n\
+                     Usage: winter-workspace provision clean <PATTERNS>...\n\
+                     For help, run 'winter-workspace provision clean --help'."
+            )
+        );
     }
 
     #[test]
@@ -3971,7 +3961,7 @@ mod tests {
                     env: "alpha".to_owned(),
                     path: PathBuf::from("/ws/alpha"),
                 },
-                "environment alpha does not exist (expected /ws/alpha); run `winter ws init alpha`",
+                "environment alpha does not exist (expected /ws/alpha); run `winter-workspace env create alpha`",
             ),
         ];
         for (error, text) in cases {

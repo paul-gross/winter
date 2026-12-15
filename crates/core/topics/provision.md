@@ -54,5 +54,8 @@ handler leaves every feature env unattempted. A missing `project` directory, or 
 also stops what comes after. Nothing a handler did is undone. Ctrl-C waits for the running command, starts nothing more,
 reports what was not attempted, and exits 1. Under `--dry-run` it ends the command at once.
 
-Read `winter-workspace context clean` for the commands that undo what handlers left behind, and
+To provision a feature environment named `clean`, use `winter-workspace provision -- clean`. The `--` passes `clean`
+as an environment name rather than selecting the cleanup subcommand.
+
+Read `winter-workspace context provision/clean` for running handlers' declared clean commands, and
 `winter-workspace context safety` before you use `--destroy` or `--reset`.

@@ -21,7 +21,7 @@ fn fixture() -> StackedEnvs {
 }
 
 fn restack(f: &StackedEnvs, args: &[&str]) -> Ended {
-    InProcess::new(&[&["ws", "restack"], args].concat())
+    InProcess::new(&[&["restack"], args].concat())
         .cwd(&f.root)
         .pinned(&f.tree.env())
         .run()
@@ -93,7 +93,7 @@ fn bad_ref_tokens_and_missing_workspace_return_errors_without_git() {
 
     let tree = TempTree::new().expect("an isolated tree");
     stand_in_git::record(&tree, "");
-    let termination = InProcess::new(&["ws", "restack", "upper", "main"])
+    let termination = InProcess::new(&["restack", "upper", "main"])
         .cwd(tree.root())
         .pinned(&tree.env())
         .run()
@@ -284,7 +284,7 @@ fn help_and_context_expose_chain_options_and_recovery() {
     for phrase in ["ENV", "BASE", "--cut", "--dry-run", "--json"] {
         assert!(help.stdout.contains(phrase), "{}", help.stdout);
     }
-    let topic = InProcess::new(&["context", "ws/restack"])
+    let topic = InProcess::new(&["context", "restack"])
         .cwd(&f.root)
         .pinned(&f.tree.env())
         .run();
@@ -411,7 +411,7 @@ fn failed_result_write_takes_precedence_over_success_and_reported() {
             f.commit_main("api", "new-main");
             stand_in_git::record(&f.tree, "if [ \"$1\" = rebase ]; then exit 1; fi");
         }
-        let mut args = vec!["ws", "restack", "upper", "lower", "main", "--json"];
+        let mut args = vec!["restack", "upper", "lower", "main", "--json"];
         if mode == "preview" {
             args.push("--dry-run");
         }

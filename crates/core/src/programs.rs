@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -248,6 +248,9 @@ impl Pacing {
     }
 }
 
+/// After the child writes the specified stdout suffix, obtain the final bytes to send.
+pub type InputAck<'a> = (&'a [u8], &'a dyn Fn() -> &'static [u8]);
+
 /// Starts programs.
 pub trait RunPrograms: Sync {
     /// The sleep and the draw a retried call paces itself with.
@@ -270,6 +273,15 @@ pub trait RunPrograms: Sync {
     /// An error when the program cannot be started or waited for, and one of kind `InvalidInput`, with nothing
     /// started, for [`Program::Argv`] without arguments and for [`Call::interrupts`] with [`Group::Inherit`].
     fn run(&self, call: &Call<'_>) -> io::Result<Finished>;
+
+    /// A captured run with explicit bytes instead of the call's stdin choice. With an acknowledgment,
+    /// input stays open after the first bytes until the child acknowledges them on stdout.
+    fn run_input(&self, _: &Call<'_>, _: &[u8], _: Option<InputAck<'_>>) -> io::Result<Finished> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "program byte input",
+        ))
+    }
 
     /// Delivers merged stdout and stderr live as byte lines, without newline delimiters. A final
     /// unterminated line is delivered too; bytes are not decoded. Completion retains code or signal.
@@ -461,15 +473,23 @@ fn child_environment<'s>(
     environment
 }
 
-impl RunPrograms for OsPrograms {
-    fn has_controlling_terminal(&self) -> bool {
-        self.has_controlling_terminal
-    }
-
-    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+impl OsPrograms {
+    fn capture(
+        &self,
+        call: &Call<'_>,
+        input: Option<(&[u8], Option<InputAck<'_>>)>,
+    ) -> io::Result<Finished> {
         refuse_inherited_deferral(call)?;
         let name = call.program.name();
         let mut command = self.command(call)?;
+        let input = if let Some((bytes, ack)) = input {
+            let (reader, writer) = io::pipe()?;
+            rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)?;
+            command.stdin(reader);
+            Some(PipeInput { writer, bytes, ack })
+        } else {
+            None
+        };
         // Released on every way out, after the child is reaped.
         let _deferral = call.interrupts.map(Deferral::of);
         let mut child = command
@@ -477,7 +497,12 @@ impl RunPrograms for OsPrograms {
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = call.timeout.map(|timeout| Instant::now() + timeout);
-        let mut pipes = Pipes::of(&mut child);
+        // Drop the extra read end owned by the command before polling for writes.
+        drop(command);
+        let mut pipes = Pipes::of(
+            &mut child,
+            input.filter(|input| !input.bytes.is_empty() || input.ack.is_some()),
+        );
         let waited =
             pipes
                 .wait_for_close(deadline, call.interrupts)
@@ -496,6 +521,7 @@ impl RunPrograms for OsPrograms {
             }
         };
         if waited != Waited::Ended {
+            pipes.input = None;
             self.kill(&mut child, call);
             match call.group {
                 Group::Inherit => pipes.read_to_end(),
@@ -525,6 +551,25 @@ impl RunPrograms for OsPrograms {
             stdout: pipes.stdout,
             stderr: pipes.stderr,
         })
+    }
+}
+
+impl RunPrograms for OsPrograms {
+    fn has_controlling_terminal(&self) -> bool {
+        self.has_controlling_terminal
+    }
+
+    fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        self.capture(call, None)
+    }
+
+    fn run_input(
+        &self,
+        call: &Call<'_>,
+        bytes: &[u8],
+        ack: Option<InputAck<'_>>,
+    ) -> io::Result<Finished> {
+        self.capture(call, Some((bytes, ack)))
     }
 
     fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {
@@ -861,16 +906,45 @@ fn timespec(duration: Duration) -> Timespec {
 }
 
 /// The bytes read of a child's two streams so far, and the streams still open.
-struct Pipes {
+struct Pipes<'a> {
+    input: Option<PipeInput<'a>>,
     out: Option<std::process::ChildStdout>,
     err: Option<std::process::ChildStderr>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
-impl Pipes {
-    fn of(child: &mut Child) -> Self {
+struct PipeInput<'a> {
+    writer: io::PipeWriter,
+    bytes: &'a [u8],
+    ack: Option<InputAck<'a>>,
+}
+
+impl PipeInput<'_> {
+    fn send(&mut self) -> io::Result<bool> {
+        match self.writer.write(self.bytes) {
+            Ok(count) => {
+                self.bytes = &self.bytes[count..];
+                Ok(false)
+            }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(true),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<'a> Pipes<'a> {
+    fn of(child: &mut Child, input: Option<PipeInput<'a>>) -> Self {
         Self {
+            input,
             out: child.stdout.take(),
             err: child.stderr.take(),
             stdout: Vec::new(),
@@ -879,7 +953,7 @@ impl Pipes {
     }
 
     fn is_open(&self) -> bool {
-        self.out.is_some() || self.err.is_some()
+        self.out.is_some() || self.err.is_some() || self.input.is_some()
     }
 
     /// Reads whichever stream is ready until both are closed, until `deadline` passes, or until one of
@@ -911,13 +985,17 @@ impl Pipes {
     /// Polls the open streams once, for at most `timeout`, and reads those that are ready: `false` when none was
     /// within that time. A poll that is interrupted reads nothing and answers `true`.
     fn read_once(&mut self, timeout: Option<Timespec>) -> io::Result<bool> {
-        let (out_ready, err_ready) = {
+        let writable = self.input.as_ref().filter(|input| !input.bytes.is_empty());
+        let (out_ready, err_ready, input_ready) = {
             let mut fds = Vec::new();
             if let Some(out) = &self.out {
                 fds.push(PollFd::new(out, PollFlags::IN));
             }
             if let Some(err) = &self.err {
                 fds.push(PollFd::new(err, PollFlags::IN));
+            }
+            if let Some(input) = writable {
+                fds.push(PollFd::new(&input.writer, PollFlags::OUT));
             }
             match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) => {}
@@ -927,7 +1005,8 @@ impl Pipes {
             let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
             let out_ready = self.out.is_some() && ready.next().unwrap_or(false);
             let err_ready = self.err.is_some() && ready.next().unwrap_or(false);
-            (out_ready, err_ready)
+            let input_ready = writable.is_some() && ready.next().unwrap_or(false);
+            (out_ready, err_ready, input_ready)
         };
         if out_ready && read_some(self.out.as_mut(), &mut self.stdout)? {
             self.out = None;
@@ -935,7 +1014,24 @@ impl Pipes {
         if err_ready && read_some(self.err.as_mut(), &mut self.stderr)? {
             self.err = None;
         }
-        Ok(out_ready || err_ready)
+        if let Some(input) = self.input.as_mut() {
+            if input_ready && input.send()? {
+                self.input = None;
+            } else if input.bytes.is_empty() {
+                match input.ack {
+                    Some((marker, next)) if self.stdout.ends_with(marker) => {
+                        input.ack = None;
+                        input.bytes = next();
+                        if input.bytes.is_empty() {
+                            self.input = None;
+                        }
+                    }
+                    Some(_) if self.out.is_some() => {}
+                    _ => self.input = None,
+                }
+            }
+        }
+        Ok(out_ready || err_ready || input_ready)
     }
 
     /// Reads what the open streams hold now, without waiting for a writer, for at most [`SLICE`]. The read

@@ -33,10 +33,10 @@ impl Operation {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Fetch => "ws fetch --all",
-            Self::Init => "ws init --all",
-            Self::Pull => "ws pull --all",
-            Self::Merge => "ws merge '{main}' '*/*' --all",
+            Self::Fetch => "fetch --all",
+            Self::Init => "setup --all",
+            Self::Pull => "pull --all",
+            Self::Merge => "merge '*/*' '{main}' --all",
         }
     }
 
@@ -133,10 +133,10 @@ impl WorkspaceScreen {
         work: &mut Work<'_, '_>,
     ) {
         let root = match operation {
-            Operation::Fetch => "dashboard ws fetch --all",
-            Operation::Init => "dashboard ws init --all",
-            Operation::Pull => "dashboard ws pull --all",
-            Operation::Merge => "dashboard ws merge {main} */* --all",
+            Operation::Fetch => "dashboard fetch --all",
+            Operation::Init => "dashboard setup --all",
+            Operation::Pull => "dashboard pull --all",
+            Operation::Merge => "dashboard merge */* {main} --all",
         };
         if self.operation.is_some() || session.init.is_running() || work.mutation_running() {
             operation.notify(

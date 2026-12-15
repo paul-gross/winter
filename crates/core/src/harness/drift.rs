@@ -1,4 +1,4 @@
-//! Read-only inspection of the projected skills: what each harness holds against what `ws init` would leave.
+//! Read-only inspection of the projected skills: what each harness holds against what `setup` would leave.
 //!
 //! Source selection, naming, the transform, and the hash are those of the skill install, so "in sync" means
 //! what an install leaves. Nothing here writes, runs a hook, or changes configuration.

@@ -1,4 +1,4 @@
-//! `ws diff`: the changes each mode reads from the worktrees of a fixture workspace, and what is written of them.
+//! `diff`: the changes each mode reads from the worktrees of a fixture workspace, and what is written of them.
 
 use std::path::PathBuf;
 
@@ -60,7 +60,7 @@ impl Fixture {
     }
 
     fn diff(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "diff"], args].concat())
+        InProcess::new(&[&["diff"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -79,7 +79,7 @@ impl Fixture {
     /// The `--no-headers` output of `args`, byte for byte, applied from the directory of `beta`.
     fn applied_to_beta(&self, args: &[&str]) {
         let mut patch = Vec::new();
-        let ended = InProcess::new(&[&["ws", "diff", "--no-headers"], args].concat())
+        let ended = InProcess::new(&[&["diff", "--no-headers"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run_with_stdout(&mut patch);
@@ -198,7 +198,7 @@ fn a_name_with_a_space_is_counted_and_a_binary_change_counts_no_line() {
     fixture.write("alpha/api/two words", b"two\nthree\n");
     fixture.write("alpha/web/blob", b"\0\x03");
 
-    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+    let document = fixture.diff(&["alpha", "--json"]).document("diff");
 
     assert_eq!(
         document["results"],
@@ -222,7 +222,7 @@ fn the_document_names_the_patterns_the_mode_the_results_and_an_absent_worktree()
     );
     assert_eq!(
         ended.stderr,
-        "warning: alpha/api — missing on disk (run `winter ws init alpha`)\n"
+        "warning: alpha/api — missing on disk (run `winter-workspace env create alpha`)\n"
     );
     let document: Value = serde_json::from_str(&ended.stdout).expect("a document");
     assert_eq!(
@@ -339,7 +339,7 @@ fn a_staged_rename_applies_from_the_environment_directory_and_counts_once() {
     fixture.applied_to_beta(&["alpha", "--staged"]);
 
     assert_eq!(
-        document.document("ws diff")["results"][0]["repos"],
+        document.document("diff")["results"][0]["repos"],
         json!([counted("api", 2, 1, 0)])
     );
     renames_arrived_in_beta(&fixture);
@@ -406,7 +406,7 @@ fn the_settings_of_the_user_neither_change_the_patch_nor_hide_a_change() {
     fixture.write("projects/api/.git/info/attributes", b"lines diff=shout\n");
     fixture.write("alpha/api/lines", &[LINES, b"9\n"].concat());
 
-    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+    let document = fixture.diff(&["alpha", "--json"]).document("diff");
     fixture.applied_to_beta(&["alpha"]);
 
     assert_eq!(
@@ -434,7 +434,7 @@ fn an_unmerged_path_is_shown_and_counted_as_one_file() {
         .expect_err("a conflict");
 
     let ended = fixture.diff(&["alpha"]);
-    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+    let document = fixture.diff(&["alpha", "--json"]).document("diff");
 
     let text = written(&ended);
     assert!(text.starts_with("=== api ===\ndiff --cc a\n"), "{text}");
@@ -453,7 +453,7 @@ fn a_file_touched_and_not_changed_is_no_diff_and_the_index_is_not_written() {
     let before = fixture.read(index).expect("an index");
 
     let ended = fixture.diff(&["alpha"]);
-    let document = fixture.diff(&["alpha", "--json"]).document("ws diff");
+    let document = fixture.diff(&["alpha", "--json"]).document("diff");
 
     assert_eq!(written(&ended), "");
     assert_eq!(document["results"], json!([]));

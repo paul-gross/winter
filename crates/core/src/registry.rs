@@ -30,7 +30,7 @@ pub(crate) enum Registration {
 /// One discovered command file.
 #[allow(dead_code, reason = "as Registration")]
 pub(crate) struct Entry {
-    /// The command path: `["ws", "index"]`.
+    /// The command path: `["env", "index"]`. A runnable group and its children have separate entries.
     pub path: &'static [&'static str],
     /// The file that registers the command, relative to the repository root; for messages.
     pub file: &'static str,

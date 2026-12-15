@@ -258,7 +258,7 @@ pub(crate) mod roots {
     pub const REFRESH_STANDALONE: &str = "dashboard refresh standalone";
     pub const LOAD_REPO_DETAIL: &str = "dashboard load repo detail";
     pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
-    pub const WS_INIT: &str = "dashboard ws init";
+    pub const WS_INIT: &str = "dashboard setup";
 }
 
 /// The operation span of a tracer that records nothing.
@@ -1090,8 +1090,8 @@ mod tests {
     #[test]
     fn the_span_name_is_winter_and_the_command_path_joined_by_single_spaces() {
         assert_eq!(
-            span_name(&["ws".to_owned(), "index".to_owned()]),
-            "winter ws index"
+            span_name(&["env".to_owned(), "index".to_owned()]),
+            "winter env index"
         );
         assert_eq!(span_name(&["status".to_owned()]), "winter status");
     }

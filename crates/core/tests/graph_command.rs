@@ -1,4 +1,4 @@
-//! `graph` through the library, over isolated workspace fixtures.
+//! `inspect dependencies` through the library, over isolated workspace fixtures.
 
 use std::path::{Path, PathBuf};
 
@@ -31,7 +31,9 @@ fn modules(tree: &TempTree) -> PathBuf {
 }
 
 fn graphed(root: &Path, args: &[&str]) -> in_process::Ended {
-    InProcess::new(&[&["graph"], args].concat()).cwd(root).run()
+    InProcess::new(&[&["inspect", "dependencies"], args].concat())
+        .cwd(root)
+        .run()
 }
 
 #[test]
@@ -43,7 +45,7 @@ fn the_listing_names_each_module_with_its_requires_and_is_stable() {
     let first = graphed(&root, &[]);
     let second = graphed(&root, &[]);
 
-    first.assert_success("graph");
+    first.assert_success("inspect dependencies");
     assert_eq!(first.stdout, "a → —\nb → a, zz\n");
     assert_eq!(second.stdout, first.stdout);
     assert_eq!(snapshot(tree.root()), before);
@@ -57,7 +59,7 @@ fn the_json_is_one_line_and_stable() {
     let first = graphed(&root, &["--json"]);
     let second = graphed(&root, &["--json"]);
 
-    first.assert_success("graph --json");
+    first.assert_success("inspect dependencies --json");
     assert_eq!(first.stdout, "{\"a\":[],\"b\":[\"a\",\"zz\"]}\n");
     assert_eq!(second.stdout, first.stdout);
 }
@@ -89,9 +91,9 @@ fn a_workspace_with_no_module_says_so_and_succeeds() {
     let listing = graphed(&root, &[]);
     let json = graphed(&root, &["--json"]);
 
-    listing.assert_success("graph");
+    listing.assert_success("inspect dependencies");
     assert_eq!(listing.stdout, "no modules with a winter-ext.toml found\n");
-    json.assert_success("graph --json");
+    json.assert_success("inspect dependencies --json");
     assert_eq!(json.stdout, "{}\n");
 }
 

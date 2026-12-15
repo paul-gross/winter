@@ -1,4 +1,4 @@
-//! `ws pull`: source checkouts, worktrees, and standalones cloned from fixture remotes, run through the host's
+//! `pull`: source checkouts, worktrees, and standalones cloned from fixture remotes, run through the host's
 //! git, asserting the events, the rows of both streams, each checkout's refs, and the lock.
 
 use std::fs;
@@ -150,7 +150,7 @@ impl Fixture {
     }
 
     fn pull(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "pull"], args].concat())
+        InProcess::new(&[&["pull"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -252,10 +252,7 @@ fn a_worktree_behind_its_upstream_fast_forwards() {
         text.stdout,
         "→ pulling\n[alpha/api] up_to_date (+0)\n\n✓ pull complete\n"
     );
-    assert_eq!(
-        text.announced,
-        Some(vec!["ws".to_owned(), "pull".to_owned()])
-    );
+    assert_eq!(text.announced, Some(vec!["pull".to_owned()]));
 }
 
 #[test]
@@ -740,7 +737,7 @@ fn an_absent_standalone_is_warned_named_in_an_event_and_given_no_git() {
     );
     assert_eq!(
         ended.stderr,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n"
     );
     assert_eq!(fixture.calls(), "");
 

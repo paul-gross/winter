@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use winter_workspace_test_support::scenario::runner::{ReplayOptions, list, replay_all};
+use winter_workspace_test_support::scenario::runner::{ReplayOptions, list, replay_rust};
 
 const SCENARIO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios");
 
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         filters,
         jobs,
     };
-    match replay_all(&options, &mut out).failed.is_empty() {
+    match replay_rust(&options, &mut out).failed.is_empty() {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }

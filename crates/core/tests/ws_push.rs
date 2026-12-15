@@ -1,4 +1,4 @@
-//! `ws push`: worktrees and standalones of a fixture workspace pushed to remotes of their own through the
+//! `push`: worktrees and standalones of a fixture workspace pushed to remotes of their own through the
 //! host's git, asserting the rows, the refs of each side, and the git calls made.
 
 use std::fs;
@@ -95,7 +95,7 @@ impl Fixture {
             .find_map(|line| line.strip_suffix(&wanted).map(str::to_owned))
     }
 
-    /// Makes the branch of `worktree` track `branch` of `origin`, as `ws connect` does.
+    /// Makes the branch of `worktree` track `branch` of `origin`, as `connect` does.
     fn connect(&self, worktree: &str, branch: &str) {
         let on = self.git(worktree, &["symbolic-ref", "--short", "HEAD"]);
         let merge = format!("refs/heads/{branch}");
@@ -140,7 +140,7 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "push"], args].concat())
+        InProcess::new(&[&["push"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }
@@ -208,7 +208,7 @@ fn a_connected_worktree_creates_the_branch_origin_lacks_and_counts_its_commits()
     let head = fixture.commit_in("alpha/api", "two");
     fixture.record_git();
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(rows(&document), json!([pushed("api", 2, Value::Null)]));
     assert_eq!(fixture.published("api", "feat/x"), Some(head));
     assert_eq!(
@@ -223,7 +223,7 @@ fn a_worktree_with_nothing_ahead_is_up_to_date_and_runs_no_push() {
     fixture.connect("alpha/api", "feat/x");
     fixture.record_git();
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(rows(&document), json!([unpushed("api", "up_to_date")]));
     assert_eq!(fixture.called("push"), Vec::<String>::new());
 }
@@ -241,7 +241,7 @@ fn a_worktree_with_commits_and_no_upstream_fails_the_run_with_the_advice_to_conn
         rows(&document),
         json!([{
             "repo_name": "api", "pushed": false, "commits": 0,
-            "error": "no upstream — run `winter ws connect` first", "local_ff": null,
+            "error": "no upstream — run `winter-workspace connect` first", "local_ff": null,
             "status": "no_upstream",
         }])
     );
@@ -258,7 +258,7 @@ fn a_published_branch_level_with_its_upstream_and_ahead_of_main_is_up_to_date() 
         .assert_success("the first push");
     fixture.record_git();
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(rows(&document), json!([unpushed("api", "up_to_date")]));
     assert_eq!(fixture.called("push"), Vec::<String>::new());
 }
@@ -277,7 +277,7 @@ fn a_pinned_worktree_with_commits_is_a_skipped_row_beside_a_pushed_one() {
     fixture.connect("alpha/web", "feat/x");
     fixture.commit_in("alpha/web", "one");
 
-    let document = fixture.push(&["--json", "alpha"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha"]).document("push");
     assert_eq!(
         rows(&document),
         json!([
@@ -320,7 +320,7 @@ fn a_pinned_scope_pushes_a_pinned_worktree_to_what_it_tracks() {
 
         let document = fixture
             .push(&["--json", "alpha/docs", option])
-            .document("ws push");
+            .document("push");
         // The source checkout was level with the remote before the push, so it follows.
         assert_eq!(
             rows(&document),
@@ -360,7 +360,7 @@ fn a_local_copy_that_matched_the_remote_is_moved_with_its_old_value() {
     let head = fixture.head("alpha/api");
     fixture.record_git();
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(
         rows(&document),
         json!([pushed("api", 1, advanced("feat/x", 1))])
@@ -382,7 +382,7 @@ fn a_local_copy_with_a_commit_of_its_own_is_not_in_sync() {
     let own = fixture.commit_in("projects/api", "own");
     fixture.git("projects/api", &["checkout", "--quiet", "main"]);
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(
         rows(&document),
         json!([pushed("api", 1, left("feat/x", "not in sync"))])
@@ -398,7 +398,7 @@ fn a_local_copy_held_by_a_dirty_checkout_is_left() {
     fs::write(fixture.root.join("projects/api/README"), "changed\n").expect("a change");
     let before = fixture.head("projects/api");
 
-    let document = fixture.push(&["--json", "alpha/api"]).document("ws push");
+    let document = fixture.push(&["--json", "alpha/api"]).document("push");
     assert_eq!(
         rows(&document),
         json!([pushed("api", 1, left("feat/x", "dirty"))])
@@ -566,7 +566,7 @@ fn all_pushes_the_matched_worktrees_and_then_the_standalones() {
 
     let document = fixture
         .push(&["--json", "--all", "alpha/api"])
-        .document("ws push --all");
+        .document("push --all");
 
     assert_eq!(rows(&document), json!([pushed("api", 1, Value::Null)]));
     assert_eq!(
@@ -693,9 +693,7 @@ fn a_standalone_held_at_a_tag_does_not_fail_the_run_and_one_ahead_is_pushed() {
     fixture.commit_in("tool", "one");
     fixture.record_git();
 
-    let document = fixture
-        .push(&["--json", "--standalone"])
-        .document("ws push");
+    let document = fixture.push(&["--json", "--standalone"]).document("push");
     assert_eq!(
         document,
         json!({
@@ -714,9 +712,7 @@ fn a_standalone_level_or_with_no_upstream_runs_no_push() {
     let fixture = Fixture::new();
     fixture.record_git();
 
-    let level = fixture
-        .push(&["--json", "--standalone"])
-        .document("ws push");
+    let level = fixture.push(&["--json", "--standalone"]).document("push");
     assert_eq!(level["standalone"][0], unpushed("lib", "up_to_date"));
 
     fixture.git("lib", &["branch", "--unset-upstream"]);
@@ -746,7 +742,7 @@ fn an_absent_standalone_is_warned_named_as_missing_and_given_no_git() {
     );
     assert_eq!(
         ended.stderr,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n"
     );
     let below: Vec<String> = fixture.calls().into_iter().map(|(cwd, _)| cwd).collect();
     assert!(below.iter().all(|cwd| cwd == "tool"), "{below:?}");
@@ -873,7 +869,7 @@ fn a_text_run_shows_a_table_and_how_it_ended() {
 
     let ended = fixture.push(&["alpha/api", "alpha/web"]);
 
-    ended.assert_success("ws push");
+    ended.assert_success("push");
     assert_eq!(
         ended.stdout,
         "REPO  PUSHED      COMMITS\n\
@@ -881,10 +877,7 @@ fn a_text_run_shows_a_table_and_how_it_ended() {
          web   up to date  0\n\
          \n✓ push complete\n"
     );
-    assert_eq!(
-        ended.announced,
-        Some(vec!["ws".to_owned(), "push".to_owned()])
-    );
+    assert_eq!(ended.announced, Some(vec!["push".to_owned()]));
 
     let quiet = fixture.push(&[]);
 

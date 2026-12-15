@@ -93,7 +93,9 @@ pub fn repin(
         } else {
             diagnostics::notice(
                 diagnostics.err,
-                &format!("warning: standalone/{name} — missing on disk (run `winter ws init`)"),
+                &format!(
+                    "warning: standalone/{name} — missing on disk (run `winter-workspace setup`)"
+                ),
             );
         }
     }

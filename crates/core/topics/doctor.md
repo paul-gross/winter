@@ -24,6 +24,9 @@ The sources run in this order, and the results of one source stay together:
 8. `skills`: whether each harness discovers the workspace and extension skills.
 9. `agents`: the agent copies, the uniqueness of agent names, and the targets of agent model overrides.
 
+The core Git check covers general availability. A pass does not guarantee support for `env reset`, which needs
+`--no-lazy-fetch` (Git 2.45 or newer).
+
 Under `adopt_extensions = "none"` the extension probes and the agent rows are left out, and only the workspace skill rows
 remain.
 

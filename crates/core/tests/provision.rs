@@ -328,7 +328,7 @@ fn only_missing_feature_envs_are_refused_before_the_table_is_read() {
 
             let diagnostic = ended.diagnostic().expect("a diagnostic");
             assert!(
-                diagnostic.contains("run `winter ws init typo`"),
+                diagnostic.contains("run `winter-workspace env create typo`"),
                 "{diagnostic}"
             );
         }

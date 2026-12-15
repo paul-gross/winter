@@ -60,9 +60,9 @@ fn run(tree: &TempTree, json: bool) -> Ended {
     invocation(
         tree,
         if json {
-            &["ws", "init", "--json"]
+            &["setup", "--json"]
         } else {
-            &["ws", "init"]
+            &["setup"]
         },
     )
     .run()
@@ -93,8 +93,8 @@ fn git(tree: &TempTree, path: &str, args: &[&str]) -> String {
 fn first_json_run_and_text_repeat_preserve_excludes_and_rerun_commands() {
     let tree = fixture(BOTH, true, false);
     let first = run(&tree, true);
-    let rows = first.events(0, "ws init");
-    assert_eq!(first.announced, Some(vec!["ws".into(), "init".into()]));
+    let rows = first.events(0, "setup");
+    assert_eq!(first.announced, Some(vec!["setup".into()]));
     let targets: Vec<_> = rows
         .iter()
         .filter(|e| e["type"] == "target_started" || e["type"] == "target_completed")
@@ -178,7 +178,7 @@ fn first_json_run_and_text_repeat_preserve_excludes_and_rerun_commands() {
         (after.ino(), after.mtime(), after.mtime_nsec()),
         (metadata.ino(), metadata.mtime(), metadata.mtime_nsec())
     );
-    let repeat = run(&tree, true).events(0, "ws init");
+    let repeat = run(&tree, true).events(0, "setup");
     assert!(
         !repeat
             .iter()
@@ -199,7 +199,7 @@ fn failed_commands_continue_healthy_projects_standalones_finalization_and_refres
         let ended = run(&tree, json);
         assert_eq!(ended.termination.exit_code(), 1);
         if json {
-            let rows = ended.events(1, "ws init");
+            let rows = ended.events(1, "setup");
             assert!(rows.iter().any(|e| {
                 e["type"] == "repo_error"
                     && e["repo"] == "api"
@@ -256,7 +256,7 @@ fn extension_actions(rows: &[Value]) -> Vec<(String, String)> {
 #[test]
 fn each_exclude_block_created_or_removed_is_reported_after_the_summary_and_a_repeat_reports_none() {
     let tree = fixture(BOTH, true, false);
-    let first = run(&tree, true).events(0, "ws init");
+    let first = run(&tree, true).events(0, "setup");
     assert_eq!(
         extension_actions(&first),
         [
@@ -271,7 +271,7 @@ fn each_exclude_block_created_or_removed_is_reported_after_the_summary_and_a_rep
         .expect("the block event")["location"]
         .clone();
     assert!(file.as_str().expect("location").ends_with(EXCLUDE));
-    assert!(extension_actions(&run(&tree, true).events(0, "ws init")).is_empty());
+    assert!(extension_actions(&run(&tree, true).events(0, "setup")).is_empty());
     let text = run(&tree, false);
     assert!(!text.stdout.contains("exclude block"));
 
@@ -280,7 +280,7 @@ fn each_exclude_block_created_or_removed_is_reported_after_the_summary_and_a_rep
         .next()
         .expect("projects");
     write(&tree, CONFIG, projects);
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert_eq!(
         extension_actions(&rows),
         [
@@ -299,13 +299,13 @@ fn each_exclude_block_created_or_removed_is_reported_after_the_summary_and_a_rep
 #[test]
 fn removing_standalones_retracts_only_owned_blocks_not_checkouts() {
     let tree = fixture(BOTH, true, true);
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     let projects = BOTH
         .split("[[standalone_repository]]")
         .next()
         .expect("projects");
     write(&tree, CONFIG, projects);
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert!(
         rows.iter()
             .any(|e| e["repo"] == "winter-extensions" && e["detail"] == "api")
@@ -315,7 +315,7 @@ fn removing_standalones_retracts_only_owned_blocks_not_checkouts() {
     assert!(content.contains("# >>> api (managed by winter)\n/projects/api/\n"));
     assert!(!git(&tree, "tools", &["rev-parse", "HEAD"]).is_empty());
     write(&tree, CONFIG, "");
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert!(
         rows.iter()
             .any(|e| e["repo"] == "winter-extensions" && e["detail"] == "cleared")
@@ -336,7 +336,7 @@ fn safety_conflicts_fail_without_replacing_content_and_unowned_files_are_untouch
     ] {
         let tree = fixture("", true, false);
         write(&tree, "AGENTS.md", content);
-        let rows = run(&tree, true).events(exit, "ws init");
+        let rows = run(&tree, true).events(exit, "setup");
         assert_eq!(read(&tree, "AGENTS.md"), content);
         assert!(!action(&rows, "workspace", "agents_md_updated"));
         assert_eq!(
@@ -354,7 +354,7 @@ fn finalize_failure_is_reported_even_without_a_standalone_target() {
     fs::create_dir_all(tree.workspace_dir().join(".git/info")).expect("info directory");
     fs::write(tree.workspace_dir().join(EXCLUDE), [0xff]).expect("invalid exclude");
     write(&tree, "AGENTS.md", SAFETY);
-    let rows = run(&tree, true).events(1, "ws init");
+    let rows = run(&tree, true).events(1, "setup");
     assert!(
         rows.iter()
             .any(|e| e["type"] == "repo_error" && e["repo"] == "winter-extensions")
@@ -414,13 +414,13 @@ fn finalization_alone_fails_after_successful_projects_and_safety_refresh() {
         pending: Vec::new(),
         injected: false,
     };
-    let mut ended = invocation(&tree, &["ws", "init", "--json"]).run_with_stdout(&mut output);
+    let mut ended = invocation(&tree, &["setup", "--json"]).run_with_stdout(&mut output);
     assert!(
         output.injected,
         "projects must succeed before fault injection"
     );
     ended.stdout = String::from_utf8(output.output).expect("UTF-8 events");
-    let rows = ended.events(1, "ws init");
+    let rows = ended.events(1, "setup");
     assert!(action(&rows, "api", "cloned"));
     assert_eq!(read(&tree, "projects/api/runs"), "setup\n");
     let errors: Vec<_> = rows.iter().filter(|e| e["type"] == "repo_error").collect();
@@ -445,7 +445,7 @@ fn finalization_alone_fails_after_successful_projects_and_safety_refresh() {
 #[test]
 fn non_git_root_reconciles_both_kinds_without_creating_root_excludes() {
     let tree = fixture(BOTH, false, false);
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert!(action(&rows, "api", "cloned"));
     assert!(action(&rows, "tools", "cloned"));
     assert!(!tree.workspace_dir().join(".git").exists());
@@ -460,7 +460,7 @@ fn non_git_root_reconciles_both_kinds_without_creating_root_excludes() {
 fn unpinned_clones_leave_a_clean_root_clean() {
     let tree = fixture(BOTH, true, false);
     assert_eq!(git(&tree, "", &["status", "--porcelain"]), "");
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     assert_eq!(git(&tree, "", &["status", "--porcelain"]), "");
     assert!(!tree.workspace_dir().join(".winter/config.lock").exists());
 }
@@ -468,7 +468,7 @@ fn unpinned_clones_leave_a_clean_root_clean() {
 #[test]
 fn pinned_standalone_records_a_lock_and_repeats_without_rewriting_it() {
     let tree = fixture(&format!("{BOTH}ref = 'v1'\n"), true, false);
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert!(action(&rows, "tools", "pinned"));
     assert_eq!(
         git(&tree, "tools", &["rev-parse", "HEAD"]),
@@ -477,7 +477,7 @@ fn pinned_standalone_records_a_lock_and_repeats_without_rewriting_it() {
     let before = read(&tree, ".winter/config.lock");
     let metadata = fs::metadata(tree.workspace_dir().join(".winter/config.lock")).expect("lock");
     assert!(action(
-        &run(&tree, true).events(0, "ws init"),
+        &run(&tree, true).events(0, "setup"),
         "tools",
         "pinned"
     ));
@@ -498,7 +498,7 @@ fn projects_only_and_adoption_disabled_keep_config_without_extension_actions() {
         &format!("adopt_extensions = 'none'\n{BOTH}"),
     ] {
         let tree = fixture(config, true, false);
-        let rows = run(&tree, true).events(0, "ws init");
+        let rows = run(&tree, true).events(0, "setup");
         assert!(read(&tree, EXCLUDE).contains("# >>> winter-config "));
         assert!(!action(
             &rows,
@@ -512,15 +512,15 @@ fn projects_only_and_adoption_disabled_keep_config_without_extension_actions() {
 fn unsupported_arguments_have_no_reconciliation_effects() {
     let tree = fixture(BOTH, true, false);
     let before = snapshot(&tree.workspace_dir());
-    let ended = invocation(&tree, &["ws", "init", "alpha", "--all"]).run();
-    assert_eq!(ended.termination.exit_code(), 1);
-    assert_eq!(ended.stdout, "");
-    let diagnostic = ended.termination.diagnostic().expect("a diagnostic");
-    assert!(
-        diagnostic.contains("TARGET") && diagnostic.contains("--all"),
-        "{diagnostic}"
-    );
-    assert_eq!(snapshot(&tree.workspace_dir()), before);
+    for (args, unexpected) in [
+        (&["setup", "--all", "alpha"][..], "alpha"),
+        (&["env", "create", "alpha", "--all"][..], "--all"),
+    ] {
+        let ending = invocation(&tree, args).run().wrote_nothing(2, unexpected);
+        let diagnostic = ending.diagnostic().expect("a diagnostic");
+        assert!(diagnostic.contains(unexpected), "{diagnostic}");
+        assert_eq!(snapshot(&tree.workspace_dir()), before);
+    }
 }
 
 struct BrokenOutput {
@@ -551,9 +551,9 @@ fn broken_output_preserves_termination_and_stops_before_first_target_effects() {
             let tree = fixture(BOTH, true, false);
             let before = snapshot(&tree.workspace_dir());
             let args = if json {
-                &["ws", "init", "--json"][..]
+                &["setup", "--json"][..]
             } else {
-                &["ws", "init"][..]
+                &["setup"][..]
             };
             let ended = invocation(&tree, args).run_with_stdout(&mut BrokenOutput { flush_only });
             assert!(
@@ -597,11 +597,11 @@ fn a_nested_project_command_sees_no_spelling_of_the_virtual_environment_on_its_p
     let venv = venv.to_str().expect("a UTF-8 tree path");
     let path = format!("{venv}/./bin:{venv}/bin/:{pinned}");
 
-    let rows = invocation(&tree, &["ws", "init", "--json"])
+    let rows = invocation(&tree, &["setup", "--json"])
         .env("VIRTUAL_ENV", venv)
         .env("PATH", &path)
         .run()
-        .events(0, "ws init");
+        .events(0, "setup");
 
     for (repo, line) in [
         ("api", format!("path={pinned} venv=unset")),
@@ -661,7 +661,7 @@ fn the_context_file_lists_sorted_names_follows_opt_outs_and_leaves_authored_file
     for (path, content) in authored {
         write(&tree, path, content);
     }
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert_eq!(updated(&rows), ["healthy, tools"]);
     assert!(rows.iter().any(|e| {
         e["type"] == "repo_action"
@@ -707,7 +707,7 @@ fn the_context_file_lists_sorted_names_follows_opt_outs_and_leaves_authored_file
 #[test]
 fn no_context_file_and_no_legacy_shim_appear_without_a_row() {
     let tree = context_fixture("");
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     assert!(!tree.workspace_dir().join("AGENTS.winter.md").exists());
     assert!(!tree.workspace_dir().join("CLAUDE.winter.md").exists());
 }
@@ -749,7 +749,7 @@ fn eager_on_a_project_is_a_non_failing_error_and_the_row_stays_a_project_row() {
     let tree = context_fixture(
         "[[project_repository]]\nname = 'api'\nurl = 'https://fixture.invalid/api.git'\nload = 'eager'\n",
     );
-    let rows = run(&tree, true).events(0, "ws init");
+    let rows = run(&tree, true).events(0, "setup");
     assert!(rows.iter().any(|e| {
         e["type"] == "repo_error"
             && e["repo"] == "api"
@@ -861,14 +861,14 @@ fn repo_error(rows: &[Value], repo: &str) -> bool {
 #[test]
 fn a_declared_exclude_path_follows_the_globs_and_dropping_it_removes_that_line_alone() {
     let tree = kit_fixture(&kit_config("", ""), KIT_MANIFEST);
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     assert_block(&tree, &block("kit", Some("kit"), &["/cache/"]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
 
     let before = format!("{}user-line\n", read(&tree, EXCLUDE));
     write(&tree, EXCLUDE, &before);
     write(&tree, "kit/winter-ext.toml", "prefix = \"kit\"\n");
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
 
     assert_eq!(read(&tree, EXCLUDE), before.replace("/cache/\n", ""));
 }
@@ -876,11 +876,11 @@ fn a_declared_exclude_path_follows_the_globs_and_dropping_it_removes_that_line_a
 #[test]
 fn load_none_keeps_the_globs_and_declared_lines_and_extension_false_leaves_the_path_line_alone() {
     let tree = kit_fixture(&kit_config("", "load = 'none'\n"), KIT_MANIFEST);
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     assert_block(&tree, &block("kit", Some("kit"), &["/cache/"]));
 
     write(&tree, CONFIG, &kit_config("", "extension = false\n"));
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
 
     assert_block(&tree, &block("kit", None, &[]));
     assert_block(&tree, &block("aux", Some("aux"), &[]));
@@ -898,7 +898,7 @@ fn a_malformed_excludes_table_fails_the_run_names_its_repository_and_leaves_its_
     let ended = run(&tree, true);
 
     ended.assert_reported("a malformed [excludes]");
-    let rows = ended.events(1, "ws init");
+    let rows = ended.events(1, "setup");
     assert!(repo_error(&rows, "kit"), "{}", ended.stdout);
     assert!(!repo_error(&rows, "aux"), "{}", ended.stdout);
     assert!(
@@ -945,7 +945,7 @@ fn a_manifest_that_is_not_toml_names_its_repository_and_leaves_its_path_line_alo
 #[test]
 fn adoption_disabled_after_an_adopting_run_keeps_every_block_as_it_was() {
     let tree = kit_fixture(&kit_config("", ""), KIT_MANIFEST);
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
     let before = read(&tree, EXCLUDE);
     assert!(before.contains(&block("kit", Some("kit"), &["/cache/"])));
 
@@ -954,7 +954,7 @@ fn adoption_disabled_after_an_adopting_run_keeps_every_block_as_it_was() {
         CONFIG,
         &kit_config("adopt_extensions = 'none'\n", ""),
     );
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
 
     assert_eq!(read(&tree, EXCLUDE), before);
 }
@@ -966,7 +966,7 @@ fn a_declared_space_kind_gives_the_rule_of_its_directory_and_creates_none() {
         "prefix = \"kit\"\n[excludes]\nspace_kinds = [\"notes\"]\n",
     );
 
-    run(&tree, true).events(0, "ws init");
+    run(&tree, true).events(0, "setup");
 
     assert_block(&tree, &block("kit", Some("kit"), &["/.winter/notes/"]));
     assert!(!tree.workspace_dir().join(".winter/notes").exists());
@@ -989,10 +989,10 @@ fn space_kinds_under_a_leading_tilde_resolve_through_the_invocations_homes() {
     );
     let home = tree.workspace_dir().join("home");
 
-    invocation(&tree, &["ws", "init", "--json"])
+    invocation(&tree, &["setup", "--json"])
         .homes(Some(&home), elsewhere)
         .run()
-        .events(0, "ws init");
+        .events(0, "setup");
 
     assert_block(
         &tree,

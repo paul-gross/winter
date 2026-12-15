@@ -14,7 +14,7 @@ const PORT_SOURCE: &str = "port";
 const ENV_BANDS_SOURCE: &str = "env-vars";
 
 /// The remediation of every recorded index that is not valid.
-const INDEX_REMEDIATION: &str = "Run `winter ws destroy <name>` and re-init to get a valid index, or increase envs_per_workspace in .winter/config.toml.";
+const INDEX_REMEDIATION: &str = "Run `winter-workspace env destroy <name>` and re-init to get a valid index, or increase envs_per_workspace in .winter/config.toml.";
 
 /// The answer of `state_registry::read_in_order`, kept whole: an unreadable registry stays an `Err` for the
 /// steps that report it, never an empty one.
@@ -126,7 +126,7 @@ pub(super) fn port(
                     workspace.root.join(name).display()
                 ),
                 format!(
-                    "Run `winter ws destroy {name}` to remove the stale registry entry, or re-run `winter ws init {name}` to recreate the env."
+                    "Run `winter-workspace env destroy {name}` to remove the stale registry entry, or re-run `winter-workspace env create {name}` to recreate the env."
                 ),
             ));
         }
@@ -137,7 +137,7 @@ pub(super) fn port(
                 name,
                 "env directory exists but has no registry entry — created before the registry or manually"
                     .to_owned(),
-                format!("Run `winter ws init {name}` to record it in the registry."),
+                format!("Run `winter-workspace env create {name}` to record it in the registry."),
             ));
         }
     }
@@ -174,7 +174,9 @@ pub(super) fn port(
                 format!(
                     "index {index} is shared with env '{first}' — duplicate assignment detected"
                 ),
-                format!("Run `winter ws destroy {name}` and re-init to get a unique index."),
+                format!(
+                    "Run `winter-workspace env destroy {name}` and re-init to get a unique index."
+                ),
             ));
         } else {
             holders.insert(*index, name);
@@ -391,7 +393,7 @@ mod tests {
         assert_eq!(
             rows[1].remediation.as_deref(),
             Some(
-                "Run `winter ws destroy ghost` to remove the stale registry entry, or re-run `winter ws init ghost` to recreate the env."
+                "Run `winter-workspace env destroy ghost` to remove the stale registry entry, or re-run `winter-workspace env create ghost` to recreate the env."
             )
         );
     }
@@ -408,7 +410,7 @@ mod tests {
         );
         assert_eq!(
             rows[1].remediation.as_deref(),
-            Some("Run `winter ws init alpha` to record it in the registry.")
+            Some("Run `winter-workspace env create alpha` to record it in the registry.")
         );
     }
 
@@ -437,11 +439,9 @@ mod tests {
             .find(|r| r.name == "registry: a0" && r.message.contains("reserved"))
             .unwrap();
         assert!(
-            reserved
-                .remediation
-                .as_deref()
-                .unwrap()
-                .starts_with("Run `winter ws destroy a0` and re-init to get a valid index")
+            reserved.remediation.as_deref().unwrap().starts_with(
+                "Run `winter-workspace env destroy a0` and re-init to get a valid index"
+            )
         );
     }
 
@@ -460,7 +460,7 @@ mod tests {
         );
         assert_eq!(
             rows[1].remediation.as_deref(),
-            Some("Run `winter ws destroy zed` and re-init to get a unique index.")
+            Some("Run `winter-workspace env destroy zed` and re-init to get a unique index.")
         );
     }
 

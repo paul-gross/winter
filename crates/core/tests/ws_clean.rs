@@ -1,4 +1,4 @@
-//! `ws clean` through its command, against the host's git in fixture workspaces: what it removes and keeps,
+//! `env clean` through its command, against the host's git in fixture workspaces: what it removes and keeps,
 //! when it asks, what it writes and when, and how a run git fails in ends.
 
 use std::fs::{self, Permissions};
@@ -82,7 +82,7 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "clean"], args].concat())
+        InProcess::new(&[&["env", "clean"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }

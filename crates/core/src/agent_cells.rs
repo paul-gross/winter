@@ -1,4 +1,4 @@
-//! The rows, cell segments, legend, and copy states that `winter agents` renders.
+//! The rows, cell segments, legend, and copy states that `inspect agents` renders.
 //!
 //! It reads and writes nothing of its own beyond [`on_disk`]'s reads, and names no terminal or dashboard type.
 

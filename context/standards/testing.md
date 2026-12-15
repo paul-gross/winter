@@ -51,7 +51,7 @@ Choose the lowest tier that can make the claim:
   This grants no general host inspection, domain clock access, or signal privileges. The bound belongs to the test
   harness, not hook dispatch, the probe runners, or the lint runners: product hooks, probes, and lint scripts have no
   deadline.
-  A component test of a command that dispatches hooks, such as `ws destroy <env>`, may write hook scripts the same way,
+  A component test of a command that dispatches hooks, such as `env destroy <env>`, may write hook scripts the same way,
   inside its own tree, and run them through that command; a script that ends on its own needs no contained fixture.
   A component test of `lint::run`, or of the `lint` command, may write lint scripts the same way, with the same
   condition.

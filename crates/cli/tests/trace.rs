@@ -38,9 +38,9 @@ const UNSAMPLED: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00
 const BOUND: Duration = Duration::from_secs(2);
 
 /// A command that succeeds in the fixture workspace and writes one document to stdout.
-const INDEX: &[&str] = &["ws", "index", "feature-x", "--json"];
+const INDEX: &[&str] = &["env", "index", "feature-x", "--json"];
 /// The same command without its name: a usage error of the command.
-const INDEX_WITHOUT_A_NAME: &[&str] = &["ws", "index"];
+const INDEX_WITHOUT_A_NAME: &[&str] = &["env", "index"];
 
 /// An isolated tree with a fixture workspace and the two trust stores a test names.
 struct Fixture {
@@ -288,7 +288,7 @@ fn a_command_under_a_sampled_traceparent_exports_one_span_of_that_trace_started_
     assert_eq!(ended.stderr, "");
     assert_eq!(ended, fixture.untraced(INDEX));
     let (export, span) = one_export(collector);
-    assert_eq!(span.name, "winter ws index");
+    assert_eq!(span.name, "winter env index");
     assert_eq!(span.kind, 1, "the kind internal");
     assert_eq!(hex(&span.trace_id), "0af7651916cd43dd8448eb211c80319c");
     assert_eq!(hex(&span.parent_span_id), "b7ad6b7169203331");
@@ -296,7 +296,7 @@ fn a_command_under_a_sampled_traceparent_exports_one_span_of_that_trace_started_
     assert!(span.end_unix_nano > span.start_unix_nano, "{span:?}");
     assert_eq!(
         span.attributes,
-        pairs(&[(COMMAND_ATTRIBUTE, "winter ws index")])
+        pairs(&[(COMMAND_ATTRIBUTE, "winter env index")])
     );
     assert_eq!(span.status.map_or(0, |(code, _)| code), 0, "no status set");
     assert_eq!(
@@ -349,11 +349,11 @@ fn a_usage_error_of_a_command_exports_the_span_with_its_error_type_and_an_error_
     assert_eq!(ended.exit, Exit::Code(2), "{ended:?}");
     assert_eq!(ended, fixture.untraced(INDEX_WITHOUT_A_NAME));
     let (_, span) = one_export(collector);
-    assert_eq!(span.name, "winter ws index");
+    assert_eq!(span.name, "winter env index");
     assert_eq!(
         span.attributes,
         pairs(&[
-            (COMMAND_ATTRIBUTE, "winter ws index"),
+            (COMMAND_ATTRIBUTE, "winter env index"),
             ("error.type", "Usage")
         ])
     );
@@ -377,7 +377,7 @@ fn a_span_limit_or_a_sampler_of_the_environment_changes_nothing_of_what_is_sent(
         assert_eq!(
             span.attributes,
             pairs(&[
-                (COMMAND_ATTRIBUTE, "winter ws index"),
+                (COMMAND_ATTRIBUTE, "winter env index"),
                 ("error.type", "Usage")
             ]),
             "{variable:?}"
@@ -485,7 +485,7 @@ fn a_delivered_export_writes_no_record_about_tracing_under_the_verbose_flag() {
 
     assert_eq!(ended.exit, Exit::Code(0), "{ended:?}");
     assert!(trace_records(&ended.stderr).is_empty(), "{ended:?}");
-    assert_eq!(ended.stderr, "DEBUG parse: command path: ws index\n");
+    assert_eq!(ended.stderr, "DEBUG parse: command path: env index\n");
     assert_eq!(collector.requests().len(), 1);
 }
 
@@ -702,7 +702,7 @@ fn a_generic_exporter_variable_the_binary_hid_from_its_exporter_reaches_the_git_
 
     let (ended, _) = fixture.traced(
         &collector.endpoint(),
-        &["ws", "worktrees", "--status", "--json"],
+        &["inspect", "worktrees", "--status", "--json"],
         &[("OTEL_EXPORTER_OTLP_HEADERS", "x-generic=1")],
     );
 
@@ -895,7 +895,11 @@ fn env_attributes_only_the_environment_part_without_disclosing_values() {
         ("feature-x", Some("feature-x"), 0),
     ] {
         let collector = collector(Answer::Ok);
-        let (ended, _) = fixture.traced(&collector.endpoint(), &["env", scope, "--resolve"], &[]);
+        let (ended, _) = fixture.traced(
+            &collector.endpoint(),
+            &["env", "export", scope, "--resolve"],
+            &[],
+        );
         assert_eq!(ended.exit, Exit::Code(exit), "{scope}: {ended:?}");
         if exit == 0 {
             assert!(ended.stdout.contains("private-"), "{ended:?}");
@@ -917,9 +921,12 @@ fn env_attributes_only_the_environment_part_without_disclosing_values() {
         let export = decode_export(&request.body).expect("a trace export");
         assert_eq!(export.spans.len(), 1, "{export:?}");
         let span = &export.spans[0];
-        assert_eq!(span.name, "winter env");
+        assert_eq!(span.name, "winter env export");
         assert_eq!(attribute(span, ENV_ATTRIBUTE), env, "{scope}: {span:?}");
-        assert_eq!(attribute(span, COMMAND_ATTRIBUTE), Some("winter env"));
+        assert_eq!(
+            attribute(span, COMMAND_ATTRIBUTE),
+            Some("winter env export")
+        );
     }
 }
 
@@ -928,7 +935,11 @@ fn a_status_listing_exports_one_git_status_span_per_probe_in_the_one_export() {
     let fixture = probed_fixture(CLEAN_GIT);
     let collector = collector(Answer::Ok);
 
-    let (ended, _) = fixture.traced(&collector.endpoint(), &["ws", "worktrees", "--status"], &[]);
+    let (ended, _) = fixture.traced(
+        &collector.endpoint(),
+        &["inspect", "worktrees", "--status"],
+        &[],
+    );
     let export = export_of(collector);
 
     assert_eq!(ended.exit, Exit::Code(0), "{}", ended.stderr);
@@ -936,7 +947,7 @@ fn a_status_listing_exports_one_git_status_span_per_probe_in_the_one_export() {
     let command = export
         .spans
         .iter()
-        .find(|span| span.name == "winter ws worktrees")
+        .find(|span| span.name == "winter inspect worktrees")
         .expect("the command span");
     let children: Vec<&ReceivedSpan> = export
         .spans
@@ -989,7 +1000,11 @@ fn a_failing_worktree_probe_exports_its_span_failed_with_the_repo_error_type() {
     let fixture = probed_fixture(FAILING_GIT);
     let collector = collector(Answer::Ok);
 
-    let (ended, _) = fixture.traced(&collector.endpoint(), &["ws", "worktrees", "--status"], &[]);
+    let (ended, _) = fixture.traced(
+        &collector.endpoint(),
+        &["inspect", "worktrees", "--status"],
+        &[],
+    );
     let export = export_of(collector);
 
     assert_ne!(ended.exit, Exit::Code(0));
@@ -1009,7 +1024,7 @@ fn a_failing_worktree_probe_exports_its_span_failed_with_the_repo_error_type() {
 fn without_status_or_without_tracing_no_operation_span_is_exported() {
     let fixture = probed_fixture(CLEAN_GIT);
     let listening = collector(Answer::Ok);
-    let (ended, _) = fixture.traced(&listening.endpoint(), &["ws", "worktrees"], &[]);
+    let (ended, _) = fixture.traced(&listening.endpoint(), &["inspect", "worktrees"], &[]);
     assert_eq!(ended.exit, Exit::Code(0), "{}", ended.stderr);
     let export = export_of(listening);
     assert_eq!(export.spans.len(), 1, "{export:?}");
@@ -1018,7 +1033,7 @@ fn without_status_or_without_tracing_no_operation_span_is_exported() {
     let silent = collector(Answer::Ok);
     let ended = fixture
         .run(
-            &["ws", "worktrees", "--status"],
+            &["inspect", "worktrees", "--status"],
             &[(ENDPOINT, &silent.endpoint())],
         )
         .0;

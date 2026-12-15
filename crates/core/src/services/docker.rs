@@ -1594,6 +1594,17 @@ impl ServiceProvider for Docker {
         Backend::Docker
     }
 
+    fn inspect_runtime(
+        &self,
+        _: &mut Invocation<'_, '_>,
+        _: &str,
+        _: Option<i64>,
+    ) -> Result<Vec<super::provider::RuntimeService>, super::provider::RuntimeUnavailable> {
+        Err(super::provider::RuntimeUnavailable(
+            "Docker status requires loading the Compose project",
+        ))
+    }
+
     fn declared(&self, call: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
         let config = self.config(call)?;
         let of = |names: &[String], scope: DeclaredScope| {

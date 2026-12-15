@@ -1,4 +1,4 @@
-//! `ws checkout`: a feature branch adopted into the worktrees of one environment of a fixture workspace through
+//! `checkout`: a feature branch adopted into the worktrees of one environment of a fixture workspace through
 //! the host's git, asserting the rows, where each worktree is and what it tracks, and the git calls made.
 
 use std::fs;
@@ -179,7 +179,7 @@ impl Fixture {
     }
 
     fn checkout(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "checkout"], args].concat())
+        InProcess::new(&[&["checkout"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -189,7 +189,7 @@ impl Fixture {
     #[track_caller]
     fn reported(&self, args: &[&str]) -> Value {
         let ended = self.checkout(&[args, &["--json"]].concat());
-        ended.assert_reported("ws checkout");
+        ended.assert_reported("checkout");
         assert_eq!(ended.stderr, "");
         serde_json::from_str(&ended.stdout).expect("a document")
     }
@@ -198,7 +198,7 @@ impl Fixture {
     #[track_caller]
     fn adopted(&self, args: &[&str]) -> Value {
         self.checkout(&[args, &["--json"]].concat())
-            .document("ws checkout")
+            .document("checkout")
     }
 }
 
@@ -252,7 +252,7 @@ fn each_unpinned_worktree_moves_to_the_feature_branch_and_follows_it_and_nothing
     let calls = fixture.calls();
 
     assert_eq!(
-        ended.document("ws checkout"),
+        ended.document("checkout"),
         document(
             false,
             vec![
@@ -309,7 +309,7 @@ fn the_text_is_the_table_the_previous_commits_and_the_count_of_each_move() {
 
     let ended = fixture.checkout(&["alpha", "feat/x"]);
 
-    ended.assert_success("ws checkout");
+    ended.assert_success("checkout");
     assert_eq!(
         ended.stdout,
         format!(
@@ -379,11 +379,11 @@ fn a_branch_no_repository_knows_refuses_every_target_and_new_starts_it_from_each
 
     let human = fixture.checkout(&["alpha", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert!(
         human.stdout.ends_with(
             "\n✗ alpha not checked out — refused (no changes made). origin/feat/x doesn't resolve in any \
-             repo. Run winter ws fetch first if the branch exists on the remote, or re-run with --new to \
+             repo. Run winter-workspace fetch first if the branch exists on the remote, or re-run with --new to \
              start it from each repo's origin/<main-branch>.\n"
         ),
         "{}",
@@ -443,11 +443,11 @@ fn a_repository_with_neither_ref_is_refused_also_under_force() {
 
     let human = fixture.checkout(&["alpha", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert!(
         human.stdout.ends_with(
             "\n✗ alpha not checked out — refused (no changes made). Some repos have no local ref to reset \
-             to — run winter ws fetch first.\n"
+             to — run winter-workspace fetch first.\n"
         ),
         "{}",
         human.stdout
@@ -469,7 +469,7 @@ fn a_changed_tracked_file_refuses_the_whole_command_and_force_discards_it() {
 
     let human = fixture.checkout(&["alpha", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert_eq!(
         human.stdout,
         "REPO  RESULT\nweb   refused-dirty\n\n✗ alpha not checked out — refused (no changes made). Re-run \
@@ -618,7 +618,7 @@ fn an_untracked_file_at_above_or_below_an_incoming_path_refuses_and_force_overwr
 
     let human = fixture.checkout(&["alpha", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert_eq!(
         human.stdout,
         "REPO  RESULT\n\
@@ -792,7 +792,7 @@ fn a_tracking_write_that_fails_stops_the_run_on_the_new_commit_with_the_rest_unt
     let beta = fixture.states("beta");
     let human = fixture.checkout(&["beta", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert_eq!(human.stderr, "");
     let (table, rest) = human
         .stdout
@@ -845,7 +845,7 @@ fn a_move_that_fails_stops_the_run_with_no_previous_and_the_worktree_as_it_was()
 
     let human = fixture.checkout(&["alpha", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert!(
         human.stdout.ends_with(
             "\n  api did not move: its HEAD, branch, and tracking are as they were. git may have updated its \
@@ -922,10 +922,10 @@ fn an_absent_worktree_is_warned_and_named_and_the_others_are_adopted() {
 
     let ended = fixture.checkout(&["alpha", "feat/x", "--json"]);
 
-    ended.assert_succeeded("ws checkout");
+    ended.assert_succeeded("checkout");
     assert_eq!(
         ended.stderr,
-        "warning: alpha/api — missing on disk (run `winter ws init alpha`)\n"
+        "warning: alpha/api — missing on disk (run `winter-workspace env create alpha`)\n"
     );
     let document: Value = serde_json::from_str(&ended.stdout).expect("a document");
     assert_eq!(
@@ -952,11 +952,11 @@ fn the_drift_notice_is_written_on_stderr_also_under_json() {
     let document = fixture.checkout(&["alpha", "feat/x", "--json"]);
     let human = fixture.checkout(&["beta", "feat/x"]);
 
-    document.assert_succeeded("ws checkout --json");
+    document.assert_succeeded("checkout --json");
     assert_eq!(document.stderr, notice);
     let parsed: Value = serde_json::from_str(&document.stdout).expect("a document");
     assert_eq!(parsed["aborted"], false);
-    human.assert_succeeded("ws checkout");
+    human.assert_succeeded("checkout");
     assert_eq!(human.stderr, notice);
     assert!(
         human
@@ -976,7 +976,7 @@ fn an_inherited_git_dir_does_not_turn_the_checkout_on_another_repository() {
     let work_tree = fixture.root.join("beta/web");
     fixture.write("beta/web/README.md", "changed\n");
 
-    let ended = InProcess::new(&["ws", "checkout", "alpha", "feat/x", "--force"])
+    let ended = InProcess::new(&["checkout", "alpha", "feat/x", "--force"])
         .cwd(&fixture.root)
         .pinned(&fixture.tree.env())
         .env("GIT_DIR", &git_dir)
@@ -1054,7 +1054,7 @@ fn a_checkout_that_fails_after_it_moved_reports_where_the_worktree_was() {
     failing_hook(&fixture, "api");
     let human = fixture.checkout(&["beta", "feat/x"]);
 
-    human.assert_reported("ws checkout");
+    human.assert_reported("checkout");
     assert!(
         human.stdout.contains("\nPrevious commits:\n  api: HEAD was at ")
             && human.stdout.contains(

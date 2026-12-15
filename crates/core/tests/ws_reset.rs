@@ -1,4 +1,4 @@
-//! `ws reset` through its command, against the host's git in fixture workspaces: what each mode moves and
+//! `reset` through its command, against the host's git in fixture workspaces: what each mode moves and
 //! keeps, what refuses a run before anything moves, when it asks, and how a run git fails in ends.
 
 use std::fs;
@@ -77,7 +77,7 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "reset"], args].concat())
+        InProcess::new(&[&["reset"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }

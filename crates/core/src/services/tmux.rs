@@ -7,11 +7,13 @@ mod launch;
 mod logs;
 mod processes;
 mod restart;
+mod runtime;
 mod selection;
 mod status;
 mod stop;
 mod up;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,8 +25,10 @@ pub use status::{LogPattern, LogPatternError, log_pattern};
 
 use super::provider::{
     Backend, Declared, DoctorCheck, Invocation, LogOptions, LogSink, ProviderFailure,
-    ServiceProvider, StatusDocument, Target,
+    RuntimeService, RuntimeUnavailable, ServiceProvider, StatusDocument, Target,
 };
+use crate::process::Interrupts;
+use crate::programs::{Call, Finished, Group, RunPrograms};
 use crate::scope_env::LaunchEnvironment;
 
 pub use client::{
@@ -45,6 +49,27 @@ pub(crate) const MARK_SCOPE: &str = "@winter-scope";
 pub(crate) const WIDTH: u16 = 200;
 /// The height of a new session, in rows.
 pub(crate) const HEIGHT: u16 = 50;
+
+/// Runs a read-only helper with no further start once an interrupt has been noted.
+fn bounded_observation(
+    programs: &dyn RunPrograms,
+    call: &Call<'_>,
+    interrupts: &Interrupts,
+) -> io::Result<Finished> {
+    if interrupts.pending() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let result = programs.run(&Call {
+        timeout: Some(Duration::from_secs(5)),
+        group: Group::Own,
+        interrupts: Some(interrupts),
+        ..*call
+    });
+    if interrupts.pending() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    result
+}
 
 /// The provider that runs services in tmux panes.
 pub struct Tmux;
@@ -86,6 +111,15 @@ impl ServiceProvider for Tmux {
         launch: &LaunchEnvironment,
     ) -> Result<StatusDocument, ProviderFailure> {
         status::status(call, target, launch)
+    }
+
+    fn inspect_runtime(
+        &self,
+        call: &mut Invocation<'_, '_>,
+        scope: &str,
+        port_base: Option<i64>,
+    ) -> Result<Vec<RuntimeService>, RuntimeUnavailable> {
+        runtime::inspect(call, scope, port_base)
     }
 
     fn restart(

@@ -1,4 +1,4 @@
-//! Provisioning: the handlers the workspace configuration declares, and what one `provision` or `clean`
+//! Provisioning: the handlers the workspace configuration declares, and what one `provision` or `provision clean`
 //! invocation asks of them.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -355,7 +355,7 @@ pub(crate) fn commands(value: &Value) -> Result<Vec<String>, CommandFault> {
     }
 }
 
-/// What one invocation of `provision` or `clean` asks for. Preview and execution select from the same value.
+/// What one invocation of `provision` or `provision clean` asks for. Preview and execution select from the same value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// The environment patterns, as given.
@@ -428,7 +428,7 @@ impl From<ProvisionError> for Termination {
     }
 }
 
-/// Writes one event of a run of `action` as `provision` and `clean` show it: under `json` its line through
+/// Writes one event of a run of `action` as `provision` and `provision clean` show it: under `json` its line through
 /// `results`, and otherwise its row, through `results` or, for a row of stderr, as a notice.
 pub(crate) fn write_event(
     results: &mut output::Results<'_>,

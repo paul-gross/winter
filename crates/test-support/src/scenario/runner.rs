@@ -92,6 +92,7 @@ use super::compare::{
     self, Difference, Dimension, EXIT_CODE_FILE, STDERR_FILE, STDOUT_FILE, STDOUT_JSON_FILE,
     StepRecord,
 };
+use super::dialect::rust_args;
 use super::fixture::{self, FixtureError, ROOT_TOKEN, Writable};
 use super::model::{
     self, Discovered, Facility, Meta, Reference, Scenario, State, StdoutMode, Step,
@@ -269,6 +270,22 @@ pub fn run_steps(
     run_steps_within(scenario, tree, executable, extra_env, deadline)
 }
 
+/// Replay the recorded steps with the Rust CLI grammar for stream-level checks.
+pub fn run_rust_steps(
+    scenario: &Scenario,
+    tree: &TempTree,
+    executable: &Path,
+) -> Result<Vec<StepRecord>, RunFailure> {
+    run_steps_in(
+        scenario,
+        tree,
+        executable,
+        &[],
+        tree.invocation(executable).timeout,
+        Dialect::Rust,
+    )
+}
+
 /// As [`run_steps`], with `deadline` as how long each step may run.
 pub fn run_steps_within(
     scenario: &Scenario,
@@ -276,6 +293,30 @@ pub fn run_steps_within(
     executable: &Path,
     extra_env: &[(String, String)],
     deadline: Duration,
+) -> Result<Vec<StepRecord>, RunFailure> {
+    run_steps_in(
+        scenario,
+        tree,
+        executable,
+        extra_env,
+        deadline,
+        Dialect::Verbatim,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Dialect {
+    Verbatim,
+    Rust,
+}
+
+fn run_steps_in(
+    scenario: &Scenario,
+    tree: &TempTree,
+    executable: &Path,
+    extra_env: &[(String, String)],
+    deadline: Duration,
+    dialect: Dialect,
 ) -> Result<Vec<StepRecord>, RunFailure> {
     if let Some(refused) = refused(scenario, extra_env) {
         return Err(refused);
@@ -295,7 +336,16 @@ pub fn run_steps_within(
         let depth = cwd
             .strip_prefix(tree.root())
             .map_or(0, |below| below.components().count());
-        if let Some(reason) = step.args.iter().find_map(|arg| leaving_arg(arg, depth)) {
+        let args = match dialect {
+            Dialect::Verbatim => std::borrow::Cow::Borrowed(step.args.as_slice()),
+            Dialect::Rust => rust_args(&step.args),
+        };
+        if let Some(reason) = step
+            .args
+            .iter()
+            .chain(args.iter())
+            .find_map(|arg| refused_arg(arg).or_else(|| leaving_arg(arg, depth)))
+        {
             return Err(RunFailure::Refused {
                 step: number,
                 key: ARGS_KEY,
@@ -315,7 +365,7 @@ pub fn run_steps_within(
         };
 
         let mut invocation = tree.invocation(executable);
-        invocation.args = step.args.iter().map(Into::into).collect();
+        invocation.args = args.iter().map(Into::into).collect();
         invocation.cwd = cwd;
         invocation.stdin = stdin;
         invocation.timeout = deadline;
@@ -611,6 +661,15 @@ impl Failure {
 /// `out`, and answers how each scenario ended. Something failed exactly when `failed` of the answer holds
 /// an entry. What cannot be written to `out` is not written; the answer is the same.
 pub fn replay_all(options: &ReplayOptions, out: &mut dyn io::Write) -> ReplayReport {
+    replay(options, out, Dialect::Verbatim)
+}
+
+/// Replays against the Rust CLI, translating the reference argv of each step.
+pub fn replay_rust(options: &ReplayOptions, out: &mut dyn io::Write) -> ReplayReport {
+    replay(options, out, Dialect::Rust)
+}
+
+fn replay(options: &ReplayOptions, out: &mut dyn io::Write, dialect: Dialect) -> ReplayReport {
     let root = &options.scenarios_root;
     let mut report = ReplayReport::default();
     let found = match selected(root, &options.filters) {
@@ -639,7 +698,7 @@ pub fn replay_all(options: &ReplayOptions, out: &mut dyn io::Write) -> ReplayRep
             scope.spawn(move || {
                 while let Some(entry) = found.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let replayed = catch_unwind(AssertUnwindSafe(|| {
-                        replay_one(entry, reference, &options.executable)
+                        replay_one(entry, reference, &options.executable, dialect)
                     }));
                     let verdict = replayed.unwrap_or_else(|_| lost("the replay panicked"));
                     if send.send((entry.id.as_str(), verdict)).is_err() {
@@ -786,6 +845,7 @@ fn replay_one(
     entry: &Discovered,
     reference: &Result<Reference, String>,
     executable: &Path,
+    dialect: Dialect,
 ) -> Verdict {
     let (scenario, has_record) = match standing(entry) {
         Standing::Malformed(found) => return Verdict::Failed(Failure::of(vec![found])),
@@ -825,7 +885,7 @@ fn replay_one(
         scenario,
         tree: &tree,
     };
-    let (mut differences, streams) = observed(scenario, &recorded, &tree, executable);
+    let (mut differences, streams) = observed(scenario, &recorded, &tree, executable, dialect);
     drop(writable);
     if differences.is_empty() {
         return match tree.discard() {
@@ -1111,6 +1171,7 @@ fn observed(
     recorded: &[StepRecord],
     tree: &TempTree,
     executable: &Path,
+    dialect: Dialect,
 ) -> (Vec<Difference>, Vec<Streams>) {
     let unbuilt = |subject: &str, error: String| {
         difference(Dimension::Fixture, None, subject, NOTHING.to_owned(), error)
@@ -1133,14 +1194,18 @@ fn observed(
         return (vec![changed], Vec::new());
     }
 
-    let observed = match run_steps(scenario, tree, executable, &[]) {
+    let deadline = tree.invocation(executable).timeout;
+    let observed = match run_steps_in(scenario, tree, executable, &[], deadline, dialect) {
         Ok(observed) => observed,
         Err(failure) => {
             let (unobserved, streams) = unobserved(failure, recorded, tree.root());
             return (vec![unobserved], streams.into_iter().collect());
         }
     };
-    let differences = compare::differences(scenario, recorded, &observed);
+    let differences = match dialect {
+        Dialect::Verbatim => compare::differences(scenario, recorded, &observed),
+        Dialect::Rust => compare::rust_differences(scenario, recorded, &observed),
+    };
     let named: BTreeSet<u32> = differences.iter().filter_map(|found| found.step).collect();
     let streams = named
         .into_iter()

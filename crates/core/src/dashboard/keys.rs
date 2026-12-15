@@ -191,7 +191,7 @@ mod tests {
         );
         assert_eq!(
             shown(ScreenKind::Agents),
-            pairs(&[("r", "Refresh"), ("I", "ws init")])
+            pairs(&[("r", "Refresh"), ("I", "setup")])
         );
         assert!(shown(ScreenKind::History).is_empty());
     }

@@ -1,4 +1,4 @@
-//! `ws prune` through its command, against the host's git in fixture workspaces: what it removes, what it
+//! `prune` through its command, against the host's git in fixture workspaces: what it removes, what it
 //! retains and why, what it asks, and what it leaves of the exclude file.
 
 use std::fs;
@@ -51,7 +51,7 @@ fn root(tree: &TempTree) -> PathBuf {
 }
 
 fn prune(tree: &TempTree, options: &[&str], stdin: &str) -> Ended {
-    InProcess::new(&[&["ws", "prune"], options].concat())
+    InProcess::new(&[&["prune"], options].concat())
         .cwd(&root(tree))
         .pinned(&tree.env())
         .stdin(stdin.as_bytes())
@@ -117,7 +117,7 @@ fn an_undeclared_clean_clone_is_removed_after_a_yes() {
     let tree = fixture(&["old"], true);
     assert_eq!(
         prune(&tree, &["--dry-run"], "").announced,
-        Some(vec!["ws".to_owned(), "prune".to_owned()])
+        Some(vec!["prune".to_owned()])
     );
 
     let ended = prune(&tree, &[], "y\n");
@@ -374,7 +374,7 @@ fn an_inherited_git_dir_alone_does_not_make_unpushed_work_safe() {
     fs::write(projects.join("stashed/README"), "work\n").expect("a change");
     git(&tree, &projects.join("stashed"), &["stash", "push"]);
 
-    let ended = InProcess::new(&["ws", "prune", "--force"])
+    let ended = InProcess::new(&["prune", "--force"])
         .cwd(&root(&tree))
         .pinned(&tree.env())
         .env(
@@ -407,7 +407,7 @@ fn inherited_variables_that_locate_a_repository_answer_for_no_candidate() {
     let index = other.join("index");
     let objects = other.join("objects");
 
-    let ended = InProcess::new(&["ws", "prune", "--force"])
+    let ended = InProcess::new(&["prune", "--force"])
         .cwd(&root(&tree))
         .pinned(&tree.env())
         .env("GIT_DIR", other.to_str().expect("UTF-8"))
@@ -547,7 +547,7 @@ fn a_candidate_that_gains_work_after_the_scan_keeps_the_clone_that_holds_it() {
         }
     }
 
-    let ended = InProcess::new(&["ws", "prune"])
+    let ended = InProcess::new(&["prune"])
         .cwd(&root(&tree))
         .pinned(&tree.env())
         .stdin(b"y\n")
@@ -948,7 +948,7 @@ fn a_dry_run_in_a_linked_worktree_root_writes_no_git_configuration_and_removes_n
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("a mode");
     let before = snapshot(&root(&tree));
 
-    let ended = InProcess::new(&["ws", "prune", "--dry-run"])
+    let ended = InProcess::new(&["prune", "--dry-run"])
         .cwd(&linked)
         .pinned(&tree.env())
         .run();
@@ -979,7 +979,7 @@ fn a_dry_run_in_a_linked_worktree_root_writes_no_git_configuration_and_removes_n
     assert_eq!(snapshot(&root(&tree)), before);
 
     // The removal that follows is what gives the worktree an exclude file of its own.
-    let forced = InProcess::new(&["ws", "prune", "--force"])
+    let forced = InProcess::new(&["prune", "--force"])
         .cwd(&linked)
         .pinned(&tree.env())
         .run();
@@ -1115,7 +1115,7 @@ fn a_removal_line_that_cannot_be_written_leaves_the_orphans_not_yet_reached() {
     let tree = fixture(&["old", "older"], true);
     let mut stdout = RefusingRemovals(Vec::new());
 
-    let ended = InProcess::new(&["ws", "prune", "--force"])
+    let ended = InProcess::new(&["prune", "--force"])
         .cwd(&root(&tree))
         .pinned(&tree.env())
         .run_with_stdout(&mut stdout);

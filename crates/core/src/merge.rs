@@ -1,4 +1,4 @@
-//! The merge of one typed ref into worktrees and standalones: the entry `ws merge` calls.
+//! The merge of one typed ref into worktrees and standalones: the entry `merge` calls.
 //!
 //! Every integration is against local refs: nothing is fetched, and neither the lock nor the configuration is
 //! written.
@@ -59,7 +59,7 @@ impl MergeMode {
     }
 }
 
-/// A combination of the arguments of `ws merge` that is refused, beside those of [`Scope`].
+/// A combination of the arguments of `merge` that is refused, beside those of [`Scope`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MergeOptionError {
     #[error("--exclude-pinned and --only-pinned cannot be combined with --standalone")]

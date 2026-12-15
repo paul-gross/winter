@@ -1,4 +1,4 @@
-//! The workspace hook of `ws init` through its public command, with real hook scripts inside an isolated tree.
+//! The workspace hook of `setup` through its public command, with real hook scripts inside an isolated tree.
 use std::fs;
 use std::path::PathBuf;
 
@@ -137,7 +137,7 @@ fn safety_refreshed(f: &Fixture) -> bool {
 fn bare_init_runs_each_workspace_hook_once_after_the_standalones_and_before_the_safety_refresh() {
     let f = Fixture::new(&[("a", LOGGING), ("b", LOGGING)]);
 
-    let events = f.run(&["ws", "init", "--json"]).events(0, "ws init");
+    let events = f.run(&["setup", "--json"]).events(0, "setup");
 
     let root = f.root().display().to_string();
     assert_eq!(f.logged(), format!("a {root}\nb {root}\n"));
@@ -166,15 +166,15 @@ fn all_runs_the_workspace_hook_once_before_the_first_environment_and_a_target_ne
 
     for env in ["feat", "alpha"] {
         let events = f
-            .run(&["ws", "init", env, "--json"])
-            .events(0, "ws init <env>");
+            .run(&["env", "create", env, "--json"])
+            .events(0, "env create <env>");
         assert_eq!(hook_starts(&events), 0, "{env}: {events:#?}");
     }
     assert_eq!(f.logged(), "");
 
     let events = f
-        .run(&["ws", "init", "--all", "--json"])
-        .events(0, "ws init --all");
+        .run(&["setup", "--all", "--json"])
+        .events(0, "setup --all");
 
     let root = f.root().display().to_string();
     assert_eq!(f.logged(), format!("a {root}\nb {root}\n"));
@@ -189,7 +189,7 @@ fn a_failing_workspace_hook_fails_the_run_names_its_extension_and_the_safety_blo
  {
     let f = Fixture::new(&[("bad", "echo broken; exit 3"), ("good", LOGGING)]);
 
-    let ended = f.run(&["ws", "init", "--json"]);
+    let ended = f.run(&["setup", "--json"]);
 
     ended.assert_reported("a failing workspace hook");
     assert_eq!(ended.stderr, "");
@@ -240,12 +240,12 @@ fn the_workspace_hook_sees_ambient_environment_variables_unchanged_beside_its_ow
          \"$WINTER_WORKSPACE_DIR\" \"$WINTER_WORKSPACE_PORT_BASE\" >>'{log}'",
     )]);
 
-    InProcess::in_tree(&f.tree, &["ws", "init", "--json"])
+    InProcess::in_tree(&f.tree, &["setup", "--json"])
         .env("WINTER_ENV", "other")
         .env("WINTER_ENV_INDEX", "9")
         .env("WINTER_PORT_BASE", "1")
         .run()
-        .events(0, "ws init");
+        .events(0, "setup");
 
     assert_eq!(
         f.logged(),

@@ -1,9 +1,9 @@
 //! The state of a workspace's checkouts: the probe of one worktree, the snapshot of every environment, source
 //! checkout, and standalone with the drift of the workspace and what each nested workspace in a worktree holds,
-//! the exit code of that snapshot, its `--json` document and its text, and the entry `ws status` calls.
+//! the exit code of that snapshot, its `--json` document and its text, and the entry `status` calls.
 //!
 //! Nothing is written to a repository or a file here, and nothing is fetched unless the entry is asked to, which
-//! it does through the refresh of `ws fetch`.
+//! it does through the refresh of `fetch`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -424,7 +424,7 @@ fn counts_as_dirty(row: &WorktreeRow) -> bool {
             .is_some_and(|nested| nested.dirty || nested.error.is_some())
 }
 
-/// What the entry of `ws status` came to.
+/// What the entry of `status` came to.
 #[derive(Debug)]
 pub(crate) enum StatusEnd {
     /// The snapshot was taken.
@@ -442,7 +442,7 @@ pub(crate) enum StatusEnd {
 
 /// Takes the snapshot of the workspace of `start` that `patterns` filter, as [`collect`] does, and renders it.
 ///
-/// With `fetch`, the refresh of `ws fetch` for the projects of the same patterns runs first, each of its events
+/// With `fetch`, the refresh of `fetch` for the projects of the same patterns runs first, each of its events
 /// handed to `sink`, and the repositories it failed on count against the exit code. Without it `sink` is not
 /// called. An `Err` of the sink ends the fetch, and nothing is collected.
 ///

@@ -45,8 +45,8 @@ counts all hidden exceptions. Press `4` for Diagnostics to find warnings and fai
 
 In older versions `M` opened Agent Matrix. Use `3` now; `M` can change repositories. Use `4` for Diagnostics.
 
-See `winter-workspace context ws/fetch`, `winter-workspace context ws/init`, `winter-workspace context ws/pull`, and
-`winter-workspace context ws/merge` for the underlying commands.
+See `winter-workspace context fetch`, `winter-workspace context setup`, `winter-workspace context pull`, and
+`winter-workspace context merge` for the underlying commands.
 
 - `t`: change the grid layout, until the dashboard ends; the configuration is not written.
 - `q`: quit.
@@ -93,14 +93,14 @@ open detail starts a new follower.
 
 ### Agent view
 
-Agent Matrix reads extension manifests and agent definitions and uses the same table format as `winter-workspace agents`:
+Agent Matrix reads extension manifests and agent definitions and uses the same table format as `winter-workspace inspect agents`:
 code defaults, global overrides, and
 the effective agent matrix. It shows `[stale]` or `[missing]` beside affected copies, any overrides matching no
 installed agent, and the legend. Opening the view and `r` reread the configuration and copies without writing them.
 A load error appears in the view
 and is kept in Diagnostics; a refresh keeps the viewport where possible.
 
-`I` runs `winter-workspace ws init` with no arguments against the configuration on disk. This can change the workspace
+`I` runs `winter-workspace setup` with no arguments against the configuration on disk. This can change the workspace
 and run setup commands. Only one run at a time is allowed per session. The run is non-interactive: the dashboard hides
 its output and gives every child empty stdin and `GIT_TERMINAL_PROMPT=0`. This does not prevent a program such as
 `ssh` from opening the terminal itself.
@@ -162,9 +162,9 @@ The footer shows a label when the screen exposes that action as a native binding
 | `standalone.open_log` | Repository | `` | none |
 | `standalone.back` | Repository | `q` | Back |
 | `agent_matrix.refresh` | Agent view | `r` | Refresh |
-| `agent_matrix.ws_init` | Agent view | `I` | ws init |
+| `agent_matrix.ws_init` | Agent view | `I` | setup |
 
-`agent_matrix.ws_init` runs `winter-workspace ws init`, which can change the workspace.
+`agent_matrix.ws_init` runs `winter-workspace setup`, which can change the workspace.
 Keybindings whose ids start with `plugin.` are ignored without a report; extensions do not register dashboard actions.
 An empty default means there is no binding until you configure one.
 
@@ -227,7 +227,7 @@ A `leader` that does not parse ends the command before the dashboard opens, with
 
 `[tui.dashboard] layout` chooses the grid's first layout: `auto`, `repos-as-rows`, `repos-as-columns`, or `list`. `auto`
 resolves to `repos-as-rows` with no environment; otherwise to `list` with one project, to `repos-as-rows` with more
-projects than environments, and to `repos-as-columns` in every other case. `winter-workspace ws status --json` reports
+projects than environments, and to `repos-as-columns` in every other case. `winter-workspace status --json` reports
 the configured and the resolved layout in its `dashboard` block, without the dashboard.
 
 `[tui.dashboard] standalone_max_rows` caps the visible data rows of the standalone repository table. It defaults

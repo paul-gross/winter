@@ -70,8 +70,8 @@ fn help_of_the_root_a_group_and_a_command_ends_as_a_broken_pipe() {
 
     for args in [
         &["--help"][..],
-        &["ws", "--help"],
-        &["ws", "index", "--help"],
+        &["env", "--help"],
+        &["env", "index", "--help"],
     ] {
         assert_broken_pipe(tree.root(), args);
     }
@@ -87,8 +87,8 @@ fn the_version_line_ends_as_a_broken_pipe() {
 #[test]
 fn ws_index_ends_as_a_broken_pipe_and_changes_nothing() {
     for args in [
-        &["ws", "index", "feature-x"][..],
-        &["ws", "index", "feature-x", "--json"],
+        &["env", "index", "feature-x"][..],
+        &["env", "index", "feature-x", "--json"],
     ] {
         let tree = TempTree::new().expect("an isolated tree");
         let root = workspace(&tree);
@@ -123,7 +123,7 @@ fn repo_remove_ends_as_a_broken_pipe_after_the_file_is_edited() {
 fn a_bare_root_and_a_bare_group_write_nothing_to_stdout_and_stay_bare_groups() {
     let tree = TempTree::new().expect("an isolated tree");
 
-    for args in [&[][..], &["ws"]] {
+    for args in [&[][..], &["env"]] {
         let ended = InProcess::new(args)
             .cwd(tree.root())
             .run_with_stdout(&mut Closed);

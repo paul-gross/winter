@@ -1,4 +1,4 @@
-//! The adoption of a feature branch into every non-pinned worktree of one environment, as `ws checkout` does.
+//! The adoption of a feature branch into every non-pinned worktree of one environment, as `checkout` does.
 //!
 //! Nothing is fetched: every ref is read from the repository as it is. Every worktree is checked before any is
 //! moved, and one refusal leaves them all as they were. The worktrees are then moved one at a time, and the
@@ -153,7 +153,7 @@ impl CheckoutReport {
     }
 }
 
-/// Why `ws checkout` ended before any effect.
+/// Why `checkout` ended before any effect.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckoutError {
     /// The workspace root was not found, or the configuration did not load.

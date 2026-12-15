@@ -7,13 +7,20 @@ use std::fmt;
 pub const COMMANDS_DIR: &str = "crates/core/src/commands";
 
 /// The directories a command file may sit in below the commands directory.
-pub const GROUPS: [&str; 3] = ["repo", "service", "ws"];
+pub const GROUPS: [&str; 6] = [
+    "env",
+    "inspect",
+    "provision",
+    "repo",
+    "service",
+    "standalone",
+];
 
 /// One discovered command file.
 pub struct CommandFile {
-    /// The file's path relative to the commands directory, `/`-separated: `ws/index.rs`.
+    /// The file's path relative to the commands directory, `/`-separated: `env/index.rs`.
     pub relative: String,
-    /// The command path the file registers: `["ws", "index"]`.
+    /// The command path the file registers: `["env", "index"]`.
     pub path: Vec<String>,
 }
 
@@ -176,20 +183,20 @@ mod tests {
 
     #[test]
     fn an_upper_case_stem_is_refused() {
-        let error = refused("ws/Bad.rs", &registering);
+        let error = refused("env/Bad.rs", &registering);
 
         assert_eq!(
             error,
             DiscoverError::Stem {
-                path: "ws/Bad.rs".to_owned()
+                path: "env/Bad.rs".to_owned()
             }
         );
-        assert_starts_with_path(&error, "ws/Bad.rs");
+        assert_starts_with_path(&error, "env/Bad.rs");
     }
 
     #[test]
     fn a_stem_that_starts_with_a_digit_or_holds_a_dash_is_refused() {
-        for relative in ["2fa.rs", "ws/dry-run.rs", "_x.rs", ".rs"] {
+        for relative in ["2fa.rs", "env/dry-run.rs", "_x.rs", ".rs"] {
             assert_eq!(
                 refused(relative, &registering),
                 DiscoverError::Stem {
@@ -201,23 +208,23 @@ mod tests {
 
     #[test]
     fn a_file_two_directories_deep_is_refused() {
-        let error = refused("ws/deep/index.rs", &registering);
+        let error = refused("env/deep/index.rs", &registering);
 
         assert_eq!(
             error,
             DiscoverError::Depth {
-                path: "ws/deep/index.rs".to_owned()
+                path: "env/deep/index.rs".to_owned()
             }
         );
-        assert_starts_with_path(&error, "ws/deep/index.rs");
+        assert_starts_with_path(&error, "env/deep/index.rs");
     }
 
     #[test]
     fn a_directory_inside_a_group_is_refused_even_when_empty() {
         assert_eq!(
-            refused("ws/deep/", &registering),
+            refused("env/deep/", &registering),
             DiscoverError::Depth {
-                path: "ws/deep/".to_owned()
+                path: "env/deep/".to_owned()
             }
         );
     }
@@ -250,41 +257,42 @@ mod tests {
 
     #[test]
     fn a_file_in_a_removed_group_directory_is_refused() {
-        let error = refused("ext/new.rs", &registering);
-
-        assert_eq!(
-            error,
-            DiscoverError::Directory {
-                path: "ext/new.rs".to_owned()
-            }
-        );
-        assert_starts_with_path(&error, "ext/new.rs");
+        for path in ["ext/new.rs", "ws/new.rs"] {
+            let error = refused(path, &registering);
+            assert_eq!(
+                error,
+                DiscoverError::Directory {
+                    path: path.to_owned()
+                }
+            );
+            assert_starts_with_path(&error, path);
+        }
     }
 
     #[test]
     fn a_mod_file_is_refused() {
-        let error = refused("ws/mod.rs", &registering);
+        let error = refused("env/mod.rs", &registering);
 
         assert_eq!(
             error,
             DiscoverError::ModFile {
-                path: "ws/mod.rs".to_owned()
+                path: "env/mod.rs".to_owned()
             }
         );
-        assert_starts_with_path(&error, "ws/mod.rs");
+        assert_starts_with_path(&error, "env/mod.rs");
     }
 
     #[test]
     fn a_file_that_is_not_rust_is_refused() {
-        let error = refused("ws/notes.md", &registering);
+        let error = refused("env/notes.md", &registering);
 
         assert_eq!(
             error,
             DiscoverError::NotRust {
-                path: "ws/notes.md".to_owned()
+                path: "env/notes.md".to_owned()
             }
         );
-        assert_starts_with_path(&error, "ws/notes.md");
+        assert_starts_with_path(&error, "env/notes.md");
     }
 
     #[test]
@@ -303,21 +311,21 @@ mod tests {
     #[test]
     fn contents_are_asked_for_by_relative_path() {
         let only_index = |relative: &str| {
-            if relative == "ws/index.rs" {
+            if relative == "env/index.rs" {
                 registering(relative)
             } else {
                 String::new()
             }
         };
 
-        assert!(classify(&paths(&["ws/index.rs"]), &only_index).is_ok());
-        assert!(classify(&paths(&["ws/other.rs"]), &only_index).is_err());
+        assert!(classify(&paths(&["env/index.rs"]), &only_index).is_ok());
+        assert!(classify(&paths(&["env/other.rs"]), &only_index).is_err());
     }
 
     #[test]
     fn group_directories_and_no_entry_at_all_yield_no_command() {
-        let files = classify(&paths(&["repo/", "service/", "ws/"]), &registering)
-            .expect("the three groups are allowed");
+        let directories = GROUPS.map(|name| format!("{name}/"));
+        let files = classify(&directories, &registering).expect("group directories are allowed");
         assert!(files.is_empty());
 
         let files = classify(&[], &registering).expect("no entry breaks no rule");
@@ -325,9 +333,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_file_and_group_directory_can_share_a_name() {
+        let files = classify(
+            &paths(&["provision.rs", "provision/", "provision/clean.rs"]),
+            &registering,
+        )
+        .expect("the runnable parent and child have separate files");
+        let found: Vec<_> = files.into_iter().map(|file| file.path).collect();
+        assert_eq!(found, [vec!["provision"], vec!["provision", "clean"]]);
+    }
+
+    #[test]
     fn command_paths_come_from_file_paths() {
         let files = classify(
-            &paths(&["ws/", "ws/index.rs", "agents.rs", "service/ext_services.rs"]),
+            &paths(&[
+                "env/",
+                "env/index.rs",
+                "agents.rs",
+                "service/ext_services.rs",
+            ]),
             &registering,
         )
         .expect("every path follows the rules");
@@ -344,7 +368,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                ("ws/index.rs", vec!["ws", "index"]),
+                ("env/index.rs", vec!["env", "index"]),
                 ("agents.rs", vec!["agents"]),
                 ("service/ext_services.rs", vec!["service", "ext-services"]),
             ]
@@ -353,7 +377,7 @@ mod tests {
 
     #[test]
     fn the_registry_is_sorted_by_command_path() {
-        let files = classify(&paths(&["ws/index.rs", "agents.rs"]), &registering)
+        let files = classify(&paths(&["env/index.rs", "agents.rs"]), &registering)
             .expect("both paths follow the rules");
 
         let source = generate(&files, "/checkout/crates/core/src/commands");
@@ -363,12 +387,12 @@ mod tests {
             concat!(
                 "#[path = \"/checkout/crates/core/src/commands/agents.rs\"]\n",
                 "mod command_0;\n",
-                "#[path = \"/checkout/crates/core/src/commands/ws/index.rs\"]\n",
+                "#[path = \"/checkout/crates/core/src/commands/env/index.rs\"]\n",
                 "mod command_1;\n",
                 "pub(crate) static REGISTRY: &[Entry] = &[\n",
                 "    Entry { path: &[\"agents\"], file: \"crates/core/src/commands/agents.rs\", ",
                 "registration: &command_0::REGISTRATION },\n",
-                "    Entry { path: &[\"ws\", \"index\"], file: \"crates/core/src/commands/ws/index.rs\", ",
+                "    Entry { path: &[\"env\", \"index\"], file: \"crates/core/src/commands/env/index.rs\", ",
                 "registration: &command_1::REGISTRATION },\n",
                 "];\n",
             )

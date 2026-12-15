@@ -9,6 +9,7 @@ mod agent_models;
 mod agents_md;
 mod arguments;
 mod bootstrap;
+mod bootstrap_command;
 mod checks;
 mod config_edit;
 mod config_file;
@@ -31,7 +32,9 @@ mod env_destroy;
 mod env_index;
 mod env_list;
 mod env_name;
+mod env_reset;
 mod env_selection;
+mod env_show;
 mod environments;
 mod extensions;
 mod fan_out;
@@ -62,6 +65,7 @@ mod ports;
 mod process;
 mod programs;
 mod provision;
+mod provision_command;
 mod prune;
 mod push;
 mod ref_tokens;
@@ -73,6 +77,7 @@ mod scope_env;
 mod scripts;
 mod services;
 mod space;
+mod standalone_command;
 mod state_registry;
 mod status;
 mod targets;
@@ -293,8 +298,8 @@ pub use services::process_compose::lifecycle::PcFailure;
 pub use services::provider::{
     Backend, Closed, Declared as DeclaredService, DeclaredScope, DoctorCheck, EnvStatus, Health,
     Invocation as ProviderInvocation, LogOptions, LogRecord, LogSink, ObservationOwnership,
-    ProviderFailure, ProviderFailureKind, ServiceProvider, ServiceStatus, State, StatusDocument,
-    Tail, Target,
+    ProviderFailure, ProviderFailureKind, RuntimeService, RuntimeUnavailable, ServiceProvider,
+    ServiceStatus, State, StatusDocument, Tail, Target,
 };
 pub use services::restart::{RestartCall, Restarted, restart as service_restart};
 pub use services::route::{Routed, Routing, route};

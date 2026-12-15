@@ -1,7 +1,7 @@
 # Recorded scenarios
 
 A recorded scenario pins one behaviour the reference tool has: a fixture, the steps run in it, and what the reference
-did, stored as a record. Replay builds the same fixture, runs the same steps with the binary, and compares. This
+did, stored as a record. Replay builds the same fixture, runs the Rust equivalents of the steps, and compares. This
 document is how to add, record, replay, and debug one. The commands that replay, their filters, and what fails the
 `scenarios` step are in [development.md](../tooling/development.md#the-gates); the isolated tree every scenario runs in
 is in [testing.md](../standards/testing.md#the-isolated-tree).
@@ -245,6 +245,15 @@ To resolve it:
 ## Replay
 
 `cargo scenarios` replays every scenario, and `cargo dev gate full` runs it as its last step.
+
+Write step arguments in the pinned reference tool's syntax. Recording uses them verbatim; Rust replay translates
+each step's argv, including setup steps. For example, recorded `ws init alpha` becomes `env create alpha`.
+Arguments captured from stubbed programs still compare in their original syntax.
+
+Rust replay replaces the expected guidance only when a complete recorded message matches in a designated JSON
+event field. It then applies the ordinary [comparison rules](#scenariotoml): the replacement text must match
+unless a `message_text` pointer exempts that field's text. The field must still be a string. This translation
+does not rewrite the record or apply when recording.
 
 ```bash
 cargo scenarios

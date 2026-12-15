@@ -27,7 +27,7 @@ struct Params {
 
 fn args(command: clap::Command) -> clap::Command {
     command
-        .about("Print one topic of this version's guidance; the root when no TOPIC is given")
+        .about("Read built-in guidance or list topics with 'context topics'")
         .arg(
             Arg::new(TOPIC)
                 .value_name(TOPIC)

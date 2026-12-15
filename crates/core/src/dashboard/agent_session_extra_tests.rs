@@ -219,9 +219,9 @@ fn extension_and_copy_changes_are_observed_on_refresh_and_reopen() {
     assert!(rig.files.writes().is_empty());
 }
 
-const STARTED: &str = "Running winter ws init…";
-const COMPLETE: &str = "winter ws init complete";
-const BUSY: &str = "winter ws init is still running";
+const STARTED: &str = "Running winter-workspace setup…";
+const COMPLETE: &str = "winter-workspace setup complete";
+const BUSY: &str = "winter-workspace setup is still running";
 const CONFIG_PATH: &str = "/ws/.winter/config.toml";
 
 fn init_rig() -> Rig {
@@ -278,7 +278,7 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert_eq!(footer, "q Quit r Refresh I ws init");
+    assert_eq!(footer, "q Quit r Refresh I setup");
     assert!(
         snaps[0]
             .lines()
@@ -317,7 +317,7 @@ fn init_writes_copies_reloads_once_and_keeps_focus_across_a_session_wide_run() {
     );
     let runs = roots
         .iter()
-        .filter(|r| r.name == "dashboard ws init")
+        .filter(|r| r.name == "dashboard setup")
         .collect::<Vec<_>>();
     assert_eq!(runs.len(), 1);
     assert!(runs[0].ended && runs[0].operations.contains(&"git rev-parse"));
@@ -374,7 +374,7 @@ fn init_quit_restores_terminal_before_joining_and_discards_the_result() {
         ran.seen
             .screens
             .iter()
-            .all(|s| !s.contains(COMPLETE) && !s.contains("ws init failed"))
+            .all(|s| !s.contains(COMPLETE) && !s.contains("setup failed"))
     );
     assert!(PROCESSED.with_borrow(|tickets| tickets.iter().all(|t| t.kind != WorkKind::Init)));
     assert!(
@@ -403,7 +403,7 @@ fn init_fresh_config_errors_are_recorded_without_writes_or_a_second_notification
     ran.success();
     let snaps = &ran.seen.snaps;
     assert!(
-        snaps[0].contains("ws init failed") && snaps[0].contains("config.toml"),
+        snaps[0].contains("setup failed") && snaps[0].contains("config.toml"),
         "{}",
         snaps[0]
     );
@@ -452,7 +452,7 @@ fn init_reports_clone_and_standalone_refusals_as_one_failure_each() {
         ran.success();
         let snaps = &ran.seen.snaps;
         assert!(
-            snaps[0].contains("ws init failed")
+            snaps[0].contains("setup failed")
                 && snaps[0].contains(repo)
                 && snaps[0].contains(target),
             "{}",
@@ -535,7 +535,7 @@ fn init_can_run_again_after_failure_and_a_later_open_only_loads_once() {
         Step::Do(Box::new(|| rig.files.put(CONFIG_PATH, b"[[broken"))),
         press('I'),
         loaded(2),
-        Step::Wait("ws init failed"),
+        Step::Wait("setup failed"),
         Step::Do(Box::new(|| {
             rig.files
                 .put(CONFIG_PATH, b"[[standalone_repository]]\nname='rev'\n")
@@ -595,7 +595,7 @@ fn failed_init_restarts_the_notification_window_even_after_a_recent_config_notic
     ran.success();
     let snaps = &ran.seen.snaps;
     assert!(snaps[0].contains("Press 4 for Diagnostics"));
-    assert!(snaps[1].contains("ws init failed"));
+    assert!(snaps[1].contains("setup failed"));
     assert!(
         !snaps[2].contains("Press 4 for Diagnostics"),
         "{}",

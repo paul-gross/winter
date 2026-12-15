@@ -148,7 +148,7 @@ fn repository(files: &dyn ReadFiles, name: String, path: &Path) -> ProbeResult {
             CheckStatus::Fail,
             name,
             format!("missing directory {shown}"),
-            Some("Run `winter ws init` to clone declared repos."),
+            Some("Run `winter-workspace setup` to clone declared repos."),
         );
     }
     if !files.exists(&path.join(".git")) {
@@ -156,7 +156,7 @@ fn repository(files: &dyn ReadFiles, name: String, path: &Path) -> ProbeResult {
             CheckStatus::Fail,
             name,
             format!("not a git repository ({shown})"),
-            Some("Remove the stray directory and re-run `winter ws init`."),
+            Some("Remove the stray directory and re-run `winter-workspace setup`."),
         );
     }
     row(CheckStatus::Pass, name, shown.to_string(), None)
@@ -231,7 +231,7 @@ fn env_row(ports: &Ports<'_>, workspace: &Workspace, env: &str) -> ProbeResult {
             name,
             problems.join("; "),
             Some(&format!(
-                "Run `winter ws init {env}` to reconcile worktrees."
+                "Run `winter-workspace env create {env}` to reconcile worktrees."
             )),
         )
     }
@@ -280,7 +280,7 @@ fn extension_symlinks(files: &dyn ReadFiles, root: &Path) -> Option<ProbeResult>
         CheckStatus::Fail,
         "extension symlinks",
         parts.join("; "),
-        Some("Run `winter ws init` to prune stale extension symlinks."),
+        Some("Run `winter-workspace setup` to prune stale extension symlinks."),
     ))
 }
 
@@ -559,11 +559,11 @@ mod tests {
         );
         assert_eq!(
             results[2].remediation.as_deref(),
-            Some("Remove the stray directory and re-run `winter ws init`.")
+            Some("Remove the stray directory and re-run `winter-workspace setup`.")
         );
         assert_eq!(
             results[3].remediation.as_deref(),
-            Some("Run `winter ws init` to clone declared repos.")
+            Some("Run `winter-workspace setup` to clone declared repos.")
         );
     }
 
@@ -637,7 +637,7 @@ mod tests {
         );
         assert_eq!(
             env.remediation.as_deref(),
-            Some("Run `winter ws init alpha` to reconcile worktrees.")
+            Some("Run `winter-workspace env create alpha` to reconcile worktrees.")
         );
     }
 
@@ -753,7 +753,7 @@ mod tests {
         );
         assert_eq!(
             row.remediation.as_deref(),
-            Some("Run `winter ws init` to prune stale extension symlinks.")
+            Some("Run `winter-workspace setup` to prune stale extension symlinks.")
         );
     }
 

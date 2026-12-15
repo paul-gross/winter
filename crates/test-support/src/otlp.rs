@@ -813,7 +813,7 @@ mod tests {
             &SPAN_ID,
             // Span: 5 name, 15 bytes
             &[0x2a, 0x0f],
-            b"winter ws index",
+            b"winter env list",
             // Span: 6 kind, 1
             &[0x30, 0x01],
             // Span: 7 start_time_unix_nano
@@ -827,7 +827,7 @@ mod tests {
             b"winter.workspace.command",
             // KeyValue: 2 value, 17 bytes; AnyValue: 1 string_value, 15 bytes
             &[0x12, 0x11, 0x0a, 0x0f],
-            b"winter ws index",
+            b"winter env list",
         ]
         .concat()
     }
@@ -969,11 +969,11 @@ mod tests {
                     trace_id: TRACE_ID.to_vec(),
                     span_id: SPAN_ID.to_vec(),
                     parent_span_id: Vec::new(),
-                    name: "winter ws index".to_owned(),
+                    name: "winter env list".to_owned(),
                     kind: 1,
                     start_unix_nano: START,
                     end_unix_nano: END,
-                    attributes: pairs(&[("winter.workspace.command", "winter ws index")]),
+                    attributes: pairs(&[("winter.workspace.command", "winter env list")]),
                     status: None,
                 }],
             })
@@ -1050,7 +1050,7 @@ mod tests {
         assert_eq!(export.resource, pairs(&[("service.name", "winter")]));
         assert_eq!(export.scope, "winter");
         let names: Vec<&str> = export.spans.iter().map(|span| span.name.as_str()).collect();
-        assert_eq!(names, ["winter ws index", "winter repo remove"]);
+        assert_eq!(names, ["winter env list", "winter repo remove"]);
     }
 
     #[test]

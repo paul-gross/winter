@@ -60,7 +60,7 @@ fn locations_follow_configuration_without_creating_anything() {
             tree.workspace_dir().join(expected)
         };
         let before = snapshot(&tree.workspace_dir());
-        let ended = InProcess::in_tree(&tree, &["space", "scores"])
+        let ended = InProcess::in_tree(&tree, &["inspect", "path", "scores"])
             .homes(Some(&home), no_user)
             .run();
         ended.assert_success(shared);
@@ -79,7 +79,7 @@ fn symbolic_links_are_not_resolved_before_parent_components() {
         .expect("workspace");
     std::fs::create_dir(tree.workspace_dir().join("target")).expect("target");
     std::os::unix::fs::symlink("target", tree.workspace_dir().join("link")).expect("link");
-    let ended = InProcess::in_tree(&tree, &["space", "scores"]).run();
+    let ended = InProcess::in_tree(&tree, &["inspect", "path", "scores"]).run();
     ended.assert_success("symlink");
     assert_eq!(
         ended.stdout,

@@ -4,6 +4,7 @@
 //! executable, and the record of one written when two runs agree.
 
 pub mod compare;
+mod dialect;
 pub mod fixture;
 mod model;
 pub mod normalize;

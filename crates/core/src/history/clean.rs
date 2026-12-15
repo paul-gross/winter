@@ -1,4 +1,4 @@
-//! The removal of the untracked content of each selected worktree, as `ws clean` does.
+//! The removal of the untracked content of each selected worktree, as `env clean` does.
 //!
 //! What would be removed is listed first, so that it can be asked about; the worktrees are then cleaned one at
 //! a time, and each is reported as its call returns. Nothing removed can be brought back.
@@ -19,7 +19,7 @@ use crate::termination::{
     ConfigError, EnvNameError, InternalError, RepoError, RepoMessage, SelectionError, Termination,
 };
 
-/// Why `ws clean` ended before anything was removed.
+/// Why `env clean` ended before anything was removed.
 #[derive(Debug, thiserror::Error)]
 pub enum CleanError {
     /// The workspace root was not found, or the configuration did not load.

@@ -1,4 +1,4 @@
-//! The commands that move or discard what a worktree holds: `ws checkout`, `ws reset`, and `ws clean`; and the
+//! The commands that move or discard what a worktree holds: `checkout`, `reset`, and `env clean`; and the
 //! read-only probes run before a pointer moves.
 //!
 //! A probe writes nothing. Whether a tracked file has a change is `git::dirty`, which has no wrapper here.
@@ -21,13 +21,13 @@ pub(crate) use checkout::{
 /// A rule of a history command that the invocation violates.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
-    /// `ws reset` was given more than one of its mode flags.
-    #[error("`ws reset` takes at most one of `--soft`, `--mixed`, and `--hard`")]
+    /// `reset` was given more than one of its mode flags.
+    #[error("`reset` takes at most one of `--soft`, `--mixed`, and `--hard`")]
     ResetModes,
-    /// `ws clean --json` was given neither `--force` nor `--dry-run`, so it could not ask before removing.
-    #[error("`ws clean --json` needs `--force` or `--dry-run`")]
+    /// `env clean --json` was given neither `--force` nor `--dry-run`, so it could not ask before removing.
+    #[error("`env clean --json` needs `--force` or `--dry-run`")]
     JsonNeedsForce,
-    /// `ws checkout` was given a feature branch that is no branch name.
+    /// `checkout` was given a feature branch that is no branch name.
     #[error("feature branch {} is not a valid branch name: {fault}", repr(.name))]
     NotABranchName { name: String, fault: BranchFault },
 }

@@ -77,7 +77,7 @@ fn an_unknown_option_is_a_usage_error() {
 
 #[test]
 fn a_word_that_names_no_command_is_an_unknown_command() {
-    for word in ["nope", "help"] {
+    for word in ["nope", "ws", "clean"] {
         let fault = usage_fault(&[word]);
 
         assert!(
@@ -88,15 +88,12 @@ fn a_word_that_names_no_command_is_an_unknown_command() {
 }
 
 #[test]
-fn the_short_help_and_version_flags_are_usage_errors() {
-    for flag in ["-h", "-V"] {
-        let fault = usage_fault(&[flag]);
-
-        assert!(
-            matches!(&fault, ParseFault::UnknownOption { name } if name == flag),
-            "{fault:?}"
-        );
-    }
+fn the_short_version_flag_is_a_usage_error() {
+    let fault = usage_fault(&["-V"]);
+    assert!(
+        matches!(&fault, ParseFault::UnknownOption { name } if name == "-V"),
+        "{fault:?}"
+    );
 }
 
 #[test]
@@ -124,7 +121,7 @@ fn version_is_written_to_stdout_as_one_line() {
 fn a_fault_at_the_root_carries_the_usage_of_the_root() {
     let help = InProcess::new(&["--help"]).run().stdout;
 
-    for args in [&["nope"][..], &["--nope"], &["--nope", "ws", "index"]] {
+    for args in [&["nope"][..], &["--nope"], &["--nope", "env", "index"]] {
         let (_, usage) = usage_error(args);
 
         assert_eq!(usage.help_command, "winter-workspace --help", "{args:?}");
@@ -188,9 +185,8 @@ fn usage_error_os(args: Vec<OsString>) -> (ParseFault, Usage) {
 /// The names the root help lists as commands.
 fn listed_commands(help: &str) -> Vec<&str> {
     help.lines()
-        .skip_while(|line| *line != "Commands:")
-        .skip(1)
-        .take_while(|line| !line.is_empty())
+        .take_while(|line| *line != "Options:")
+        .filter(|line| line.starts_with("  "))
         .filter_map(|line| line.split_whitespace().next())
         .collect()
 }
@@ -265,7 +261,10 @@ fn a_repeated_root_option_is_a_usage_error_that_names_it() {
 
 #[test]
 fn the_version_before_a_fault_is_written_and_succeeds() {
-    for args in [&["--version", "--bogus"][..], &["--version", "ws", "bogus"]] {
+    for args in [
+        &["--version", "--bogus"][..],
+        &["--version", "env", "bogus"],
+    ] {
         let ended = InProcess::new(args).run();
 
         assert!(
@@ -315,7 +314,7 @@ fn an_argument_that_is_not_utf_8_is_a_usage_error_of_the_root_wherever_it_stands
         vec![
             "--source-override".into(),
             bad(),
-            "ws".into(),
+            "env".into(),
             "index".into(),
             "feature-x".into(),
         ],
@@ -364,27 +363,25 @@ fn every_command_the_root_help_lists_answers_its_own_help() {
     }
 }
 
-/// The groups and top-level commands this tree registers, in the order the help lists them. A change that adds
-/// a group, or a top-level command that is not hidden, adds its name here.
-const REGISTERED: [&str; 14] = [
-    "agents",
-    "clean",
-    "context",
-    "dashboard",
-    "doctor",
-    "env",
-    "graph",
-    "init",
-    "lint",
-    "provision",
-    "repo",
-    "service",
-    "space",
-    "ws",
-];
-
 #[test]
-fn the_root_help_lists_exactly_the_groups_and_top_level_commands_registered() {
+fn the_root_help_lists_exactly_the_groups_and_top_level_commands_under_their_categories() {
+    let expected: &[(&str, &[&str])] = &[
+        ("Getting started:", &["init", "setup", "dashboard"]),
+        ("Feature environments:", &["env", "provision", "service"]),
+        (
+            "Working with changes:",
+            &["status", "diff", "fetch", "pull", "push", "merge"],
+        ),
+        (
+            "Branch management:",
+            &["checkout", "connect", "disconnect", "reset", "restack"],
+        ),
+        ("Workspace management:", &["repo", "standalone", "prune"]),
+        (
+            "Inspection and diagnostics:",
+            &["inspect", "doctor", "lint", "context"],
+        ),
+    ];
     for (args, on_stdout) in [(&["--help"][..], true), (&[], false)] {
         let ended = InProcess::new(args).run();
         let help = if on_stdout {
@@ -393,14 +390,34 @@ fn the_root_help_lists_exactly_the_groups_and_top_level_commands_registered() {
             ended.termination.diagnostic().expect("the root help")
         };
 
-        assert_eq!(listed_commands(&help), REGISTERED, "{args:?}: {help}");
+        let listing: Vec<_> = help
+            .lines()
+            .skip_while(|line| *line != expected[0].0)
+            .take_while(|line| *line != "Options:")
+            .filter(|line| !line.is_empty())
+            .collect();
+        let expected_listing: Vec<_> = expected
+            .iter()
+            .flat_map(|(heading, names)| [*heading].into_iter().chain(names.iter().copied()))
+            .collect();
+        let actual: Vec<_> = listing
+            .into_iter()
+            .map(|line| {
+                if line.starts_with("  ") {
+                    line.split_whitespace().next().expect("a command name")
+                } else {
+                    line
+                }
+            })
+            .collect();
+        assert_eq!(actual, expected_listing, "{args:?}: {help}");
     }
 }
 
-/// The record the runtime writes for the command path `ws index` under a switched log at debug.
-const INDEX_RECORD: &str = "DEBUG parse: command path: ws index\n";
+/// The record the runtime writes for the command path `env index` under a switched log at debug.
+const INDEX_RECORD: &str = "DEBUG parse: command path: env index\n";
 
-/// `ws index feature-x --json` after `options`, with `variable` as `WINTER_LOG_LEVEL` when given, in a fixture
+/// `env index feature-x --json` after `options`, with `variable` as `WINTER_LOG_LEVEL` when given, in a fixture
 /// workspace that holds the name. The run succeeded and left stdout one line of JSON.
 fn index_run(options: &[&str], variable: Option<&str>) -> in_process::Ended {
     let tree = TempTree::new().expect("an isolated tree");
@@ -411,7 +428,7 @@ fn index_run(options: &[&str], variable: Option<&str>) -> in_process::Ended {
         .expect("a workspace");
     let args: Vec<&str> = options
         .iter()
-        .chain(&["ws", "index", "feature-x", "--json"])
+        .chain(&["env", "index", "feature-x", "--json"])
         .copied()
         .collect();
     let line = format!("{args:?} under {variable:?}");
@@ -495,7 +512,7 @@ fn an_invocation_that_ends_at_the_root_writes_no_record_though_logging_is_asked_
         &["-v", "--version"],
         &["-v"],
         &["-v", "nope"],
-        &["-v", "--bogus", "ws", "index"],
+        &["-v", "--bogus", "env", "index"],
     ] {
         let ended = InProcess::new(args).env("WINTER_LOG_LEVEL", "DEBUG").run();
 
@@ -515,7 +532,7 @@ fn an_invocation_that_ends_at_the_root_writes_no_record_though_logging_is_asked_
 
 #[test]
 fn the_help_of_a_group_writes_the_record_that_names_the_group() {
-    let ended = InProcess::new(&["-v", "ws", "--help"]).run();
+    let ended = InProcess::new(&["-v", "env", "--help"]).run();
 
     assert!(
         matches!(ended.termination, Termination::Success),
@@ -523,12 +540,12 @@ fn the_help_of_a_group_writes_the_record_that_names_the_group() {
         ended.termination
     );
     assert_ne!(ended.stdout, "");
-    assert_eq!(ended.stderr, "DEBUG parse: command path: ws\n");
+    assert_eq!(ended.stderr, "DEBUG parse: command path: env\n");
 }
 
 #[test]
 fn a_usage_error_of_a_command_writes_the_record_that_names_the_command() {
-    let ended = InProcess::new(&["-v", "ws", "index", "--bogus"]).run();
+    let ended = InProcess::new(&["-v", "env", "index", "--bogus"]).run();
 
     assert_eq!(ended.termination.exit_code(), 2);
     assert!(
@@ -543,10 +560,10 @@ fn a_usage_error_of_a_command_writes_the_record_that_names_the_command() {
 #[test]
 fn the_record_is_written_for_a_command_stage_ending_under_the_variable_alone() {
     for (args, record) in [
-        (&["ws", "--help"][..], "DEBUG parse: command path: ws\n"),
-        (&["ws", "index", "--bogus"], INDEX_RECORD),
-        (&["ws", "index"], INDEX_RECORD),
-        (&["ws"], "DEBUG parse: command path: ws\n"),
+        (&["env", "--help"][..], "DEBUG parse: command path: env\n"),
+        (&["env", "index", "--bogus"], INDEX_RECORD),
+        (&["env", "index"], INDEX_RECORD),
+        (&["env"], "DEBUG parse: command path: env\n"),
     ] {
         let ended = InProcess::new(args).env("WINTER_LOG_LEVEL", "DEBUG").run();
 
@@ -564,8 +581,8 @@ fn a_pending_interrupt_leaves_the_index_of_a_name_ending_as_it_does_without_one(
         .build()
         .expect("a workspace");
     for args in [
-        &["ws", "index", "feature-x"][..],
-        &["ws", "index", "feature-x", "--json"],
+        &["env", "index", "feature-x"][..],
+        &["env", "index", "feature-x", "--json"],
     ] {
         let plain = InProcess::new(args).cwd(&workspace.root).run();
         let pending = InProcess::new(args)
@@ -601,8 +618,8 @@ fn no_working_directory() -> std::io::Error {
 fn a_dispatched_command_without_a_readable_working_directory_is_an_internal_failure_that_carries_the_error()
  {
     for args in [
-        &["ws", "index", "feature-x"][..],
-        &["ws", "index", "feature-x", "--json"],
+        &["env", "index", "feature-x"][..],
+        &["env", "index", "feature-x", "--json"],
     ] {
         let ended = InProcess::new(args).cwd_error(no_working_directory()).run();
 
@@ -636,13 +653,16 @@ fn a_dispatched_command_without_a_readable_working_directory_is_an_internal_fail
 fn an_invocation_that_dispatches_no_command_ends_the_same_without_a_readable_working_directory() {
     for args in [
         &["--help"][..],
+        &["-h"],
+        &["help"],
         &["--version"],
-        &["ws", "--help"],
-        &["ws", "index", "--help"],
-        &["ws", "index", "--bogus"],
-        &["ws", "index"],
-        &["-v", "ws", "index", "--bogus"],
-        &["ws"],
+        &["help", "env"],
+        &["help", "provision", "clean"],
+        &["env", "index", "--help"],
+        &["env", "index", "--bogus"],
+        &["env", "index"],
+        &["-v", "env", "index", "--bogus"],
+        &["env"],
         &["nope"],
         &[],
     ] {
@@ -676,15 +696,15 @@ fn path(names: &[&str]) -> Option<Vec<String>> {
 
 #[test]
 fn a_command_that_runs_is_announced_to_the_tracer_by_its_command_path() {
-    assert_eq!(index_run(&[], None).announced, path(&["ws", "index"]));
+    assert_eq!(index_run(&[], None).announced, path(&["env", "index"]));
 }
 
 #[test]
 fn a_usage_error_and_the_help_of_a_command_stage_are_announced_by_the_path_resolved_so_far() {
     for (args, announced) in [
-        (&["ws", "index", "--bogus"][..], &["ws", "index"][..]),
-        (&["ws", "--help"], &["ws"]),
-        (&["ws", "nope"], &["ws"]),
+        (&["env", "index", "--bogus"][..], &["env", "index"][..]),
+        (&["env", "--help"], &["env"]),
+        (&["env", "nope"], &["env"]),
     ] {
         assert_eq!(
             InProcess::new(args).run().announced,
@@ -701,7 +721,7 @@ fn an_invocation_that_ends_at_the_root_announces_no_command() {
         &["--help"],
         &["--bogus"],
         &["nope"],
-        &["-v", "-v", "ws", "index", "feature-x"],
+        &["-v", "-v", "env", "index", "feature-x"],
         &[],
     ] {
         assert_eq!(InProcess::new(args).run().announced, None, "{args:?}");

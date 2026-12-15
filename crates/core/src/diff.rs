@@ -1,4 +1,4 @@
-//! The entry of `ws diff`, which reads the changes of each selected worktree.
+//! The entry of `diff`, which reads the changes of each selected worktree.
 //!
 //! Nothing is fetched or written, and an untracked file is in no mode, as `git diff` leaves it out.
 

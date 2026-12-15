@@ -12,7 +12,7 @@ use winter_workspace_test_support::{
 
 fn invocation(tree: &TempTree, participant: &str, round: usize) -> Invocation {
     let mut call = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    call.args = ["ws", "init", "--json"].map(Into::into).into();
+    call.args = ["setup", "--json"].map(Into::into).into();
     call.env.set("WINTER_TEST_PARTICIPANT", participant);
     call.env.set("WINTER_TEST_ROUND", &round.to_string());
     call

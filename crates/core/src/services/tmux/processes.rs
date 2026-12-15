@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::process::ProcessEnv;
+use crate::process::{Interrupts, ProcessEnv};
 use crate::programs::{Exit, Finished, OsPrograms, RunPrograms};
 use crate::services::host::{ProviderHost, Signal, SignalError};
 use crate::services::provider::helper_call;
@@ -52,6 +52,7 @@ pub enum ProcessError {
 pub struct OsProcessTable<'a> {
     programs: &'a dyn RunPrograms,
     cwd: &'a Path,
+    interrupts: Option<&'a Interrupts>,
 }
 
 impl<'a> OsProcessTable<'a> {
@@ -59,7 +60,23 @@ impl<'a> OsProcessTable<'a> {
     /// a start in a missing one fails as a program that is not found does, and reads as
     /// [`ProcessError::Missing`].
     pub fn new(programs: &'a dyn RunPrograms, cwd: &'a Path) -> Self {
-        Self { programs, cwd }
+        Self {
+            programs,
+            cwd,
+            interrupts: None,
+        }
+    }
+
+    pub(super) fn for_observation(
+        programs: &'a dyn RunPrograms,
+        cwd: &'a Path,
+        interrupts: &'a Interrupts,
+    ) -> Self {
+        Self {
+            programs,
+            cwd,
+            interrupts: Some(interrupts),
+        }
     }
 
     fn run(
@@ -74,16 +91,19 @@ impl<'a> OsProcessTable<'a> {
             .chain([pid.as_str()])
             .map(OsStr::new)
             .collect();
-        self.programs
-            .run(&helper_call(&words, self.cwd))
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => ProcessError::Missing { program },
-                _ => ProcessError::Failed {
-                    program,
-                    exit: NOT_RUN,
-                    stderr: error.to_string(),
-                },
-            })
+        let call = helper_call(&words, self.cwd);
+        let result = match self.interrupts {
+            Some(interrupts) => super::bounded_observation(self.programs, &call, interrupts),
+            None => self.programs.run(&call),
+        };
+        result.map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => ProcessError::Missing { program },
+            _ => ProcessError::Failed {
+                program,
+                exit: NOT_RUN,
+                stderr: error.to_string(),
+            },
+        })
     }
 }
 

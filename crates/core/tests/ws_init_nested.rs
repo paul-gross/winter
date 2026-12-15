@@ -1,4 +1,4 @@
-//! The nested step of `ws init <env>` and `ws init --all`, with real git, a nested project that is cloned from
+//! The nested step of `env create <env>` and `setup --all`, with real git, a nested project that is cloned from
 //! a fixture remote, and a stand-in `winter` in the `bin/` of the isolated tree.
 
 use std::fs;
@@ -115,9 +115,9 @@ fn call(tree: &TempTree, relative: &str, args: &str) -> String {
 }
 
 fn init(tree: &TempTree, target: &str, exit: u8) -> Vec<Value> {
-    InProcess::in_tree(tree, &["ws", "init", target, "--json"])
+    InProcess::in_tree(tree, &["env", "create", target, "--json"])
         .run()
-        .events(exit, "ws init")
+        .events(exit, "env create")
 }
 
 fn of<'a>(events: &'a [Value], repo: &str) -> Vec<&'a Value> {
@@ -231,9 +231,9 @@ fn a_repeat_reports_no_write_and_reconciles_the_child_again() {
     let tree = one_child();
     init(&tree, "alpha", 0);
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "alpha"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "create", "alpha"]).run();
 
-    ended.assert_success("ws init <env>");
+    ended.assert_success("env create <env>");
     assert!(
         !ended.stdout.contains("config.local.toml updated"),
         "{}",
@@ -262,9 +262,9 @@ fn every_environment_of_all_takes_the_step() {
     }
     fs::remove_file(tree.root().join("calls/winter")).expect("the calls");
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"]).run();
+    let ended = InProcess::in_tree(&tree, &["setup", "--all", "--json"]).run();
 
-    let events = ended.events(0, "ws init --all");
+    let events = ended.events(0, "setup --all");
     let written: Vec<&str> = events
         .iter()
         .filter(|event| event["action"] == "nested_overlay_written")
@@ -684,9 +684,9 @@ fn a_failing_command_of_the_nested_project_starts_no_winter() {
 fn bare_init_starts_no_winter_and_loads_the_nested_project_as_no_extension() {
     let tree = one_child();
 
-    InProcess::in_tree(&tree, &["ws", "init", "--json"])
+    InProcess::in_tree(&tree, &["setup", "--json"])
         .run()
-        .events(0, "ws init");
+        .events(0, "setup");
 
     assert_eq!(calls(&tree), Vec::<String>::new());
     let workspace = load_workspace(&OsFiles, &tree.workspace_dir()).expect("a configuration");

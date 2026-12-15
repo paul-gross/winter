@@ -1,4 +1,4 @@
-//! `ws worktrees`: the locations of a fixture workspace, listed without a change to its tree, and with
+//! `inspect worktrees`: the locations of a fixture workspace, listed without a change to its tree, and with
 //! `--status` the counts git gives for each, from the host's git or from a stand-in that records its calls.
 
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ path = \".winter/ext/context\"
 ";
 
 fn worktrees(cwd: &Path, args: &[&str]) -> Ended {
-    InProcess::new(&[&["ws", "worktrees"], args].concat())
+    InProcess::new(&[&["inspect", "worktrees"], args].concat())
         .cwd(cwd)
         .run()
 }
@@ -158,10 +158,10 @@ impl Stubbed {
         Self { tree, root }
     }
 
-    /// `ws worktrees` with `args` after it and `root_args` before it, in the workspace, under the pinned
+    /// `inspect worktrees` with `args` after it and `root_args` before it, in the workspace, under the pinned
     /// environment of the tree with `variables` added, and with a stdin that holds a line.
     fn run(&self, root_args: &[&str], args: &[&str], variables: &[(&str, &str)]) -> Ended {
-        let mut invocation = InProcess::new(&[root_args, &["ws", "worktrees"], args].concat())
+        let mut invocation = InProcess::new(&[root_args, &["inspect", "worktrees"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .stdin(b"a line the command never reads\n");
@@ -378,7 +378,7 @@ fn the_counts_of_a_worktree_come_from_the_git_of_the_host() {
         std::fs::write(worktree.join(name), b"").expect("an untracked file");
     }
 
-    let document = InProcess::new(&["ws", "worktrees", "--status", "--json"])
+    let document = InProcess::new(&["inspect", "worktrees", "--status", "--json"])
         .cwd(&root)
         .pinned(&tree.env())
         .run()
@@ -416,7 +416,7 @@ fn the_counts_of_the_workspace_come_from_the_git_of_the_host() {
         ..CommitSpec::default()
     };
     let counts = || {
-        let document = InProcess::new(&["ws", "worktrees", "--status", "--json"])
+        let document = InProcess::new(&["inspect", "worktrees", "--status", "--json"])
             .cwd(&root)
             .pinned(&tree.env())
             .run()

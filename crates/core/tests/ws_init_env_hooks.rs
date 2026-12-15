@@ -1,4 +1,4 @@
-//! The `on_env_init` hook of `ws init <env>` and `ws init --all`, through the public command, with isolated
+//! The `on_env_init` hook of `env create <env>` and `setup --all`, through the public command, with isolated
 //! repositories and real hook scripts inside the tree.
 use std::fs;
 
@@ -42,7 +42,7 @@ fn manifest(tree: &TempTree, source: &str, body: &str) {
 }
 
 fn init(tree: &TempTree, name: &str) -> Ended {
-    InProcess::in_tree(tree, &["ws", "init", name, "--json"]).run()
+    InProcess::in_tree(tree, &["env", "create", name, "--json"]).run()
 }
 
 fn of<'a>(events: &'a [Value], repo: &str) -> Vec<&'a Value> {
@@ -125,7 +125,7 @@ fn a_failing_hook_among_three_fails_the_environment_after_its_worktrees() {
     hook(&tree, "b", "echo b-fails; exit 3");
     manifest(&tree, "c", "");
 
-    let rows = init(&tree, "feat").events(1, "ws init <env>");
+    let rows = init(&tree, "feat").events(1, "env create <env>");
 
     completed(&rows, "feat", false);
     assert_eq!(
@@ -179,7 +179,7 @@ fn the_hook_runs_in_the_environment_with_its_index_and_every_worktree() {
          for repo in api web; do test -e \"$repo/.git\" && echo \"$PWD/$repo\"; done",
     );
 
-    let rows = init(&tree, "feat").events(0, "ws init <env>");
+    let rows = init(&tree, "feat").events(0, "env create <env>");
 
     completed(&rows, "feat", true);
     let index = index(&tree, "feat");
@@ -204,13 +204,13 @@ fn a_missing_source_checkout_does_not_prevent_the_hook() {
     let tree = fixture(&config, &["web"]);
     hook(&tree, "a", "echo a-ok");
 
-    let rows = init(&tree, "feat").events(1, "ws init <env>");
+    let rows = init(&tree, "feat").events(1, "env create <env>");
 
     completed(&rows, "feat", false);
     assert_eq!(
         of(&rows, "api")[0]["error"],
         format!(
-            "source checkout missing at {}. Run `winter ws init` first.",
+            "source checkout missing at {}. Run `winter-workspace setup` first.",
             path(&tree, "projects/api").display()
         )
     );
@@ -233,7 +233,7 @@ fn no_hook_runs_when_the_environment_directory_cannot_be_made() {
     hook(&tree, "a", "touch \"$WINTER_EXT_DIR/ran\"");
     fs::write(path(&tree, "feat"), "a file\n").expect("a file where the directory goes");
 
-    let rows = init(&tree, "feat").events(1, "ws init <env>");
+    let rows = init(&tree, "feat").events(1, "env create <env>");
 
     completed(&rows, "feat", false);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -267,7 +267,7 @@ fn every_environment_of_all_runs_its_own_hook_and_a_failure_fails_only_its_own()
             .expect("a worktree");
     }
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"]).run();
+    let ended = InProcess::in_tree(&tree, &["setup", "--all", "--json"]).run();
 
     assert_eq!(ended.termination.exit_code(), 1, "{}", ended.stdout);
     let events: Vec<Value> = ended
@@ -305,7 +305,7 @@ fn a_repeat_runs_the_hook_again() {
     hook(&tree, "a", "echo run >> \"$WINTER_EXT_DIR/runs\"");
 
     for _ in 0..2 {
-        let rows = init(&tree, "feat").events(0, "ws init <env>");
+        let rows = init(&tree, "feat").events(0, "env create <env>");
         completed(&rows, "feat", true);
         assert_eq!(of(&rows, "a").last(), Some(&&ran(&tree, "a", "feat")));
     }
@@ -348,7 +348,7 @@ fn all_runs_the_workspace_hook_once_and_then_each_environments_own() {
             .expect("a worktree");
     }
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"]).run();
+    let ended = InProcess::in_tree(&tree, &["setup", "--all", "--json"]).run();
 
     assert_eq!(ended.termination.exit_code(), 0, "{}", ended.stdout);
     let events: Vec<Value> = ended

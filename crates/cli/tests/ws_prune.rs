@@ -1,4 +1,4 @@
-//! `ws prune` through the built binary: the confirmation is answered from the process's stdin.
+//! `prune` through the built binary: the confirmation is answered from the process's stdin.
 
 use std::path::Path;
 
@@ -25,7 +25,7 @@ fn fixture() -> TempTree {
 
 fn prune(tree: &TempTree, stdin: &[u8]) -> Observation {
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = ["ws", "prune"].map(Into::into).into();
+    invocation.args = ["prune"].map(Into::into).into();
     invocation.stdin = stdin.to_vec();
     invoke(invocation).expect("an observation")
 }

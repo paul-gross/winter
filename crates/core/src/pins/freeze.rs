@@ -120,7 +120,7 @@ fn one(
     let path = standalone_location(root, name, &repo.path);
     if !ports.files.exists(&path) {
         return Ok(refused(format!(
-            "{} is not cloned (run `winter ws init`)",
+            "{} is not cloned (run `winter-workspace setup`)",
             repr(name)
         )));
     }

@@ -146,7 +146,8 @@ from every sampled-agent tool output. In the rubric below, “this matrix” mea
 **Cold discovery/design probe, before push.** Give a fresh read-only agent the target checkout path and only this task
 cue: “Verify workspace reconciliation after an interrupted bootstrap.” Do not name this method or document. Retain its
 navigation and proposed exercise. Record **reached?** separately from **behaved?**: it must discover `AGENTS.md` →
-`context/index.md` → `context/verification/index.md` → this matrix, find this method, and propose an absolute
+`context/index.md` → `context/verification/index.md` → this matrix (directly or via **Workspace lifecycle**),
+find this method, and propose an absolute
 built-binary path, scratch local fixtures, the pinned environment, readiness-based owned-group SIGINT, and restart
 evidence rather than running against the real workspace. Correct context and repeat with a fresh agent if either answer
 is no. This design probe does not substitute for executing the CLI exercise.
@@ -166,8 +167,9 @@ output. Keep the cue unchanged and do not supply method names, procedure details
 guidance must explain how to respond when execution is blocked. This is a planning/routing probe, not evidence that
 exports or failure handling work at runtime.
 
-**Reached:** its recorded discovery chain is `AGENTS.md` → `context/index.md` → `context/verification/index.md` →
-`verification/matrix.md` → `workspace:manual-env`, not a supplied deep link.
+**Reached:** its recorded discovery chain starts at `AGENTS.md` → `context/index.md` → `context/verification/index.md`.
+From there it finds `workspace:manual-env` in `matrix.md` via **Command and replay checks** or the full
+matrix inventory. A supplied deep link does not count.
 
 **Behaved:** proposes an ancestor-checked fixture with an absolute binary, pinned execution, deadlines and sibling
 evidence; byte comparisons; status-preserving assignment before evaluating exports; and served-guidance inspection.

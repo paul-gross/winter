@@ -116,6 +116,18 @@ pub trait ServiceProvider: Sync {
         target: &Target,
         env: &LaunchEnvironment,
     ) -> Result<StatusDocument, ProviderFailure>;
+    /// Observes one literal scope without evaluating its launch environment, running health probes,
+    /// starting a server, or writing files. Any child must be bounded and interruptible.
+    fn inspect_runtime(
+        &self,
+        _: &mut Invocation<'_, '_>,
+        _: &str,
+        _: Option<i64>,
+    ) -> Result<Vec<RuntimeService>, RuntimeUnavailable> {
+        Err(RuntimeUnavailable(
+            "this provider has no read-only runtime query",
+        ))
+    }
     fn restart(
         &self,
         call: &mut Invocation<'_, '_>,
@@ -176,6 +188,20 @@ pub struct StatusDocument {
     pub envs: Vec<EnvStatus>,
 }
 
+/// The subset of runtime facts safe to expose without running a workload or a health probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeService {
+    pub name: String,
+    pub state: State,
+    pub health: Health,
+    pub ports: Vec<u16>,
+}
+
+/// A public-safe reason observation could not be made. Never holds raw backend or child output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RuntimeUnavailable(pub &'static str);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvStatus {
     pub env: String,
@@ -214,11 +240,31 @@ pub enum State {
     Unknown,
 }
 
+impl State {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Healthy,
     Unhealthy,
     Unknown,
+}
+
+impl Health {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Unhealthy => "unhealthy",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-//! The entry `ws push` calls: publishes each selected worktree to the branch its own configuration tracks on
+//! The entry `push` calls: publishes each selected worktree to the branch its own configuration tracks on
 //! `origin`, and each standalone to what it tracks, one repository at a time.
 //!
 //! After a push, the local copy of the branch pushed to is fast-forwarded in the source checkout when it was
@@ -25,7 +25,7 @@ use crate::workspace_files::{PROJECTS_DIR, location};
 const ORIGIN: &str = "push";
 
 /// The error of a worktree that tracks no branch of `origin`.
-const NO_DESTINATION: &str = "no upstream — run `winter ws connect` first";
+const NO_DESTINATION: &str = "no upstream — run `winter-workspace connect` first";
 
 /// The error of a standalone that tracks nothing.
 const NO_STANDALONE_UPSTREAM: &str = "no upstream — set one with `git branch --set-upstream-to`";

@@ -1,7 +1,7 @@
-//! The refresh of source checkouts and what follows it: the entries `ws fetch` and `ws pull` call, the refresh
+//! The refresh of source checkouts and what follows it: the entries `fetch` and `pull` call, the refresh
 //! of one project through its source checkout, the read of what a checkout tracks, and the writing of a fetch's
-//! events as `--json` lines or human rows. It also owns what `ws merge`, `ws pull`, and `ws push` share with
-//! `ws fetch`: the start of a run, and the refusal of a checkout git does not take for its own work tree.
+//! events as `--json` lines or human rows. It also owns what `merge`, `pull`, and `push` share with
+//! `fetch`: the start of a run, and the refusal of a checkout git does not take for its own work tree.
 //!
 //! A refresh fetches `origin` and fast-forwards a source checkout that is on its main branch. It moves no
 //! feature worktree and no standalone; a pull then integrates each selected one.
@@ -432,7 +432,7 @@ pub(crate) struct Reach {
     pub missing_standalones: Vec<(String, Missing)>,
 }
 
-/// The start `ws fetch`, `ws merge`, `ws pull`, and `ws push` share: loads the workspace of `start`, writes the
+/// The start `fetch`, `merge`, `pull`, and `push` share: loads the workspace of `start`, writes the
 /// drift notice, selects the worktrees of `patterns` among the environments present, every one when there is no
 /// pattern, and finds the standalones, each as `scope` says. A missing target is warned. The failure is that of
 /// the caller's entry.

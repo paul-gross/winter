@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use winter_workspace_test_support::{
     Exit,
-    scenario::{Scenario, compare::parse_exit, fixture, runner::run_steps},
+    scenario::{Scenario, compare::parse_exit, fixture, runner::run_rust_steps},
 };
 
 const SCENARIOS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenarios/env");
@@ -115,7 +115,7 @@ fn recorded_environment_streams() {
         assert!(scenario.needs.is_empty(), "{} is deferred", scenario.id);
         let tree =
             fixture::build(&scenario).unwrap_or_else(|error| panic!("{}: {error}", scenario.id));
-        let observed = run_steps(&scenario, &tree, Path::new(BINARY), &[])
+        let observed = run_rust_steps(&scenario, &tree, Path::new(BINARY))
             .unwrap_or_else(|error| panic!("{}: {error}", scenario.id));
         assert_eq!(observed.len(), scenario.steps.len(), "{}", scenario.id);
 

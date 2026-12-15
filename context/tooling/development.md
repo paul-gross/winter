@@ -12,6 +12,9 @@ The build of the binary also needs a C compiler, and was made with `gcc`: the TL
 cryptography from the crate `aws-lc-sys`, whose build script compiles C and assembly sources it carries. On x86-64
 Linux, where this was built, that script needed nothing else: no CMake and no other tool.
 
+Use Git 2.45 or newer for the gates. The `env reset` component tests exercise `--no-lazy-fetch` and check
+branch ownership in both file-backed and reftable repositories.
+
 Dependencies are fetched once per checkout, and again whenever `Cargo.lock` changes:
 
 ```bash

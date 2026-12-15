@@ -1,4 +1,4 @@
-//! The move of the pointer of each selected worktree to a ref, as `ws reset` does.
+//! The move of the pointer of each selected worktree to a ref, as `reset` does.
 //!
 //! Every worktree is checked before any is moved, and they are then moved one at a time. Tracking and
 //! attachment are never touched, and nothing is rolled back. Every git call runs through
@@ -135,7 +135,7 @@ impl RepoReset {
 pub(crate) type ResetSink<'s> =
     dyn FnMut(&ResetEvent<'_>, &mut Diagnostics<'_>) -> Result<(), Termination> + 's;
 
-/// Why `ws reset` ended before any effect.
+/// Why `reset` ended before any effect.
 #[derive(Debug, thiserror::Error)]
 pub enum ResetError {
     /// The workspace root was not found, or the configuration did not load.

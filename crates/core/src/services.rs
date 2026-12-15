@@ -11,6 +11,7 @@ pub(crate) mod process_compose;
 pub(crate) mod provider;
 pub(crate) mod restart;
 pub(crate) mod route;
+pub(crate) mod runtime;
 #[cfg(test)]
 pub(crate) mod testing;
 pub(crate) mod tmux;

@@ -1,4 +1,4 @@
-//! `ws status`: source checkouts, worktrees, and a standalone cloned from fixture remotes, run through the host's
+//! `status`: source checkouts, worktrees, and a standalone cloned from fixture remotes, run through the host's
 //! git, with every document judged against a copy of the reference's v1 schema.
 
 use std::fs;
@@ -188,7 +188,7 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "status"], args].concat())
+        InProcess::new(&[&["status"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }
@@ -346,10 +346,7 @@ fn the_document_of_a_clean_workspace_validates() {
     assert_exit(&ended, 0);
     assert_eq!(ended.stderr, "");
     assert_eq!(document["environments"].as_array().map(Vec::len), Some(2));
-    assert_eq!(
-        ended.announced,
-        Some(vec!["ws".to_owned(), "status".to_owned()])
-    );
+    assert_eq!(ended.announced, Some(vec!["status".to_owned()]));
 }
 
 #[test]
@@ -680,7 +677,7 @@ impl Nested {
     }
 
     fn status(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "status"], args].concat())
+        InProcess::new(&[&["status"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()

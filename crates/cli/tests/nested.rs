@@ -1,5 +1,5 @@
-//! Nested workspaces end to end: the built binary is the CLI of the outer workspace and, as the `winter` of the
-//! tree's `bin/`, of every workspace nested in it, down to two levels.
+//! Nested workspaces end to end: the built binary drives each workspace, with a `winter` fixture translating
+//! the installed CLI's commands at the nested boundary.
 
 use std::fs;
 use std::path::Path;
@@ -110,13 +110,20 @@ fn one_level(settings: &str) -> TempTree {
     outer(&[("child", child)], &[], &["api"])
 }
 
-/// Puts the built binary on the pinned `PATH` as `winter`, noting the start and the end of each run of it.
+/// Records the installed CLI's arguments before translating them for the built binary.
 fn install_winter(tree: &TempTree) {
     let script = format!(
         "#!/bin/sh\n\
          here=$(pwd -P)\n\
          echo \"start $here $*\" >>'{journal}'\n\
-         '{BINARY}' \"$@\"\n\
+         (\n\
+           case $1:$2 in\n\
+             ws:status) shift 2; set -- status \"$@\" ;;\n\
+             ws:init) shift 2; set -- setup \"$@\" ;;\n\
+             ws:destroy) shift 2; set -- env destroy \"$@\" ;;\n\
+           esac\n\
+           exec '{BINARY}' \"$@\"\n\
+         )\n\
          code=$?\n\
          echo \"end $here $* -> $code\" >>'{journal}'\n\
          exit $code\n",
@@ -204,9 +211,9 @@ fn position_of(events: &[Value], action: &str) -> usize {
         .unwrap_or_else(|| panic!("no {action}: {events:?}"))
 }
 
-/// The row of the worktree of `repo` in the env `alpha` of the outer `ws status --json`, which exits `code`.
+/// The row of the worktree of `repo` in the env `alpha` of the outer `status --json`, which exits `code`.
 fn outer_row(tree: &TempTree, repo: &str, code: i32) -> Value {
-    let run = winter(tree, "", &["ws", "status", "--json"]);
+    let run = winter(tree, "", &["status", "--json"]);
     assert_eq!(run.exit, Exit::Code(code), "{run:?}");
     let status: Value = serde_json::from_slice(&run.stdout).expect("a document");
     status["environments"][0]["worktrees"]
@@ -263,7 +270,7 @@ fn assert_alpha_removed(tree: &TempTree) {
 fn init_delegates_to_the_child_which_reports_its_delegated_ports_and_prefix() {
     let tree = one_level("");
 
-    succeed(&tree, "", &["ws", "init", "alpha"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
 
     let source = path(&tree, CHILD_ROOT).join("projects/api");
     assert!(source.join("README").is_file(), "{}", source.display());
@@ -278,13 +285,13 @@ fn init_delegates_to_the_child_which_reports_its_delegated_ports_and_prefix() {
         ]
     );
 
-    succeed(&tree, CHILD_ROOT, &["ws", "init", "one"]);
+    succeed(&tree, CHILD_ROOT, &["env", "create", "one"]);
 
-    let status = document(&tree, CHILD_ROOT, &["ws", "status", "--json"]);
+    let status = document(&tree, CHILD_ROOT, &["status", "--json"]);
     // The delegated `base_port` is 5500, and `one` is one band of 100 above it.
     assert_eq!(status["environments"][0]["name"], "one", "{status}");
     assert_eq!(status["environments"][0]["port_base"], 5600, "{status}");
-    let list = document(&tree, CHILD_ROOT, &["ws", "list", "--json"]);
+    let list = document(&tree, CHILD_ROOT, &["env", "list", "--json"]);
     let workspace = &list[0]["environment"]["workspace"];
     assert_eq!(workspace["service_prefix"], "outer-alpha-child", "{list}");
     assert_eq!(workspace["base_port"], 5500, "{list}");
@@ -299,15 +306,15 @@ fn init_delegates_to_the_child_which_reports_its_delegated_ports_and_prefix() {
 }
 
 /// Initializes `alpha` and the child's `one`, leaves work of one kind in the child with `leave`, and asserts
-/// that the outer workspace reports it and that `ws destroy alpha` refuses, naming it as `named`.
+/// that the outer workspace reports it and that `env destroy alpha` refuses, naming it as `named`.
 fn assert_unpushed_work_refuses_the_teardown(leave: impl FnOnce(&TempTree), named: &str) {
     let tree = one_level("");
-    succeed(&tree, "", &["ws", "init", "alpha"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
     assert_eq!(
         outer_row(&tree, "child", 0)["nested"],
         read_member(0, false)
     );
-    succeed(&tree, CHILD_ROOT, &["ws", "init", "one"]);
+    succeed(&tree, CHILD_ROOT, &["env", "create", "one"]);
     assert_eq!(
         outer_row(&tree, "child", 0)["nested"],
         read_member(1, false)
@@ -317,7 +324,7 @@ fn assert_unpushed_work_refuses_the_teardown(leave: impl FnOnce(&TempTree), name
 
     assert_eq!(outer_row(&tree, "child", 0)["nested"], read_member(1, true));
     forget_runs(&tree);
-    let events = events(&tree, &["ws", "destroy", "alpha", "--json"], 1);
+    let events = events(&tree, &["env", "destroy", "alpha", "--json"], 1);
     let refusal = format!(
         "refusing to destroy — unpushed work in nested workspaces: child (nested: {named}). It would be deleted \
          with the worktree; to keep it, commit and push it or move it out of the worktree first, or re-run with \
@@ -373,10 +380,10 @@ fn two_levels_are_read_through_and_destroyed_innermost_first() {
     let child = format!("{CHILD}{}", nested("inner"));
     let inner = format!("{SMALL}{}", project("app"));
     let tree = outer(&[("child", child)], &[("inner", inner)], &["app"]);
-    succeed(&tree, "", &["ws", "init", "alpha"]);
-    succeed(&tree, CHILD_ROOT, &["ws", "init", "one"]);
-    succeed(&tree, INNER_ROOT, &["ws", "init", "one"]);
-    let list = document(&tree, INNER_ROOT, &["ws", "list", "--json"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
+    succeed(&tree, CHILD_ROOT, &["env", "create", "one"]);
+    succeed(&tree, INNER_ROOT, &["env", "create", "one"]);
+    let list = document(&tree, INNER_ROOT, &["env", "list", "--json"]);
     let workspace = &list[0]["environment"]["workspace"];
     assert_eq!(
         workspace["service_prefix"], "outer-alpha-child-one-inner",
@@ -405,7 +412,7 @@ fn two_levels_are_read_through_and_destroyed_innermost_first() {
     );
     forget_runs(&tree);
 
-    let events = events(&tree, &["ws", "destroy", "alpha", "--force", "--json"], 0);
+    let events = events(&tree, &["env", "destroy", "alpha", "--force", "--json"], 0);
 
     let destroys: Vec<String> = runs(&tree)
         .into_iter()
@@ -430,12 +437,12 @@ fn two_levels_are_read_through_and_destroyed_innermost_first() {
 #[test]
 fn a_child_env_that_cannot_be_torn_down_keeps_the_outer_env_until_it_can() {
     let tree = one_level("");
-    succeed(&tree, "", &["ws", "init", "alpha"]);
-    succeed(&tree, CHILD_ROOT, &["ws", "init", "one"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
+    succeed(&tree, CHILD_ROOT, &["env", "create", "one"]);
     let source = "alpha/child/projects/api";
     git(&tree, source, &["worktree", "lock", "../../one/api"]);
 
-    let kept = events(&tree, &["ws", "destroy", "alpha", "--force", "--json"], 1);
+    let kept = events(&tree, &["env", "destroy", "alpha", "--force", "--json"], 1);
 
     assert_eq!(
         errors(&kept, "child"),
@@ -449,7 +456,7 @@ fn a_child_env_that_cannot_be_torn_down_keeps_the_outer_env_until_it_can() {
     assert!(path(&tree, CHILD_ENV).join("api/README").is_file());
 
     git(&tree, source, &["worktree", "unlock", "../../one/api"]);
-    let completed = events(&tree, &["ws", "destroy", "alpha", "--force", "--json"], 0);
+    let completed = events(&tree, &["env", "destroy", "alpha", "--force", "--json"], 0);
 
     assert!(
         position_of(&completed, "nested_env_destroyed")
@@ -465,10 +472,10 @@ fn a_failed_stop_of_the_childs_services_keeps_the_outer_env() {
     // A declaration the tmux provider refuses, so its stop exits 1 with no tmux program asked.
     let provider = (".winter/config/service-tmux/config.toml", "service = 1\n");
     let tree = outer_holding(&[("child", child)], &[], &["api"], &[provider]);
-    succeed(&tree, "", &["ws", "init", "alpha"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
     forget_runs(&tree);
 
-    let events = events(&tree, &["ws", "destroy", "alpha", "--force", "--json"], 1);
+    let events = events(&tree, &["env", "destroy", "alpha", "--force", "--json"], 1);
 
     let stop = events
         .iter()
@@ -501,7 +508,7 @@ fn a_run_whose_own_root_is_on_the_chain_starts_no_nested_command() {
         &[],
         &["api", "web"],
     );
-    succeed(&tree, "", &["ws", "init", "alpha"]);
+    succeed(&tree, "", &["env", "create", "alpha"]);
     forget_runs(&tree);
     let root = tree.workspace_dir().display().to_string();
     let chain = [("WINTER_NESTED_CHAIN", root.as_str())];
@@ -512,8 +519,8 @@ fn a_run_whose_own_root_is_on_the_chain_starts_no_nested_command() {
         )
     };
 
-    let status = winter_with(&tree, "", &["ws", "status", "--json"], &chain);
-    let init = winter_with(&tree, "", &["ws", "init", "alpha", "--json"], &chain);
+    let status = winter_with(&tree, "", &["status", "--json"], &chain);
+    let init = winter_with(&tree, "", &["env", "create", "alpha", "--json"], &chain);
 
     assert_eq!(status.exit, Exit::Code(1), "{status:?}");
     let status: Value = serde_json::from_slice(&status.stdout).expect("a document");

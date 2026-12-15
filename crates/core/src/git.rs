@@ -8,13 +8,16 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) mod env_reset;
 pub(crate) mod integrate;
 mod remote;
 
 use crate::diagnostics::Diagnostics;
 use crate::files::{ReadFiles, ScratchFiles};
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, Group, Pacing, Program, RunPrograms, StreamError};
+use crate::programs::{
+    Call, Exit, Finished, Group, InputAck, Pacing, Program, RunPrograms, StreamError,
+};
 use crate::termination::{GitOperation, InternalError, RepoError, RepoMessage};
 use crate::trace::{CommandTracer, OperationSpan};
 
@@ -281,6 +284,23 @@ impl RunPrograms for OwnRepository<'_> {
             remove: &remove,
             ..*call
         })
+    }
+
+    fn run_input(
+        &self,
+        call: &Call<'_>,
+        bytes: &[u8],
+        ack: Option<InputAck<'_>>,
+    ) -> io::Result<Finished> {
+        let remove = without_locating(call);
+        self.0.run_input(
+            &Call {
+                remove: &remove,
+                ..*call
+            },
+            bytes,
+            ack,
+        )
     }
 
     fn stream(&self, call: &Call<'_>, line: &mut dyn FnMut(&[u8])) -> Result<Exit, StreamError> {

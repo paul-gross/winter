@@ -1,4 +1,4 @@
-//! The restack of a chain of environments. This file holds the chain, the plan of `ws restack` with its
+//! The restack of a chain of environments. This file holds the chain, the plan of `restack` with its
 //! refusals, its errors, and the git reads of a link.
 //!
 //! A link is one environment of the chain and its predecessor, the environment or BASE below it.

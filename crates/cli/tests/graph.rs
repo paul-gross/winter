@@ -1,4 +1,4 @@
-//! `graph` through the built binary: the skipped module's warning, and the exits.
+//! `inspect dependencies` through the built binary: the skipped module's warning, and the exits.
 
 use std::path::Path;
 
@@ -6,7 +6,11 @@ use winter_workspace_test_support::{Exit, Observation, TempTree, WorkspaceBuilde
 
 fn graph(tree: &TempTree, args: &[&str]) -> Observation {
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = [&["graph"], args].concat().iter().map(Into::into).collect();
+    invocation.args = [&["inspect", "dependencies"], args]
+        .concat()
+        .iter()
+        .map(Into::into)
+        .collect();
     invoke(invocation).expect("an observation")
 }
 

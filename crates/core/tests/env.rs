@@ -39,7 +39,7 @@ fn feature_lines_are_ordered_and_masking_starts_no_program() {
     )
     .expect("lookup stub");
     let before = snapshot(&tree.workspace_dir());
-    let ended = InProcess::in_tree(&tree, &["env", "alpha"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "alpha"]).run();
     ended.assert_success("masked");
     assert_eq!(
         ended.stdout,
@@ -47,7 +47,7 @@ fn feature_lines_are_ordered_and_masking_starts_no_program() {
     );
     assert!(!called.exists(), "masked lookup started");
     assert_eq!(snapshot(&tree.workspace_dir()), before);
-    let resolved = InProcess::in_tree(&tree, &["env", "alpha", "--resolve"]).run();
+    let resolved = InProcess::in_tree(&tree, &["env", "export", "alpha", "--resolve"]).run();
     resolved.assert_success("resolved");
     assert!(resolved.stdout.ends_with("export DB_PASSWORD=secret\n"));
     assert!(called.exists());
@@ -61,7 +61,7 @@ fn workspace_omits_port_base_and_local_value_replaces_shared() {
         .local_config("[env.workspace.vars]\nVALUE = \"local value\"\n")
         .build()
         .expect("local");
-    let ended = InProcess::in_tree(&tree, &["env", "workspace"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "workspace"]).run();
     ended.assert_success("workspace");
     assert_eq!(
         ended.stdout,
@@ -79,7 +79,7 @@ fn unknown_directory_and_buffer_slot_fail_without_stdout() {
         ("alpha", "buffer slot"),
     ] {
         let before = snapshot(&tree.workspace_dir());
-        let ended = InProcess::in_tree(&tree, &["env", scope]).run();
+        let ended = InProcess::in_tree(&tree, &["env", "export", scope]).run();
         assert!(matches!(ended.termination, Termination::Env(_)));
         assert_eq!(ended.termination.exit_code(), 1);
         assert_eq!(ended.stdout, "");
@@ -102,7 +102,7 @@ fn lookup_failure_keeps_details_and_discards_all_output() {
         "#!/bin/sh\nprintf partial\nprintf 'lookup detail\\n' >&2\nexit 7\n",
     )
     .expect("stub");
-    let ended = InProcess::in_tree(&tree, &["env", "alpha", "--resolve"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "alpha", "--resolve"]).run();
     assert!(
         matches!(&ended.termination, Termination::Env(error) if matches!(**error, EnvError::Resolution(_)))
     );
@@ -121,7 +121,7 @@ fn interrupt_aborts_quickly_with_no_stdout() {
         STATE,
     );
     let start = Instant::now();
-    let ended = InProcess::in_tree(&tree, &["env", "alpha", "--resolve"])
+    let ended = InProcess::in_tree(&tree, &["env", "export", "alpha", "--resolve"])
         .interrupt_pending()
         .run();
     assert!(start.elapsed() < Duration::from_secs(5));
@@ -152,7 +152,7 @@ fn attribution_uses_first_segment_even_when_computation_fails() {
         ("workspace/x", None),
         ("/x", None),
     ] {
-        let ended = InProcess::in_tree(&tree, &["env", scope]).run();
+        let ended = InProcess::in_tree(&tree, &["env", "export", scope]).run();
         assert_eq!(
             ended.command_attributes,
             expected
@@ -165,7 +165,7 @@ fn attribution_uses_first_segment_even_when_computation_fails() {
         .config("adopt_extensions = \"invalid\"\n")
         .build()
         .expect("bad config");
-    let ended = InProcess::in_tree(&tree, &["env", "alpha"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "alpha"]).run();
     assert!(matches!(ended.termination, Termination::Config(_)));
     assert_eq!(ended.stdout, "");
     assert_eq!(
@@ -177,7 +177,7 @@ fn attribution_uses_first_segment_even_when_computation_fails() {
 #[test]
 fn registry_failure_is_configuration_failure_even_for_workspace() {
     let tree = fixture("", "[");
-    let ended = InProcess::in_tree(&tree, &["env", "workspace"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "workspace"]).run();
     assert!(matches!(ended.termination, Termination::Config(_)));
     assert_eq!(ended.termination.exit_code(), 1);
     assert_eq!(ended.stdout, "");
@@ -203,7 +203,7 @@ fn literal_shell_syntax_is_printed_not_executed() {
         &format!("#!/bin/sh\ntouch '{}'\n", called.display()),
     )
     .expect("stub");
-    let ended = InProcess::in_tree(&tree, &["env", "alpha", "--resolve"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "export", "alpha", "--resolve"]).run();
     ended.assert_success("no program injection");
     assert!(
         ended

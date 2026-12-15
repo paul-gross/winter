@@ -1361,9 +1361,9 @@ mod tests {
         });
     }
 
-    /// Announces the command `ws index` to `tracer`: a usage error of that command, which reads no file.
+    /// Announces the command `env index` to `tracer`: a usage error of that command, which reads no file.
     fn announce(tracer: &dyn CommandTracer, logging: Logging) {
-        run_library(tracer, logging, &["ws", "index", "--bogus"]);
+        run_library(tracer, logging, &["env", "index", "--bogus"]);
     }
 
     /// What `finish` writes to a stderr of the test's own.
@@ -1416,12 +1416,12 @@ mod tests {
         assert_eq!(spans.len(), 2);
         let command = spans
             .iter()
-            .find(|span| span.name == "winter ws index")
+            .find(|span| span.name == "winter env index")
             .expect("command");
         assert_eq!(
             attributes(command),
             pairs(&[
-                (COMMAND_ATTRIBUTE, "winter ws index"),
+                (COMMAND_ATTRIBUTE, "winter env index"),
                 (ENV_ATTRIBUTE, "feature"),
                 ("winter.scope", "project")
             ])
@@ -1491,7 +1491,7 @@ mod tests {
         assert_eq!(spans.len(), 3);
         let command = spans
             .iter()
-            .find(|span| span.name == "winter ws index")
+            .find(|span| span.name == "winter env index")
             .expect("the command span");
         for name in ["first", "second"] {
             let child = spans
@@ -1559,11 +1559,11 @@ mod tests {
         assert_eq!(written, "");
         assert_eq!(probe.built.load(Ordering::SeqCst), 1);
         let span = probe.handed.span();
-        assert_eq!(span.name, "winter ws index");
+        assert_eq!(span.name, "winter env index");
         assert_eq!(span.span_kind, SpanKind::Internal);
         assert_eq!(
             attributes(&span),
-            pairs(&[(COMMAND_ATTRIBUTE, "winter ws index")])
+            pairs(&[(COMMAND_ATTRIBUTE, "winter env index")])
         );
         assert_eq!(span.status, Status::Unset);
         assert_eq!(span.parent_span_id, SpanId::INVALID);
@@ -1581,14 +1581,14 @@ mod tests {
     fn the_span_is_named_for_the_command_path_that_was_announced() {
         let probe = probe(TraceSettings::On(on()), Exporter::Records);
 
-        run_library(&probe.tracer, Logging::Unswitched, &["ws", "--help"]);
+        run_library(&probe.tracer, Logging::Unswitched, &["env", "--help"]);
         finished(&probe.tracer, None);
 
         let span = probe.handed.span();
-        assert_eq!(span.name, "winter ws");
+        assert_eq!(span.name, "winter env");
         assert_eq!(
             attributes(&span),
-            pairs(&[(COMMAND_ATTRIBUTE, "winter ws")])
+            pairs(&[(COMMAND_ATTRIBUTE, "winter env")])
         );
     }
 
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(
             attributes(&span),
             pairs(&[
-                (COMMAND_ATTRIBUTE, "winter ws index"),
+                (COMMAND_ATTRIBUTE, "winter env index"),
                 ("error.type", "Usage")
             ])
         );
@@ -1744,7 +1744,7 @@ mod tests {
                 .expect("a span")
                 .clone()
         };
-        let command = find("winter ws index").span_context;
+        let command = find("winter env index").span_context;
         let operation = find("operation");
         assert_eq!(
             context,

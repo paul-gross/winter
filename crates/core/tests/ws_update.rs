@@ -1,4 +1,4 @@
-//! `ws update`: the re-pin of standalone clones of fixture remotes, run through the host's git, asserting the
+//! `standalone update` and `standalone freeze`, run on fixture remotes through the host's git, asserting the
 //! events, the rows of both streams, each checkout's `HEAD`, and the bytes of the lock.
 
 use std::io::{self, Write};
@@ -156,7 +156,11 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "update"], args].concat())
+        self.standalone("update", args)
+    }
+
+    fn standalone(&self, command: &str, args: &[&str]) -> InProcess {
+        InProcess::new(&[&["standalone", command], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }
@@ -165,9 +169,19 @@ impl Fixture {
         self.invocation(args).run()
     }
 
+    fn freeze(&self, args: &[&str]) -> Ended {
+        self.standalone("freeze", args).run()
+    }
+
     /// The events of a `--json` run with `args`, and its ending.
     fn events(&self, args: &[&str]) -> (Vec<Value>, Ended) {
-        let ended = self.update(&[&["--json"], args].concat());
+        self.standalone_events("update", args)
+    }
+
+    fn standalone_events(&self, command: &str, args: &[&str]) -> (Vec<Value>, Ended) {
+        let ended = self
+            .standalone(command, &[&["--json"], args].concat())
+            .run();
         let events = ended
             .stdout
             .lines()
@@ -677,8 +691,8 @@ fn a_run_whose_every_selected_checkout_is_missing_warns_and_writes_nothing_to_up
     );
     assert_eq!(
         ended.stderr,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n\
-         warning: standalone/gone — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n\
+         warning: standalone/gone — missing on disk (run `winter-workspace setup`)\n"
     );
     assert_eq!(fixture.lock(), None);
 }
@@ -753,23 +767,17 @@ fn an_empty_name_and_a_name_with_a_slash_are_refused_before_anything_is_read() {
 }
 
 #[test]
-fn force_alone_and_freeze_with_autostash_are_usage_errors_that_change_nothing() {
+fn update_rejects_force_and_freeze_rejects_autostash_without_changing_anything() {
     let fixture = Fixture::lib("v1");
     let head = fixture.head("lib");
     let config = fixture.read(CONFIG);
 
-    for (args, rule) in [
-        (&["--force"][..], "--force only applies with --freeze"),
-        (
-            &["--freeze", "--autostash"][..],
-            "--autostash does not apply with --freeze",
-        ),
-        (
-            &["--force", "--autostash"][..],
-            "--force only applies with --freeze",
-        ),
+    for (command, args, rejected) in [
+        ("update", &["--force"][..], "--force"),
+        ("freeze", &["--autostash"][..], "--autostash"),
+        ("update", &["--force", "--autostash"][..], "--force"),
     ] {
-        let ended = fixture.update(args);
+        let ended = fixture.standalone(command, args).run();
 
         assert!(
             matches!(ended.termination, Termination::Usage(_)),
@@ -782,7 +790,7 @@ fn force_alone_and_freeze_with_autostash_are_usage_errors_that_change_nothing() 
                 .termination
                 .diagnostic()
                 .expect("a diagnostic")
-                .contains(rule),
+                .contains(rejected),
             "{args:?}"
         );
         assert_eq!(ended.stdout, "", "{args:?}");
@@ -808,7 +816,7 @@ fn freeze_writes_the_head_after_the_last_key_and_records_a_commit_entry() {
     let head = fixture.head("tools");
     let refs = fixture.git("tools", &["show-ref"]);
 
-    let (events, ended) = fixture.events(&["--freeze"]);
+    let (events, ended) = fixture.standalone_events("freeze", &[]);
 
     succeeded(&ended);
     assert_eq!(
@@ -838,7 +846,7 @@ fn freeze_writes_the_head_after_the_last_key_and_records_a_commit_entry() {
     assert_eq!(fixture.head("tools"), head);
     assert_eq!(fixture.git("tools", &["show-ref"]), refs);
 
-    let again = fixture.update(&["--freeze", "tools"]);
+    let again = fixture.freeze(&["tools"]);
     succeeded(&again);
     assert_eq!(
         again.stdout,
@@ -855,7 +863,7 @@ fn freeze_writes_a_standalone_declared_only_in_the_local_file_there() {
     );
     let head = fixture.head("tools");
 
-    let ended = fixture.update(&["--freeze"]);
+    let ended = fixture.freeze(&[]);
 
     succeeded(&ended);
     assert_eq!(fixture.read(CONFIG), "");
@@ -871,7 +879,7 @@ fn freeze_refuses_a_dirty_checkout_unless_forced() {
     let before = fixture.read(CONFIG);
     fixture.write("tools/a.txt", "edited\n");
 
-    let ended = fixture.update(&["--freeze", "tools"]);
+    let ended = fixture.freeze(&["tools"]);
 
     reported(&ended);
     assert_eq!(
@@ -881,7 +889,7 @@ fn freeze_refuses_a_dirty_checkout_unless_forced() {
     assert_eq!(fixture.read(CONFIG), before);
     assert_eq!(fixture.lock(), None);
 
-    let forced = fixture.update(&["--freeze", "--force", "tools"]);
+    let forced = fixture.freeze(&["--force", "tools"]);
 
     succeeded(&forced);
     assert!(forced.stdout.contains("[standalone/tools] pinned → "));
@@ -896,7 +904,7 @@ fn freeze_refuses_a_missing_checkout_and_a_directory_that_is_no_repository() {
     );
     std::fs::create_dir(fixture.root.join("plain")).expect("a directory");
 
-    let (events, ended) = fixture.events(&["--freeze"]);
+    let (events, ended) = fixture.standalone_events("freeze", &[]);
 
     reported(&ended);
     let reasons: Vec<&str> = events
@@ -905,7 +913,10 @@ fn freeze_refuses_a_missing_checkout_and_a_directory_that_is_no_repository() {
         .map(|event| event["pin_ref"].as_str().expect("a reason"))
         .collect();
     assert_eq!(reasons.len(), 2, "{events:?}");
-    assert_eq!(reasons[0], "'gone' is not cloned (run `winter ws init`)");
+    assert_eq!(
+        reasons[0],
+        "'gone' is not cloned (run `winter-workspace setup`)"
+    );
     assert!(!reasons[1].contains("not cloned"), "{}", reasons[1]);
     assert_eq!(
         results(&events),
@@ -925,7 +936,7 @@ fn freeze_refuses_a_standalone_that_neither_file_declares_by_a_matching_block() 
     );
     let before = fixture.read(CONFIG);
 
-    let ended = fixture.update(&["--freeze"]);
+    let ended = fixture.freeze(&[]);
 
     reported(&ended);
     assert_eq!(
@@ -939,9 +950,7 @@ fn freeze_refuses_a_standalone_that_neither_file_declares_by_a_matching_block() 
 fn freeze_names_an_unknown_literal_before_any_event() {
     let fixture = freezable();
 
-    let termination = fixture
-        .update(&["--freeze", "nope"])
-        .wrote_nothing(1, "nope");
+    let termination = fixture.freeze(&["nope"]).wrote_nothing(1, "nope");
 
     let Termination::Repo(error) = &termination else {
         panic!("{termination:?}");
@@ -967,7 +976,7 @@ fn freeze_pins_a_local_only_commit_without_the_network() {
     fixture.git("tools", &["commit", "--allow-empty", "-m", "local only"]);
     let head = fixture.head("tools");
 
-    let ended = fixture.update(&["--freeze", "tools"]);
+    let ended = fixture.freeze(&["tools"]);
 
     succeeded(&ended);
     assert_eq!(fixture.entry("tools").expect("an entry").commit, head);
@@ -980,7 +989,7 @@ fn freeze_with_a_malformed_lock_writes_the_ref_and_ends_as_the_configuration_err
     let head = fixture.head("tools");
     fixture.write(LOCK, "version = 1\n[[repo]]\nname = \n");
 
-    let (events, ended) = fixture.events(&["--freeze", "tools"]);
+    let (events, ended) = fixture.standalone_events("freeze", &["tools"]);
 
     assert!(
         matches!(ended.termination, Termination::Config(_)),
@@ -1004,7 +1013,7 @@ fn freeze_writes_the_drift_notice_before_its_first_row() {
     };
 
     let stopped = fixture
-        .invocation(&["--freeze"])
+        .standalone("freeze", &[])
         .run_with_stdout(&mut stdout);
 
     assert_eq!(stdout.asked, 1);

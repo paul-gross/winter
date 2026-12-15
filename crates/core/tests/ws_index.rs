@@ -1,4 +1,4 @@
-//! `ws index`: the index of a feature env name, looked up in a fixture workspace and never recorded.
+//! `env index`: the index of a feature env name, looked up in a fixture workspace and never recorded.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -19,25 +19,25 @@ use in_process::{Ended, InProcess};
 /// A configuration file that declares nothing, so both keys take their defaults.
 const DEFAULTS: &str = "# workspace\n";
 
-/// The one record the runtime writes for the command path `ws index` when logging is switched to debug.
-const RECORD: &str = "DEBUG parse: command path: ws index\n";
+/// The one record the runtime writes for the command path `env index` when logging is switched to debug.
+const RECORD: &str = "DEBUG parse: command path: env index\n";
 
-/// The document a successful `ws index NAME --json` in `cwd` writes, which is all it writes.
+/// The document a successful `env index NAME --json` in `cwd` writes, which is all it writes.
 #[track_caller]
 fn document(cwd: &Path, name: &str) -> Value {
-    InProcess::new(&["ws", "index", name, "--json"])
+    InProcess::new(&["env", "index", name, "--json"])
         .cwd(cwd)
         .run()
         .document(name)
 }
 
-/// The configuration error `ws index feature-x --json` in `cwd` ends with, having written nothing.
+/// The configuration error `env index feature-x --json` in `cwd` ends with, having written nothing.
 #[track_caller]
 fn config_error(cwd: &Path) -> ConfigError {
-    let ended = InProcess::new(&["ws", "index", "feature-x", "--json"])
+    let ended = InProcess::new(&["env", "index", "feature-x", "--json"])
         .cwd(cwd)
         .run();
-    match ended.wrote_nothing(1, "ws index feature-x --json") {
+    match ended.wrote_nothing(1, "env index feature-x --json") {
         Termination::Config(error) => *error,
         other => panic!("expected a configuration error, got {other:?}"),
     }
@@ -201,7 +201,7 @@ fn without_the_json_flag_stdout_starts_with_the_integer() {
         ("beta", "2", false),
         ("feature-x", "40", true),
     ] {
-        let ended = InProcess::new(&["ws", "index", name])
+        let ended = InProcess::new(&["env", "index", name])
             .cwd(&workspace.root)
             .run();
 
@@ -257,7 +257,7 @@ fn a_bare_empty_string_of_aliases_leaves_no_alias() {
     // One alias would make the band 3..=48 and put `feature-x` at 46; the default ten put `a` at 42.
     assert_eq!(document(&workspace.root, "feature-x")["index"], json!(40));
     assert_eq!(document(&workspace.root, "a")["index"], json!(8));
-    let ended = InProcess::new(&["ws", "index", ""])
+    let ended = InProcess::new(&["env", "index", ""])
         .cwd(&workspace.root)
         .run();
     assert!(ended.stdout.contains(' '), "{:?}", ended.stdout);
@@ -546,11 +546,11 @@ fn a_removed_provider_key_in_the_local_file_alone_is_refused_and_nothing_is_writ
             .build()
             .expect("a workspace");
 
-        let ended = InProcess::new(&["ws", "index", "alpha"])
+        let ended = InProcess::new(&["env", "index", "alpha"])
             .cwd(&workspace.root)
             .run();
 
-        let error = match ended.wrote_nothing(1, "ws index alpha") {
+        let error = match ended.wrote_nothing(1, "env index alpha") {
             Termination::Config(error) => *error,
             other => panic!("expected a configuration error, got {other:?}"),
         };
@@ -591,11 +591,11 @@ fn an_env_band_key_that_is_no_variable_name_is_refused() {
         .build()
         .expect("a workspace");
 
-    let ended = InProcess::new(&["ws", "index", "alpha"])
+    let ended = InProcess::new(&["env", "index", "alpha"])
         .cwd(&workspace.root)
         .run();
 
-    let error = match ended.wrote_nothing(1, "ws index alpha") {
+    let error = match ended.wrote_nothing(1, "env index alpha") {
         Termination::Config(error) => *error,
         other => panic!("expected a configuration error, got {other:?}"),
     };
@@ -610,27 +610,27 @@ fn an_env_band_key_that_is_no_variable_name_is_refused() {
 }
 
 #[test]
-fn the_ws_help_lists_index() {
-    let ended = InProcess::new(&["ws", "--help"]).cwd(Path::new("/")).run();
+fn the_env_help_lists_index() {
+    let ended = InProcess::new(&["env", "--help"]).cwd(Path::new("/")).run();
 
     assert!(matches!(ended.termination, Termination::Success));
     assert!(ended.stdout.contains("index"), "{}", ended.stdout);
     assert_eq!(ended.stderr, "");
 
     let root = InProcess::new(&["--help"]).cwd(Path::new("/")).run();
-    assert!(root.stdout.contains("ws"), "{}", root.stdout);
+    assert!(root.stdout.contains("env"), "{}", root.stdout);
 }
 
 #[test]
-fn ws_alone_writes_nothing_and_ends_as_a_bare_group_with_the_ws_help() {
-    let help = InProcess::new(&["ws", "--help"])
+fn env_alone_writes_nothing_and_ends_as_a_bare_group_with_the_env_help() {
+    let help = InProcess::new(&["env", "--help"])
         .cwd(Path::new("/"))
         .run()
         .stdout;
 
-    let ended = InProcess::new(&["ws"]).cwd(Path::new("/")).run();
+    let ended = InProcess::new(&["env"]).cwd(Path::new("/")).run();
 
-    let termination = ended.wrote_nothing(2, "ws");
+    let termination = ended.wrote_nothing(2, "env");
     assert_eq!(termination.diagnostic().as_deref(), Some(help.as_str()));
     assert!(
         matches!(termination, Termination::BareGroup { .. }),
@@ -681,58 +681,58 @@ fn assert_usage_of(usage: &Usage, help_args: &[&str]) {
 }
 
 #[test]
-fn an_unknown_command_under_ws_carries_the_usage_of_ws() {
-    let (command_path, usage, fault) = usage_error(&["ws", "nope"]);
+fn an_unknown_command_under_env_carries_the_usage_of_env() {
+    let (command_path, usage, fault) = usage_error(&["env", "nope"]);
 
-    assert_eq!(command_path, ["ws"]);
+    assert_eq!(command_path, ["env"]);
     assert!(
         matches!(&fault, ParseFault::UnknownCommand { name } if name == "nope"),
         "{fault:?}"
     );
-    assert_usage_of(&usage, &["ws", "--help"]);
+    assert_usage_of(&usage, &["env", "--help"]);
 }
 
 #[test]
-fn an_unknown_option_of_ws_index_carries_the_usage_of_ws_index() {
-    let (command_path, usage, fault) = usage_error(&["ws", "index", "--bogus"]);
+fn an_unknown_option_of_env_index_carries_the_usage_of_env_index() {
+    let (command_path, usage, fault) = usage_error(&["env", "index", "--bogus"]);
 
-    assert_eq!(command_path, ["ws", "index"]);
+    assert_eq!(command_path, ["env", "index"]);
     assert!(
         matches!(&fault, ParseFault::UnknownOption { name } if name == "--bogus"),
         "{fault:?}"
     );
-    assert_usage_of(&usage, &["ws", "index", "--help"]);
+    assert_usage_of(&usage, &["env", "index", "--help"]);
 }
 
 #[test]
-fn ws_index_without_a_name_is_a_missing_argument() {
-    for args in [&["ws", "index"][..], &["ws", "index", "--json"][..]] {
+fn env_index_without_a_name_is_a_missing_argument() {
+    for args in [&["env", "index"][..], &["env", "index", "--json"][..]] {
         let (command_path, usage, fault) = usage_error(args);
 
-        assert_eq!(command_path, ["ws", "index"], "{args:?}");
+        assert_eq!(command_path, ["env", "index"], "{args:?}");
         assert!(
             matches!(&fault, ParseFault::MissingArgument { metavar } if metavar.contains("NAME")),
             "{args:?}: {fault:?}"
         );
-        assert_usage_of(&usage, &["ws", "index", "--help"]);
+        assert_usage_of(&usage, &["env", "index", "--help"]);
     }
 }
 
 #[test]
 fn a_second_name_is_an_unexpected_argument() {
-    let (command_path, usage, fault) = usage_error(&["ws", "index", "one", "two"]);
+    let (command_path, usage, fault) = usage_error(&["env", "index", "one", "two"]);
 
-    assert_eq!(command_path, ["ws", "index"]);
+    assert_eq!(command_path, ["env", "index"]);
     assert!(
         matches!(&fault, ParseFault::UnexpectedArgument { values } if values == &["two"]),
         "{fault:?}"
     );
-    assert_usage_of(&usage, &["ws", "index", "--help"]);
+    assert_usage_of(&usage, &["env", "index", "--help"]);
 }
 
 #[test]
 fn two_names_too_many_are_both_rendered_each_quoted() {
-    let ended = InProcess::new(&["ws", "index", "one", "two", "three"])
+    let ended = InProcess::new(&["env", "index", "one", "two", "three"])
         .cwd(Path::new("/"))
         .run();
 
@@ -746,11 +746,11 @@ fn two_names_too_many_are_both_rendered_each_quoted() {
     assert!(error_line.ends_with(r#""two" "three""#), "{diagnostic}");
     assert!(!error_line.contains("one"), "{diagnostic}");
     assert!(
-        usage_line.contains("winter-workspace ws index"),
+        usage_line.contains("winter-workspace env index"),
         "{diagnostic}"
     );
     assert!(
-        help_line.contains("winter-workspace ws index --help"),
+        help_line.contains("winter-workspace env index --help"),
         "{diagnostic}"
     );
 }
@@ -765,13 +765,13 @@ fn a_repeated_option_is_refused_as_a_repeated_option_and_nothing_is_looked_up() 
 
     for (args, path, option) in [
         (
-            &["-v", "-v", "ws", "index", "feature-x"][..],
+            &["-v", "-v", "env", "index", "feature-x"][..],
             &[][..],
             "--verbose",
         ),
         (
-            &["ws", "index", "feature-x", "--json", "--json"],
-            &["ws", "index"],
+            &["env", "index", "feature-x", "--json", "--json"],
+            &["env", "index"],
             "--json",
         ),
         (
@@ -780,7 +780,7 @@ fn a_repeated_option_is_refused_as_a_repeated_option_and_nothing_is_looked_up() 
                 "a",
                 "--source-override",
                 "b",
-                "ws",
+                "env",
                 "index",
                 "feature-x",
             ],
@@ -800,33 +800,33 @@ fn a_repeated_option_is_refused_as_a_repeated_option_and_nothing_is_looked_up() 
 }
 
 #[test]
-fn a_root_option_after_the_command_name_is_a_usage_error_of_ws_index() {
+fn a_root_option_after_the_command_name_is_a_usage_error_of_env_index() {
     for (args, name) in [
-        (&["ws", "index", "-v", "feature-x"][..], "-v"),
+        (&["env", "index", "-v", "feature-x"][..], "-v"),
         (
-            &["ws", "index", "feature-x", "--source-override", "T"],
+            &["env", "index", "feature-x", "--source-override", "T"],
             "--source-override",
         ),
     ] {
         let (command_path, usage, fault) = usage_error(args);
 
-        assert_eq!(command_path, ["ws", "index"], "{args:?}");
+        assert_eq!(command_path, ["env", "index"], "{args:?}");
         assert!(
             matches!(&fault, ParseFault::UnknownOption { name: named } if named == name),
             "{args:?}: {fault:?}"
         );
-        assert_usage_of(&usage, &["ws", "index", "--help"]);
+        assert_usage_of(&usage, &["env", "index", "--help"]);
     }
 }
 
 #[test]
 fn the_removed_orchestrator_option_is_a_usage_error_that_prints_nothing() {
-    let ended = InProcess::new(&["--service-orchestrator", "X", "ws", "index", "alpha"])
+    let ended = InProcess::new(&["--service-orchestrator", "X", "env", "index", "alpha"])
         .cwd(Path::new("/"))
         .run();
 
     let (command_path, usage, fault) =
-        usage_parts(ended, "--service-orchestrator X ws index alpha");
+        usage_parts(ended, "--service-orchestrator X env index alpha");
     assert!(command_path.is_empty(), "{command_path:?}");
     assert!(
         matches!(&fault, ParseFault::UnknownOption { name } if name == "--service-orchestrator"),
@@ -855,7 +855,7 @@ fn the_root_options_before_the_command_name_are_accepted_and_change_no_result() 
     ] {
         let args: Vec<&str> = options
             .iter()
-            .chain(&["ws", "index", "feature-x", "--json"])
+            .chain(&["env", "index", "feature-x", "--json"])
             .copied()
             .collect();
 
@@ -885,7 +885,7 @@ fn a_name_after_a_double_dash_is_looked_up_though_it_is_spelled_like_an_option()
         .build()
         .expect("a workspace");
 
-    let ended = InProcess::new(&["ws", "index", "--json", "--", "--json"])
+    let ended = InProcess::new(&["env", "index", "--json", "--", "--json"])
         .cwd(&workspace.root)
         .run();
 
@@ -902,8 +902,8 @@ fn a_name_after_a_double_dash_is_looked_up_though_it_is_spelled_like_an_option()
 }
 
 #[test]
-fn help_before_a_fault_of_ws_index_is_written_and_succeeds() {
-    let help = InProcess::new(&["ws", "index", "--help"])
+fn help_before_a_fault_of_env_index_is_written_and_succeeds() {
+    let help = InProcess::new(&["env", "index", "--help"])
         .cwd(Path::new("/"))
         .run();
     assert!(
@@ -915,9 +915,9 @@ fn help_before_a_fault_of_ws_index_is_written_and_succeeds() {
     assert_eq!(help.stderr, "");
 
     for args in [
-        &["ws", "index", "--help", "--bogus"][..],
-        &["ws", "index", "--help", "one", "two"],
-        &["ws", "index", "--json", "--help", "--json"],
+        &["env", "index", "--help", "--bogus"][..],
+        &["env", "index", "--help", "one", "two"],
+        &["env", "index", "--json", "--help", "--json"],
     ] {
         let ended = InProcess::new(args).cwd(Path::new("/")).run();
 
@@ -932,19 +932,19 @@ fn help_before_a_fault_of_ws_index_is_written_and_succeeds() {
 }
 
 #[test]
-fn a_fault_before_the_help_of_ws_index_is_a_usage_error() {
-    let (command_path, usage, fault) = usage_error(&["ws", "index", "--bogus", "--help"]);
+fn a_fault_before_the_help_of_env_index_is_a_usage_error() {
+    let (command_path, usage, fault) = usage_error(&["env", "index", "--bogus", "--help"]);
 
-    assert_eq!(command_path, ["ws", "index"]);
+    assert_eq!(command_path, ["env", "index"]);
     assert!(
         matches!(&fault, ParseFault::UnknownOption { name } if name == "--bogus"),
         "{fault:?}"
     );
-    assert_usage_of(&usage, &["ws", "index", "--help"]);
+    assert_usage_of(&usage, &["env", "index", "--help"]);
 }
 
 #[test]
-fn an_argument_of_ws_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up() {
+fn an_argument_of_env_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up() {
     let tree = TempTree::new().expect("an isolated tree");
     let workspace = WorkspaceBuilder::new(&tree)
         .config(DEFAULTS)
@@ -954,18 +954,18 @@ fn an_argument_of_ws_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up
 
     // With the verbose flag the runtime writes its record before the refusal ends the run.
     for (args, record) in [
-        (vec!["ws".into(), "index".into(), name()], ""),
-        (vec!["ws".into(), "index".into(), "--".into(), name()], ""),
+        (vec!["env".into(), "index".into(), name()], ""),
+        (vec!["env".into(), "index".into(), "--".into(), name()], ""),
         (
-            vec!["ws".into(), "index".into(), name(), "--json".into()],
+            vec!["env".into(), "index".into(), name(), "--json".into()],
             "",
         ),
         (
-            vec!["ws".into(), "index".into(), "--help".into(), name()],
+            vec!["env".into(), "index".into(), "--help".into(), name()],
             "",
         ),
         (
-            vec!["-v".into(), "ws".into(), "index".into(), name()],
+            vec!["-v".into(), "env".into(), "index".into(), name()],
             RECORD,
         ),
     ] {
@@ -979,12 +979,12 @@ fn an_argument_of_ws_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up
             ..ended
         };
         let (command_path, usage, fault) = usage_parts(ended, &line);
-        assert_eq!(command_path, ["ws", "index"], "{line}");
+        assert_eq!(command_path, ["env", "index"], "{line}");
         assert!(
             matches!(&fault, ParseFault::NotUtf8 { argument } if argument == "feat\u{fffd}ure"),
             "{line}: {fault:?}"
         );
-        assert_usage_of(&usage, &["ws", "index", "--help"]);
+        assert_usage_of(&usage, &["env", "index", "--help"]);
     }
 }
 
@@ -992,10 +992,10 @@ fn an_argument_of_ws_index_that_is_not_utf_8_is_refused_and_nothing_is_looked_up
 fn a_repeated_root_option_is_refused_though_a_help_or_a_fault_follows_it() {
     let option = "--source-override";
     for tail in [
-        &["ws", "index", "--help"][..],
-        &["ws", "--help"],
-        &["ws", "index", "--bogus"],
-        &["ws", "nope"],
+        &["env", "index", "--help"][..],
+        &["env", "--help"],
+        &["env", "index", "--bogus"],
+        &["env", "nope"],
         &["--bogus"],
         &["nope"],
     ] {
@@ -1026,14 +1026,14 @@ fn a_double_dash_before_a_command_name_is_a_usage_error_and_nothing_is_looked_up
 
     for (args, path, help_args) in [
         (
-            &["--", "ws", "index", "feature-x"][..],
+            &["--", "env", "index", "feature-x"][..],
             &[][..],
             &["--help"][..],
         ),
         (
-            &["ws", "--", "index", "feature-x"],
-            &["ws"],
-            &["ws", "--help"],
+            &["env", "--", "index", "feature-x"],
+            &["env"],
+            &["env", "--help"],
         ),
     ] {
         let ended = InProcess::new(args).cwd(&workspace.root).run();

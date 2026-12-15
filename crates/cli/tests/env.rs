@@ -33,7 +33,7 @@ LOOKUP = { command = "printf lookup-value" }
     tree.executable(
         &script,
         r#"#!/bin/sh -eu
-eval "$("$1" env alpha --resolve)"
+eval "$("$1" env export alpha --resolve)"
 printf '%s\000' "$EMPTY" "$QUOTE" "$DOLLAR" "$SPACE" "$NEWLINE" "$LOOKUP" "$WINTER_ENV" "$WINTER_ENV_INDEX"
 "#,
     )
@@ -57,7 +57,7 @@ fn failed_substitution_assigns_empty_and_preserves_status_and_diagnostic() {
         &script,
         r#"#!/bin/sh -eu
 value=stale
-if value=$("$1" env ghost); then
+if value=$("$1" env export ghost); then
     exit 90
 else
     status=$?
@@ -89,7 +89,7 @@ fn environment_output_ends_as_its_stdout_decides() {
         StdoutFault::Closed,
     ] {
         let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-        invocation.args = vec!["env".into(), "alpha".into()];
+        invocation.args = vec!["env".into(), "export".into(), "alpha".into()];
         let ended = invoke_with_stdout(invocation, fault).expect("the binary runs to its end");
         let stderr = String::from_utf8(ended.stderr).expect("text diagnostic");
         match fault {

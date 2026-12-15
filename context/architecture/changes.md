@@ -48,12 +48,18 @@ registry that `crates/core/src/parse.rs` builds the parser from. Nothing else re
 only while it holds a command file, since git tracks no empty directory, and without it the registry is empty and the
 build passes.
 
+Root help groups commands by purpose. `-h` is the short form of `--help`, and `help` resolves a group or command path
+through the same generated tree. For the runnable parent, `provision clean` chooses the child; `provision -- clean`
+passes `clean` as a positional to the parent.
+
 The build fails when an entry under `commands/` breaks one of these rules, and the first line the build script writes to
 its error output starts with the offending path:
 
 - The file stem matches `[a-z][a-z0-9_]*`. The command's name is the stem with each `_` replaced by `-`.
-- A directory is one of the three groups: `repo`, `service`, `ws`. A group that holds no command does not exist in
-  the tree: help omits it, and its name is an unknown command.
+- A directory is one of `env`, `inspect`, `repo`, `service`, `standalone`, or `provision`. A group without a runnable
+  parent exists only while it has a discovered child. `provision` is the sole group that may also have a runnable
+  root command (`provision.rs`); its children live under `provision/`. Group descriptions and parent rules live in
+  `crates/core/src/groups.rs`.
 - A file sits in `commands/` or in one group directory, and nothing sits deeper.
 - Every file is a `.rs` file, and none is `mod.rs`.
 - The file's text contains the identifier `REGISTRATION`.
@@ -69,7 +75,7 @@ The file defines `pub(crate) const REGISTRATION` of the type `crate::registry::R
 
 A unit test in `crates/core/src/parse.rs` checks the registry as a whole and fails naming the file that registers the
 offending entry: an alias of something that is not a command beside it, an alias of an alias, or a top-level command
-with the name of a group.
+with the name of a group that disallows a runnable parent.
 
 An option that takes a value is declared with `allow_hyphen_values(true)`, so that the token after it is its value
 whatever it looks like: `--source-override -x`. A positional is never given that setting, and a positional that
@@ -82,8 +88,15 @@ option that takes a value. The unit test `no_option_takes_more_than_one_value_at
 naming the command and the option that takes more tokens than one, whether it is declared with a number of values or
 with more than one value name; it reads the count from the built tree.
 
-A command file holds the node's arguments and the adapter from the parsed arguments to one call into a domain module.
-Logic that two commands share lives in a domain module, never under `commands/`. The file holds:
+A command file defines one parser node and reads its typed parameters. Keep shared code outside `commands/`.
+Domain modules own decisions about workspace state. A shared CLI adapter may take `Context` and typed parameters
+from sibling commands to build ports, call the domain, render events, and map outcomes to `Termination`:
+
+- `bootstrap_command::run` selects reconciliation for `setup`, `setup --all`, or `env create`.
+- `provision_command::run` executes the request built by `provision` or `provision clean`.
+- `standalone_command::run` handles repository selection and reporting for `standalone update` and `standalone freeze`.
+
+The command file and its adapter, when shared, divide these responsibilities:
 
 - the node's arguments, and the typed parameters read from the parsed arguments. Its `params` returns `Result<Params,
   Termination>` and reads a value the node's parser requires or defaults through `arguments::required`. When the parsed
@@ -99,18 +112,17 @@ Logic that two commands share lives in a domain module, never under `commands/`.
   command file names nothing of `services`. For a domain entry that reports on stderr, the file builds a `Diagnostics`
   from `cx.err` and `cx.log` and hands it to that call. The entry writes its notices and records through it, and the command file writes
   none, except through the event sink described below;
-- the mapping of that call's typed outcome to a `Termination`. The one exception is a session that takes over the
-  terminal: `dashboard` hands the whole `Context` to `dashboard::run`, which needs its ports at once and answers the
-  `Termination` itself;
+- the mapping of that call's typed outcome to a `Termination`. The interactive `dashboard` session takes over the
+  terminal, so its command file hands the whole `Context` to `dashboard::run`, which answers the `Termination` itself;
 - the text of the human line and the fields of the `--json` document, written as [below](#writing-the-result).
 
-A domain entry that reports each step of a run as it is reached takes an event sink, a closure its command file builds
+A domain entry that reports each step of a run as it is reached takes an event sink, a closure the CLI adapter builds
 over `output::Results`. The sink is called once per event, with the `Diagnostics` of the entry where it has a row for
 stderr to write. It writes a `--json`
 event through `Results::event` and a human row of stdout through `Results::line`. A human row that belongs on stderr is
 the one exception to "the command file writes none": the sink writes it through `diagnostics::notice`, because it is a
-row of the command's own result and not a notice of the domain. `ws update` uses it for the row of a pin error and the
-row of a run that had errors. For `ws init`, `bootstrap::text` is the shared renderer: it returns a `TextStream` and
+row of the command's own result and not a notice of the domain. `standalone_command` uses it for the row of a pin error and the
+row of a run that had errors. For `setup` and `env create`, `bootstrap_command` calls `bootstrap::text`, which returns a `TextStream` and
 row, or no row for a successful command completion. Failed targets, repository errors, non-zero command
 completions, and the warnings of a detached or parked worktree are stderr rows; the sink writes them through
 `diagnostics::notice`, and stdout rows through `Results::line`. JSON events still go through `Results::event`, including successful command completions. Every other
@@ -118,10 +130,10 @@ line on stderr of such a run is still written by the entry.
 An `Err` from the sink is the ending of the invocation, which the entry hands back for the command file to return.
 
 A command that takes no sink, and whose text result has rows that belong on stderr, has its domain module write them
-once the result is written, so that the command file still writes none: `ws connect` and `ws disconnect` call
+once the result is written, so that the command file still writes none: `connect` and `disconnect` call
 `tracking::report_stop`, which writes the failed and not attempted rows of a stopped text run, writes nothing under
 `--json`, and answers whether the run stopped.
-`agents` calls the crate-private `agent_models::matrix::report_unmatched` only after a successful human stdout
+`inspect agents` calls the crate-private `agent_models::matrix::report_unmatched` only after a successful human stdout
 write; the helper writes the unmatched-override notice through `diagnostics::notice`. JSON never calls it.
 
 A command that asks before it changes something calls `confirm::confirm` with `cx.out`, `cx.stdin`, and the question,
@@ -129,19 +141,20 @@ before any mutation, returns its `Err` as the ending, and writes the prompt nowh
 by which side decides whether to ask.
 
 Where the command file decides, and shows what the answer is about, it calls one domain entry before the question, which
-only reads, and one after it, which changes: `ws prune` calls `prune::survey` and then `prune::prune`. Its sink writes a
-refresh of the exclude blocks as `ws init` does, through `bootstrap::text`, or through `bootstrap::document` under
+only reads, and one after it, which changes: `prune` calls `prune::survey` and then `prune::prune`. Its sink writes a
+refresh of the exclude blocks as `setup` does, through `bootstrap::text`, or through `bootstrap::document` under
 `--json`.
 
 Where the domain entry decides, because its contract has one call select, ask by rules of its own, and change, the
 command file hands it a closure that asks and makes that one call. The entry calls the closure after the selection and
-before it changes anything, and hands back its `Err` as the ending: `ws destroy` calls `env_destroy::run`, and
-`ws reset` calls `history::reset::run`, and `ws clean` calls `history::clean::run`. The closure
+before it changes anything, and hands back its `Err` as the ending: `env destroy` calls `env_destroy::run`,
+`reset` calls `history::reset::run`, and `env clean` calls `history::clean::run`. The closure
 writes what is about to happen through `output::Results` and asks through `confirm::confirm`. It and the event sink both
 write stdout, so the command file holds the handle once and each borrows it only while it writes.
 
-A command file does not spell its own command path as a string literal. The path follows from where the file is, and
-reaches `run` as `cx.invoked`, with the usage of the node.
+A command file does not spell its own command path as a string literal. The path follows from where the file is.
+Read `arguments::invocation(&command)` in `args` for custom usage and examples. The path reaches `run` as
+`cx.invoked`, with the usage of the node.
 
 A command defers the interrupt, with `cx.interrupts.defer()`, only around work it must see to an end: a child process it
 must outlive or, in a domain entry, the provider calls of a dispatch or collection, or a wait that ends on a noted
@@ -159,7 +172,7 @@ each dispatch and around the wait, and `restart` of `services/restart.rs`, calle
 `logs` of `services/logs.rs`, called as `crate::service_logs`, defer around their provider calls; their command files
 map the answer and touch no `Interrupts`. `env_destroy` defers nothing around its service stop, and reads `pending()`
 after the dispatch, since a provider's call may have deferred around its own child. `provision::run`, which `provision`
-and `clean` call, defers around the whole run and not only around one child: from the first phase until the last closing
+and `provision clean` call, defers around the whole run and not only around one child: from the first phase until the last closing
 event is written, and not under `--dry-run`. While it defers, the run reads `pending()` after each command, lookup, and
 service-check call, as well as after it has released, so an interrupted run starts nothing more and still closes every
 phase. A pending interrupt ends the invocation all the same, also where the run completed.
@@ -204,7 +217,7 @@ The verifiability matrix has a manual method for a change to discovery itself:
 [`workspace:manual-registration`](../verification/matrix.md#workspacemanual-registration).
 
 A change that adds a command adds its topic under `crates/core/topics/`, with the command path joined by `/` as its id,
-as `ws/index`, and a reference to it from its group's topic, or from `root` for a command outside a group; that
+as `env/index`, and a reference to it from its group's topic, or from `root` for a command outside a group; that
 reference is a [shared edit](#what-stays-a-shared-edit). A change that adds a group, by adding its first command, adds
 the group's topic too, with the group's name as its id, and a reference to it from `root`. A hidden command and an alias
 need no topic. Unit tests in `crates/core/src/topics.rs` fail for a command or a group without its topic, and for a
@@ -215,10 +228,10 @@ command span in a topic other than `safety` that the parser does not accept as a
 `run` ends by writing its result through `crates/core/src/output.rs`, and returns what that call returns:
 `output::document` with the document under `--json`, and otherwise `output::line` with the human line, or `output::text`
 with a human result of several lines, each ended by its newline, and of no line at all; `output::bytes` takes the
-place of `output::text` for a result that need not be UTF-8, as the diffs of `ws diff`. The command file builds the
+place of `output::text` for a result that need not be UTF-8, as the diffs of `diff`. The command file builds the
 value and the text, and never writes to a handle itself or inspects a write error. Where the written result carries a
-failure, `run` returns `Termination::Reported` in place of the success of the write, as `ws connect` and
-`ws disconnect` do for a stopped run. The parser writes nothing:
+failure, `run` returns `Termination::Reported` in place of the success of the write, as `connect` and
+`disconnect` do for a stopped run. The parser writes nothing:
 `crates/core/src/process.rs` writes the help and the version line the parser answers through the same module, with
 `output::text` and `output::line`.
 
@@ -268,9 +281,10 @@ name from `lib.rs`.
 A step that runs a declared hook, probe, or lint script uses the preflight and call of `crates/core/src/scripts.rs`;
 [structure.md](./structure.md#modules) owns that boundary. Its tests use scripts written into the isolated tree.
 
-The function a command file calls, the module's entry, returns a typed value or the module's failure, and no
-`Termination`, except `dashboard::run`, which takes the whole `Context` and answers the ending itself. The command file
-maps the failure: `repository_catalog::remove` fails with `RemoveError`, a sum of the
+The domain entry normally returns a typed value or the module's failure. `dashboard::run` takes the whole `Context`
+and answers the ending itself; `env_reset::run` returns a report or an early `Termination` for configuration or
+selection failure. For other typed failures the command file maps the failure:
+`repository_catalog::remove` fails with `RemoveError`, a sum of the
 module's own that the command file takes apart into `Termination::Command` and `Termination::Config`,
 `repository_catalog::add` fails with `AddError`, whose three variants become `Termination::Command`,
 `Termination::Config`, and `Termination::Internal`, `index_lookup::answer` fails with `ConfigError` alone, which becomes
@@ -290,12 +304,17 @@ to `Termination::Config` or `Termination::Internal`. Otherwise it returns `RunEn
 `Termination::Success`, a completion with reported failures to `Termination::Reported`, and a stopped run to the
 original sink ending. Its orchestration and worker boundaries are owned by [structure.md](./structure.md#modules).
 
-`env_create::init_env`, which `ws init` calls instead when it is given a target, and `env_create::init_all`, which it
-calls for `--all`, fail with `EnvInitError`: `Config`, `Repo`, and `Internal` become `Termination::Config`,
+`bootstrap_command` calls `env_create::init_env` for `env create` and `env_create::init_all` for `setup --all`. Both
+fail with `EnvInitError`: `Config`, `Repo`, and `Internal` become `Termination::Config`,
 `Termination::Repo`, and `Termination::Internal`, their errors boxed already, and `EnvName` and `Refused`, a
 `BootstrapError` for the target `workspace`, become `Termination::Command`. Otherwise they answer a `RunEnd`, mapped as
-that of `bootstrap::reconcile`. A target given with `--all` is a command error the command file answers itself, before
-any call.
+that of `bootstrap::reconcile`.
+
+`env show` renders `Shown` as text or one JSON document. It maps `ShowError::Config` and `ShowError::Env` to
+`Termination::Config` and `Termination::Env`, and `ShowError::Interrupted` to `Termination::Aborted` with
+`interrupted: true`. See [the module map](./structure.md#modules) for the inspection boundary.
+`env reset` uses the separate `env_reset` domain for environment-wide
+preflight, reset, and disconnection. The root `reset` remains the explicit-ref operation in `history::reset`.
 
 `tracking::connect` and `tracking::disconnect` fail with `TrackingError`: `Config` becomes `Termination::Config`,
 `EnvName` and `Selection` become `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise they
@@ -310,7 +329,7 @@ for `bootstrap::reconcile`.
 `Termination::Command`, and `Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`: a completed run
 becomes `Termination::Success` or, when a repository failed, `Termination::Reported`, and a stopped run the ending it
 holds. A run that completes without having sent `Started` had nothing to fetch. `refresh::write_event` writes one of its
-events, as its `--json` lines or its human row, and is the body of the sink of both `ws fetch` and `ws status --fetch`:
+events, as its `--json` lines or its human row, and is the body of the sink of both `fetch` and `status --fetch`:
 the row of a command's own result on stderr is written there, through `diagnostics::notice`, so that the two command
 files cannot differ.
 
@@ -325,23 +344,23 @@ without having sent `Started` had nothing to merge.
 `history::reset::run` fails with `ResetError`, only before any effect: `Config` becomes `Termination::Config`,
 `EnvName`, `Selection`, and `RefToken` become `Termination::Command`, `Repo` becomes `Termination::Repo`, and
 `Internal` becomes `Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`:
-a refused run, and one git failed part way, complete without success. Its closure asks as that of `ws destroy` does,
+a refused run, and one git failed part way, complete without success. Its closure asks as that of `env destroy` does,
 and its sink buffers the rows of the text table until the run completes.
 
 `history::clean::run` fails with `CleanError`, only before anything is removed: `Config` becomes `Termination::Config`,
 `EnvName` and `Selection` become `Termination::Command`, `Repo` becomes `Termination::Repo`, and `Internal` becomes
 `Termination::Internal`. Otherwise it answers a `RunEnd`, mapped as that of `bootstrap::reconcile`: a run git failed
-part way completes without success. Its closure asks as that of `ws destroy` does. Its sink takes no `Diagnostics` and
+part way completes without success. Its closure asks as that of `env destroy` does. Its sink takes no `Diagnostics` and
 buffers nothing: each worktree's paths are written as their event arrives, and every text row, those of a stopped run
 included, goes to stdout.
 
 `provision::run` fails with `ProvisionError`, only before the first phase, which the one `From<ProvisionError>` beside
 it maps: `Config` and `Internal` to `Termination::Config` and `Termination::Internal`, `Command` to
 `Termination::Command` as `CommandError::Provision`, and `EnvName` and `Selection` to `Termination::Command`. Otherwise
-it answers `Provisioned`: the command file writes the line `NoMatch` carries, returns the ending of a stopped `Ran`, and
+it answers `Provisioned`: `provision_command` writes the line `NoMatch` carries, returns the ending of a stopped `Ran`, and
 maps `Interrupted` to `Termination::Aborted { interrupted: true }`. For a completed run it writes the line
 `provision::closing_line` answers, that of a text preview, and returns what `provision::completed` makes of that write
-and the run's success. The body of the sink of both `provision` and `clean` is `provision::write_event`, as
+and the run's success. The body of the sink of both `provision` and `provision clean` is `provision::write_event`, as
 `refresh::write_event` is for a fetch, so that the two command files cannot differ.
 
 `status::run` fails with `StatusError`, whose variants `Config` and `Collection` become `Termination::Config` and
@@ -375,7 +394,7 @@ stopped execution become `Termination::Reported`. A failed result write keeps it
 becomes `Termination::Command`. `prune::prune` answers a `PruneEnd`: a completed run becomes `Termination::Success`
 whatever each removal reported, and a stopped run the ending the sink gave.
 
-`prune::orphan_document` is the JSON row of an orphan that `ws prune` and `ws status` share.
+`prune::orphan_document` is the JSON row of an orphan that `prune` and `status` share.
 
 An entry that reports a condition on stderr takes a `&mut Diagnostics`, the borrow of the stderr handle and the log its
 command file built, and writes through `crates/core/src/diagnostics.rs`: `repository_catalog::list` writes the drift
@@ -387,7 +406,7 @@ Changes to provider boundaries also follow
 [`workspace:manual-provider-context`](../verification/matrix.md#workspacemanual-provider-context), which checks the
 boundary claims the token scanner cannot establish.
 
-`scope_env::print`, re-exported as `print_env`, loads the whole workspace configuration, reads its registry, then
+For `env export`, `scope_env::print`, re-exported as `print_env`, loads the whole workspace configuration, reads its registry, then
 calls `compute` with `Consumer::Print`. It returns `ScopeEnv`, and neither allocates an index nor writes a file.
 Configuration and registry failures precede scope validation, even for `workspace`. Its `EnvCommandError::Config`
 and `EnvCommandError::Env` carry the boxed configuration and computation errors respectively, for the caller to hand
@@ -415,9 +434,9 @@ Membership comes from the `ExtensionSet` that `extensions::resolve` answers for 
 once and hands that one set to every step that needs it, so that all of its steps act on one snapshot of the
 configuration. Two flows resolve more than once:
 
-- `ws init` resolves twice for its own steps in `bootstrap::reconcile`, where [structure.md](./structure.md#modules)
+- `setup` resolves twice for its own steps in `bootstrap::reconcile`, where [structure.md](./structure.md#modules)
   places the two resolutions, and once more to dispatch `on_workspace_reconcile`. `reconcile` keeps the second set
-  bound, and every later extension step of `ws init` other than hook dispatch takes that set and resolves nothing
+  bound, and every later extension step of `setup` other than hook dispatch takes that set and resolves nothing
   itself.
 - Hook dispatch resolves at each dispatch, so a command that dispatches for several targets resolves once per dispatch.
 
@@ -438,7 +457,7 @@ nothing is projected there.
 For extension contributions, `extensions::load_manifest` is the shared reader for `winter-ext.toml`; pass the
 member's `manifest` flag as `present`. Legacy service declarations are never executed as providers. The lifecycle-hook
 policy for legacy service registrations is owned by
-`winter-workspace context ws/destroy`.
+`winter-workspace context env/destroy`.
 The lint exemption pass separately reads the manifest of the checkout being checked, without extension membership or
 adoption.
 The load caches nothing, and a step calls it on each use and keeps no manifest from one use to the next. A step that

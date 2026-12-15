@@ -1,4 +1,4 @@
-//! `ws fetch`: source checkouts and standalones cloned from fixture remotes, run through the host's git,
+//! `fetch`: source checkouts and standalones cloned from fixture remotes, run through the host's git,
 //! asserting the events, the rows of both streams, and each checkout's refs.
 
 use std::fs;
@@ -119,7 +119,7 @@ impl Fixture {
     }
 
     fn invocation(&self, args: &[&str]) -> InProcess {
-        InProcess::new(&[&["ws", "fetch"], args].concat())
+        InProcess::new(&[&["fetch"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
     }
@@ -233,10 +233,7 @@ fn text_rows_name_each_repository_and_the_ending() {
         "→ fetching\n[project/api] ok (+1)\n\n✓ fetch complete\n"
     );
     assert_eq!(ended.stderr, "");
-    assert_eq!(
-        ended.announced,
-        Some(vec!["ws".to_owned(), "fetch".to_owned()])
-    );
+    assert_eq!(ended.announced, Some(vec!["fetch".to_owned()]));
 }
 
 #[test]
@@ -697,7 +694,7 @@ fn an_absent_standalone_is_warned_named_in_an_event_and_given_no_git() {
     );
     assert_eq!(
         ended.stderr,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n"
     );
     assert_eq!(fixture.fetched_in(), Vec::<String>::new());
 

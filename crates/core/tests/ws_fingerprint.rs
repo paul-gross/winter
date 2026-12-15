@@ -1,4 +1,4 @@
-//! `ws fingerprint`: the digest of fixture workspaces built from the host's git, what it changes under and
+//! `inspect fingerprint`: the digest of fixture workspaces built from the host's git, what it changes under and
 //! what it does not, that it writes nothing of the workspace and makes no network call, and the git calls it
 //! makes, from a stand-in that records them.
 
@@ -84,7 +84,7 @@ impl Fixture {
     }
 
     fn fingerprint(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "fingerprint"], args].concat())
+        InProcess::new(&[&["inspect", "fingerprint"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -280,7 +280,7 @@ fn a_root_that_is_no_repository_ends_with_the_head_read_failing() {
         .expect("a workspace")
         .root;
 
-    let ended = InProcess::new(&["ws", "fingerprint"])
+    let ended = InProcess::new(&["inspect", "fingerprint"])
         .cwd(&root)
         .pinned(&tree.env())
         .run();
@@ -302,7 +302,7 @@ fn a_root_that_is_no_repository_ends_with_the_head_read_failing() {
 fn outside_a_workspace_the_command_ends_as_a_configuration_error() {
     let tree = TempTree::new().expect("an isolated tree");
 
-    let termination = InProcess::new(&["ws", "fingerprint"])
+    let termination = InProcess::new(&["inspect", "fingerprint"])
         .cwd(tree.root())
         .pinned(&tree.env())
         .run()
@@ -384,7 +384,7 @@ impl Stubbed {
 fn the_scratch_index_reaches_the_seeding_the_staging_and_the_tree_write_alone() {
     let stubbed = Stubbed::new();
 
-    let ended = InProcess::new(&["ws", "fingerprint"])
+    let ended = InProcess::new(&["inspect", "fingerprint"])
         .cwd(&stubbed.root)
         .pinned(&stubbed.tree.env())
         .run();

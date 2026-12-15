@@ -16,6 +16,8 @@ use crate::process::{Identity, ProcessEnv};
 use crate::registry::{Entry, Registration};
 use crate::termination::{InternalError, ParseFault, Termination, Usage, UsageError};
 
+mod help;
+
 type Run = fn(&ArgMatches, &mut Context<'_>) -> Termination;
 
 /// What the parser answers for one command line.
@@ -28,9 +30,9 @@ pub(crate) struct Parsed {
 /// How far the command line got before the token that decided the outcome.
 ///
 /// The deciding token is the first argument that is not UTF-8, when the line holds one. Otherwise it is the
-/// first of `--help`, `--version`, or a token at fault. The command path is the command names resolved among
-/// the tokens before it, and every name resolved when no token decides before the end of the line: a dispatch,
-/// a bare group, a missing required argument.
+/// first help flag, `--version`, or token at fault. The command path is the command names resolved among
+/// the tokens before it, and every name resolved when no token decides before the end of the line. For the
+/// `help` command, the path names the target.
 #[derive(Debug)]
 pub(crate) enum Stage {
     /// No command name was resolved.
@@ -68,7 +70,7 @@ const SOURCE_OVERRIDE: &str = "source-override";
 /// What the command line asks for.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The rendered help of a node, asked for with `--help`.
+    /// The rendered help of a node, asked for with a help flag or the `help` command.
     Help(String),
     /// The version line, without its newline.
     Version(String),
@@ -98,6 +100,8 @@ pub(crate) enum RegistryError {
         file: &'static str,
         name: &'static str,
     },
+    #[error("{file}: the top-level name 'help' is reserved for the help command")]
+    HelpName { file: &'static str },
     #[error("{file}: neither a top-level command nor a command of a group")]
     Placement { file: &'static str },
 }
@@ -130,7 +134,7 @@ struct Parser {
     version: &'static str,
 }
 
-/// The run function of one leaf, under the path the leaf is typed as.
+/// The run function of one command, under the path the command is typed as.
 struct Route {
     path: &'static [&'static str],
     run: Run,
@@ -140,10 +144,14 @@ impl Parser {
     fn build(entries: &[Entry], identity: &Identity) -> Result<Self, RegistryError> {
         let mut command = root(identity);
         let mut routes = Vec::new();
-        for entry in entries {
-            let (run, node) = leaf(entries, entry)?;
+        // Install runnable parent nodes before attaching children, even for an unsorted registry.
+        let (roots, children): (Vec<&Entry>, Vec<&Entry>) =
+            entries.iter().partition(|entry| entry.path.len() == 1);
+        for entry in roots.into_iter().chain(children) {
+            let (run, node) = leaf(entries, entry, identity.program)?;
             command = match entry.path {
-                [name] if groups::find(name).is_some() => {
+                [help::NAME] => return Err(RegistryError::HelpName { file: entry.file }),
+                [name] if groups::find(name).is_some_and(|group| !group.runnable) => {
                     return Err(RegistryError::GroupName {
                         file: entry.file,
                         name,
@@ -158,7 +166,15 @@ impl Parser {
                             clap::Command::new(group.name).about(group.about),
                         ));
                     }
-                    command.mut_subcommand(group.name, |group| group.subcommand(node))
+                    let runnable = routes
+                        .iter()
+                        .any(|route: &Route| route.path == [group.name]);
+                    command.mut_subcommand(group.name, |group| {
+                        group
+                            .args_conflicts_with_subcommands(runnable)
+                            .subcommand_negates_reqs(runnable)
+                            .subcommand(node)
+                    })
                 }
                 _ => return Err(RegistryError::Placement { file: entry.file }),
             };
@@ -168,7 +184,7 @@ impl Parser {
             });
         }
         Ok(Self {
-            command,
+            command: help::categorize_root(command, identity.program),
             routes,
             program: identity.program,
             version: identity.version,
@@ -195,7 +211,14 @@ impl Parser {
                     values: vec!["--".to_owned()],
                 });
             }
+            Some(Refused::HelpTarget { name }) => {
+                return self.ended_at(resolved, |_, _| ParseFault::UnknownCommand { name });
+            }
             None => {}
+        }
+        if resolved.help {
+            let text = self.help(&resolved.path);
+            return self.answered_at(resolved, |_| Outcome::Help(text));
         }
         match self.command.try_get_matches_from_mut(args) {
             Ok(matches) => self.accepted(matches),
@@ -390,17 +413,12 @@ fn node_at<'c>(node: &'c clap::Command, path: &[String]) -> &'c clap::Command {
     })
 }
 
-/// The line the root help ends with, after the options. The help of a group and of a command has no such
-/// line.
-const TRACING_NOTICE: &str = "WINTER_OTEL_EXPORTER_OTLP_ENDPOINT makes a command send a trace span; README.md says what is sent.";
-
 fn root(identity: &Identity) -> clap::Command {
     root_options(
         with_help(
             clap::Command::new(identity.program)
                 .about("Manage a Winter workspace")
                 .bin_name(identity.program)
-                .after_help(TRACING_NOTICE)
                 .version(identity.version)
                 .no_binary_name(true)
                 .disable_version_flag(true),
@@ -412,6 +430,7 @@ fn root(identity: &Identity) -> clap::Command {
                 .help("Print the version"),
         ),
     )
+    .subcommand(clap::Command::new(help::NAME).hide(true))
 }
 
 /// Gives a node the root's own options. They belong to the root alone, so they are read only before the first
@@ -433,21 +452,26 @@ fn root_options(node: clap::Command) -> clap::Command {
     )
 }
 
-/// Gives a node its one help flag: the long `--help`, with no short form and no `help` subcommand.
+/// Gives a node its help flags. The root's `help` command is handled by the command-path walk.
 fn with_help(node: clap::Command) -> clap::Command {
     node.disable_help_flag(true)
         .disable_help_subcommand(true)
         .arg(
             Arg::new("help")
+                .short('h')
                 .long("help")
-                .action(ArgAction::Help)
+                .action(ArgAction::HelpLong)
                 .help("Print help"),
         )
 }
 
 /// The run function and the parser node of `entry`; for an alias, those of the sibling it names, under the
 /// alias name.
-fn leaf(entries: &[Entry], entry: &Entry) -> Result<(Run, clap::Command), RegistryError> {
+fn leaf(
+    entries: &[Entry],
+    entry: &Entry,
+    program: &str,
+) -> Result<(Run, clap::Command), RegistryError> {
     let (name, group) = match entry.path.split_last() {
         Some(split) => split,
         None => return Err(RegistryError::Placement { file: entry.file }),
@@ -473,7 +497,23 @@ fn leaf(entries: &[Entry], entry: &Entry) -> Result<(Run, clap::Command), Regist
             }
         }
     };
-    let node = with_help(args(clap::Command::new(*name))).hide(*hidden);
+    // Make the discovered path available to adapters that supply usage lines or examples.
+    let path = format!("{program} {}", entry.path.join(" "));
+    let node = with_help(args(clap::Command::new(*name).bin_name(path)));
+    let node = match entry.registration {
+        Registration::Alias { .. } => node.hide(true),
+        Registration::Command { .. } => {
+            let aliases = entries.iter().filter_map(|other| match other.registration {
+                Registration::Alias { of } => other
+                    .path
+                    .split_last()
+                    .filter(|(_, parent)| *parent == group && of == name)
+                    .map(|(alias, _)| *alias),
+                Registration::Command { .. } => None,
+            });
+            help::with_aliases(node, aliases).hide(*hidden)
+        }
+    };
     Ok((*run, node))
 }
 
@@ -484,6 +524,7 @@ struct Resolved<'a> {
     before: &'a [OsString],
     rest: &'a [OsString],
     refused: Option<Refused>,
+    help: bool,
 }
 
 /// A deciding token the walk refuses on its own account, at a node that takes commands.
@@ -494,19 +535,22 @@ enum Refused {
     /// A `--` with a token after it: a node that takes commands has no positional argument, so nothing may
     /// follow the `--` there.
     DoubleDash,
+    /// A word in `help` that doesn't name a child of the target reached so far.
+    HelpTarget { name: String },
 }
 
 /// Reads the command path of a command line, up to the token that decides it.
 ///
-/// The walk ends at the first `--help` or `--version`, at the first token that names neither an option nor a
+/// The walk ends at the first help or version flag, at the first token that names neither an option nor a
 /// command of the node it stands at, at a flag given a value, at an option given a second time that may not
 /// repeat, at an option whose value is missing, at a `--`, and at a node that has no commands. An option's
 /// value is stepped over, so that a value spelled like a command does not extend the path.
 ///
-/// Two of these endings are answered as `refused`, and decide the line without the parser: the repeat, which
+/// Two of these endings are answered as `refused`, and decide the line without clap: the repeat, which
 /// the parser reports only on some lines, and the `--` that a token follows. Every other ending is where the
 /// parser decides too, and its answer is taken. The tokens of a node that has no commands are not walked: a
-/// repeat among a command's own options is the parser's to report.
+/// repeat among a command's own options is the parser's to report. At a runnable parent with children, only
+/// an immediate child name extends the path. After the root's `help` command, the walk reads a help target.
 ///
 /// An option that takes more than one value is read as taking one.
 fn resolved<'a>(root: &clap::Command, args: &'a [OsString]) -> Resolved<'a> {
@@ -521,6 +565,16 @@ fn resolved<'a>(root: &clap::Command, args: &'a [OsString]) -> Resolved<'a> {
         && let Some(token) = args.get(next).map(|arg| arg.to_string_lossy())
     {
         next += 1;
+        // An argument starts the runnable parent's own invocation. Only a child name immediately
+        // after that parent selects a child, so `provision -- clean` can pass `clean` as a pattern.
+        if node.is_args_conflicts_with_subcommands_set() {
+            let Some(below) = node.find_subcommand(token.as_ref()) else {
+                break;
+            };
+            path.push(below.get_name().to_owned());
+            rest = args.get(next..).unwrap_or_default();
+            break;
+        }
         if token == "--" {
             if next < args.len() {
                 refused = Some(Refused::DoubleDash);
@@ -553,6 +607,9 @@ fn resolved<'a>(root: &clap::Command, args: &'a [OsString]) -> Resolved<'a> {
         };
         if path.is_empty() {
             before = args.get(..next - 1).unwrap_or_default();
+            if below.get_name() == help::NAME {
+                return help_target(root, before, args.get(next..).unwrap_or_default());
+            }
         }
         path.push(below.get_name().to_owned());
         node = below;
@@ -563,6 +620,43 @@ fn resolved<'a>(root: &clap::Command, args: &'a [OsString]) -> Resolved<'a> {
         path,
         before,
         rest,
+        refused,
+        help: false,
+    }
+}
+
+/// Reads the exact names after `help` as a path through the same tree regular commands use.
+fn help_target<'a>(
+    mut node: &clap::Command,
+    before: &'a [OsString],
+    args: &'a [OsString],
+) -> Resolved<'a> {
+    let mut path = Vec::new();
+    let mut rest = args;
+    let mut refused = None;
+    while let Some((word, tail)) = rest.split_first() {
+        match node
+            .find_subcommand(word)
+            .filter(|below| !path.is_empty() || below.get_name() != help::NAME)
+        {
+            Some(below) => {
+                path.push(below.get_name().to_owned());
+                node = below;
+                rest = tail;
+            }
+            None => {
+                refused = Some(Refused::HelpTarget {
+                    name: word.to_string_lossy().into_owned(),
+                });
+                break;
+            }
+        }
+    }
+    Resolved {
+        path,
+        before,
+        rest,
+        help: true,
         refused,
     }
 }
@@ -620,7 +714,7 @@ fn surplus(leaf: &clap::Command, tokens: &[OsString]) -> Vec<String> {
 enum OptionToken<'c> {
     /// It holds a name the node has no option for, or gives a value to an option that takes none.
     Fault,
-    /// It holds `--help` or `--version`.
+    /// It holds a help or version flag.
     Decides,
     /// The options it names, in the order given: one long option, or the letters of a short cluster.
     /// `value_from` is the last of them when it takes a value and the token carries none, so that the value
@@ -636,7 +730,7 @@ enum OptionToken<'c> {
 /// A long name ends at the first `=`, and what follows is its value. In a short cluster every letter is a
 /// flag but the last option named: when that one takes a value, the rest of the token is the value.
 fn option_token<'c>(node: &'c clap::Command, token: &str) -> OptionToken<'c> {
-    let decides = |arg: &Arg| matches!(arg.get_action(), ArgAction::Help | ArgAction::Version);
+    let decides = |arg: &Arg| matches!(arg.get_action(), ArgAction::HelpLong | ArgAction::Version);
     if let Some(long) = token.strip_prefix("--") {
         let (name, attached) = match long.split_once('=') {
             Some((name, _)) => (name, true),
@@ -916,10 +1010,10 @@ mod tests {
         },
     ];
 
-    /// A tree whose one command is `ws index NAME`.
+    /// A tree whose one command is `env index NAME`.
     static INDEX_ENTRIES: &[Entry] = &[Entry {
-        path: &["ws", "index"],
-        file: "crates/core/src/commands/ws/index.rs",
+        path: &["env", "index"],
+        file: "crates/core/src/commands/env/index.rs",
         registration: &INDEX,
     }];
 
@@ -975,7 +1069,8 @@ mod tests {
     fn check(entries: &[Entry]) -> Result<(), String> {
         let parser = Parser::build(entries, &IDENTITY).map_err(|error| error.to_string())?;
         for entry in entries {
-            let (_, node) = leaf(entries, entry).map_err(|error| error.to_string())?;
+            let (_, node) =
+                leaf(entries, entry, IDENTITY.program).map_err(|error| error.to_string())?;
             catch_unwind(AssertUnwindSafe(|| node.debug_assert()))
                 .map_err(|_| format!("{}: the parser refuses this node", entry.file))?;
         }
@@ -1004,18 +1099,18 @@ mod tests {
     #[test]
     fn each_command_line_reaches_its_stage_with_its_command_path_and_its_outcome() {
         let rows: [(&[&str], &[&str], Kind); 13] = [
-            (&["ws", "index", "NAME"], &["ws", "index"], Kind::Dispatch),
-            (&["ws", "index", "--bogus"], &["ws", "index"], Kind::Ended),
-            (&["ws", "index"], &["ws", "index"], Kind::Ended),
-            (&["ws", "--help"], &["ws"], Kind::Help),
-            (&["ws", "nope"], &["ws"], Kind::Ended),
-            (&["ws"], &["ws"], Kind::Ended),
+            (&["env", "index", "NAME"], &["env", "index"], Kind::Dispatch),
+            (&["env", "index", "--bogus"], &["env", "index"], Kind::Ended),
+            (&["env", "index"], &["env", "index"], Kind::Ended),
+            (&["env", "--help"], &["env"], Kind::Help),
+            (&["env", "nope"], &["env"], Kind::Ended),
+            (&["env"], &["env"], Kind::Ended),
             (&["--version"], &[], Kind::Version),
             (&["--help"], &[], Kind::Help),
             (&["--bogus"], &[], Kind::Ended),
             (&["nope"], &[], Kind::Ended),
-            (&["--bogus", "ws", "index"], &[], Kind::Ended),
-            (&["-v", "-v", "ws", "index", "NAME"], &[], Kind::Ended),
+            (&["--bogus", "env", "index"], &[], Kind::Ended),
+            (&["-v", "-v", "env", "index", "NAME"], &[], Kind::Ended),
             (&[], &[], Kind::Ended),
         ];
 
@@ -1043,11 +1138,11 @@ mod tests {
     #[test]
     fn help_and_version_end_the_command_path_where_they_stand() {
         for (args, path) in [
-            (&["--help", "ws", "index"][..], &[][..]),
-            (&["--version", "ws", "index"], &[]),
-            (&["ws", "--help", "index"], &["ws"]),
-            (&["ws", "index", "--help"], &["ws", "index"]),
-            (&["ws", "index", "--help", "name"], &["ws", "index"]),
+            (&["--help", "env", "index"][..], &[][..]),
+            (&["--version", "env", "index"], &[]),
+            (&["env", "--help", "index"], &["env"]),
+            (&["env", "index", "--help"], &["env", "index"]),
+            (&["env", "index", "--help", "name"], &["env", "index"]),
         ] {
             let parsed = parsed(INDEX_ENTRIES, args);
 
@@ -1073,7 +1168,7 @@ mod tests {
 
     #[test]
     fn a_dispatch_carries_the_matches_of_the_selected_node() {
-        let parsed = parsed(INDEX_ENTRIES, &["ws", "index", "feature-x", "--json"]);
+        let parsed = parsed(INDEX_ENTRIES, &["env", "index", "feature-x", "--json"]);
 
         let Outcome::Dispatch { matches, .. } = parsed.outcome else {
             panic!("expected a dispatch, got {:?}", parsed.outcome);
@@ -1090,11 +1185,11 @@ mod tests {
         for (args, path) in [
             (&["nope"][..], &[][..]),
             (&["--bogus"], &[]),
-            (&["ws", "nope"], &["ws"]),
-            (&["ws", "--bogus"], &["ws"]),
-            (&["ws", "index", "--bogus"], &["ws", "index"]),
-            (&["ws", "index"], &["ws", "index"]),
-            (&["ws", "index", "one", "two"], &["ws", "index"]),
+            (&["env", "nope"], &["env"]),
+            (&["env", "--bogus"], &["env"]),
+            (&["env", "index", "--bogus"], &["env", "index"]),
+            (&["env", "index"], &["env", "index"]),
+            (&["env", "index", "one", "two"], &["env", "index"]),
         ] {
             let (command_path, usage, _) = usage_of(parsed(INDEX_ENTRIES, args));
 
@@ -1127,30 +1222,30 @@ mod tests {
     #[test]
     fn every_word_too_many_is_carried_in_the_order_given() {
         for (args, values) in [
-            (&["ws", "index", "one", "two"][..], &["two"][..]),
-            (&["ws", "index", "one", "two", "three"], &["two", "three"]),
-            (&["ws", "index", "one", "one"], &["one"]),
-            (&["ws", "index", "one", "--json", "two", ""], &["two", ""]),
-            (&["ws", "index", "--base", "b", "one", "two"], &["two"]),
-            (&["ws", "index", "--base=b", "one", "two"], &["two"]),
+            (&["env", "index", "one", "two"][..], &["two"][..]),
+            (&["env", "index", "one", "two", "three"], &["two", "three"]),
+            (&["env", "index", "one", "one"], &["one"]),
+            (&["env", "index", "one", "--json", "two", ""], &["two", ""]),
+            (&["env", "index", "--base", "b", "one", "two"], &["two"]),
+            (&["env", "index", "--base=b", "one", "two"], &["two"]),
             (
-                &["ws", "index", "one", "two", "--", "--json"],
+                &["env", "index", "one", "two", "--", "--json"],
                 &["two", "--json"],
             ),
-            (&["ws", "index", "one", "--", "--json"], &["--json"]),
-            (&["ws", "index", "one", "--", "--"], &["--"]),
-            (&["ws", "index", "--", "one", "--bogus"], &["--bogus"]),
-            (&["ws", "index", "one", "-"], &["-"]),
-            (&["ws", "index", "one", "-", "-"], &["-", "-"]),
-            (&["ws", "index", "one", "--", "-x"], &["-x"]),
+            (&["env", "index", "one", "--", "--json"], &["--json"]),
+            (&["env", "index", "one", "--", "--"], &["--"]),
+            (&["env", "index", "--", "one", "--bogus"], &["--bogus"]),
+            (&["env", "index", "one", "-"], &["-"]),
+            (&["env", "index", "one", "-", "-"], &["-", "-"]),
+            (&["env", "index", "one", "--", "-x"], &["-x"]),
             (
-                &["ws", "index", "one", "two", "--bogus", "three"],
+                &["env", "index", "one", "two", "--bogus", "three"],
                 &["two", "three"],
             ),
         ] {
             let (command_path, fault) = fault_of(parsed(INDEX_ENTRIES, args));
 
-            assert_eq!(command_path, ["ws", "index"], "{args:?}");
+            assert_eq!(command_path, ["env", "index"], "{args:?}");
             assert!(
                 matches!(&fault, ParseFault::UnexpectedArgument { values: carried } if carried == values),
                 "{args:?}: {fault:?}"
@@ -1161,15 +1256,15 @@ mod tests {
     #[test]
     fn an_unknown_option_before_the_first_word_too_many_is_the_fault() {
         for args in [
-            &["ws", "index", "one", "--bogus"][..],
-            &["ws", "index", "--bogus", "one"],
-            &["ws", "index", "--bogus", "one", "two"],
-            &["ws", "index", "one", "--bogus", "two"],
-            &["ws", "index", "--bogus", "--", "one", "--bogus"],
+            &["env", "index", "one", "--bogus"][..],
+            &["env", "index", "--bogus", "one"],
+            &["env", "index", "--bogus", "one", "two"],
+            &["env", "index", "one", "--bogus", "two"],
+            &["env", "index", "--bogus", "--", "one", "--bogus"],
         ] {
             let (command_path, fault) = fault_of(parsed(INDEX_ENTRIES, args));
 
-            assert_eq!(command_path, ["ws", "index"], "{args:?}");
+            assert_eq!(command_path, ["env", "index"], "{args:?}");
             assert!(
                 matches!(&fault, ParseFault::UnknownOption { name } if name == "--bogus"),
                 "{args:?}: {fault:?}"
@@ -1256,18 +1351,18 @@ mod tests {
 
     #[test]
     fn a_group_without_entries_is_an_unknown_command() {
-        let (command_path, fault) = fault_of(parsed(ENTRIES, &["ws"]));
+        let (command_path, fault) = fault_of(parsed(ENTRIES, &["env"]));
 
         assert!(command_path.is_empty());
         assert!(
-            matches!(&fault, ParseFault::UnknownCommand { name } if name == "ws"),
+            matches!(&fault, ParseFault::UnknownCommand { name } if name == "env"),
             "{fault:?}"
         );
 
         let root_help = help_of(ENTRIES, &["--help"]);
         assert!(root_help.contains("service"), "{root_help}");
         assert!(root_help.contains("agents"), "{root_help}");
-        for absent in ["ws", "repo", "ext"] {
+        for absent in ["env", "repo", "ext"] {
             assert!(
                 !root_help
                     .lines()
@@ -1280,13 +1375,13 @@ mod tests {
     #[test]
     fn the_root_help_lists_exactly_the_groups_and_top_level_commands_of_the_registry() {
         let help = help_of(REGISTRY, &["--help"]);
-        let listed: Vec<&str> = help
+        let mut listed: Vec<&str> = help
             .lines()
-            .skip_while(|line| *line != "Commands:")
-            .skip(1)
-            .take_while(|line| !line.is_empty())
+            .take_while(|line| *line != "Options:")
+            .filter(|line| line.starts_with("  "))
             .filter_map(|line| line.split_whitespace().next())
             .collect();
+        listed.sort_unstable();
 
         let mut held: Vec<&str> = REGISTRY
             .iter()
@@ -1317,7 +1412,8 @@ mod tests {
             .filter_map(|line| line.split_whitespace().next())
             .collect();
         assert!(listed.contains(&"up"), "{help}");
-        assert!(listed.contains(&"start"), "{help}");
+        assert!(!listed.contains(&"start"), "{help}");
+        assert!(help.contains("[aliases: start]"), "{help}");
         assert!(!help.contains("catalog"), "{help}");
     }
 
@@ -1370,24 +1466,155 @@ mod tests {
     }
 
     #[test]
-    fn no_node_has_a_short_help_flag_or_a_help_command() {
-        for args in [&["-h"][..], &["service", "-h"], &["service", "up", "-h"]] {
-            let (_, fault) = fault_of(parsed(ENTRIES, args));
+    fn each_node_answers_the_same_help_to_flags_and_the_help_command() {
+        for path in [
+            &[][..],
+            &["service"],
+            &["service", "up"],
+            &["service", "start"],
+        ] {
+            let long: Vec<_> = path.iter().copied().chain(["--help"]).collect();
+            let short: Vec<_> = path.iter().copied().chain(["-h"]).collect();
+            let named: Vec<_> = ["help"].into_iter().chain(path.iter().copied()).collect();
+            let expected = help_of(ENTRIES, &long);
+            assert_eq!(help_of(ENTRIES, &short), expected, "{short:?}");
+            assert_eq!(help_of(ENTRIES, &named), expected, "{named:?}");
+            assert_eq!(path_of(&parsed(ENTRIES, &named).stage), path);
+        }
+    }
+
+    #[test]
+    fn custom_usage_and_examples_follow_the_invoked_program_and_discovered_path() {
+        let identity = Identity {
+            program: "fixture",
+            ..IDENTITY
+        };
+        for words in [
+            &["merge"][..],
+            &["env", "reset"],
+            &["connect"],
+            &["reset"],
+            &["restack"],
+            &["provision"],
+        ] {
+            let args: Vec<OsString> = words
+                .iter()
+                .copied()
+                .chain(["--help"])
+                .map(Into::into)
+                .collect();
+            let Outcome::Help(text) = parse(REGISTRY, &identity, &args).outcome else {
+                panic!("no help for {words:?}");
+            };
             assert!(
-                matches!(&fault, ParseFault::UnknownOption { name } if name == "-h"),
-                "{args:?}: {fault:?}"
+                text.contains(&format!("Usage: fixture {}", words.join(" "))),
+                "{text}"
+            );
+            assert!(!text.contains("winter-workspace"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_help_command_rejects_an_unknown_target_with_the_help_hint_of_its_parent() {
+        for (args, path, hint) in [
+            (&["help", "nope"][..], &[][..], "winter-workspace --help"),
+            (
+                &["help", "service", "nope"],
+                &["service"],
+                "winter-workspace service --help",
+            ),
+            (
+                &["help", "service", "up", "nope"],
+                &["service", "up"],
+                "winter-workspace service up --help",
+            ),
+        ] {
+            let (command_path, usage, fault) = usage_of(parsed(ENTRIES, args));
+            assert_eq!(command_path, path, "{args:?}");
+            assert_eq!(usage.help_command, hint, "{args:?}");
+            assert!(
+                matches!(&fault, ParseFault::UnknownCommand { name } if name == "nope"),
+                "{fault:?}"
             );
         }
-
-        let (_, fault) = fault_of(parsed(ENTRIES, &["help"]));
-        assert!(
-            matches!(fault, ParseFault::UnknownCommand { .. }),
-            "{fault:?}"
-        );
         let (_, fault) = fault_of(parsed(ENTRIES, &["service", "help"]));
         assert!(
             matches!(fault, ParseFault::UnknownCommand { .. }),
             "{fault:?}"
+        );
+    }
+
+    #[test]
+    fn the_help_command_respects_root_options_and_earlier_faults() {
+        let help = parsed(
+            ENTRIES,
+            &[
+                "-v",
+                "--source-override",
+                "help",
+                "help",
+                "service",
+                "catalog",
+            ],
+        );
+        assert!(matches!(help.outcome, Outcome::Help(_)));
+        assert_eq!(path_of(&help.stage), ["service", "catalog"]);
+        assert_eq!(
+            root_of(&help),
+            &RootArgs {
+                verbose: true,
+                source_override: Some("help".to_owned()),
+            }
+        );
+
+        let (_, fault) = fault_of(parsed(ENTRIES, &["-v", "-v", "help", "service"]));
+        assert!(matches!(fault, ParseFault::RepeatedOption { .. }));
+    }
+
+    #[test]
+    fn provision_selects_cleanup_only_when_clean_starts_its_arguments() {
+        for (args, path, patterns) in [
+            (
+                &["provision", "--", "clean"][..],
+                &["provision"][..],
+                &["clean"][..],
+            ),
+            (
+                &["provision", "beta", "clean"],
+                &["provision"],
+                &["beta", "clean"],
+            ),
+            (
+                &["provision", "clean", "beta"],
+                &["provision", "clean"],
+                &["beta"],
+            ),
+            (
+                &["provision", "clean", "beta", "--dry-run"],
+                &["provision", "clean"],
+                &["beta"],
+            ),
+            (
+                &["provision", "clean", "beta", "--confirm-clean"],
+                &["provision", "clean"],
+                &["beta"],
+            ),
+        ] {
+            let parsed = parsed(REGISTRY, args);
+            assert_eq!(path_of(&parsed.stage), path, "{args:?}");
+            let Outcome::Dispatch { matches, .. } = parsed.outcome else {
+                panic!("{args:?}: {:?}", parsed.outcome);
+            };
+            let given: Vec<_> = matches
+                .get_many::<String>("patterns")
+                .expect("required patterns")
+                .map(String::as_str)
+                .collect();
+            assert_eq!(given, patterns, "{args:?}");
+        }
+        assert_eq!(
+            help_of(REGISTRY, &["help", "provision", "clean"]),
+            help_of(REGISTRY, &["provision", "clean", "-h"])
         );
     }
 
@@ -1468,7 +1695,7 @@ mod tests {
                         .action(ArgAction::SetTrue),
                 )
                 .subcommand(with_help(
-                    clap::Command::new("ws").subcommand(clap::Command::new("index")),
+                    clap::Command::new("env").subcommand(clap::Command::new("index")),
                 )),
         );
         let path = |args: &[&str]| {
@@ -1476,31 +1703,31 @@ mod tests {
             resolved(&tree, &args).path
         };
 
-        assert_eq!(path(&["ws", "index", "ws"]), ["ws", "index"]);
-        assert_eq!(path(&["--provider", "ws", "ws"]), ["ws"]);
-        assert_eq!(path(&["-p", "ws", "ws"]), ["ws"]);
-        assert_eq!(path(&["--provider=x", "ws"]), ["ws"]);
-        assert_eq!(path(&["-px", "ws"]), ["ws"]);
-        assert_eq!(path(&["--verbose", "ws", "nope", "index"]), ["ws"]);
-        assert_eq!(path(&["--verbose", "ws", "--help", "index"]), ["ws"]);
-        assert!(path(&["--help", "ws"]).is_empty());
-        assert!(path(&["--nope", "ws"]).is_empty());
-        assert!(path(&["--", "ws"]).is_empty());
+        assert_eq!(path(&["env", "index", "env"]), ["env", "index"]);
+        assert_eq!(path(&["--provider", "env", "env"]), ["env"]);
+        assert_eq!(path(&["-p", "env", "env"]), ["env"]);
+        assert_eq!(path(&["--provider=x", "env"]), ["env"]);
+        assert_eq!(path(&["-px", "env"]), ["env"]);
+        assert_eq!(path(&["--verbose", "env", "nope", "index"]), ["env"]);
+        assert_eq!(path(&["--verbose", "env", "--help", "index"]), ["env"]);
+        assert!(path(&["--help", "env"]).is_empty());
+        assert!(path(&["--nope", "env"]).is_empty());
+        assert!(path(&["--", "env"]).is_empty());
     }
 
     #[test]
     fn the_tokens_after_the_last_command_name_are_kept_apart() {
         let tree = clap::Command::new("tool")
             .arg(Arg::new("provider").long("provider"))
-            .subcommand(clap::Command::new("ws").subcommand(clap::Command::new("index")));
-        let args: Vec<OsString> = ["--provider", "x", "ws", "index", "one", "--json"]
+            .subcommand(clap::Command::new("env").subcommand(clap::Command::new("index")));
+        let args: Vec<OsString> = ["--provider", "x", "env", "index", "one", "--json"]
             .iter()
             .map(OsString::from)
             .collect();
 
         let resolved = resolved(&tree, &args);
 
-        assert_eq!(resolved.path, ["ws", "index"]);
+        assert_eq!(resolved.path, ["env", "index"]);
         assert_eq!(resolved.rest, &args[4..]);
     }
 
@@ -1613,7 +1840,7 @@ mod tests {
         );
         assert_eq!(
             options_refusing_a_hyphen_value(INDEX_ENTRIES),
-            ["ws index: --base"]
+            ["env index: --base"]
         );
     }
 
@@ -1636,13 +1863,13 @@ mod tests {
             hidden: false,
         };
         static SPAN_ENTRIES: &[Entry] = &[Entry {
-            path: &["ws", "span"],
-            file: "crates/core/src/commands/ws/span.rs",
+            path: &["env", "span"],
+            file: "crates/core/src/commands/env/span.rs",
             registration: &SPAN,
         }];
         assert_eq!(
             options_taking_several_values(SPAN_ENTRIES),
-            ["ws span: --between", "ws span: --range"]
+            ["env span: --between", "env span: --range"]
         );
         assert_eq!(options_taking_several_values(ENTRIES), Vec::<String>::new());
     }
@@ -1654,8 +1881,8 @@ mod tests {
             Vec::<String>::new()
         );
 
-        let (command_path, fault) = fault_of(parsed(REGISTRY, &["ws", "index", "--bogus"]));
-        assert_eq!(command_path, ["ws", "index"]);
+        let (command_path, fault) = fault_of(parsed(REGISTRY, &["env", "index", "--bogus"]));
+        assert_eq!(command_path, ["env", "index"]);
         assert!(
             matches!(&fault, ParseFault::UnknownOption { name } if name == "--bogus"),
             "{fault:?}"
@@ -1669,7 +1896,7 @@ mod tests {
             switched: true,
         };
         for flag in ["-v", "--verbose"] {
-            let args = [flag, "ws", "index", "NAME"];
+            let args = [flag, "env", "index", "NAME"];
             assert_eq!(values(&args, &[]).1, verbose, "{flag}");
             assert_eq!(
                 values(&args, &[("WINTER_LOG_LEVEL", b"ERROR")]).1,
@@ -1681,7 +1908,7 @@ mod tests {
 
     #[test]
     fn without_the_verbose_flag_the_variable_decides_the_logging() {
-        let args = ["ws", "index", "NAME"];
+        let args = ["env", "index", "NAME"];
 
         assert_eq!(values(&args, &[]).1, Log::DEFAULT);
         assert_eq!(
@@ -1696,8 +1923,8 @@ mod tests {
     #[test]
     fn the_removed_orchestrator_option_is_an_unknown_root_option() {
         for args in [
-            &["--service-orchestrator", "X", "ws", "index", "NAME"][..],
-            &["--service-orchestrator=X", "ws", "index", "NAME"],
+            &["--service-orchestrator", "X", "env", "index", "NAME"][..],
+            &["--service-orchestrator=X", "env", "index", "NAME"],
         ] {
             let parsed = parsed(REGISTRY, args);
 
@@ -1718,7 +1945,7 @@ mod tests {
 
     #[test]
     fn the_orchestrator_variable_changes_no_root_value() {
-        let args = ["--source-override", "T", "ws", "index", "NAME"];
+        let args = ["--source-override", "T", "env", "index", "NAME"];
 
         for value in [&b"Y"[..], b"", b"pro\xffvider"] {
             assert_eq!(
@@ -1733,20 +1960,20 @@ mod tests {
     fn a_root_option_value_may_start_with_a_hyphen() {
         for (args, value) in [
             (
-                &["--source-override", "-x", "ws", "index", "NAME"][..],
+                &["--source-override", "-x", "env", "index", "NAME"][..],
                 "-x",
             ),
             (
-                &["--source-override", "--help", "ws", "index", "NAME"],
+                &["--source-override", "--help", "env", "index", "NAME"],
                 "--help",
             ),
             (
-                &["--source-override", "--version", "ws", "index", "NAME"],
+                &["--source-override", "--version", "env", "index", "NAME"],
                 "--version",
             ),
-            (&["--source-override", "--", "ws", "index", "NAME"], "--"),
-            (&["--source-override", "-v", "ws", "index", "NAME"], "-v"),
-            (&["--source-override=-x", "ws", "index", "NAME"], "-x"),
+            (&["--source-override", "--", "env", "index", "NAME"], "--"),
+            (&["--source-override", "-v", "env", "index", "NAME"], "-v"),
+            (&["--source-override=-x", "env", "index", "NAME"], "-x"),
         ] {
             let parsed = parsed(REGISTRY, args);
             assert!(
@@ -1754,7 +1981,7 @@ mod tests {
                 "{args:?}: {:?}",
                 parsed.outcome
             );
-            assert_eq!(path_of(&parsed.stage), ["ws", "index"], "{args:?}");
+            assert_eq!(path_of(&parsed.stage), ["env", "index"], "{args:?}");
             assert_eq!(
                 root_of(&parsed).source_override.as_deref(),
                 Some(value),
@@ -1766,24 +1993,24 @@ mod tests {
 
     #[test]
     fn the_source_override_option_gives_its_value_as_given() {
-        let (options, _) = values(&["--source-override", "T", "ws", "index", "NAME"], &[]);
+        let (options, _) = values(&["--source-override", "T", "env", "index", "NAME"], &[]);
         assert_eq!(options.source_override.as_deref(), Some("T"));
 
-        let (options, _) = values(&["--source-override", "", "ws", "index", "NAME"], &[]);
+        let (options, _) = values(&["--source-override", "", "env", "index", "NAME"], &[]);
         assert_eq!(options.source_override.as_deref(), Some(""));
 
-        let (options, _) = values(&["--source-override", "-t", "ws", "index", "NAME"], &[]);
+        let (options, _) = values(&["--source-override", "-t", "env", "index", "NAME"], &[]);
         assert_eq!(options.source_override.as_deref(), Some("-t"));
 
-        let (options, _) = values(&["ws", "index", "NAME"], &[]);
+        let (options, _) = values(&["env", "index", "NAME"], &[]);
         assert_eq!(options.source_override, None);
     }
 
     #[test]
     fn the_root_options_are_kept_when_the_tokens_after_the_command_name_do_not_parse() {
-        let parsed = parsed(REGISTRY, &["-v", "ws", "index", "--bogus"]);
+        let parsed = parsed(REGISTRY, &["-v", "env", "index", "--bogus"]);
 
-        assert_eq!(path_of(&parsed.stage), ["ws", "index"]);
+        assert_eq!(path_of(&parsed.stage), ["env", "index"]);
         assert_eq!(
             root_of(&parsed),
             &RootArgs {
@@ -1806,14 +2033,14 @@ mod tests {
         };
         let given = ["--source-override", "--help", "-v"];
         for after in [
-            &["ws", "index", "NAME"][..],
-            &["ws", "index", "--bogus"],
-            &["ws", "index"],
-            &["ws", "index", "--help"],
-            &["ws", "--help"],
-            &["ws", "nope"],
-            &["ws"],
-            &["ws", "index", "-v", "NAME"],
+            &["env", "index", "NAME"][..],
+            &["env", "index", "--bogus"],
+            &["env", "index"],
+            &["env", "index", "--help"],
+            &["env", "--help"],
+            &["env", "nope"],
+            &["env"],
+            &["env", "index", "-v", "NAME"],
         ] {
             let args: Vec<&str> = given.iter().chain(after).copied().collect();
 
@@ -1826,13 +2053,13 @@ mod tests {
     #[test]
     fn a_repeated_root_option_ends_at_the_root_as_a_repeated_option() {
         for (args, option) in [
-            (&["-v", "-v", "ws", "index", "NAME"][..], "--verbose"),
-            (&["-vv", "ws", "index", "NAME"], "--verbose"),
-            (&["-v", "--verbose", "ws", "index", "NAME"], "--verbose"),
-            (&["-v", "-v", "ws", "index", "--bogus"], "--verbose"),
+            (&["-v", "-v", "env", "index", "NAME"][..], "--verbose"),
+            (&["-vv", "env", "index", "NAME"], "--verbose"),
+            (&["-v", "--verbose", "env", "index", "NAME"], "--verbose"),
+            (&["-v", "-v", "env", "index", "--bogus"], "--verbose"),
             (&["-v", "-v"], "--verbose"),
             (
-                &["--source-override=a", "--source-override=b", "ws", "index"],
+                &["--source-override=a", "--source-override=b", "env", "index"],
                 "--source-override",
             ),
             (
@@ -1841,7 +2068,7 @@ mod tests {
                     "a",
                     "--source-override",
                     "b",
-                    "ws",
+                    "env",
                     "index",
                     "NAME",
                 ],
@@ -1869,10 +2096,10 @@ mod tests {
     fn a_repeated_root_option_decides_before_a_help_or_a_fault_that_follows_it() {
         let option = "--source-override";
         for tail in [
-            &["ws", "index", "--help"][..],
-            &["ws", "--help"],
-            &["ws", "index", "--bogus"],
-            &["ws", "nope"],
+            &["env", "index", "--help"][..],
+            &["env", "--help"],
+            &["env", "index", "--bogus"],
+            &["env", "nope"],
             &["--bogus"],
             &["nope"],
             &["--help"],
@@ -1912,14 +2139,14 @@ mod tests {
     #[test]
     fn a_repeated_option_of_a_command_is_a_repeated_option_of_that_command() {
         for args in [
-            &["ws", "index", "NAME", "--json", "--json"][..],
-            &["ws", "index", "--json", "NAME", "--json"],
-            &["ws", "index", "--json", "--json"],
-            &["-v", "ws", "index", "--json", "--json", "one", "two"],
+            &["env", "index", "NAME", "--json", "--json"][..],
+            &["env", "index", "--json", "NAME", "--json"],
+            &["env", "index", "--json", "--json"],
+            &["-v", "env", "index", "--json", "--json", "one", "two"],
         ] {
             let (command_path, fault) = fault_of(parsed(REGISTRY, args));
 
-            assert_eq!(command_path, ["ws", "index"], "{args:?}");
+            assert_eq!(command_path, ["env", "index"], "{args:?}");
             assert!(
                 matches!(&fault, ParseFault::RepeatedOption { option } if option == "--json"),
                 "{args:?}: {fault:?}"
@@ -1931,24 +2158,24 @@ mod tests {
     fn a_root_option_after_a_command_name_is_an_unknown_option_of_that_node() {
         for (args, path, name) in [
             (
-                &["ws", "index", "-v", "NAME"][..],
-                &["ws", "index"][..],
+                &["env", "index", "-v", "NAME"][..],
+                &["env", "index"][..],
                 "-v",
             ),
             (
-                &["ws", "index", "NAME", "--verbose"],
-                &["ws", "index"],
+                &["env", "index", "NAME", "--verbose"],
+                &["env", "index"],
                 "--verbose",
             ),
             (
-                &["ws", "index", "NAME", "--source-override", "T"],
-                &["ws", "index"],
+                &["env", "index", "NAME", "--source-override", "T"],
+                &["env", "index"],
                 "--source-override",
             ),
-            (&["ws", "-v", "index", "NAME"], &["ws"], "-v"),
+            (&["env", "-v", "index", "NAME"], &["env"], "-v"),
             (
-                &["ws", "--source-override", "T", "index", "NAME"],
-                &["ws"],
+                &["env", "--source-override", "T", "index", "NAME"],
+                &["env"],
                 "--source-override",
             ),
         ] {
@@ -1969,7 +2196,7 @@ mod tests {
             &["-v"][..],
             &["--source-override", "T"],
             &["-v", "--source-override", "T"],
-            &["--source-override", "ws"],
+            &["--source-override", "env"],
             &["--source-override", "--help"],
         ] {
             let parsed = parsed(REGISTRY, args);
@@ -1990,16 +2217,16 @@ mod tests {
     #[test]
     fn a_fault_among_the_root_options_ends_at_the_root_whatever_follows() {
         for args in [
-            &["--verbose=x", "ws", "index", "NAME"][..],
-            &["-vx", "ws", "index", "NAME"],
-            &["-xv", "ws", "index", "NAME"],
-            &["-v=x", "ws", "index", "NAME"],
+            &["--verbose=x", "env", "index", "NAME"][..],
+            &["-vx", "env", "index", "NAME"],
+            &["-xv", "env", "index", "NAME"],
+            &["-v=x", "env", "index", "NAME"],
             &["--source-override"],
             &["-v", "--source-override"],
-            &["--source-override", "ws", "index", "NAME"],
-            &["--help=x", "ws", "index", "NAME"],
-            &["--version=x", "ws", "index", "NAME"],
-            &["-", "ws", "index", "NAME"],
+            &["--source-override", "env", "index", "NAME"],
+            &["--help=x", "env", "index", "NAME"],
+            &["--version=x", "env", "index", "NAME"],
+            &["-", "env", "index", "NAME"],
         ] {
             let parsed = parsed(REGISTRY, args);
 
@@ -2017,12 +2244,12 @@ mod tests {
     #[test]
     fn a_double_dash_before_a_command_name_is_refused_at_the_node_it_stands_at() {
         for (args, path) in [
-            (&["--", "ws", "index", "NAME"][..], &[][..]),
-            (&["-v", "--", "ws", "index", "NAME"], &[]),
+            (&["--", "env", "index", "NAME"][..], &[][..]),
+            (&["-v", "--", "env", "index", "NAME"], &[]),
             (&["--", "--help"], &[]),
             (&["--", "nope"], &[]),
-            (&["ws", "--", "index", "NAME"], &["ws"]),
-            (&["ws", "--", "--help"], &["ws"]),
+            (&["env", "--", "index", "NAME"], &["env"]),
+            (&["env", "--", "--help"], &["env"]),
         ] {
             let parsed = parsed(REGISTRY, args);
 
@@ -2036,7 +2263,7 @@ mod tests {
         }
 
         // With nothing after it, the line ends as the bare node does.
-        for (args, path) in [(&["--"][..], &[][..]), (&["ws", "--"], &["ws"])] {
+        for (args, path) in [(&["--"][..], &[][..]), (&["env", "--"], &["env"])] {
             let parsed = parsed(REGISTRY, args);
 
             assert_eq!(path_of(&parsed.stage), path, "{args:?}");
@@ -2051,7 +2278,7 @@ mod tests {
         }
 
         // At a command it ends the options, and the word after it is the command's argument.
-        let parsed = parsed(REGISTRY, &["ws", "index", "--", "NAME"]);
+        let parsed = parsed(REGISTRY, &["env", "index", "--", "NAME"]);
         assert!(
             matches!(parsed.outcome, Outcome::Dispatch { .. }),
             "{:?}",
@@ -2069,14 +2296,14 @@ mod tests {
 
         let (_, fault) = fault_of(parsed(
             REGISTRY,
-            &["--source-override", "ws", "index", "NAME"],
+            &["--source-override", "env", "index", "NAME"],
         ));
         assert!(
             matches!(&fault, ParseFault::UnknownCommand { name } if name == "index"),
             "{fault:?}"
         );
 
-        let (_, fault) = fault_of(parsed(REGISTRY, &["-vx", "ws", "index", "NAME"]));
+        let (_, fault) = fault_of(parsed(REGISTRY, &["-vx", "env", "index", "NAME"]));
         assert!(
             matches!(&fault, ParseFault::UnknownOption { name } if name == "-x"),
             "{fault:?}"
@@ -2087,13 +2314,13 @@ mod tests {
     fn a_value_given_to_a_flag_is_refused_at_the_node_of_the_flag() {
         for (args, path, flag) in [
             (
-                &["--verbose=x", "ws", "index", "NAME"][..],
+                &["--verbose=x", "env", "index", "NAME"][..],
                 &[][..],
                 "--verbose",
             ),
             (
-                &["ws", "index", "--json=x", "one"],
-                &["ws", "index"],
+                &["env", "index", "--json=x", "one"],
+                &["env", "index"],
                 "--json",
             ),
             (
@@ -2120,17 +2347,17 @@ mod tests {
             (&["--help", "--bogus"], &[], Kind::Help),
             (&["--bogus", "--help"], &[], Kind::Ended),
             (
-                &["ws", "index", "--help", "--bogus"],
-                &["ws", "index"],
+                &["env", "index", "--help", "--bogus"],
+                &["env", "index"],
                 Kind::Help,
             ),
             (
-                &["ws", "index", "--bogus", "--help"],
-                &["ws", "index"],
+                &["env", "index", "--bogus", "--help"],
+                &["env", "index"],
                 Kind::Ended,
             ),
-            (&["--version", "ws", "bogus"], &[], Kind::Version),
-            (&["ws", "index", "--help"], &["ws", "index"], Kind::Help),
+            (&["--version", "env", "bogus"], &[], Kind::Version),
+            (&["env", "index", "--help"], &["env", "index"], Kind::Help),
             (&["-v", "-v", "--help"], &[], Kind::Ended),
         ];
 
@@ -2151,22 +2378,22 @@ mod tests {
     fn an_argument_that_is_not_utf_8_is_refused_at_the_node_the_tokens_before_it_reached() {
         let bad: &[u8] = b"na\xffme";
         let rows: [(&[&[u8]], &[&str]); 14] = [
-            (&[b"ws", b"index", bad], &["ws", "index"]),
-            (&[b"ws", b"index", b"--", bad], &["ws", "index"]),
-            (&[b"ws", b"index", b"--help", bad], &["ws", "index"]),
+            (&[b"env", b"index", bad], &["env", "index"]),
+            (&[b"env", b"index", b"--", bad], &["env", "index"]),
+            (&[b"env", b"index", b"--help", bad], &["env", "index"]),
             (
-                &[b"ws", b"index", b"NAME", b"--json", bad],
-                &["ws", "index"],
+                &[b"env", b"index", b"NAME", b"--json", bad],
+                &["env", "index"],
             ),
-            (&[b"ws", bad, b"index"], &["ws"]),
-            (&[b"ws", b"--help", bad], &["ws"]),
+            (&[b"env", bad, b"index"], &["env"]),
+            (&[b"env", b"--help", bad], &["env"]),
             (&[bad], &[]),
-            (&[bad, b"ws", b"index", b"NAME"], &[]),
-            (&[b"--source-override", bad, b"ws", b"index", b"NAME"], &[]),
+            (&[bad, b"env", b"index", b"NAME"], &[]),
+            (&[b"--source-override", bad, b"env", b"index", b"NAME"], &[]),
             (&[b"--help", bad], &[]),
             (&[b"--version", bad], &[]),
-            (&[b"--bogus", b"ws", b"index", bad], &[]),
-            (&[b"-v", b"-v", b"ws", b"index", bad], &[]),
+            (&[b"--bogus", b"env", b"index", bad], &[]),
+            (&[b"-v", b"-v", b"env", b"index", bad], &[]),
             (&[b"--", bad], &[]),
         ];
 
@@ -2200,7 +2427,7 @@ mod tests {
                 b"-v",
                 b"--source-override",
                 b"X",
-                b"ws",
+                b"env",
                 b"index",
                 b"one\xff",
                 b"two\xfe",
@@ -2216,7 +2443,7 @@ mod tests {
             }
         );
         let (command_path, fault) = fault_of(parsed);
-        assert_eq!(command_path, ["ws", "index"]);
+        assert_eq!(command_path, ["env", "index"]);
         assert!(
             matches!(&fault, ParseFault::NotUtf8 { argument } if argument == "one\u{fffd}"),
             "{fault:?}"
@@ -2230,20 +2457,20 @@ mod tests {
         let mut parser = Parser::build(REGISTRY, &IDENTITY).expect("a tree");
         parser.command.build();
         for args in [
-            &["ws", "index", "NAME"][..],
-            &["-v", "ws", "index", "NAME"],
-            &["--verbose", "ws", "index", "NAME"],
-            &["--source-override", "ws", "ws", "index", "NAME"],
-            &["--source-override", "--help", "ws", "index", "NAME"],
-            &["--source-override", "--bogus", "ws", "index", "NAME"],
-            &["--source-override", "-v", "-v", "ws", "index", "NAME"],
-            &["--source-override=", "ws", "index", "NAME"],
-            &["--source-override", "--", "ws", "index", "NAME"],
+            &["env", "index", "NAME"][..],
+            &["-v", "env", "index", "NAME"],
+            &["--verbose", "env", "index", "NAME"],
+            &["--source-override", "env", "env", "index", "NAME"],
+            &["--source-override", "--help", "env", "index", "NAME"],
+            &["--source-override", "--bogus", "env", "index", "NAME"],
+            &["--source-override", "-v", "-v", "env", "index", "NAME"],
+            &["--source-override=", "env", "index", "NAME"],
+            &["--source-override", "--", "env", "index", "NAME"],
             &[
                 "--source-override",
                 "--source-override",
                 "-v",
-                "ws",
+                "env",
                 "index",
                 "x",
             ],
@@ -2256,8 +2483,8 @@ mod tests {
                 "project/a",
             ],
             &["-v"],
-            &["--source-override", "ws"],
-            &["ws"],
+            &["--source-override", "env"],
+            &["env"],
         ] {
             let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
             let mut selected = parser
@@ -2294,7 +2521,7 @@ mod tests {
                 .arg(Arg::new("quiet").short('q').action(ArgAction::SetTrue))
                 .arg(Arg::new("level").short('l').action(ArgAction::Count))
                 .subcommand(with_help(
-                    clap::Command::new("ws").subcommand(clap::Command::new("index")),
+                    clap::Command::new("env").subcommand(clap::Command::new("index")),
                 )),
         );
         let path = |args: &[&str]| {
@@ -2304,42 +2531,45 @@ mod tests {
 
         // A value slot that holds an option: taken by an option that accepts a hyphen-leading value, and
         // the fault or the help of the line for one that does not.
-        assert_eq!(path(&["--source", "--help", "ws"]), ["ws"]);
-        assert_eq!(path(&["--source", "--verbose", "--verbose", "ws"]), ["ws"]);
-        assert_eq!(path(&["--source", "--", "ws"]), ["ws"]);
-        assert_eq!(path(&["-s", "-v", "ws"]), ["ws"]);
-        assert!(path(&["--provider", "--help", "ws"]).is_empty());
-        assert!(path(&["--provider", "--verbose", "ws"]).is_empty());
-        assert!(path(&["--provider", "-v", "ws"]).is_empty());
-        assert!(path(&["-p", "--", "ws"]).is_empty());
-        assert_eq!(path(&["--provider", "-", "ws"]), ["ws"]);
+        assert_eq!(path(&["--source", "--help", "env"]), ["env"]);
+        assert_eq!(
+            path(&["--source", "--verbose", "--verbose", "env"]),
+            ["env"]
+        );
+        assert_eq!(path(&["--source", "--", "env"]), ["env"]);
+        assert_eq!(path(&["-s", "-v", "env"]), ["env"]);
+        assert!(path(&["--provider", "--help", "env"]).is_empty());
+        assert!(path(&["--provider", "--verbose", "env"]).is_empty());
+        assert!(path(&["--provider", "-v", "env"]).is_empty());
+        assert!(path(&["-p", "--", "env"]).is_empty());
+        assert_eq!(path(&["--provider", "-", "env"]), ["env"]);
         assert!(path(&["--provider"]).is_empty());
         assert!(path(&["--source"]).is_empty());
 
         // A short cluster: every letter is read, and the letters after one that takes a value are its
         // value.
-        assert_eq!(path(&["-vq", "ws"]), ["ws"]);
-        assert_eq!(path(&["-qv", "ws", "index"]), ["ws", "index"]);
-        assert_eq!(path(&["-vp", "ws", "ws"]), ["ws"]);
-        assert_eq!(path(&["-vpws", "ws"]), ["ws"]);
-        assert_eq!(path(&["-vsq", "ws"]), ["ws"]);
-        assert_eq!(path(&["-vs", "--help", "ws"]), ["ws"]);
-        assert!(path(&["-vx", "ws"]).is_empty());
-        assert!(path(&["-xv", "ws"]).is_empty());
-        assert!(path(&["-vp", "--help", "ws"]).is_empty());
+        assert_eq!(path(&["-vq", "env"]), ["env"]);
+        assert_eq!(path(&["-qv", "env", "index"]), ["env", "index"]);
+        assert_eq!(path(&["-vp", "env", "env"]), ["env"]);
+        assert_eq!(path(&["-vpws", "env"]), ["env"]);
+        assert_eq!(path(&["-vsq", "env"]), ["env"]);
+        assert_eq!(path(&["-vs", "--help", "env"]), ["env"]);
+        assert!(path(&["-vx", "env"]).is_empty());
+        assert!(path(&["-xv", "env"]).is_empty());
+        assert!(path(&["-vp", "--help", "env"]).is_empty());
 
         // An option given twice ends the path unless it may repeat.
-        assert!(path(&["-vv", "ws"]).is_empty());
-        assert!(path(&["-v", "--verbose", "ws"]).is_empty());
-        assert!(path(&["-vqv", "ws"]).is_empty());
-        assert!(path(&["--provider", "a", "-pb", "ws"]).is_empty());
-        assert!(path(&["--source=a", "--source", "b", "ws"]).is_empty());
-        assert_eq!(path(&["-ll", "-l", "ws"]), ["ws"]);
+        assert!(path(&["-vv", "env"]).is_empty());
+        assert!(path(&["-v", "--verbose", "env"]).is_empty());
+        assert!(path(&["-vqv", "env"]).is_empty());
+        assert!(path(&["--provider", "a", "-pb", "env"]).is_empty());
+        assert!(path(&["--source=a", "--source", "b", "env"]).is_empty());
+        assert_eq!(path(&["-ll", "-l", "env"]), ["env"]);
 
         // A flag takes no value.
-        assert!(path(&["--verbose=x", "ws"]).is_empty());
-        assert!(path(&["--help=x", "ws"]).is_empty());
-        assert_eq!(path(&["--provider=--help", "ws"]), ["ws"]);
+        assert!(path(&["--verbose=x", "env"]).is_empty());
+        assert!(path(&["--help=x", "env"]).is_empty());
+        assert_eq!(path(&["--provider=--help", "env"]), ["env"]);
     }
 
     #[test]
@@ -2362,7 +2592,7 @@ mod tests {
                 )
                 .arg(Arg::new("quiet").short('q').action(ArgAction::SetTrue))
                 .arg(Arg::new("level").short('l').action(ArgAction::Count))
-                .subcommand(with_help(clap::Command::new("ws")).subcommand_required(false)),
+                .subcommand(with_help(clap::Command::new("env")).subcommand_required(false)),
         );
         tree.build();
         // Each line ends in the one command of the tree, so the parser accepts it exactly when nothing
@@ -2378,7 +2608,7 @@ mod tests {
             &["-p", "--"],
             &["--provider", "-"],
             &["-vq"],
-            &["-vp", "ws"],
+            &["-vp", "env"],
             &["-vpws"],
             &["-vsq"],
             &["-vs", "--help"],
@@ -2403,7 +2633,7 @@ mod tests {
         ] {
             // The same holds when the command is followed by its help flag or by a fault of its own: the
             // parser answers with that token exactly when the walk read the name.
-            for tail in [&["ws"][..], &["ws", "--help"], &["ws", "--bogus"]] {
+            for tail in [&["env"][..], &["env", "--help"], &["env", "--bogus"]] {
                 let args: Vec<OsString> = options.iter().chain(tail).map(OsString::from).collect();
 
                 let walked = resolved(&tree, &args);
@@ -2415,7 +2645,7 @@ mod tests {
                                 .render()
                                 .to_string()
                                 .lines()
-                                .any(|line| line.starts_with("Usage:") && line.ends_with("ws"))
+                                .any(|line| line.starts_with("Usage:") && line.ends_with("env"))
                     }
                     (_, Err(fault)) => {
                         fault.kind() == ErrorKind::UnknownArgument
@@ -2447,7 +2677,7 @@ mod tests {
                 .arg(Arg::new("quiet").short('q').action(ArgAction::SetTrue))
                 .arg(Arg::new("level").short('l').action(ArgAction::Count))
                 .subcommand(with_help(
-                    clap::Command::new("ws").subcommand(clap::Command::new("index")),
+                    clap::Command::new("env").subcommand(clap::Command::new("index")),
                 )),
         );
         let refused = |args: &[&str]| {
@@ -2461,7 +2691,13 @@ mod tests {
             })
         };
 
-        for tail in [&[][..], &["ws"], &["ws", "--help"], &["--bogus"], &["nope"]] {
+        for tail in [
+            &[][..],
+            &["env"],
+            &["env", "--help"],
+            &["--bogus"],
+            &["nope"],
+        ] {
             let line: Vec<&str> = ["--provider", "a", "--provider", "b"]
                 .into_iter()
                 .chain(tail.iter().copied())
@@ -2469,22 +2705,28 @@ mod tests {
             assert_eq!(refused(&line), (vec![], repeated("--provider")), "{tail:?}");
         }
         assert_eq!(
-            refused(&["-p", "a", "-pb", "ws"]),
+            refused(&["-p", "a", "-pb", "env"]),
             (vec![], repeated("--provider"))
         );
-        assert_eq!(refused(&["-qq", "ws"]), (vec![], repeated("-q")));
+        assert_eq!(refused(&["-qq", "env"]), (vec![], repeated("-q")));
         assert_eq!(
             refused(&["--provider", "a", "--provider"]),
             (vec![], repeated("--provider"))
         );
         // An option that may repeat is not refused, and an option's value is no second giving of it.
-        assert_eq!(refused(&["-l", "-ll", "ws"]), (vec!["ws".to_owned()], None));
-        assert_eq!(refused(&["--provider", "--provider", "ws"]), (vec![], None));
-
-        assert_eq!(refused(&["--", "ws"]), (vec![], Some(Refused::DoubleDash)));
         assert_eq!(
-            refused(&["ws", "--", "index"]),
-            (vec!["ws".to_owned()], Some(Refused::DoubleDash))
+            refused(&["-l", "-ll", "env"]),
+            (vec!["env".to_owned()], None)
+        );
+        assert_eq!(
+            refused(&["--provider", "--provider", "env"]),
+            (vec![], None)
+        );
+
+        assert_eq!(refused(&["--", "env"]), (vec![], Some(Refused::DoubleDash)));
+        assert_eq!(
+            refused(&["env", "--", "index"]),
+            (vec!["env".to_owned()], Some(Refused::DoubleDash))
         );
         assert_eq!(
             refused(&["-q", "--", "--help"]),
@@ -2492,14 +2734,14 @@ mod tests {
         );
         // Nothing follows it, so nothing is refused; and at a node that has no commands it is not read.
         assert_eq!(refused(&["--"]), (vec![], None));
-        assert_eq!(refused(&["ws", "--"]), (vec!["ws".to_owned()], None));
+        assert_eq!(refused(&["env", "--"]), (vec!["env".to_owned()], None));
         assert_eq!(
-            refused(&["ws", "index", "--", "x"]),
-            (vec!["ws".to_owned(), "index".to_owned()], None)
+            refused(&["env", "index", "--", "x"]),
+            (vec!["env".to_owned(), "index".to_owned()], None)
         );
         // A help, a version, or a fault that stands first decides, and nothing after it is refused.
         assert_eq!(refused(&["--help", "-q", "-q"]), (vec![], None));
-        assert_eq!(refused(&["--bogus", "--", "ws"]), (vec![], None));
+        assert_eq!(refused(&["--bogus", "--", "env"]), (vec![], None));
     }
 
     #[test]
@@ -2517,16 +2759,16 @@ mod tests {
             b"-",
             b"",
             b"--bogus",
-            b"ws",
+            b"env",
             b"x",
         ];
         const ENDS: [&[&[u8]]; 6] = [
-            &[b"ws", b"index", b"NAME"],
-            &[b"ws", b"index", b"--bogus"],
-            &[b"ws", b"nope"],
-            &[b"ws", b"index", b"--help"],
-            &[b"ws", b"index", b"\xff"],
-            &[b"ws", b"--", b"index"],
+            &[b"env", b"index", b"NAME"],
+            &[b"env", b"index", b"--bogus"],
+            &[b"env", b"nope"],
+            &[b"env", b"index", b"--help"],
+            &[b"env", b"index", b"\xff"],
+            &[b"env", b"--", b"index"],
         ];
         // Every line of up to three of the tokens, each followed by each ending.
         let mut lines: Vec<Vec<&[u8]>> = vec![Vec::new()];
@@ -2619,15 +2861,15 @@ mod tests {
     #[test]
     fn a_top_level_command_named_as_a_group_fails_the_check_naming_its_file() {
         let entries = [Entry {
-            path: &["ws"],
-            file: "crates/core/src/commands/ws.rs",
+            path: &["env"],
+            file: "crates/core/src/commands/env.rs",
             registration: &AGENTS,
         }];
 
         let error = check(&entries).expect_err("the name is a group's");
 
         assert!(
-            error.starts_with("crates/core/src/commands/ws.rs"),
+            error.starts_with("crates/core/src/commands/env.rs"),
             "{error}"
         );
     }
@@ -2663,15 +2905,15 @@ mod tests {
             hidden: false,
         };
         let entries = [Entry {
-            path: &["ws", "twice"],
-            file: "crates/core/src/commands/ws/twice.rs",
+            path: &["env", "twice"],
+            file: "crates/core/src/commands/env/twice.rs",
             registration: &TWICE,
         }];
 
         let error = check(&entries).expect_err("two options share a name");
 
         assert!(
-            error.starts_with("crates/core/src/commands/ws/twice.rs"),
+            error.starts_with("crates/core/src/commands/env/twice.rs"),
             "{error}"
         );
     }

@@ -709,7 +709,7 @@ fn up_succeeds_at_the_first_poll_that_finds_every_container_healthy() {
 fn a_whole_down_takes_the_project_down_without_its_volumes_and_succeeds_twice() {
     let fixture = fixture(API_AND_DB, true);
 
-    // The call the dispatch makes for `ws destroy alpha`, and the same again once nothing is left.
+    // The call the dispatch makes for `env destroy alpha`, and the same again once nothing is left.
     for round in ["first", "second"] {
         let ended = fixture.run(&["service", "down", "alpha"]);
 

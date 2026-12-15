@@ -1,4 +1,4 @@
-//! The `on_env_destroy` hook of `ws destroy`, through the public command, with isolated repositories and real
+//! The `on_env_destroy` hook of `env destroy`, through the public command, with isolated repositories and real
 //! hook scripts inside the tree: where and with what it runs, what its failure does to the teardown, and where
 //! it does not run.
 
@@ -73,7 +73,7 @@ fn read(tree: &TempTree, relative: &str) -> String {
 }
 
 fn destroy(tree: &TempTree, arguments: &[&str]) -> Ended {
-    InProcess::in_tree(tree, &[&["ws", "destroy", "--json"], arguments].concat()).run()
+    InProcess::in_tree(tree, &[&["env", "destroy", "--json"], arguments].concat()).run()
 }
 
 /// The events between the start and the completion of the target `env`, both included.
@@ -164,7 +164,7 @@ const REPORT: &str = "printf '%s|%s|%s\\n' \"$PWD\" \"$WINTER_ENV\" \"$WINTER_EN
 fn the_hook_runs_in_the_environment_with_its_recorded_index_while_every_worktree_is_there() {
     let tree = fixture(&["feat"], "feat = 17\n", REPORT);
 
-    let events = destroy(&tree, &["feat", "--force"]).events(0, "ws destroy feat");
+    let events = destroy(&tree, &["feat", "--force"]).events(0, "env destroy feat");
 
     completed(&events, "feat", true);
     let feat = path(&tree, "feat");
@@ -207,7 +207,7 @@ fn the_hook_runs_in_the_environment_with_its_recorded_index_while_every_worktree
 fn a_name_the_registry_does_not_record_is_handed_its_alias_position_or_else_its_hash_slot() {
     for (env, source) in [("gamma", "alias"), ("feat", "hash")] {
         let tree = fixture(&[env], "", "echo \"$WINTER_ENV_INDEX\"");
-        let suggested = InProcess::in_tree(&tree, &["ws", "index", env, "--json"])
+        let suggested = InProcess::in_tree(&tree, &["env", "index", env, "--json"])
             .run()
             .document(env);
         assert_eq!(suggested["source"], "suggested", "{env}: {suggested}");

@@ -1,4 +1,4 @@
-//! The steps of `ws init` that project the adopted extensions onto the harnesses, by the skill pass and then the
+//! The steps of `setup` that project the adopted extensions onto the harnesses, by the skill pass and then the
 //! agent pass, and retract the opted-out ones, and the delivery of a projection warning's log record.
 //!
 //! Beyond the boundary of `harness`, it may call `bootstrap` for `InitSink`, `diagnostics`, and `logging` for

@@ -25,7 +25,7 @@ fn failed_cells_exit_zero_and_json_suppresses_only_the_human_notice() {
     for json in [false, true] {
         let before = snapshot(tree.root());
         let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-        invocation.args = vec!["agents".into()];
+        invocation.args = vec!["inspect".into(), "agents".into()];
         if json {
             invocation.args.push("--json".into());
         }
@@ -72,7 +72,10 @@ fn configuration_refusal_exits_one_with_no_stdout() {
         .config("[agent_model_overrides]\nghost = \"nonexistent\"\n")
         .build()
         .expect("workspace");
-    for args in [&["agents"][..], &["agents", "--json"][..]] {
+    for args in [
+        &["inspect", "agents"][..],
+        &["inspect", "agents", "--json"][..],
+    ] {
         let before = snapshot(tree.root());
         let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
         invocation.args = args.iter().map(Into::into).collect();

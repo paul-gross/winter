@@ -30,16 +30,14 @@ pub use crate::init_events::{Action, Emit, InitEvent};
 /// A rule of workspace creation, reconciliation, or pruning that the invocation violates.
 #[derive(Debug, thiserror::Error)]
 pub enum BootstrapError {
-    #[error("{} already exists; run `winter-workspace ws init` to reconcile it", .path.display())]
+    #[error("{} already exists; run `winter-workspace setup` to reconcile it", .path.display())]
     AlreadyInitialized { path: PathBuf },
-    #[error("`ws prune --json` needs `--force` or `--dry-run`")]
+    #[error("`prune --json` needs `--force` or `--dry-run`")]
     JsonNeedsForce,
     #[error(
         "'workspace' is a reserved service scope and cannot be used as a feature environment name"
     )]
     WorkspaceTarget,
-    #[error("`ws init` takes a TARGET or `--all`, not both")]
-    TargetWithAll,
 }
 
 /// A failure before reconciliation can start.
@@ -408,7 +406,7 @@ pub(crate) fn eligible(
         .collect()
 }
 
-/// The events of the extension blocks a finalization created, updated, or removed, for `ws init` alone.
+/// The events of the extension blocks a finalization created, updated, or removed, for `setup` alone.
 fn block_events(finalized: &Result<Finalized, GitFailure>) -> Vec<InitEvent> {
     let Ok(Finalized::Updated { file, changes, .. }) = finalized else {
         return Vec::new();

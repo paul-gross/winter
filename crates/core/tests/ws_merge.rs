@@ -1,4 +1,4 @@
-//! `ws merge`: worktrees and standalones of fixture repositories, run through the host's git, asserting the
+//! `merge`: worktrees and standalones of fixture repositories, run through the host's git, asserting the
 //! events, the rows of both streams, each checkout's commits, and the calls of git.
 
 use std::fs;
@@ -132,7 +132,7 @@ impl Fixture {
     }
 
     fn merge(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "merge"], args].concat())
+        InProcess::new(&[&["merge"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -195,9 +195,9 @@ fn each_worktree_takes_the_main_branch_of_its_own_project_and_nothing_is_fetched
     let web = fixture.rev("projects/web", "trunk");
     fixture.record_git();
 
-    let (events, ended) = fixture.events(&["{main}", "*/*"]);
+    let (events, ended) = fixture.events(&["*/*", "{main}"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(ended.stderr, "");
     assert_eq!(events.len(), 6, "{events:?}");
     assert_eq!(events[0], started("{main}"));
@@ -221,9 +221,9 @@ fn each_worktree_takes_the_main_branch_of_its_own_project_and_nothing_is_fetched
         fixture.calls()
     );
 
-    let again = fixture.merge(&["{main}", "alpha/api"]);
+    let again = fixture.merge(&["alpha/api", "{main}"]);
 
-    again.assert_succeeded("ws merge");
+    again.assert_succeeded("merge");
     assert_eq!(
         again.stdout,
         "→ merging {main}\n[alpha/api] up-to-date\n\n✓ merge complete\n"
@@ -235,7 +235,7 @@ fn a_token_that_is_no_alias_refuses_the_run_before_any_event_and_any_git() {
     let fixture = Fixture::new();
     fixture.record_git();
 
-    let ended = fixture.merge(&["--json", "{mian}", "*/*"]);
+    let ended = fixture.merge(&["--json", "*/*", "{mian}"]);
 
     assert!(
         matches!(
@@ -257,9 +257,9 @@ fn a_ref_one_repository_lacks_is_skipped_there_and_merged_elsewhere() {
     let side = fixture.rev("projects/api", "side");
     let web = fixture.head("alpha/web");
 
-    let ended = fixture.merge(&["side", "alpha"]);
+    let ended = fixture.merge(&["alpha", "side"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert!(
         ended.stdout.starts_with("→ merging side\n"),
         "{}",
@@ -284,9 +284,9 @@ fn a_diverged_worktree_is_left_unless_a_merge_is_asked_for() {
     fixture.commit_in("beta/api", "local.txt");
     let head = fixture.head("beta/api");
 
-    let (events, ended) = fixture.events(&["{main}", "beta/api"]);
+    let (events, ended) = fixture.events(&["beta/api", "{main}"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert_eq!(
         by_target(&events),
         [counted("beta", "api", "diverged", 1, 1)]
@@ -295,9 +295,9 @@ fn a_diverged_worktree_is_left_unless_a_merge_is_asked_for() {
     assert_eq!(fixture.head("beta/api"), head);
     assert!(!fixture.in_merge("beta/api"));
 
-    let (events, ended) = fixture.events(&["{main}", "beta/api", "--merge"]);
+    let (events, ended) = fixture.events(&["beta/api", "{main}", "--merge"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(by_target(&events), [merged("beta", "api", "merged")]);
     assert_eq!(fixture.parents("beta/api"), 2);
 }
@@ -306,9 +306,9 @@ fn a_diverged_worktree_is_left_unless_a_merge_is_asked_for() {
 fn no_ff_makes_a_merge_commit_where_a_fast_forward_would_do() {
     let fixture = Fixture::new();
 
-    let ended = fixture.merge(&["{main}", "alpha/api", "--no-ff"]);
+    let ended = fixture.merge(&["alpha/api", "{main}", "--no-ff"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         ended.stdout,
         "→ merging {main}\n[alpha/api] merged (merge commit created)\n\n✓ merge complete\n"
@@ -323,9 +323,9 @@ fn a_merge_that_conflicts_is_aborted_and_reported_as_diverged() {
     fixture.commit_in("alpha/api", "ahead.txt");
     let head = fixture.head("alpha/api");
 
-    let (events, ended) = fixture.events(&["{main}", "alpha/api", "--merge"]);
+    let (events, ended) = fixture.events(&["alpha/api", "{main}", "--merge"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert_eq!(
         by_target(&events),
         [counted("alpha", "api", "diverged", 1, 1)]
@@ -347,9 +347,9 @@ fn local_changes_block_a_merge_unless_they_are_saved_around_it() {
     let readme = fixture.root.join("alpha/api/README");
     fs::write(fixture.root.join("alpha/api/README"), "x\nmine\n").expect("a change");
 
-    let (events, ended) = fixture.events(&["side", "alpha/api"]);
+    let (events, ended) = fixture.events(&["alpha/api", "side"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert_eq!(
         by_target(&events),
         [merged("alpha", "api", "dirty_blocked")]
@@ -362,9 +362,9 @@ fn local_changes_block_a_merge_unless_they_are_saved_around_it() {
     fs::write(fixture.root.join("alpha/api/note"), "mine\n").expect("a file");
     fixture.git("alpha/api", &["add", "note"]);
 
-    let (events, ended) = fixture.events(&["side", "alpha/api", "--autostash"]);
+    let (events, ended) = fixture.events(&["alpha/api", "side", "--autostash"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [merged("alpha", "api", "fast_forwarded")]
@@ -383,9 +383,9 @@ fn only_pinned_merges_into_the_pinned_worktrees_alone() {
     let trunk = fixture.rev("projects/web", "trunk");
     fixture.record_git();
 
-    let (events, ended) = fixture.events(&["{main}", "alpha", "--only-pinned"]);
+    let (events, ended) = fixture.events(&["alpha", "{main}", "--only-pinned"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [merged("alpha", "web", "fast_forwarded")]
@@ -401,9 +401,9 @@ fn exclude_pinned_reports_each_pinned_worktree_it_leaves_out_and_starts_no_git_i
     let web = [fixture.head("alpha/web"), fixture.head("beta/web")];
     fixture.record_git();
 
-    let (events, ended) = fixture.events(&["{main}", "*/*", "--exclude-pinned"]);
+    let (events, ended) = fixture.events(&["*/*", "{main}", "--exclude-pinned"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [
@@ -421,9 +421,9 @@ fn exclude_pinned_reports_each_pinned_worktree_it_leaves_out_and_starts_no_git_i
         fixture.calls()
     );
 
-    let text = fixture.merge(&["{main}", "alpha/web", "--exclude-pinned"]);
+    let text = fixture.merge(&["alpha/web", "{main}", "--exclude-pinned"]);
 
-    text.assert_succeeded("ws merge");
+    text.assert_succeeded("merge");
     assert_eq!(
         text.stdout,
         "→ merging {main}\n[alpha/web] skipped (pinned)\n\n✓ merge complete\n"
@@ -438,7 +438,7 @@ fn an_absent_standalone_is_warned_named_in_an_event_and_given_no_git() {
 
     let (events, ended) = fixture.events(&["{main}", "--standalone"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         events,
         [json!({
@@ -447,13 +447,13 @@ fn an_absent_standalone_is_warned_named_in_an_event_and_given_no_git() {
     );
     assert_eq!(
         ended.stderr,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n"
     );
     assert_eq!(fixture.calls(), Vec::new());
 
     let text = fixture.merge(&["{main}", "--standalone"]);
 
-    text.assert_succeeded("ws merge");
+    text.assert_succeeded("merge");
     assert_eq!(text.stdout, "Nothing to merge\n");
 }
 
@@ -462,15 +462,15 @@ fn no_matched_worktree_is_nothing_to_merge() {
     let fixture = Fixture::new();
     fixture.record_git();
 
-    let text = fixture.merge(&["{main}", "nomatch*/*"]);
-    let json = fixture.merge(&["--json", "{main}", "alpha", "--only-pinned"]);
+    let text = fixture.merge(&["nomatch*/*", "{main}"]);
+    let json = fixture.merge(&["--json", "alpha", "{main}", "--only-pinned"]);
 
-    text.assert_succeeded("ws merge");
+    text.assert_succeeded("merge");
     assert_eq!(
         (text.stdout.as_str(), text.stderr.as_str()),
         ("Nothing to merge\n", "")
     );
-    json.assert_succeeded("ws merge");
+    json.assert_succeeded("merge");
     assert_eq!((json.stdout.as_str(), json.stderr.as_str()), ("", ""));
     assert_eq!(fixture.calls(), Vec::new());
 }
@@ -481,9 +481,9 @@ fn all_reaches_the_matched_worktrees_and_the_standalones_in_one_run() {
     fixture.branch_ahead("lib", "side");
     fixture.branch_ahead("projects/api", "side");
 
-    let (events, ended) = fixture.events(&["side", "alpha/api", "--all"]);
+    let (events, ended) = fixture.events(&["alpha/api", "side", "--all"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [
@@ -512,7 +512,7 @@ fn a_standalone_held_at_a_tag_stays_and_one_pinned_to_a_branch_is_merged() {
 
     let ended = fixture.merge(&["side", "--standalone"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert!(
         ended.stdout.contains("[standalone/lib] held @ v1\n"),
         "{}",
@@ -547,7 +547,7 @@ fn a_declared_ref_that_does_not_resolve_fails_its_standalone_alone() {
 
     let (events, ended) = fixture.events(&["side", "--standalone"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert_eq!(
         by_target(&events),
         [
@@ -565,7 +565,7 @@ fn a_declared_ref_that_does_not_resolve_fails_its_standalone_alone() {
 
     let text = fixture.merge(&["side", "--standalone"]);
 
-    text.assert_reported("ws merge");
+    text.assert_reported("merge");
     assert!(
         text.stderr.starts_with("[standalone/lib] error: "),
         "{}",
@@ -584,7 +584,7 @@ fn a_checkout_git_does_not_accept_fails_and_nothing_is_merged_into_the_repositor
 
     let ended = fixture.merge(&["side", "--standalone"]);
 
-    ended.assert_reported("ws merge");
+    ended.assert_reported("merge");
     assert!(
         ended
             .stderr
@@ -600,7 +600,7 @@ fn a_git_that_cannot_be_started_ends_the_run_with_no_result_and_no_completion() 
     let fixture = Fixture::new();
     let nowhere = fixture.tree.root().join("nowhere");
 
-    let ended = InProcess::new(&["ws", "merge", "--json", "{main}", "alpha"])
+    let ended = InProcess::new(&["merge", "--json", "alpha", "{main}"])
         .cwd(&fixture.root)
         .pinned(&fixture.tree.env())
         .env("PATH", &nowhere.to_string_lossy())
@@ -651,7 +651,7 @@ fn a_standalone_takes_its_own_main_branch() {
 
     let (events, ended) = fixture.events(&["{main}", "--standalone"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [merged("standalone", "lib", "fast_forwarded")]
@@ -670,7 +670,7 @@ fn a_standalone_held_at_a_commit_stays() {
 
     let (events, ended) = fixture.events(&["side", "--standalone"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         by_target(&events),
         [merged("standalone", "lib", "held_pin")]
@@ -698,7 +698,7 @@ fn all_keeps_every_standalone_whatever_the_pinned_option() {
         fixture.branch_ahead("projects/api", "side");
         fixture.branch_ahead("projects/web", "side");
 
-        let (events, ended) = fixture.events(&["side", "alpha", "--all", option]);
+        let (events, ended) = fixture.events(&["alpha", "side", "--all", option]);
 
         ended.assert_succeeded(option);
         let mut expected = worktrees;
@@ -712,9 +712,9 @@ fn a_missing_worktree_is_named_before_the_run_starts_and_the_others_are_merged()
     let fixture = Fixture::new();
     fs::remove_dir_all(fixture.root.join("alpha/api")).expect("a removal");
 
-    let (events, ended) = fixture.events(&["{main}", "alpha"]);
+    let (events, ended) = fixture.events(&["alpha", "{main}"]);
 
-    ended.assert_succeeded("ws merge");
+    ended.assert_succeeded("merge");
     assert_eq!(
         events,
         [

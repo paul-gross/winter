@@ -36,6 +36,17 @@ impl ServiceProvider for ProcessCompose {
         Backend::ProcessCompose
     }
 
+    fn inspect_runtime(
+        &self,
+        _: &mut Invocation<'_, '_>,
+        _: &str,
+        _: Option<i64>,
+    ) -> Result<Vec<super::provider::RuntimeService>, super::provider::RuntimeUnavailable> {
+        Err(super::provider::RuntimeUnavailable(
+            "the process-compose client can write logs or update-check files",
+        ))
+    }
+
     fn declared(&self, call: &mut Invocation<'_, '_>) -> Result<Vec<Declared>, ProviderFailure> {
         let declarations = declarations::load(call.files, call.root, call.diagnostics)
             .map_err(|error| error.failure(call.root))?;

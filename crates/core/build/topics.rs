@@ -177,16 +177,17 @@ fn references(text: &str) -> Vec<Reference> {
         else {
             continue;
         };
-        let (id, more) = match rest.split_once(' ') {
-            Some((id, more)) => (id, Some(more)),
-            None => (rest, None),
+        let (id, more) = match rest.split_once(|c: char| c.is_ascii_whitespace()) {
+            Some((id, _)) => (id, true),
+            None => (rest, false),
         };
         if !is_topic_id(id) {
             continue;
         }
-        found.push(match more {
-            None => Reference::Link(id.to_owned()),
-            Some(_) => Reference::Refused(span.to_string()),
+        found.push(if more {
+            Reference::Refused(span.to_string())
+        } else {
+            Reference::Link(id.to_owned())
         });
     }
     found
@@ -533,7 +534,7 @@ mod tests {
     #[test]
     fn an_id_outside_the_grammar_is_refused() {
         for id in [
-            "Upper", "1x", "a//b", "a/", "/a", "a_b", "a b", "ws/Push", "",
+            "Upper", "1x", "a//b", "a/", "/a", "a_b", "a b", "env/Show", "",
         ] {
             let error = refused(&with(&[("x.md", source(id, ""))]));
 
@@ -551,8 +552,8 @@ mod tests {
 
     #[test]
     fn an_id_that_is_a_file_name_is_no_address() {
-        assert!(is_topic_id("ws-x"));
-        assert!(is_topic_id("ws/push"));
+        assert!(is_topic_id("env-x"));
+        assert!(is_topic_id("env/show"));
         assert!(is_topic_id("a1/b-2/c"));
     }
 
@@ -604,7 +605,7 @@ mod tests {
     #[test]
     fn a_reference_to_an_id_no_topic_has_is_refused() {
         let error = refused(&with_root(
-            "\nSee `winter-workspace context ws/push`.\n",
+            "\nSee `winter-workspace context env/show`.\n",
             &[],
         ));
 
@@ -612,7 +613,7 @@ mod tests {
             error,
             TopicError::Unresolved {
                 path: "root.md".to_owned(),
-                id: "ws/push".to_owned()
+                id: "env/show".to_owned()
             }
         );
         assert_starts_with(&error, "crates/core/topics/root.md");
@@ -679,21 +680,25 @@ mod tests {
 
     #[test]
     fn a_span_with_text_after_the_id_is_refused() {
-        let files = with_root(
-            "\n`winter-workspace context ws/push --json`\n",
-            &[("ws/push.md", source("ws/push", ""))],
-        );
+        for span in [
+            "winter-workspace context env/show --json",
+            "winter-workspace context env/show\t--json",
+        ] {
+            let files = with_root(
+                &format!("\n`{span}`\n"),
+                &[("env/show.md", source("env/show", ""))],
+            );
+            let error = refused(&files);
 
-        let error = refused(&files);
-
-        assert_eq!(
-            error,
-            TopicError::Refused {
-                path: "root.md".to_owned(),
-                span: "winter-workspace context ws/push --json".to_owned()
-            }
-        );
-        assert_starts_with(&error, "crates/core/topics/root.md");
+            assert_eq!(
+                error,
+                TopicError::Refused {
+                    path: "root.md".to_owned(),
+                    span: span.to_owned()
+                }
+            );
+            assert_starts_with(&error, "crates/core/topics/root.md");
+        }
     }
 
     fn body_of_lines(count: usize) -> String {
@@ -744,8 +749,8 @@ mod tests {
     fn the_bare_request_names_root_and_a_request_with_an_id_names_it() {
         assert_eq!(links("`winter-workspace context`"), [link("root")]);
         assert_eq!(
-            links("`winter-workspace context ws/push`"),
-            [link("ws/push")]
+            links("`winter-workspace context env/show`"),
+            [link("env/show")]
         );
         assert_eq!(links("`winter-workspace context topics`"), [link("topics")]);
     }
@@ -755,11 +760,11 @@ mod tests {
         for text in [
             "`winter-workspace context <topic>`",
             "`winter-workspace context <group>/<command>`",
-            "`winter-workspace context ws/<cmd>`",
+            "`winter-workspace context env/<cmd>`",
             "`winter-workspace contexts`",
             "`winter-workspace context  x`",
-            "`winter-workspace ws push`",
-            "winter-workspace context ws/push",
+            "`winter-workspace env show workspace`",
+            "winter-workspace context env/show",
         ] {
             assert_eq!(links(text), [], "{text}");
         }
@@ -768,8 +773,8 @@ mod tests {
     #[test]
     fn a_span_inside_a_code_block_names_nothing() {
         let fenced =
-            "```\n`winter-workspace context ws/push`\nwinter-workspace context ws/push\n```\n";
-        let indented = "text\n\n    `winter-workspace context ws/push`\n";
+            "```\n`winter-workspace context env/show`\nwinter-workspace context env/show\n```\n";
+        let indented = "text\n\n    `winter-workspace context env/show`\n";
 
         assert_eq!(links(fenced), []);
         assert_eq!(links(indented), []);
@@ -834,10 +839,10 @@ mod tests {
     #[test]
     fn the_listing_holds_one_line_per_topic_in_byte_order_with_a_dash_before_a_slash() {
         let files = with_root(
-            "\n`winter-workspace context ws/push` `winter-workspace context ws-x`\n",
+            "\n`winter-workspace context env/show` `winter-workspace context env-x`\n",
             &[
-                ("ws/push.md", source("ws/push", "")),
-                ("ws-x.md", source("ws-x", "")),
+                ("env/show.md", source("env/show", "")),
+                ("env-x.md", source("env-x", "")),
             ],
         );
 
@@ -848,16 +853,16 @@ mod tests {
         assert_eq!(
             listing.text,
             concat!(
+                "- `winter-workspace context env-x` — Title of env-x\n",
+                "- `winter-workspace context env/show` — Title of env/show\n",
                 "- `winter-workspace context root` — Title of root\n",
                 "- `winter-workspace context safety` — Title of safety\n",
                 "- `winter-workspace context topics` — Workspace topics\n",
-                "- `winter-workspace context ws-x` — Title of ws-x\n",
-                "- `winter-workspace context ws/push` — Title of ws/push\n",
             )
         );
-        assert_eq!(listing.next, ["root", "safety", "ws-x", "ws/push"]);
+        assert_eq!(listing.next, ["env-x", "env/show", "root", "safety"]);
         let ids: Vec<&str> = topics.iter().map(|topic| topic.id.as_str()).collect();
-        assert_eq!(ids, ["root", "safety", "topics", "ws-x", "ws/push"]);
+        assert_eq!(ids, ["env-x", "env/show", "root", "safety", "topics"]);
     }
 
     #[test]

@@ -371,7 +371,8 @@ fn an_absent_matched_worktree_has_no_row_is_warned_and_exits_one() {
     });
     let unmatched = fixture.collect(&["beta"]);
 
-    let warning = "warning: alpha/web — missing on disk (run `winter ws init alpha`)\n";
+    let warning =
+        "warning: alpha/web — missing on disk (run `winter-workspace env create alpha`)\n";
     assert_eq!(collected.warnings, warning);
     let snapshot = collected.snapshot();
     assert_eq!(rows(snapshot), ["alpha/api", "beta/api", "beta/web"]);
@@ -419,7 +420,7 @@ fn an_absent_standalone_has_no_row_is_warned_and_exits_one_without_patterns() {
     assert_eq!(snapshot.unseen.missing_standalones, 1);
     assert_eq!(
         collected.warnings,
-        "warning: standalone/lib — missing on disk (run `winter ws init`)\n"
+        "warning: standalone/lib — missing on disk (run `winter-workspace setup`)\n"
     );
     assert_eq!(exit_code(snapshot, false), 1);
     assert_eq!(exit_code(snapshot, true), 0);

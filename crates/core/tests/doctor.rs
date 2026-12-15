@@ -362,7 +362,7 @@ fn a_detached_worktree_fails_naming_head_with_the_reconcile_remediation() {
     assert_eq!(message, "api on `HEAD` (expected `alpha`)");
     assert_eq!(
         remediation.as_deref(),
-        Some("Run `winter ws init alpha` to reconcile worktrees.")
+        Some("Run `winter-workspace env create alpha` to reconcile worktrees.")
     );
 }
 

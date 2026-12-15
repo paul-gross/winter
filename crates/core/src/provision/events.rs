@@ -1138,7 +1138,7 @@ mod tests {
             (
                 env_missing(),
                 "precondition",
-                "environment alpha does not exist (expected /ws/alpha); run `winter ws init alpha`",
+                "environment alpha does not exist (expected /ws/alpha); run `winter-workspace env create alpha`",
             ),
             (
                 Stop::Precondition(worktree),
@@ -1354,7 +1354,7 @@ mod tests {
         assert_eq!(
             text(&event, Action::Apply),
             stderr(&format!(
-                "\nError.\n  precondition: environment alpha does not exist (expected /ws/alpha); run `winter ws init alpha`\n  not attempted: {LABEL} db (resource), project/data[feature-environment] (data)"
+                "\nError.\n  precondition: environment alpha does not exist (expected /ws/alpha); run `winter-workspace env create alpha`\n  not attempted: {LABEL} db (resource), project/data[feature-environment] (data)"
             ))
         );
     }

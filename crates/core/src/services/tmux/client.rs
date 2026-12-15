@@ -9,13 +9,13 @@ use std::time::Duration;
 use super::declarations::Declarations;
 use super::{HEIGHT, MARK_SCOPE, MARK_WORKSPACE, SOCKET, WIDTH};
 use crate::files::ReadFiles;
-use crate::process::ProcessEnv;
+use crate::process::{Interrupts, ProcessEnv};
 use crate::programs::{
     Call, Exit, Finished, Group, OsPrograms, Program, RunPrograms, Stdin, find_program,
     is_timeout_ending,
 };
 use crate::services::host::ProviderHost;
-use crate::services::provider::{Invocation, ProviderFailure};
+use crate::services::provider::{Invocation, ProviderFailure, RuntimeUnavailable};
 
 /// The socket of the default server of the user, which no action of this provider reaches.
 const DEFAULT_SOCKET: &str = "default";
@@ -222,8 +222,8 @@ impl<'a> TmuxClient<'a> {
 
     /// Every session of the server on `socket`, the default server for `None`; none when there is no server.
     fn sessions_on(&self, socket: Option<&str>) -> Result<Vec<SessionRow>, ProviderFailure> {
-        let format = format!("#{{session_name}}\t#{{{MARK_WORKSPACE}}}\t#{{{MARK_SCOPE}}}");
         let socket = socket.unwrap_or(DEFAULT_SOCKET);
+        let format = format!("#{{session_name}}\t#{{{MARK_WORKSPACE}}}\t#{{{MARK_SCOPE}}}");
         let finished = self.run_on(socket, &["list-sessions", "-F", &format])?;
         if finished.exit == Exit::Code(0) {
             return Ok(String::from_utf8_lossy(&finished.stdout)
@@ -285,7 +285,7 @@ impl<'a> TmuxClient<'a> {
 
     /// What `tmux -V` answers.
     pub(super) fn version(&self) -> Result<Finished, ProviderFailure> {
-        self.run_args(&[OsStr::new("-V")], None)
+        self.run_args(&[OsStr::new("-V")], None, None)
     }
 
     /// The `NAME=VALUE` lines of the global environment of the shared server; `None` when there is no server.
@@ -478,7 +478,7 @@ impl<'a> TmuxClient<'a> {
             .chain(words.iter().copied())
             .map(OsStr::new)
             .collect();
-        self.run_args(&words, None)
+        self.run_args(&words, None, None)
     }
 
     /// One call: `<tmux> -L winter <words>`, with the server environment.
@@ -496,7 +496,7 @@ impl<'a> TmuxClient<'a> {
             .into_iter()
             .chain(words.iter().copied())
             .collect();
-        self.run_args(&args, timeout)
+        self.run_args(&args, timeout, None)
     }
 
     /// One call: `<tmux> <words>`, with the server environment, killed after `timeout` when there is one. The
@@ -505,6 +505,7 @@ impl<'a> TmuxClient<'a> {
         &self,
         words: &[&OsStr],
         timeout: Option<Duration>,
+        interrupts: Option<&Interrupts>,
     ) -> Result<Finished, ProviderFailure> {
         let args: Vec<&OsStr> = std::iter::once(self.tmux.as_os_str())
             .chain(words.iter().copied())
@@ -526,10 +527,11 @@ impl<'a> TmuxClient<'a> {
             group: Group::Inherit,
             interrupts: None,
         };
-        let finished = self
-            .programs
-            .run(&call)
-            .map_err(|error| fail(format!("tmux could not be run: {error}")))?;
+        let result = match interrupts {
+            Some(interrupts) => super::bounded_observation(self.programs, &call, interrupts),
+            None => self.programs.run(&call),
+        };
+        let finished = result.map_err(|error| fail(format!("tmux could not be run: {error}")))?;
         match timeout {
             Some(limit) if is_timeout_ending(&call, &finished) => Err(fail(format!(
                 "tmux {} gave no answer within {} s",
@@ -538,6 +540,131 @@ impl<'a> TmuxClient<'a> {
             ))),
             _ => Ok(finished),
         }
+    }
+}
+
+/// Access to an existing Winter socket. Exposes only reads, with no server start or socket-directory creation.
+pub(super) struct ExistingClient<'a> {
+    client: TmuxClient<'a>,
+    socket: PathBuf,
+    interrupts: &'a Interrupts,
+}
+
+impl<'a> ExistingClient<'a> {
+    pub(super) fn new(call: &Invocation<'a, '_>) -> Result<Self, RuntimeUnavailable> {
+        // `-L` can create the socket directory even for a list command. Use an explicit `-S` path
+        // instead, falling back to unavailable if this tmux build uses another default.
+        let base = call
+            .snapshot
+            .get("TMUX_TMPDIR")
+            .filter(|path| !path.is_empty())
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new("/tmp"));
+        let socket = call
+            .root
+            .join(base)
+            .join(format!("tmux-{}", call.host.uid()))
+            .join(SOCKET);
+        if !call.files.exists(&socket) {
+            return Err(RuntimeUnavailable(
+                "no existing Winter tmux socket was found",
+            ));
+        }
+        let client =
+            TmuxClient::new(call).map_err(|_| RuntimeUnavailable("tmux is not available"))?;
+        Ok(Self {
+            client,
+            socket,
+            interrupts: call.interrupts,
+        })
+    }
+
+    /// Targets the observed session ID and validates the identity and marks included in every pane row.
+    /// Never returns PIDs from a session that changed or lost ownership between the two observations.
+    pub(super) fn owned_panes(
+        &self,
+        name: &SessionName,
+        scope: &str,
+    ) -> Result<Vec<Pane>, RuntimeUnavailable> {
+        let unread = RuntimeUnavailable("could not read tmux session ownership");
+        let unowned = RuntimeUnavailable("the tmux session is not marked as owned by this scope");
+        let changed = RuntimeUnavailable("could not verify tmux session ownership with its panes");
+        let identity = format!(
+            "#{{session_name}}\t#{{session_id}}\t#{{{MARK_WORKSPACE}}}\t#{{{MARK_SCOPE}}}\t#{{pid}}"
+        );
+        let listing = self
+            .run(&["list-sessions", "-F", &identity])
+            .map_err(|_| unread)?;
+        if listing.exit != Exit::Code(0) {
+            return if no_server(&stderr(&listing)) {
+                Ok(Vec::new())
+            } else {
+                Err(unread)
+            };
+        }
+        let sessions = String::from_utf8_lossy(&listing.stdout);
+        let Some(session) = sessions
+            .lines()
+            .find(|row| row.split('\t').next() == Some(name.as_str()))
+        else {
+            return Ok(Vec::new());
+        };
+        let fields: Vec<_> = session.split('\t').collect();
+        let [_, id, workspace, marked_scope, server_pid] = fields.as_slice() else {
+            return Err(unread);
+        };
+        if *workspace != self.client.root || *marked_scope != scope {
+            return Err(unowned);
+        }
+        // An ID is exactly a `$` and a number, never a session-name or pattern fallback.
+        if id
+            .strip_prefix('$')
+            .filter(|id| id.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|id| id.parse::<u32>().ok())
+            .is_none()
+            || server_pid
+                .parse::<u32>()
+                .ok()
+                .filter(|pid| *pid != 0)
+                .is_none()
+        {
+            return Err(unread);
+        }
+
+        let format = format!("{identity}\t#{{window_index}}.#{{pane_index}}\t#{{pane_pid}}");
+        let listing = self
+            .run(&["list-panes", "-s", "-t", id, "-F", &format])
+            .map_err(|_| changed)?;
+        if listing.exit != Exit::Code(0) || listing.stdout.is_empty() {
+            return Err(changed);
+        }
+        String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .map(|row| {
+                let (observed, pid) = row.rsplit_once('\t').ok_or(changed)?;
+                let (observed, target) = observed.rsplit_once('\t').ok_or(changed)?;
+                if observed != session {
+                    return Err(changed);
+                }
+                let pid = pid
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|pid| *pid != 0)
+                    .ok_or(changed)?;
+                Ok(Pane {
+                    target: target.to_owned(),
+                    pid,
+                })
+            })
+            .collect()
+    }
+
+    fn run(&self, words: &[&str]) -> Result<Finished, ProviderFailure> {
+        let args: Vec<&OsStr> = [OsStr::new("-N"), OsStr::new("-S"), self.socket.as_os_str()]
+            .into_iter()
+            .chain(words.iter().map(OsStr::new))
+            .collect();
+        self.client.run_args(&args, None, Some(self.interrupts))
     }
 }
 

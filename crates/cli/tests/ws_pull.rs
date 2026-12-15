@@ -1,4 +1,4 @@
-//! `ws pull` through the built binary: two processes at once over one project, whose environments share one
+//! `pull` through the built binary: two processes at once over one project, whose environments share one
 //! git store.
 
 use std::path::{Path, PathBuf};
@@ -46,7 +46,7 @@ fn fixture() -> (TempTree, PathBuf) {
 
 fn pull(tree: &TempTree) -> Observation {
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = ["ws", "pull", "--json"].map(Into::into).into();
+    invocation.args = ["pull", "--json"].map(Into::into).into();
     invoke(invocation).expect("an observation")
 }
 

@@ -280,7 +280,7 @@ pub fn launch_environment(computed: &Computed) -> LaunchEnvironment {
     }
 }
 
-/// The failure of the domain entry of `winter env`.
+/// The failure of the domain entry of `env export`.
 #[derive(Debug, thiserror::Error)]
 pub enum EnvCommandError {
     #[error(transparent)]

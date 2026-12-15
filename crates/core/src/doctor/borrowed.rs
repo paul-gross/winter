@@ -20,7 +20,7 @@ use crate::services::dispatch::DispatchPorts;
 use crate::services::{self, SourcedCheck};
 
 const AGENTS: &str = "agents";
-const COPIES_REMEDIATION: &str = "Run `winter ws init` to sync agent copies.";
+const COPIES_REMEDIATION: &str = "Run `winter-workspace setup` to sync agent copies.";
 const TIER_REMEDIATION: &str = "Fix the model tier in the agent's frontmatter or add the missing tier/vendor mapping in [model_tiers].";
 const NAMES_REMEDIATION: &str =
     "Rename the agent in one of the conflicting extensions to avoid Claude name collision.";
@@ -242,8 +242,9 @@ fn override_targets(workspace: &Workspace, known: &[KnownAgent]) -> Option<Probe
     })
 }
 
-const WORKSPACE_REMEDIATION: &str = "Run `winter ws init` to sync workspace skill projections.";
-const EXTENSION_REMEDIATION: &str = "Run `winter ws init` to sync skill projections.";
+const WORKSPACE_REMEDIATION: &str =
+    "Run `winter-workspace setup` to sync workspace skill projections.";
+const EXTENSION_REMEDIATION: &str = "Run `winter-workspace setup` to sync skill projections.";
 
 /// One result per `SkillDrift` of `skill_drift`, in the order returned, then one `warn` per `DriftError`.
 /// Reads through `files` alone.
@@ -558,7 +559,7 @@ mod tests {
             );
             assert_eq!(
                 codex.remediation.as_deref(),
-                Some("Run `winter ws init` to sync agent copies.")
+                Some("Run `winter-workspace setup` to sync agent copies.")
             );
         }
 
@@ -812,7 +813,7 @@ mod tests {
         );
         assert_eq!(
             rows[0].remediation.as_deref(),
-            Some("Run `winter ws init` to sync workspace skill projections.")
+            Some("Run `winter-workspace setup` to sync workspace skill projections.")
         );
         assert_eq!(rows[1].status, CheckStatus::Pass);
     }
@@ -839,7 +840,7 @@ mod tests {
         assert_eq!(rows[4].status, CheckStatus::Warn);
         assert_eq!(
             rows[4].remediation.as_deref(),
-            Some("Run `winter ws init` to sync skill projections.")
+            Some("Run `winter-workspace setup` to sync skill projections.")
         );
     }
 

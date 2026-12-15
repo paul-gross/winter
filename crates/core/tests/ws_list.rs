@@ -1,4 +1,4 @@
-//! `ws list`: the environments of a fixture workspace and the branch each follows, read without a write to
+//! `env list`: the environments of a fixture workspace and the branch each follows, read without a write to
 //! its tree and with no git call that writes.
 
 use std::os::unix::fs::PermissionsExt;
@@ -23,9 +23,9 @@ name = \"api\"
 name = \"web\"
 ";
 
-/// `ws list` with `args` after it in `root`, under the pinned environment of `tree`.
+/// `env list` with `args` after it in `root`, under the pinned environment of `tree`.
 fn list(tree: &TempTree, root: &Path, args: &[&str]) -> Ended {
-    InProcess::new(&[&["ws", "list"], args].concat())
+    InProcess::new(&[&["env", "list"], args].concat())
         .cwd(root)
         .pinned(&tree.env())
         .run()
@@ -89,7 +89,7 @@ fn environments_are_listed_by_ascending_index_in_the_document_and_the_table() {
         ],
     );
 
-    let document = list(&tree, &root, &["--json"]).document("ws list");
+    let document = list(&tree, &root, &["--json"]).document("env list");
     let human = list(&tree, &root, &[]);
 
     assert_eq!(
@@ -119,7 +119,7 @@ fn a_workspace_with_no_environment_gives_the_header_row_alone_and_an_empty_array
     let root = plain(&tree, "# nothing\n", "", &[]);
 
     assert_eq!(
-        list(&tree, &root, &["--json"]).document("ws list"),
+        list(&tree, &root, &["--json"]).document("env list"),
         json!([])
     );
     let human = list(&tree, &root, &[]);
@@ -169,7 +169,7 @@ impl Cloned {
     /// The feature branch and the distinct remote count of `alpha`, from a run that writes nothing else.
     #[track_caller]
     fn branches(&self) -> (Value, Value) {
-        let document = list(&self.tree, &self.root, &["--json"]).document("ws list");
+        let document = list(&self.tree, &self.root, &["--json"]).document("env list");
         assert_eq!(document.as_array().map(Vec::len), Some(1), "{document}");
         (
             document[0]["feature_branch"].clone(),

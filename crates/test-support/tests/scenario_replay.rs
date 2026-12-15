@@ -1,7 +1,7 @@
 //! The replay of every scenario of a root: how each scenario ends, what is written of it, and what is
 //! never run.
 //!
-//! The executable of every test is `/bin/sh`, and the stand-in it runs is a script of the scenario's
+//! Most tests use `/bin/sh` and run a stand-in script from the scenario's
 //! `files/`, which the fixture copies into the workspace directory: the first argument of each step. The
 //! stand-in leaves a line with the id of its scenario in a marker file each time it runs, and exits with
 //! another code once the test has asked that of its scenario, which changes no file of the scenario.
@@ -12,7 +12,7 @@ use winter_workspace_test_support::scenario::Facility;
 use winter_workspace_test_support::scenario::compare::{Difference, Dimension};
 use winter_workspace_test_support::scenario::record::{RecordOptions, record};
 use winter_workspace_test_support::scenario::runner::{
-    ReplayOptions, ReplayReport, list, replay_all,
+    ReplayOptions, ReplayReport, list, replay_all, replay_rust,
 };
 use winter_workspace_test_support::{Exit, TempTree, invoke};
 
@@ -175,6 +175,88 @@ fn recorded_scenarios_replayed_with_the_same_stand_in_pass_in_the_order_of_their
     for id in ["a-cmd/one", "a-cmd/two", "b-cmd/one"] {
         assert_eq!(root.runs(id), 3, "{id}");
     }
+}
+
+#[test]
+fn rust_replay_translates_every_step_but_recording_and_stub_calls_keep_reference_argv() {
+    let root = Root::new();
+    let id = "doctor/remediation";
+    root.file(
+        &format!("{id}/scenario.toml"),
+        r#"
+summary = "Setup creates an environment, then doctor reports it."
+[[step]]
+args = ["ws", "init", "alpha"]
+[[step]]
+args = ["-v", "doctor", "--json"]
+stdout = "json"
+[[stub]]
+name = "winter"
+exit = 0
+stdout = ""
+"#,
+    );
+    let scripts = [
+        ("reference", "ws init", "winter ws init"),
+        ("rust", "env create", "winter-workspace env create"),
+        ("wrong", "env create", "winter-workspace setup"),
+    ];
+    for (name, create, remediation) in scripts {
+        let script = format!(
+            r#"#!/bin/sh
+case "$*" in
+    '{create} alpha') mkdir alpha ;;
+    '-v doctor --json')
+        test -d alpha || exit 3
+        winter ws init alpha || exit 4
+        printf '%s\n' '{{"type":"probe_result","remediation":"Run `{remediation} alpha` to reconcile worktrees.","status":"warn"}}' ;;
+    *) exit 2 ;;
+esac
+"#,
+        );
+        root.host
+            .executable(&root.host.root().join("bin").join(name), &script)
+            .expect("write stand-in");
+    }
+    record(
+        &root.root.join(id),
+        &RecordOptions {
+            executable: root.host.root().join("bin/reference"),
+            extra_env: Vec::new(),
+            redactions: Vec::new(),
+            reference_commit: COMMIT.to_owned(),
+            reference_runtime: "stand-in 1".to_owned(),
+            rerecord: false,
+            keep: false,
+        },
+    )
+    .expect("record with the original argv");
+    let record = root.root.join(id).join("record/steps/02");
+    let stdout = std::fs::read_to_string(record.join("stdout.json")).expect("recorded JSON");
+    let calls =
+        std::fs::read_to_string(record.join("calls/001.json")).expect("recorded winter call");
+    assert!(stdout.contains("`winter ws init alpha`"), "{stdout}");
+    let call: serde_json::Value = serde_json::from_str(&calls).expect("valid recorded call");
+    assert_eq!(call["argv"], serde_json::json!(["ws", "init", "alpha"]));
+
+    let mut options = ReplayOptions {
+        executable: root.host.root().join("bin/rust"),
+        scenarios_root: root.root.clone(),
+        filters: Vec::new(),
+        jobs: 1,
+    };
+    let mut out = Vec::new();
+    let report = replay_rust(&options, &mut out);
+    assert_eq!(report.passed, [id], "{}", String::from_utf8_lossy(&out));
+
+    options.executable = root.host.root().join("bin/wrong");
+    let report = replay_rust(&options, &mut Vec::new());
+    let [difference] = failed(&report, id) else {
+        panic!("expected one JSON difference: {report:?}");
+    };
+    assert_eq!(difference.dimension, Dimension::Json);
+    assert_eq!(difference.step, Some(2));
+    assert_eq!(difference.subject, "/remediation");
 }
 
 #[test]

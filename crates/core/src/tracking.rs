@@ -1,4 +1,4 @@
-//! The entries of `ws connect` and `ws disconnect`, which write and remove the upstream of each selected
+//! The entries of `connect` and `disconnect`, which write and remove the upstream of each selected
 //! worktree, and what the two commands share of their results.
 //!
 //! No network is reached and no branch is looked for: `origin` is the only remote, and a branch it does not

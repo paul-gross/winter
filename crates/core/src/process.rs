@@ -400,18 +400,18 @@ mod tests {
 
     static ENTRIES: &[Entry] = &[
         Entry {
-            path: &["ws", "display"],
-            file: "crates/core/src/commands/ws/display.rs",
+            path: &["env", "display"],
+            file: "crates/core/src/commands/env/display.rs",
             registration: &DISPLAY,
         },
         Entry {
-            path: &["ws", "given"],
-            file: "crates/core/src/commands/ws/given.rs",
+            path: &["env", "given"],
+            file: "crates/core/src/commands/env/given.rs",
             registration: &GIVEN,
         },
         Entry {
-            path: &["ws", "show"],
-            file: "crates/core/src/commands/ws/show.rs",
+            path: &["env", "show"],
+            file: "crates/core/src/commands/env/show.rs",
             registration: &SHOW,
         },
     ];
@@ -505,24 +505,24 @@ mod tests {
 
     #[test]
     fn a_command_is_called_with_the_node_it_was_typed_as() {
-        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["ws", "show"]);
+        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["env", "show"]);
 
         assert!(matches!(termination, Termination::Success));
         assert_eq!(
             stdout,
-            "ws show | Usage: winter-workspace ws show | winter-workspace ws show --help\n"
+            "env show | Usage: winter-workspace env show | winter-workspace env show --help\n"
         );
         assert_eq!(stderr, "");
     }
 
     #[test]
     fn an_alias_is_called_with_the_alias_name_in_its_path() {
-        let (termination, stdout, _) = run_in_memory(ENTRIES, &["ws", "display"]);
+        let (termination, stdout, _) = run_in_memory(ENTRIES, &["env", "display"]);
 
         assert!(matches!(termination, Termination::Success));
-        assert!(stdout.starts_with("ws display | "), "{stdout}");
+        assert!(stdout.starts_with("env display | "), "{stdout}");
         assert!(
-            stdout.ends_with("| winter-workspace ws display --help\n"),
+            stdout.ends_with("| winter-workspace env display --help\n"),
             "{stdout}"
         );
     }
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn a_command_is_called_with_the_root_option_values_and_the_logging() {
         let (termination, stdout, stderr) =
-            run_in_memory(ENTRIES, &["-v", "--source-override", "T", "ws", "given"]);
+            run_in_memory(ENTRIES, &["-v", "--source-override", "T", "env", "given"]);
 
         assert!(matches!(termination, Termination::Success));
         assert_eq!(
@@ -538,12 +538,12 @@ mod tests {
             "RootOptions { source_override: Some(\"T\") } \
              | Log { threshold: Debug, switched: true }\n"
         );
-        assert_eq!(stderr, "DEBUG parse: command path: ws given\n");
+        assert_eq!(stderr, "DEBUG parse: command path: env given\n");
     }
 
     #[test]
     fn a_command_typed_without_root_options_is_called_with_none_and_the_default_logging() {
-        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["ws", "given"]);
+        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["env", "given"]);
 
         assert!(matches!(termination, Termination::Success));
         assert_eq!(
@@ -918,7 +918,7 @@ mod tests {
 
     #[test]
     fn help_and_the_version_line_are_written_to_stdout_and_succeed() {
-        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["ws", "show", "--help"]);
+        let (termination, stdout, stderr) = run_in_memory(ENTRIES, &["env", "show", "--help"]);
         assert!(matches!(termination, Termination::Success));
         assert!(stdout.contains("Show the node being run"), "{stdout}");
         assert_eq!(stderr, "");
@@ -931,7 +931,7 @@ mod tests {
 
     #[test]
     fn an_ending_of_the_parser_is_returned_and_nothing_is_written() {
-        for args in [&["ws", "nope"][..], &["ws"], &[]] {
+        for args in [&["env", "nope"][..], &["env"], &[]] {
             let (termination, stdout, stderr) = run_in_memory(ENTRIES, args);
 
             assert_eq!(termination.exit_code(), 2, "{args:?}");

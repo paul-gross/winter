@@ -143,9 +143,9 @@ mod tests {
         required.into_iter().collect()
     }
 
-    /// Each inline code span of an authored body that starts `winter-workspace ` and is no command of `entries` to
-    /// run, with the id of its topic. `topics` are ids with their served texts. The body of `safety` states the
-    /// rules for commands a build may lack, so neither it nor its copy at the head of `root` is checked.
+    /// Each inline `winter-workspace ` example that parses as neither a command nor a help request, with its topic id.
+    /// The body of `safety` states the rules for commands a build may lack, so neither it nor its copy at the head
+    /// of `root` is checked.
     fn unrunnable(entries: &[Entry], topics: &[(&str, &str)]) -> Vec<(String, String)> {
         let identity = Identity {
             program: "winter-workspace",
@@ -165,7 +165,7 @@ mod tests {
                 };
                 let args: Vec<OsString> = rest.split_whitespace().map(OsString::from).collect();
                 let parsed = parse::parse(entries, &identity, &args);
-                if !matches!(parsed.outcome, Outcome::Dispatch { .. }) {
+                if !matches!(parsed.outcome, Outcome::Dispatch { .. } | Outcome::Help(_)) {
                     found.push((id.to_owned(), span.to_string()));
                 }
             }
@@ -217,7 +217,13 @@ mod tests {
 
     #[test]
     fn a_removed_command_topic_or_group_topic_is_named() {
-        for removed in ["ws/index", "ws", "context"] {
+        for removed in [
+            "env/index",
+            "env",
+            "provision",
+            "provision/clean",
+            "context",
+        ] {
             let mut kept = ids();
             kept.retain(|id| *id != removed);
 
@@ -238,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn every_command_span_outside_safety_is_a_command_to_run() {
+    fn every_command_span_outside_safety_dispatches_or_prints_help() {
         let topics: Vec<(&str, &str)> = TOPICS
             .iter()
             .map(|topic| (topic.id.0, topic.text))
@@ -255,13 +261,13 @@ mod tests {
     #[test]
     fn a_span_with_an_option_or_a_command_the_build_lacks_is_named_except_in_safety() {
         for span in [
-            "winter-workspace ws index --cut",
-            "winter-workspace ws restack",
+            "winter-workspace env index --cut",
+            "winter-workspace env restack",
         ] {
             let text = format!("Run `{span}`.\n");
             let root = format!("{}\n{text}", eager_text());
 
-            for id in ["ws", "root"] {
+            for id in ["env", "root"] {
                 let served = if id == "root" { &root } else { &text };
 
                 assert_eq!(
@@ -274,15 +280,21 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_group_and_a_help_request_are_no_command_to_run_and_a_code_block_is_no_span() {
-        let text = "`winter-workspace ws` `winter-workspace ws index --help`\n\n```text\nwinter-workspace ws restack\n```\n";
+    fn explicit_help_and_runnable_groups_are_valid_examples_but_bare_groups_are_not() {
+        let text = concat!(
+            "`winter-workspace env` `winter-workspace env index --help` ",
+            "`winter-workspace -h` `winter-workspace help env` `winter-workspace help env index` ",
+            "`winter-workspace help env missing` `winter-workspace provision alpha` ",
+            "`winter-workspace provision clean alpha --dry-run` `winter-workspace provision -- clean`",
+            "\n\n```text\nwinter-workspace env restack\n```\n"
+        );
 
         let found = unrunnable(REGISTRY, &[("x", text)]);
 
         let spans: Vec<&str> = found.iter().map(|(_, span)| span.as_str()).collect();
         assert_eq!(
             spans,
-            ["winter-workspace ws", "winter-workspace ws index --help"]
+            ["winter-workspace env", "winter-workspace help env missing"]
         );
     }
 }

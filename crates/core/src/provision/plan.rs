@@ -173,7 +173,7 @@ impl Notice {
 /// Whether a plan holds the Workspace phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shared {
-    /// `provision` and `clean`.
+    /// `provision` and `provision clean`.
     Run,
     /// No Workspace phase. Each [`Notice::SharedSkipped`] step it would hold is put, in the same order, at the head
     /// of its stage in every Env phase, and a workspace-scope step of any other kind is dropped.

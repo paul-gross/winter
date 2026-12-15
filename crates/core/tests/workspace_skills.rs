@@ -39,7 +39,7 @@ fn skill(tree: &TempTree, root: &str, name: &str, body: &[u8]) {
 }
 
 fn run(tree: &TempTree) -> Ended {
-    InProcess::in_tree(tree, &["ws", "init", "--json"]).run()
+    InProcess::in_tree(tree, &["setup", "--json"]).run()
 }
 
 fn summaries(events: &[Value]) -> Vec<&Value> {
@@ -356,8 +356,7 @@ fn summary_and_guard_error_sink_failures_stop_before_later_targets() {
             stopped: false,
             output: Vec::new(),
         };
-        let ended =
-            InProcess::in_tree(&tree, &["ws", "init", "--json"]).run_with_stdout(&mut output);
+        let ended = InProcess::in_tree(&tree, &["setup", "--json"]).run_with_stdout(&mut output);
         assert!(output.stopped, "reached {action}");
         assert!(matches!(
             ended.termination,

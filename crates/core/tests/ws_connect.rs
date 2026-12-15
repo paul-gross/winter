@@ -1,4 +1,4 @@
-//! `ws connect`: the upstream each selected worktree of a fixture workspace is given, and what is reported of
+//! `connect`: the upstream each selected worktree of a fixture workspace is given, and what is reported of
 //! the ones it is not.
 
 use std::path::PathBuf;
@@ -47,7 +47,7 @@ impl Fixture {
     }
 
     fn connect(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "connect"], args].concat())
+        InProcess::new(&[&["connect"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -125,7 +125,7 @@ fn each_matched_worktree_follows_a_branch_origin_does_not_have_and_the_document_
 
     let document = fixture
         .connect(&["alpha/*", "feat/x", "--json"])
-        .document("ws connect");
+        .document("connect");
 
     assert_eq!(
         document,
@@ -284,7 +284,7 @@ fn an_absent_worktree_is_warned_and_named_and_the_run_goes_on() {
     succeeded(&ended);
     assert_eq!(
         ended.stderr,
-        "warning: alpha/api — missing on disk (run `winter ws init alpha`)\n"
+        "warning: alpha/api — missing on disk (run `winter-workspace env create alpha`)\n"
     );
     let document: Value = serde_json::from_str(&ended.stdout).expect("a document");
     assert_eq!(

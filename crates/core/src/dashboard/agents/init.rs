@@ -62,8 +62,8 @@ pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
         notify(
             session,
             Severity::Warning,
-            "ws init",
-            "winter ws init is still running",
+            "setup",
+            "winter-workspace setup is still running",
             5,
         );
         return;
@@ -72,7 +72,7 @@ pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
         notify(
             session,
             Severity::Warning,
-            "ws init",
+            "setup",
             "Wait for the current workspace operation to finish",
             5,
         );
@@ -85,8 +85,8 @@ pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
     notify(
         session,
         Severity::Information,
-        "ws init",
-        "Running winter ws init…",
+        "setup",
+        "Running winter-workspace setup…",
         5,
     );
     work.start_mutating(SESSION, WorkKind::Init, roots::WS_INIT, run);
@@ -131,7 +131,7 @@ fn run(ports: &MutatingPorts<'_>, diagnostics: &mut Diagnostics<'_>) -> Outcome 
             message: errors.join("; "),
         },
         Ok(_) => InitEnd::Failed {
-            message: "winter ws init failed".to_owned(),
+            message: "winter-workspace setup failed".to_owned(),
         },
         Err(error) => InitEnd::Failed {
             message: error.to_string(),
@@ -148,8 +148,8 @@ pub(crate) fn tick(now: Duration, session: &mut Session<'_>) {
         notify(
             session,
             Severity::Warning,
-            "ws init",
-            "winter ws init is still running after 60s; continuing in the background",
+            "setup",
+            "winter-workspace setup is still running after 60s; continuing in the background",
             8,
         );
     }
@@ -162,12 +162,12 @@ pub(crate) fn finish(end: InitEnd, session: &mut Session<'_>) {
         InitEnd::Complete => notify(
             session,
             Severity::Information,
-            "ws init",
-            "winter ws init complete",
+            "setup",
+            "winter-workspace setup complete",
             5,
         ),
         InitEnd::Failed { message } => {
-            let title = "ws init failed";
+            let title = "setup failed";
             let text = format!("{}\nSee Diagnostics", safe(&message));
             history::record_notified(
                 session,

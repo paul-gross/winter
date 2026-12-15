@@ -82,6 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use super::dialect;
 use super::model::{self, Compare, FileMode, Meta, Reference, Scenario, StdoutMode};
 use super::normalize;
 use super::snapshot::{self, Entry, EntryKind, Repository, Snapshot, SnapshotError};
@@ -201,6 +202,23 @@ pub fn differences(
     recorded: &[StepRecord],
     observed: &[StepRecord],
 ) -> Vec<Difference> {
+    differences_for(scenario, recorded, observed, false)
+}
+
+pub(super) fn rust_differences(
+    scenario: &Scenario,
+    recorded: &[StepRecord],
+    observed: &[StepRecord],
+) -> Vec<Difference> {
+    differences_for(scenario, recorded, observed, true)
+}
+
+fn differences_for(
+    scenario: &Scenario,
+    recorded: &[StepRecord],
+    observed: &[StepRecord],
+    rust: bool,
+) -> Vec<Difference> {
     let rules = match Rules::new(&scenario.compare) {
         Ok(rules) => rules,
         Err(malformed) => return malformed,
@@ -244,7 +262,10 @@ pub fn differences(
             );
         }
         if step.stdout != StdoutMode::Text {
-            comparison.json(number, step.stdout, recorded, observed);
+            let guidance = rust
+                .then(|| dialect::Guidance::for_args(&step.args))
+                .flatten();
+            comparison.json(number, step.stdout, recorded, observed, guidance);
         }
         comparison.tree(number, &recorded.after, &observed.after);
         comparison.files(number, &recorded.after, &observed.after, &contents);
@@ -1063,6 +1084,54 @@ fn member<'v>(value: &'v Json, key: &str) -> Option<&'v Json> {
         .map(|(_, value)| value)
 }
 
+/// The unique member of an object, with the same duplicate-key check as [`member`].
+fn member_mut<'v>(value: &'v mut Json, key: &str) -> Option<&'v mut Json> {
+    let Json::Object(members) = value else {
+        return None;
+    };
+    let mut found = members.iter_mut().filter(|(name, _)| name == key);
+    found
+        .next()
+        .filter(|_| found.next().is_none())
+        .map(|(_, value)| value)
+}
+
+/// Keep the parsed stream and its fidelity; change only the expected guidance field.
+fn rust_guidance(items: &mut [Item], guidance: dialect::Guidance) {
+    for item in items {
+        let Item::Document(event) = item else {
+            continue;
+        };
+        let Some(Json::Text(kind)) = member(event, TYPE_KEY) else {
+            continue;
+        };
+        match (guidance, kind.as_str()) {
+            (dialect::Guidance::Doctor, "probe_result") => replace_guidance(
+                member_mut(event, "remediation"),
+                dialect::doctor_remediation,
+            ),
+            (dialect::Guidance::Provision, "finished") => {
+                let stop = member_mut(event, "stop").filter(|stop| {
+                    matches!(member(stop, "kind"), Some(Json::Text(kind)) if kind == "precondition")
+                });
+                replace_guidance(
+                    stop.and_then(|stop| member_mut(stop, "message")),
+                    dialect::provision_precondition,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn replace_guidance(field: Option<&mut Json>, normalize: fn(&str) -> Option<String>) {
+    if let Some(Json::Text(text)) = field
+        && let Some(expected) = normalize(text)
+    {
+        *text = expected;
+    }
+}
+
 /// The value at the pointer `tokens` of `value`, when there is exactly one.
 fn at<'v>(value: &'v Json, tokens: &[String]) -> Option<&'v Json> {
     tokens.iter().try_fold(value, |value, token| match value {
@@ -1276,7 +1345,14 @@ impl Comparison {
         }
     }
 
-    fn json(&mut self, step: u32, mode: StdoutMode, recorded: &StepRecord, observed: &StepRecord) {
+    fn json(
+        &mut self,
+        step: u32,
+        mode: StdoutMode,
+        recorded: &StepRecord,
+        observed: &StepRecord,
+        guidance: Option<dialect::Guidance>,
+    ) {
         /// The values of one side: those of its stdout where its `stdout.json` is the canonical form of
         /// it, and those of its `stdout.json` otherwise.
         fn read(side: &StepRecord, mode: StdoutMode) -> Option<Result<Vec<Item>, &str>> {
@@ -1286,7 +1362,7 @@ impl Comparison {
             let text = side.stdout_json.as_deref()?;
             Some(stored_items(text, mode).ok_or(text))
         }
-        let (recorded, observed) = match (read(recorded, mode), read(observed, mode)) {
+        let (mut recorded, observed) = match (read(recorded, mode), read(observed, mode)) {
             (Some(Ok(recorded)), Some(Ok(observed))) => (recorded, observed),
             (recorded, observed) => {
                 let shown = |side: Option<Result<Vec<Item>, &str>>| match side {
@@ -1306,6 +1382,9 @@ impl Comparison {
             }
         };
 
+        if let Some(guidance) = guidance {
+            rust_guidance(&mut recorded, guidance);
+        }
         for item in &recorded {
             if let Item::Document(value) = item {
                 self.mark_message_text(&mut Vec::new(), value);

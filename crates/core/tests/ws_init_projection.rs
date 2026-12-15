@@ -1,4 +1,4 @@
-//! Projection of extension skills and agents and retraction of opted-out ones by bare `ws init`, through its public
+//! Projection of extension skills and agents and retraction of opted-out ones by bare `setup`, through its public
 //! command, over fixture remotes.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -83,7 +83,7 @@ fn fixture(head: &str, standalones: &[Repo<'_>], projects: &[Repo<'_>]) -> TempT
 }
 
 fn run(tree: &TempTree) -> Ended {
-    InProcess::new(&["ws", "init", "--json"])
+    InProcess::new(&["setup", "--json"])
         .cwd(&tree.workspace_dir())
         .pinned(&tree.env())
         .run()

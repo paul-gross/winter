@@ -50,7 +50,7 @@ pub(crate) struct Context<'a> {
 #[allow(dead_code, reason = "as Context")]
 #[derive(Debug)]
 pub(crate) struct Invoked {
-    /// The command names from the root down: `["ws", "index"]`.
+    /// The command names from the root down: `["env", "index"]`.
     pub path: Vec<String>,
     /// The usage of the node at `path`.
     pub usage: Usage,

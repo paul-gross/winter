@@ -143,14 +143,13 @@ fn run(tree: &TempTree, args: &[&str]) -> String {
     String::from_utf8_lossy(&run_observed(tree, args).stdout).into_owned()
 }
 
-/// The subcommands a help text lists under `Commands:`.
+/// The first column of a command section, including the root's task categories.
 fn listed(help: &str) -> Vec<String> {
     help.lines()
-        .skip_while(|line| *line != "Commands:")
-        .skip(1)
-        .take_while(|line| !line.trim().is_empty())
-        .filter_map(|line| line.split_whitespace().next())
-        .filter(|name| *name != "help")
+        .take_while(|line| !matches!(*line, "Arguments:" | "Options:"))
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+        .filter_map(|line| line.split_ascii_whitespace().next())
         .map(str::to_owned)
         .collect()
 }
@@ -184,18 +183,19 @@ fn the_control_script_writes_the_marker() {
 #[test]
 fn reading_commands_run_no_contribution() {
     let tree = fixture();
-    let reading: [&[&str]; 14] = [
-        &["ws", "status"],
-        &["ws", "status", "--json"],
-        &["ws", "list"],
-        &["ws", "worktrees"],
-        &["ws", "index", "feat"],
-        &["ws", "diff"],
-        &["ws", "fingerprint"],
-        &["ws", "prune"],
+    let reading: [&[&str]; 15] = [
+        &["status"],
+        &["status", "--json"],
+        &["env", "list"],
+        &["env", "show", "feat"],
+        &["inspect", "worktrees"],
+        &["env", "index", "feat"],
+        &["diff"],
+        &["inspect", "fingerprint"],
+        &["prune"],
         &["repo", "list"],
-        &["graph"],
-        &["graph", "--json"],
+        &["inspect", "dependencies"],
+        &["inspect", "dependencies", "--json"],
         &["context"],
         &["context", "topics"],
         &["--help"],
@@ -204,9 +204,9 @@ fn reading_commands_run_no_contribution() {
         let observed = run_observed(&tree, command);
         let stdout = String::from_utf8_lossy(&observed.stdout);
         let stderr = String::from_utf8_lossy(&observed.stderr);
-        // `ws status` exits 1 only to report the standalone that is a plain directory, after it has read and
+        // `status` exits 1 only to report the standalone that is a plain directory, after it has read and
         // printed the whole workspace; every other command in the list succeeds.
-        let status = command.starts_with(&["ws", "status"]);
+        let status = command.starts_with(&["status"]);
         let expected = if status { 1 } else { 0 };
         assert_eq!(
             observed.exit,
@@ -253,11 +253,15 @@ fn the_help_loop_visits_every_command_the_help_lists() {
         .expect("the commands directory")
         .flatten()
         .map(|entry| match entry.path().is_dir() {
-            true => 1 + fs::read_dir(entry.path()).expect("a group").count(),
+            true => {
+                // A runnable group such as `provision` already has a file of its own.
+                let group_only = !entry.path().with_extension("rs").is_file();
+                usize::from(group_only) + fs::read_dir(entry.path()).expect("a group").count()
+            }
             false => 1,
         })
         .sum::<usize>();
-    assert_eq!(paths.len(), files, "one path per file and per group");
+    assert_eq!(paths.len(), files, "one path per distinct command or group");
 
     let mut listings = vec![(Vec::new(), run(&tree, &["--help"]))];
     for path in paths.iter().filter(|path| path.len() == 1) {
@@ -265,7 +269,11 @@ fn the_help_loop_visits_every_command_the_help_lists() {
         listings.push((path.clone(), help));
     }
     for (parent, help) in listings {
-        for name in listed(&help) {
+        let names = listed(&help);
+        if parent.is_empty() {
+            assert!(names.iter().any(|name| name == "status"), "{help}");
+        }
+        for name in names {
             let mut path = parent.clone();
             path.push(name);
             assert!(paths.contains(&path), "{path:?} is listed but not visited");

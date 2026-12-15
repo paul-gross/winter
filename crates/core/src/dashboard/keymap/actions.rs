@@ -61,7 +61,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action("standalone.open_log", Standalone, "", None),
     action("standalone.back", Standalone, "q", Some("Back")),
     action("agent_matrix.refresh", Agents, "r", Some("Refresh")),
-    action("agent_matrix.ws_init", Agents, "I", Some("ws init")),
+    action("agent_matrix.ws_init", Agents, "I", Some("setup")),
 ];
 
 #[cfg(test)]
@@ -105,7 +105,7 @@ mod tests {
             ("standalone.open_log", Standalone, "", None),
             ("standalone.back", Standalone, "q", Some("Back")),
             ("agent_matrix.refresh", Agents, "r", Some("Refresh")),
-            ("agent_matrix.ws_init", Agents, "I", Some("ws init")),
+            ("agent_matrix.ws_init", Agents, "I", Some("setup")),
         ];
         let actual: Vec<_> = ACTIONS
             .iter()

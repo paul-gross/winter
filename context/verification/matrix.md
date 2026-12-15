@@ -113,8 +113,8 @@ guidance.
 
 ### `workspace:manual-env`
 
-Exercises shell exports and failure handling for environment inspection through the built binary. Use it when
-changing `env`, its shell renderer, scope computation, or served guidance. Automated coverage remains in the component
+Exercises shell exports and failure handling through the built binary. Use it when changing `env export`, its shell
+renderer, scope computation, or served guidance. Automated coverage remains in the component
 and executable tiers; SIGINT is manual only. This Linux/Bash method also needs GNU `timeout`, `setsid`, and `ps`.
 No service or remote is needed. Complete the feature environment's provision step before building there.
 
@@ -150,7 +150,7 @@ supervisor, rather than leaving either to be improvised.
    reap only after those checks, then take and compare the final workspace snapshot; it must be unchanged. Never signal
    a released ID or the separate lookup group. On failure use only the ownership-checked cleanup, retain the tree, and
    report survivors. Restore the fast lookup and verify recovery.
-6. [Inspect served guidance](#environment-inspection-guidance) through root/env help and root/env context topics.
+6. [Inspect served guidance](#environment-inspection-guidance) through root, group, and export help and context topics.
    Check the stated shell-consumption and terminal policies against the exercise, and perform registration separately
    in its own disposable checkout.
 7. [Retain evidence and clean up](#environment-inspection-evidence) only after all processes are gone. Report observed
@@ -228,11 +228,11 @@ run() {
   snapshot >"$evidence/$label.after"
   cmp "$evidence/$label.before" "$evidence/$label.after"
 }
-run workspace env workspace
-run alpha env alpha
-run beta env beta
+run workspace env export workspace
+run alpha env export alpha
+run beta env export beta
 test ! -e "$evidence/lookup.calls"
-run resolved env alpha --resolve
+run resolved env export alpha --resolve
 printf 'called\n' | cmp - "$evidence/lookup.calls"
 ```
 
@@ -285,7 +285,7 @@ cat >>"$ws/.winter/config.local.toml" <<'TOML'
 [env.feature.vars]
 LOCAL_ONLY = "local-band"
 TOML
-run local-band env beta
+run local-band env export beta
 "${pin[@]}" bash --noprofile --norc -c '
   source "$1" && test "$LOCAL_ONLY" = local-band && test "$LAYER" = workspace &&
     test "${NEXT_PORT+x}" != x
@@ -302,23 +302,23 @@ Both exits are 0: the local feature band replaces, rather than recursively merge
 
 ```bash
 mkdir "$ws/missing"                 # A directory alone does not register a scope.
-run unknown env missing
-run missing-argument env
-run json-refused env workspace --json
+run unknown env export missing
+run missing-argument env export
+run json-refused env export workspace --json
 printf 'not valid [\n' >"$ws/.winter/config.toml"
-run malformed-config env workspace
+run malformed-config env export workspace
 cp "$evidence/config.good" "$ws/.winter/config.toml"
 printf '[\n' >"$ws/.winter/state.toml"
-run malformed-state env workspace
+run malformed-state env export workspace
 cp "$evidence/state.good" "$ws/.winter/state.toml"
 printf '[env_index]\nalpha = 0\n' >"$ws/.winter/state.toml"
-run invalid-index env alpha --resolve
+run invalid-index env export alpha --resolve
 printf '[env_index]\nalpha = 2\n' >"$ws/.winter/state.toml"
-run buffer-index env alpha --resolve
+run buffer-index env export alpha --resolve
 cp "$evidence/state.good" "$ws/.winter/state.toml"
 rm "$ws/.winter/state.toml"
-run no-state-workspace env workspace
-run unallocated-alias env alpha
+run no-state-workspace env export workspace
+run unallocated-alias env export alpha
 cp "$evidence/state.good" "$ws/.winter/state.toml"
 cat >"$tree/bin/env-probe" <<'SH'
 #!/bin/sh
@@ -327,10 +327,10 @@ printf 'fixture-secret-error\n' >&2
 exit 7
 SH
 chmod +x "$tree/bin/env-probe"
-run lookup-failed env alpha --resolve
+run lookup-failed env export alpha --resolve
 # Capture the assignment's status, not eval's status or a following printf's.
 (cd "$ws/nested" && "${pin[@]}" bash --noprofile --norc -c '
-  exports=$(timeout -k 2s 15s "$1" env missing 2>"$2/assignment.stderr")
+  exports=$(timeout -k 2s 15s "$1" env export missing 2>"$2/assignment.stderr")
   status=$?
   printf "%s\n" "$status" >"$2/assignment.exit"
   printf "%s" "$exports" >"$2/assignment.stdout"
@@ -340,7 +340,7 @@ cat >"$ws/.winter/config.toml" <<'TOML'
 [env.workspace.vars]
 A = "${MISSING}"
 TOML
-run unresolved env workspace
+run unresolved env export workspace
 cp "$evidence/config.good" "$ws/.winter/config.toml"
 ```
 
@@ -377,7 +377,7 @@ binary=$1 ws=$2 evidence=$3
 trap ':' INT
 cd "$ws" || exit 1
 printf '%s\n' "$$" >"$evidence/interrupt.leader"
-"$binary" env alpha --resolve >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr"
+"$binary" env export alpha --resolve >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr"
 printf '%s\n' "$?" >"$evidence/interrupt.exit"
 IFS= read -r release <"$evidence/interrupt.release"
 SH
@@ -465,7 +465,7 @@ and empty stderr:
 ```bash
 printf '#!/bin/sh\nprintf resolved\n' >"$tree/bin/env-probe"
 chmod +x "$tree/bin/env-probe"
-run recovered env alpha --resolve
+run recovered env export alpha --resolve
 ```
 
 <a id="environment-inspection-guidance"></a>
@@ -474,13 +474,16 @@ run recovered env alpha --resolve
 
 ```bash
 run root-help --help
-run env-help env --help
+run env-help help env
+run export-help help env export
 run root-topic context
 run env-topic context env
+run export-topic context env/export
 ```
 
-All exit 0. Root help exposes `env`; its help shows the required scope and `--resolve`. The root topic links to
-`context env`. Follow that link and check the topic explains:
+All exit 0. Root help exposes `env`, group help lists `export`, and export help shows the required scope and `--resolve`.
+The root topic links to `context env`, which links to `context env/export`. Follow those links and check the export
+topic explains:
 
 - Safe shell consumption, lookup masking/resolution, read-only state and failure behavior.
 - The `--resolve` warning that real values, including secrets, are printed.
@@ -503,9 +506,66 @@ destination, then remove only the exact fresh directory:
 `case "$tree" in "$base"/manual-env.*) rm -rf -- "$tree";; *) echo 'Refusing cleanup';; esac`.
 On failure retain the tree and report the failed observation; never remove files beneath a still-running process.
 
+### `workspace:manual-env-show`
+
+Exercises path, ports, worktree tracking, and optional runtime observation through `env show`. Use it when changing
+the `env_show` domain or its command wiring.
+
+**Setup.** Use a fresh temporary directory outside any real workspace and verify that no ancestor holds `.winter/config.toml`.
+Work only in a new `workspace/` beneath it with a `.winter/config.toml` made for this run.
+Use the [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) fixture and its `run` wrapper.
+Insert `base_port = 5000` and `ports_per_env = 10` before any tables in the config; register `alpha = 1` and `beta = 2`
+under `[env_index]` in `.winter/state.toml`. Run `run track connect alpha main`. Add a fixture lookup and prove
+it runs under the wrapper before checking that inspection skips it:
+
+```bash
+cat >>"$ws/.winter/config.toml" <<EOF
+
+[env.workspace.vars]
+SHOW_PROBE = { command = "touch '$evidence/lookup.called' && echo show-fixture-sentinel", shell = true }
+EOF
+run control env export workspace --resolve
+test "$(cat "$evidence/control.exit")" = 0 && test -f "$evidence/lookup.called" &&
+  grep -Fq 'show-fixture-sentinel' "$evidence/control.stdout" || exit 1
+mv "$evidence/lookup.called" "$evidence/control.marker" || exit 1
+```
+
+Keep the control evidence separate, then save config and state
+copies, Git refs and config, and a workspace snapshot in the sibling evidence directory before inspection.
+
+1. Run `run workspace env show workspace --json`, `run alpha env show alpha --json`, and `run human env show alpha`.
+   Expect exit 0. `workspace` reports `$ws`, index 0, workspace port base 5000, and no feature port base. `alpha`
+   reports `$ws/alpha`, index 1, port base 5010, worktree paths, the `origin/main` upstream for `api` and `web`, and
+   pinned `docs`. With no active providers the result marks runtime unavailable and keeps the layout and tracking.
+2. Run `run unknown env show missing --json`, where `missing` is a directory with no registration. Expect exit 1
+   with no stdout and a scope diagnostic. No inspection may recreate the marker or print the sentinel.
+   To check tracking isolation, run the following in the same shell. The inherited Git configuration must
+   not change the report; the subshell confines the override to this case.
+
+   ```bash
+   printf '[branch "alpha"]\nremote = stray\nmerge = refs/heads/foreign\n' >"$evidence/foreign.config"
+   (pin+=("GIT_CONFIG=$evidence/foreign.config"); run redirected env show alpha --json)
+   test "$(cat "$evidence/redirected.exit")" = 0 && cmp "$evidence/alpha.stdout" "$evidence/redirected.stdout"
+   ```
+
+3. In a separate [`workspace:manual-service-status`](#workspacemanual-service-status) fixture, complete step 5
+   to activate Docker. Check that the wrapper's pinned `PATH` resolves `docker` to `$tree/bin/docker`. Record the
+   contents of `$tree/calls` and run `run show-docker env show workspace --json`, then
+   `printf '%s\n' "$code" >"$evidence/show-docker.exit"`. Expect exit 0, a Docker entry marked unavailable in
+   `show-docker.out`, empty `show-docker.err`, and no new stand-in calls.
+4. In a separate [`workspace:manual-tmux`](#workspacemanual-tmux) fixture, after case 1, stay in `$ws` in the
+   same shell with the isolated socket. Run `"$B" env show workspace --json >"$base/show.out" 2>"$base/show.err"`,
+   then `printf '%s\n' "$?" >"$base/show.exit"`. Expect exit 0, empty stderr, and `filer` and `paner` running
+   with unknown health. Compare with the panes, retain the three files outside `$base`, and follow that method's
+   cleanup. Changing log content from the running fixture is expected.
+
+**Success.** Keep the exits, streams, lookup-marker check, provider observations, and before/after evidence together.
+Require the static fixture's workspace and Git configuration, refs, and files to remain unchanged. In the live tmux
+fixture, verify the inspection neither changes session ownership nor starts, stops, or restarts any fixture service.
+
 ### `workspace:manual-agents`
 
-Exercises agent model and effort inspection through the built binary. Use when changing `agents`, its resolution,
+Exercises agent model and effort inspection through the built binary. Use when changing `inspect agents`, its resolution,
 rendering, extension discovery, configuration, or served guidance. No network, service, or real extensions are needed.
 Complete the feature environment's provision step before building. This Linux/Bash procedure requires GNU coreutils
 and Python 3, including its PTY support.
@@ -623,8 +683,8 @@ run() {
     echo "FAIL $label: timeout or forced kill ($status)" >&2; failed=1
   fi
 }
-run baseline agents --json
-run human agents
+run baseline inspect agents --json
+run human inspect agents
 cat >"$ws/sample/agents/duplicate.md" <<'EOF'
 ---
 name: alpha
@@ -632,16 +692,16 @@ description: Duplicate alpha
 model: sonnet
 ---
 EOF
-run duplicate-json agents --json
-run duplicate-human agents
+run duplicate-json inspect agents --json
+run duplicate-human inspect agents
 rm "$ws/sample/agents/duplicate.md"
 cat >"$ws/.winter/config.local.toml" <<'EOF'
 [model_tiers.opus]
 codex = "edited-opus-codex"
 EOF
-run edited agents --json
+run edited inspect agents --json
 cp "$evidence/local.good" "$ws/.winter/config.local.toml"
-run recovered agents --json
+run recovered inspect agents --json
 cat >"$ws/sample/agents/bad-tier.md" <<'EOF'
 ---
 name: bad-tier
@@ -649,7 +709,7 @@ description: Unknown tier
 model: unknown-fixture-tier
 ---
 EOF
-run bad-tier agents --json
+run bad-tier inspect agents --json
 rm "$ws/sample/agents/bad-tier.md"
 cat >"$ws/sample/agents/bad-native.md" <<'EOF'
 ---
@@ -660,42 +720,44 @@ codex:
   extra: null
 ---
 EOF
-run bad-native agents --json
+run bad-native inspect agents --json
 rm "$ws/sample/agents/bad-native.md"
 printf 'not frontmatter\n' >"$ws/sample/agents/broken.md"
-run broken agents --json
+run broken inspect agents --json
 rm "$ws/sample/agents/broken.md"
 printf '\377\n' >"$ws/sample/agents/nonutf8.md"
-run nonutf8 agents --json
+run nonutf8 inspect agents --json
 rm "$ws/sample/agents/nonutf8.md"
 printf 'ignored\n' >"$ws/sample/agents/README.md"
 cp "$ws/sample/agents/alpha.md" "$ws/sample/agents/sub/gamma.md"
-run ignored agents --json
+run ignored inspect agents --json
 rm "$ws/sample/agents/README.md" "$ws/sample/agents/sub/gamma.md"
 # A tier-form override without a mapping is a per-harness failure, not a config failure.
 cat >>"$ws/.winter/config.local.toml" <<'EOF'
 [agent_model_overrides]
 unmapped = "custom"
 EOF
-run unmapped agents --json
+run unmapped inspect agents --json
 cp "$evidence/local.good" "$ws/.winter/config.local.toml"
 printf 'adopt_extensions = "none"\n' >"$evidence/none-line"
 { cat "$evidence/none-line"; tail -n +2 "$evidence/config.good"; } >"$ws/.winter/config.toml"
-run none-json agents --json
-run none-human agents
+run none-json inspect agents --json
+run none-human inspect agents
 cp "$evidence/config.good" "$ws/.winter/config.toml"
 cat >>"$ws/.winter/config.toml" <<'EOF'
 [model_tiers.invalid]
 unknown_vendor = "bad"
 EOF
-run invalid-config agents --json
+run invalid-config inspect agents --json
 cp "$evidence/config.good" "$ws/.winter/config.toml"
 run root-help --help
-run agents-help agents --help
+run inspect-help help inspect
+run agents-help help inspect agents
 run root-topic context
-run agents-topic context agents
+run inspect-topic context inspect
+run agents-topic context inspect/agents
 # A PTY on stdout checks terminal styling while stderr remains separately captured.
-printf -v terminal_command '%q agents' "$binary"
+printf -v terminal_command '%q inspect agents' "$binary"
 snapshot >"$evidence/terminal.before"
 printf '%s\n' "$ws/nested" >"$evidence/terminal.cwd"
 printf '%s\n' "$terminal_command" >"$evidence/terminal.argv"
@@ -704,7 +766,7 @@ cp -a "$ws/." "$evidence/terminal.input/"
 (cd "$ws/nested" && "${pin[@]}" timeout -k 2s 15s python3 -c '
 import errno, os, pty, subprocess, sys
 master, slave = pty.openpty()
-child = subprocess.Popen([sys.argv[1], "agents"], stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE)
+child = subprocess.Popen([sys.argv[1], "inspect", "agents"], stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE)
 os.close(slave)
 while True:
     try:
@@ -745,7 +807,7 @@ for name, expected in [("baseline",0),("human",0),("duplicate-json",0),("duplica
                        ("edited",0),("recovered",0),("bad-tier",0),("bad-native",0),
                        ("broken",0),("nonutf8",0),("ignored",0),("unmapped",0),("terminal",0),("none-json",0),
                        ("none-human",0),("invalid-config",1),("root-help",0),
-                       ("agents-help",0),("root-topic",0),("agents-topic",0)]:
+                       ("inspect-help",0),("agents-help",0),("root-topic",0),("inspect-topic",0),("agents-topic",0)]:
     check(out(name,"exit").strip() == str(expected), name + " exit " + str(expected))
 check(not out("invalid-config","stdout"), "invalid config has empty stdout")
 check(bool(out("invalid-config","stderr").strip()), "invalid config diagnostic")
@@ -809,9 +871,11 @@ try:
     check(n["agents"] == [] and all(not x["matches_installed"] for x in n["agent_overrides"]), "none adoption")
 except (KeyError, TypeError) as exc: check(False, "none fields: " + repr(exc))
 check("(no installed agents)" in out("none-human","stdout"), "none human layout")
-check("agents" in out("root-help","stdout"), "root help exposes agents")
+check("inspect" in out("root-help","stdout"), "root help exposes inspect")
+check("agents" in out("inspect-help","stdout"), "inspect help exposes agents")
 check("--json" in out("agents-help","stdout"), "agents help exposes JSON")
-check("agents" in out("root-topic","stdout"), "root topic links agents")
+check("context inspect" in out("root-topic","stdout"), "root topic links inspect")
+check("context inspect/agents" in out("inspect-topic","stdout"), "inspect topic links agents")
 topic = out("agents-topic","stdout").lower()
 for word in ("model", "effort", "override", "agent"):
     check(word in topic, "topic mentions " + word)
@@ -836,7 +900,7 @@ Disabled adoption gives no installed agents; invalid configuration is a command 
 script's assertions, including the unmapped tier override and unmatched override.
 
 Inspect human tables for legible columns, effective model and effort values, warning causes, unmatched overrides and
-the collapsed duplicate row. Inspect help and both context topics for discoverability, precedence, layers, inherited
+the collapsed duplicate row. Inspect help and the context topics for discoverability, precedence, layers, inherited
 effort, JSON fields and failure guidance; keyword assertions alone do not prove that guidance correct. The ordinary
 redirected runs and the Python PTY run both retain `NO_COLOR=1` and `TERM=dumb`. Inspect redirected JSON/human output
 for no terminal escape sequences. The PTY attaches only product stdout to a terminal; product stderr is separately
@@ -869,21 +933,25 @@ build, and the same for the topic sources. Use it when a change touches `crates/
 holds a `.winter/config.toml`, as the built-binary rule of [AGENTS.md](../../AGENTS.md#standing-rules) has it, and work
 only there. Run the cases in order.
 
-1. Add `crates/core/src/commands/ws/probe.rs`. Its `REGISTRATION` is a `Registration::Command` whose `args` returns the
+1. Add `crates/core/src/commands/env/probe.rs`. Its `REGISTRATION` is a `Registration::Command` whose `args` returns the
    node it is given and whose `run` returns `Termination::Success`. Then:
    - `cargo build --workspace --locked` exits 0.
-   - `target/debug/winter-workspace ws probe` exits 0.
-   - `target/debug/winter-workspace --help` lists `ws`.
+   - `target/debug/winter-workspace env probe` exits 0.
+   - `target/debug/winter-workspace -h` lists `env`, `inspect`, `repo`, `service`, and `standalone` among the grouped
+     root entries.
+   - `target/debug/winter-workspace help env` lists `probe`, and `target/debug/winter-workspace help env probe`
+     shows its usage. Check that `help provision` describes both the runnable parent and `clean`.
    - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` exits 0.
-2. Rename that file to `crates/core/src/commands/ws/Bad.rs`. Then `cargo build --workspace --locked` exits non-zero, and
-   the first line of the build script's error output starts with `crates/core/src/commands/ws/Bad.rs`.
+2. Rename that fixture file to `crates/core/src/commands/env/Bad.rs`. Then `cargo build --workspace --locked` exits
+   non-zero, and the first line of the build script's error output starts with `crates/core/src/commands/env/Bad.rs`.
+   Remove the injected `Bad.rs` before the next case.
 3. Add `crates/core/topics/probe/x.md` with front matter `id: probe/x` and any one-line title, and a
    `` `winter-workspace context probe/x` `` span in `crates/core/topics/root.md`. Then `cargo build --workspace --locked`
    exits 0, and the generated `target/debug/build/winter-workspace-core-*/out/topics.rs` holds `probe/x` and its title.
    Change only that title and build again: the generated file holds the new title.
 4. Restore the topic sources, then make the body of `crates/core/topics/safety.md` 16 lines. Then
    `cargo build --workspace --locked` exits non-zero, and the first line of the build script's error output starts with
-   `crates/core/topics/safety.md`.
+   `crates/core/topics/safety.md`. Restore the original safety topic.
 
 **Success.** Each run ends as stated, and `git status` of the scratch copy shows only the files that case added or changed, and nothing after cases 3 and 4 restore them.
 
@@ -1420,7 +1488,7 @@ so the producer needs no cleanup.
 ### `workspace:manual-tmux`
 
 Exercises the tmux provider against a real tmux server through the built binary, and checks that `context
-setup/service-orchestration` says what the run showed. Use it when changing the provider, `log_writer.rs`, or the tmux
+guide/service-orchestration` says what the run showed. Use it when changing the provider, `log_writer.rs`, or the tmux
 topic text. No automated tier starts a real tmux, so it alone shows the session and its marks, the capture writer in a
 pane, the follow of both log modes, restart rotation, and the refusal of a session with no mark. Complete the feature
 environment's provision step before building there. It needs tmux and Linux, and `~/.tmux.conf` must set neither
@@ -1494,7 +1562,7 @@ as `2026-01-02T03:04:05.000006Z`, followed by one tab.
 | 4. Partial down               | `"$B" service down workspace/filer`, then `"$B" service status workspace`, then `tmux -L winter list-panes -s -t "=$S:" -F '#{pane_index} #{pane_pid}'`                                              | Exit 0 with stderr `stopped filer in <session>; session still running`. `filer` is `stopped` and `paner` is `running`. Both panes and their shells remain.                                                                                                                                                                                                           |
 | 5. Whole down                 | `"$B" service down workspace`, then `tmux -L winter has-session -t "=$S:"`                                                                                                                          | `down` exits 0. `has-session` exits 1: the session is gone.                                                                                                                                                                                                                                                                                                           |
 | 6. Session with no mark       | `tmux -L winter new-session -d -s "$S"`, then `"$B" service up workspace`, then `"$B" service down workspace`, each with stdout to a file, then `tmux -L winter has-session -t "=$S:"`, then `tmux -L winter kill-session -t "=$S:"` | Both calls exit 1 with empty stdout, and each stderr says the session carries no workspace mark. `has-session` exits 0: nothing was stopped. The `kill-session` is the by-hand removal the message gives.                                                                                                                                                            |
-| 7. The topic                  | `"$B" context setup/service-orchestration`                                                                                                                                                          | The `## tmux` section agrees with cases 1 to 6: the session name `<prefix>-<scope>`, the two marks, the attach target, the segment names `<name>.log` and `<name>.log.1`, the rotation by a restart, and the limit of following a pane-mode service. It claims nothing the run contradicted.                                                                           |
+| 7. The topic                  | `"$B" context guide/service-orchestration`                                                                                                                                                          | The `## tmux` section agrees with cases 1 to 6: the session name `<prefix>-<scope>`, the two marks, the attach target, the segment names `<name>.log` and `<name>.log.1`, the rotation by a restart, and the limit of following a pane-mode service. It claims nothing the run contradicted.                                                                           |
 
 **Success.** Every case ends as stated. `tmux -L winter kill-server`, run in the same shell, ends the run's server; "no
 server running" or "server exited unexpectedly" is acceptable, since the server exits with its last session. No process
@@ -1506,7 +1574,7 @@ fresh directory: `cd "$root"`, then
 ### `workspace:manual-process-compose`
 
 Exercises the process-compose provider against a real process-compose daemon through the built binary, and checks that
-`context setup/service-orchestration` says what the run showed. Use it when changing the provider or the process-compose
+`context guide/service-orchestration` says what the run showed. Use it when changing the provider or the process-compose
 topic text. No automated tier starts a real process-compose, so it alone shows the dependency order, a repeated `up`
 updating a running daemon, the log truncation a restart makes and the follow over it, the recovery of a killed daemon,
 the refusal of a live one that does not answer, the unbounded wait on a stopped one, and the fallback socket. It does
@@ -1655,7 +1723,7 @@ start.
 9. **Long scope root.** `run up-long service up $long`, then `cat $ws/$long/.winter/process-compose/state.json` and
    `stat -c %a "$tree/run/winter-pc-$(id -u)"`: exit 0, the `socket` is `$tree/run/winter-pc-<uid>/<16 hex>.sock`, and
    the directory's mode is `700`.
-10. **The topic.** `run topic context setup/service-orchestration`: the `## process-compose` section agrees with cases 1
+10. **The topic.** `run topic context guide/service-orchestration`: the `## process-compose` section agrees with cases 1
     to 9: the dependency order, the update of a repeated `up`, the truncation by a restart and the follow over it, the
     recovery of a killed daemon, the refusal of a live one that does not answer, the unbounded wait on a stopped one,
     and the fallback socket. It claims nothing the run contradicted. The claims this method does not show, named above,
@@ -1721,7 +1789,7 @@ chmod +x "$ws/sleeper/hook"
 
 Use the **Interrupt/restart** supervisor of `workspace:manual-ws-init`, including its reserved session leader,
 ownership check, bounded waits, release, and failure cleanup. In its scratch supervisor script, start
-`"$binary" ws init alpha --json` instead of bare `ws init --json`; in both readiness checks replace
+`"$binary" env create alpha --json` instead of bare `setup --json`; in both readiness checks replace
 `interrupt-ready` with `hook-ready`. Before the ownership-checked SIGINT, also wait, with the same readiness deadline,
 for `ps -eo pgid=,args=` to show `sleep 300` in the reserved group. Require both that observation and the readiness
 event again before signalling. The trap is installed before the event, and observing the foreground sleep ensures the
@@ -1760,7 +1828,7 @@ Keep evidence in a sibling `evidence/` directory. Set `OTEL_SDK_DISABLED=true` f
    `git worktree add -b alpha alpha/<p>` for both and write `.winter/state.toml` as `[env_index]` / `alpha = 2`. Save a
    `find` listing. `doctor --json` shows `env: alpha` `pass` `2 worktrees consistent`. After
    `git -C alpha/api checkout --detach`, `env: alpha` is a `fail` with ``api on `HEAD` (expected `alpha`)`` and the
-   remediation ``Run `winter ws init alpha` to reconcile worktrees.`` A dangling link `x-old` in a `.claude` extension link
+   remediation ``Run `winter-workspace env create alpha` to reconcile worktrees.`` A dangling link `x-old` in a `.claude` extension link
    directory gives an `extension symlinks` `fail` naming its path. A `CLAUDE.md` alone gives an `AGENTS.md shim` `fail`
    `CLAUDE.md exists but AGENTS.md is missing`. In the human form every `[core]` group row comes before the other
    groups. A `find` listing taken after these runs, less the files the steps created, equals the one before them.
@@ -1850,7 +1918,7 @@ evidence. No command in this exercise runs against the real workspace.
 
 ### `workspace:manual-ws-fingerprint`
 
-Exercises `ws fingerprint` through the built binary. Use it when changing the digest, the scratch index, the git
+Exercises `inspect fingerprint` through the built binary. Use it when changing the digest, the scratch index, the git
 operations it runs, or the command wiring. Component tests cover the same contract automatically; this exercise checks
 the built binary against disposable repositories.
 
@@ -1862,7 +1930,7 @@ run: `workspace/` is a git repository whose committed file declares one `[[stand
 `evidence/` directory, and set `TMPDIR` to an empty `evidence/tmp/`. Set `OTEL_SDK_DISABLED=true` for every invocation.
 Use no real remote and no existing checkout.
 
-1. **Digest line.** Run `"$binary" ws fingerprint`. Expect exit 0, one line of 64 lowercase hex characters, and empty
+1. **Digest line.** Run `"$binary" inspect fingerprint`. Expect exit 0, one line of 64 lowercase hex characters, and empty
    stderr.
 2. **JSON.** Run it with `--json`. Expect `digest` equal to that line, and `workspace` and `standalones` entries holding
    `name`, `commit`, `tree`, and `dirty`. Recompute the digest from the trees of the
@@ -1880,7 +1948,7 @@ this exercise runs against the real workspace.
 
 ### `workspace:manual-ws-update`
 
-Exercises `ws update` through the built binary. Use it when changing the re-pin flow, the freeze flow, the selection of standalones, the
+Exercises `standalone update` and `standalone freeze` through the built binary. Use it when changing either flow, the selection of standalones, the
 rows or events the command writes, or the command wiring. Component tests cover the same contract automatically; this
 exercise checks the built binary against disposable repositories.
 
@@ -1890,37 +1958,41 @@ holds `.winter/config.toml`. Work only in a new `workspace/` beneath it, with a 
 it declares one `[[standalone_repository]]` with `name = "lib"` and `ref = "v1"`, and `workspace/lib` is a clone of a
 local bare repository made in the temporary directory, whose history has two commits, tagged `v1` and `v2`. Keep
 evidence in a sibling `evidence/` directory. Set `OTEL_SDK_DISABLED=true` for every invocation. Use no real remote and
-no existing checkout.
+no existing checkout. Run each `"$binary"` invocation from the scratch `workspace/` directory.
 
-1. **Re-pin.** Run `"$binary" ws update`. Expect exit 0 and, on stdout, `→ pulling`, `[standalone/lib] re-pinned →`
+1. **Re-pin.** Run `"$binary" standalone update`. Expect exit 0 and, on stdout, `→ pulling`, `[standalone/lib] re-pinned →`
    followed by 8 hex characters, a blank line, and `✓ pull complete`. `.winter/config.lock` now holds an entry for
    `lib`, and `HEAD` of the clone is `v1`.
-2. **Up to date.** Save a copy of the lock and run the command again. Expect `[standalone/lib] up to date`, and `cmp`
-   shows the bytes of the lock unchanged.
-3. **JSON.** Change the ref to `v2` and run with `--json`. Each line of stdout parses with `jq`. Expect `pull_started`,
-   then `repo_synced` whose `result` is `re_pinned`, then `pull_completed` whose `success` is true. `HEAD` is `v2`.
-4. **Dirty checkout.** Change the ref back to `v1` and modify a tracked file that the two tags hold alike. Without
-   `--autostash`: exit 1, stderr holds `[standalone/lib] pin error: refusing to re-pin 'lib'`, and `HEAD` is unchanged.
-   With `--autostash`: exit 0 and `re-pinned`, `git diff` still shows the modification, and `git stash list` is empty.
-5. **Refused names.** Run `ws update nope`, then `ws update a/b`. Each exits 1 with zero stdout bytes, and stderr names
-   the pattern.
+2. **Up to date.** Save a copy of the lock and run `"$binary" standalone update` again. Expect
+   `[standalone/lib] up to date`, and `cmp` shows the bytes of the lock unchanged.
+3. **JSON.** Change the ref to `v2` and run `"$binary" standalone update --json`. Each line of stdout parses with
+   `jq`. Expect `pull_started`, then `repo_synced` whose `result` is `re_pinned`, then `pull_completed` whose
+   `success` is true. `HEAD` is `v2`.
+4. **Dirty checkout.** Change the ref back to `v1` and modify a tracked file that the two tags hold alike.
+   `"$binary" standalone update` exits 1, stderr holds `[standalone/lib] pin error: refusing to re-pin 'lib'`,
+   and `HEAD` is unchanged. `"$binary" standalone update --autostash` exits 0 with `re-pinned`, `git diff`
+   still shows the modification, and `git stash list` is empty.
+5. **Refused names.** Run `"$binary" standalone update nope`, then `"$binary" standalone update a/b`.
+   Each exits 1 with zero stdout bytes, and stderr names the pattern.
 6. **Nothing else changed.** Save `git show-ref` of the bare repository before the first step and after step 5: it is
    unchanged, and nothing outside `workspace/` changed.
 
 The freeze steps use a second `[[standalone_repository]]` named `tools`, with no `ref` and a comment line on the block
 after it, cloned from its own local bare repository. Save a copy of `config.toml` first.
 
-7. **Freeze.** Run `"$binary" ws update --freeze`. Expect exit 0, `[standalone/lib] already pinned @ v1`,
+7. **Freeze.** Run `"$binary" standalone freeze`. Expect exit 0, `[standalone/lib] already pinned @ v1`,
    `[standalone/tools] pinned →` followed by 8 hex characters, and `✓ pull complete`. `diff` against the saved copy
    shows exactly one added line, `ref = "<40 hex>"`, after the last key of `tools`, with the comment still below it. The
    lock entry for `tools` has `kind = "commit"`, and `HEAD` and `git show-ref` of the `tools` clone are unchanged.
-8. **Frozen again.** Run it again. Expect `already pinned @ <40 hex>` for `tools`, and `cmp` shows both files unchanged.
-9. **Dirty freeze.** Remove the `ref` line of `tools` and modify a tracked file in `tools`. `--freeze` exits 1 and
-   stderr holds `[standalone/tools] refused:` and `uncommitted changes`. `--freeze --force` exits 0 with `pinned`.
-10. **Freeze JSON.** Run `--freeze --json`. Each line parses with `jq`, and each `repo_synced` has a `result` of
-    `pinned`, `already_pinned`, or `refused`.
-11. **Usage errors.** `ws update --force` and `ws update --freeze --autostash` each exit 2, stderr gives the rule's
-    wording, and nothing changed.
+8. **Frozen again.** Run `"$binary" standalone freeze` again. Expect `already pinned @ <40 hex>` for `tools`,
+   and `cmp` shows both files unchanged.
+9. **Dirty freeze.** Remove the `ref` line of `tools` and modify a tracked file in `tools`.
+   `"$binary" standalone freeze` exits 1 and stderr holds `[standalone/tools] refused:` and `uncommitted changes`.
+   `"$binary" standalone freeze --force` exits 0 with `pinned`.
+10. **Freeze JSON.** Run `"$binary" standalone freeze --json`. Each line parses with `jq`, and each `repo_synced`
+    has a `result` of `pinned`, `already_pinned`, or `refused`.
+11. **Usage errors.** `"$binary" standalone update --force` and `"$binary" standalone freeze --autostash` each
+    exit 2, stderr names the unsupported flag, and nothing changed.
 12. **Remotes unchanged.** `git show-ref` of both bare remotes is unchanged from before the first step.
 
 **Success.** The exits and streams are as stated, and the before/after comparisons are kept as evidence. No command in
@@ -1930,7 +2002,7 @@ this exercise runs against the real workspace.
 
 Exercises bare workspace reconciliation, concurrent invocations, recovery after interruption, the creation of a feature
 environment, the reconciliation of every environment, and the nested step of a nested project. Use it when changing
-bootstrap orchestration, `ws init`, `ws init <env>`, `ws init --all`, `env_create`, `nested/delegate`, the exclude
+bootstrap orchestration, `setup`, `env create <env>`, `setup --all`, `env_create`, `nested/delegate`, the exclude
 lines of extensions, `hooks.rs`, `scripts.rs`, the projection or retraction of extension skills or agents,
 `AGENTS.winter.md`, or its served guidance. This is a Linux/Bash exercise using `setsid`,
 `ps`, and `jq` for manual supervision and JSON inspection. No service is needed. Never install the binary, run it in the
@@ -2036,10 +2108,10 @@ do not substitute network URLs. Check every setup command succeeded before proce
 
 ```bash
 fixture first
-run first-json ws init --json
+run first-json setup --json
 cp "$ws/.git/info/exclude" "$evidence/exclude.before"
 stat -c '%i %s %y %z' "$ws/.git/info/exclude" >"$evidence/exclude.stat.before"
-run repeat-text ws init
+run repeat-text setup
 cmp "$evidence/exclude.before" "$ws/.git/info/exclude"
 stat -c '%i %s %y %z' "$ws/.git/info/exclude" >"$evidence/exclude.stat.after"
 cmp "$evidence/exclude.stat.before" "$evidence/exclude.stat.after"
@@ -2078,7 +2150,7 @@ then pin if applicable. Cross-repository interleaving is permitted. JSON has no 
 Human stdout has target/action/command/output rows; successful command completion adds no row.
 
 **Failure, ownership, and modes.** Use `fixture NAME` for each independent case below, so faults do not contaminate
-later cases. Edit only that scratch fixture. Capture each invocation with `run NAME ws init --json`, then repeat
+later cases. Edit only that scratch fixture. Capture each invocation with `run NAME setup --json`, then repeat
 failures without `--json` to check stderr routing. Save changed files before and after with `cp`, `snapshot`, and
 `stat` as above.
 
@@ -2093,7 +2165,7 @@ failures without `--json` to check stderr routing. Save changed files before and
 | Non-Git root: use `fixture nongit nongit`. | Both HEADs exist after exit 0; no `.git`, exclude file, or workspace-exclude action is created at the root. |
 | Initial configuration failure: replace config with `prefix = [`; separately run from an empty directory below `$tree` with no workspace ancestor. | Exit 1 before any target event or writes; compare snapshots. |
 | Finalization failure alone: add `cmd = ["mv ../.git/info/exclude ../.git/info/exclude.saved; mkdir ../.git/info/exclude"]` to tools' block. | Projects completes successfully; finalization fails with `winter-extensions`, exit 1, yet the outdated owned safety block from the first case is refreshed. Remove the fault command and restore exclude by removing the empty directory and moving the saved file back before rerunning. |
-| Overrides naming no agent: use `fixture overrides`; insert `adopt_extensions = "all"` before the first table header; append `[model_tiers.deep]` with `claude = "opus"`, and `[agent_model_overrides]` with `alpha = "deep"` and `ghost = "deep"`. Run `run base ws init --json` to clone `tools`, then write `$ws/tools/agents/alpha.md` holding `---`, `description: probe`, `---`, and `body`, each on its own line. Run `run overrides-json ws init --json` and `run overrides-text ws init`. Then overwrite `alpha.md` with `printf '\377'` and run both again. | The base run and the two `overrides-*` runs over the readable `alpha.md` exit 0. `deep` names only `claude`, so `alpha` has no Codex model: each of those two runs also has one `agent_render_warning` of `tools` naming `alpha`, before the override warning, writes no `tools-alpha` copy, and prints one warning-level log record on stderr naming `alpha`. In the base run, the warning names `'alpha', 'ghost'` and comes after the `winter-extensions` exclude events and before `target_completed` `standalone/`. The JSON of `overrides-json` holds exactly one `repo_action` with `action` `agent_override_warning`, `repo` `agent_model_overrides`, `location` `""`, and a detail naming `'ghost'` alone, before `target_completed` `standalone/` with `success` true. The text run prints `[agent_model_overrides] agent_override_warning …` on stdout and only that warning record on stderr. With the non-UTF-8 `alpha.md`, each run exits 1 with one `repo_error` of `tools` naming the file, and the warning names `'alpha', 'ghost'`. The JSON run's stderr is one line, the overrides check's record naming the file; the text run's stderr is the `[tools] ERROR: …` row of that `repo_error`, then that record, then `✗ standalone/ failed`. |
+| Overrides naming no agent: use `fixture overrides`; insert `adopt_extensions = "all"` before the first table header; append `[model_tiers.deep]` with `claude = "opus"`, and `[agent_model_overrides]` with `alpha = "deep"` and `ghost = "deep"`. Run `run base setup --json` to clone `tools`, then write `$ws/tools/agents/alpha.md` holding `---`, `description: probe`, `---`, and `body`, each on its own line. Run `run overrides-json setup --json` and `run overrides-text setup`. Then overwrite `alpha.md` with `printf '\377'` and run both again. | The base run and the two `overrides-*` runs over the readable `alpha.md` exit 0. `deep` names only `claude`, so `alpha` has no Codex model: each of those two runs also has one `agent_render_warning` of `tools` naming `alpha`, before the override warning, writes no `tools-alpha` copy, and prints one warning-level log record on stderr naming `alpha`. In the base run, the warning names `'alpha', 'ghost'` and comes after the `winter-extensions` exclude events and before `target_completed` `standalone/`. The JSON of `overrides-json` holds exactly one `repo_action` with `action` `agent_override_warning`, `repo` `agent_model_overrides`, `location` `""`, and a detail naming `'ghost'` alone, before `target_completed` `standalone/` with `success` true. The text run prints `[agent_model_overrides] agent_override_warning …` on stdout and only that warning record on stderr. With the non-UTF-8 `alpha.md`, each run exits 1 with one `repo_error` of `tools` naming the file, and the warning names `'alpha', 'ghost'`. The JSON run's stderr is one line, the overrides check's record naming the file; the text run's stderr is the `[tools] ERROR: …` row of that `repo_error`, then that record, then `✗ standalone/ failed`. |
 
 For the finalization-failure case, use the explicit `tools` path from `fixture` and add the outdated safety block
 before running. Its command changes only the scratch root's exclude after the projects target finishes. Do not use
@@ -2125,23 +2197,23 @@ url = "https://fixture.invalid/kit.git"
 path = "kit"
 TOML
 block() { sed -n "/^# >>> $1 (managed by winter)\$/,/^# <<< $1\$/p" "$ws/.git/info/exclude"; }
-run ext-first ws init --json
+run ext-first setup --json
 block kit >"$evidence/ext-kit.first"
 cp "$ws/AGENTS.winter.md" "$evidence/ext-context.first"
-run ext-repeat ws init --json
+run ext-repeat setup --json
 sed -i '/^path = "kit"$/a extension = false' "$ws/.winter/config.toml"
-run ext-optout ws init --json
+run ext-optout setup --json
 block kit >"$evidence/ext-kit.optout"
 cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
 sed -i '/^extension = false$/d' "$ws/.winter/config.toml"
-run ext-readopt ws init --json
+run ext-readopt setup --json
 block kit | cmp - "$evidence/ext-kit.first"
 printf -- '---\ndescription: [\n---\nbody\n' >"$ws/kit/agents/rev.md"
-run ext-agent-warning ws init
+run ext-agent-warning setup
 g -C "$ws/kit" checkout -- agents/rev.md
-run ext-agent-restored ws init --json
+run ext-agent-restored setup --json
 printf 'excludes = "x"\n' >"$ws/kit/winter-ext.toml"
-run ext-malformed ws init --json
+run ext-malformed setup --json
 block kit >"$evidence/ext-kit.malformed"
 cmp "$evidence/ext-context.first" "$ws/AGENTS.winter.md"
 g -C "$ws/kit" checkout -- winter-ext.toml
@@ -2153,15 +2225,15 @@ skills() {
 skills >"$evidence/ext-skills.before-none"
 sed -i '1i adopt_extensions = "none"' "$ws/.winter/config.toml"
 sed -i '/^path = "kit"$/a extension = false' "$ws/.winter/config.toml"
-run ext-none ws init --json
+run ext-none setup --json
 skills | cmp - "$evidence/ext-skills.before-none"
 sed -i '/^adopt_extensions = "none"$/d; /^extension = false$/d' "$ws/.winter/config.toml"
 cp "$ws/.winter/config.toml" "$evidence/ext-config.before-removed"
 sed -i '/^\[\[standalone_repository\]\]$/{N;/name = "kit"/{N;N;d}}' "$ws/.winter/config.toml"
-run ext-removed ws init --json
+run ext-removed setup --json
 skills | cmp - "$evidence/ext-skills.before-none"
 cp "$evidence/ext-config.before-removed" "$ws/.winter/config.toml"
-run ext-restored ws init --json
+run ext-restored setup --json
 test ! -e "$ws/CLAUDE.winter.md"
 ```
 
@@ -2224,14 +2296,14 @@ hrun() {
     >"$evidence/$label.stdout" 2>"$evidence/$label.stderr"
   printf '%s\n' "$?" >"$evidence/$label.exit"
 }
-hrun hook-text answer ws init
-hrun hook-json second ws init --json
+hrun hook-text answer setup
+hrun hook-json second setup --json
 printf '#!/bin/sh\necho broken; exit 3\n' >"$ws/bad/hook"
-hrun hook-fail third ws init
+hrun hook-fail third setup
 printf '#!/bin/sh\nexit 0\n' >"$ws/bad/hook"
 cp "$tree/hook.log" "$evidence/hook.log.before-env"
-hrun hook-env x ws init feat
-hrun hook-all fourth ws init --all --json
+hrun hook-env x env create feat
+hrun hook-all fourth setup --all --json
 ```
 
 - `hook-text` exits 0. After `✓ standalone/ done`, and before any `AGENTS.md` safety row, it prints, for `hk` then
@@ -2252,15 +2324,15 @@ appends its phase, `$PWD`, and all `WINTER_*` variables to a log under `$tree`. 
 `$ws`, the index to `$ws/.winter/state.toml`, and `WINTER_EXT_DIR` to `$ws/a`. Capture each run's exit and streams with
 `run`.
 
-- Bare `ws init` logs `on_workspace_reconcile` once at `$ws`.
-- `ws init alpha` logs only `on_env_init` at `$ws/alpha`, with `alpha` and its recorded index.
-- `ws init --all` logs the workspace hook once, then `on_env_init` once for each environment, at its directory and
+- Bare `setup` logs `on_workspace_reconcile` once at `$ws`.
+- `env create alpha` logs only `on_env_init` at `$ws/alpha`, with `alpha` and its recorded index.
+- `setup --all` logs the workspace hook once, then `on_env_init` once for each environment, at its directory and
   with its recorded name and index.
-- Give `b` an `on_env_init` hook that prints a line and exits 3; leave `c` without that hook. `ws init alpha` prints
+- Give `b` an `on_env_init` hook that prints a line and exits 3; leave `c` without that hook. `env create alpha` prints
   `a`'s hook start, output and success, then `b`'s start and output. Stderr reports `b`'s exit 3 and the failed target;
   the invocation exits 1. No hook starts for `c`.
-- Set `adopt_extensions = "none"` at the top of the fixture configuration and repeat bare `ws init`, `ws init alpha`,
-  and `ws init --all`. Each exits 0 and adds nothing to the log or hook events.
+- Set `adopt_extensions = "none"` at the top of the fixture configuration and repeat bare `setup`, `env create alpha`,
+  and `setup --all`. Each exits 0 and adds nothing to the log or hook events.
 
 **Pinned state and concurrent runs.** Use a separate fresh `fixture concurrent`; add `ref = "v1"` inside the standalone
 block. Lock creation is an intentional tracked artifact, not part of the clean-root assertion above. Replace api's
@@ -2274,13 +2346,13 @@ Preclone api using `g clone https://fixture.invalid/api.git "$ws/projects/api"` 
 so both invocations reach this command rather than losing the barrier participant to a clone race.
 
 ```bash
-run concurrent-a ws init --json & a=$!
-run concurrent-b ws init --json & b=$!
+run concurrent-a setup --json & a=$!
+run concurrent-b setup --json & b=$!
 wait "$a"; wait "$b"
 # Restore api's original successful cmd before the recovery run.
-run concurrent-third ws init --json
+run concurrent-third setup --json
 cp "$ws/.winter/config.lock" "$evidence/lock.before"
-run pinned-repeat ws init --json
+run pinned-repeat setup --json
 cmp "$evidence/lock.before" "$ws/.winter/config.lock"
 ```
 
@@ -2304,7 +2376,7 @@ binary=$1 ws=$2 evidence=$3
 trap ':' INT
 cd "$ws" || exit 1
 printf '%s\n' "$$" >"$evidence/interrupt.leader"
-"$binary" ws init --json >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr"
+"$binary" setup --json >"$evidence/interrupt.stdout" 2>"$evidence/interrupt.stderr"
 printf '%s\n' "$?" >"$evidence/interrupt.exit"
 IFS= read -r release <"$evidence/interrupt.release"
 SH
@@ -2379,26 +2451,29 @@ zombie. If it or descendants survive, report failure and retain the tree, rather
 another signal to a possibly reused ID. On success the binary was reaped by its supervisor; orphaned children must
 have disappeared through the host's reaper before the leader is released. The final `wait` reaps the owned launcher.
 The bounded readiness polling is observation, not a sleep-based assumption that the child is ready.
-Replace the slow command with the original successful command, then `run restart ws init --json`. Expect exit 0,
+Replace the slow command with the original successful command, then `run restart setup --json`. Expect exit 0,
 both checkout HEADs, no duplicate blocks or lock entries, and the successful command marker. Never send a signal to
 `0`, `-1`, an inferred process name, or any other environment's process group.
 
 **Discovery and refusal.** In the recovered fixture:
 
 ```bash
-run help ws init --help
+run setup-help help setup
+run create-help help env create
 snapshot >"$evidence/refusal.before"
-run all-refused ws init alpha --all
+run all-refused setup alpha --all
 snapshot >"$evidence/refusal.after"
 cmp "$evidence/refusal.before" "$evidence/refusal.after"
-run context-ws context ws
-run context-init context ws/init
+run context-root context
+run context-setup context setup
+run context-create context env/create
 ```
 
-Help and context exit 0; `all-refused`, a target given with `--all`, exits 1 with the refusal on stderr and no
-reconciliation events or state changes. `context ws` points to `ws/init`; that topic describes targets, `--all`, ordered
-repository steps, repeat commands, failure exits, refresh ownership, the extension blocks and `AGENTS.winter.md`, and
-the work reconciliation leaves out. It names no unsupported command form as implemented. Run
+Help and context exit 0; `all-refused`, an unexpected target to `setup`, exits 2 with the usage error on stderr and
+no reconciliation events or state changes. The root topic points to `setup` and the `env` group. The setup topic
+describes `--all`, ordered repository steps, repeat commands, failure exits, refresh ownership, the extension blocks,
+`AGENTS.winter.md`, and the work reconciliation leaves out. The creation topic describes a single environment and its
+hooks and delegation. Run
 `workspace:manual-registration` separately in its own disposable scratch checkout; retain that method's evidence too.
 Broken-output termination and stopped admission/joining are checked by the executable and component methods, not by
 sending more signals here.
@@ -2407,25 +2482,25 @@ sending more signals here.
 
 ```bash
 fixture env
-run env-bare ws init
-run env-first ws init alpha
+run env-bare setup
+run env-first env create alpha
 cp "$ws/.git/info/exclude" "$evidence/env-exclude.first"
 cp "$ws/.winter/state.toml" "$evidence/env-state.first"
 g -C "$ws/alpha/api" symbolic-ref --short HEAD >"$evidence/env-api.branch"
-run env-repeat ws init alpha
+run env-repeat env create alpha
 cmp "$evidence/env-exclude.first" "$ws/.git/info/exclude"
-run env-json ws init alpha --json
+run env-json env create alpha --json
 jq -c '[.type, .action]' "$evidence/env-json.stdout" >"$evidence/env-json.events"
 cp "$ws/.winter/state.toml" "$evidence/env-state.before"
 ls -A "$ws" >"$evidence/env-ls.before"
-run env-workspace ws init workspace
-run env-hidden ws init .hidden
-run env-slash ws init a/b
-run env-all ws init alpha --all
+run env-workspace env create workspace
+run env-hidden env create .hidden
+run env-slash env create a/b
+run env-all env create alpha --all
 cmp "$evidence/env-state.before" "$ws/.winter/state.toml"
 ls -A "$ws" | cmp "$evidence/env-ls.before" -
 fixture env-missing
-run env-missing ws init beta
+run env-missing env create beta
 cp "$ws/.winter/state.toml" "$evidence/env-missing.state"
 ```
 
@@ -2438,20 +2513,20 @@ cp "$ws/.winter/state.toml" "$evidence/env-missing.state"
   the exclude file unchanged.
 - `env-json` exits 0, and `env-json.events` holds, in order, `["target_started",null]`, `["repo_action","exists"]`,
   `["cmd_started",null]`, `["cmd_output_line",null]`, `["cmd_completed",null]`, and `["target_completed",null]`.
-- `env-workspace`, `env-hidden`, `env-slash`, and `env-all` exit 1, each with its message on stderr and an empty
-  stdout; both `cmp` calls show the state file and the listing unchanged.
-- `env-missing`, in a workspace with no bare `ws init`, exits 1, stderr holds ``source checkout missing at
-  …/projects/api. Run `winter ws init` first.``, and `env-missing.state` records `beta`.
+- `env-workspace`, `env-hidden`, and `env-slash` exit 1 for invalid names; `env-all` exits 2 for an unsupported option.
+  Each has its message on stderr and empty stdout; both comparisons show the state file and listing unchanged.
+- `env-missing`, in a workspace with no bare `setup`, exits 1, stderr holds ``source checkout missing at
+  …/projects/api. Run `winter-workspace setup` first.``, and `env-missing.state` records `beta`.
 
 **All environments.** After every case of **Feature environment**, back in its first fixture:
 
 ```bash
 ws=$tree/env/workspace
-run env-second ws init beta
-run all-json ws init --all --json
+run env-second env create beta
+run all-json setup --all --json
 jq -r 'select(.type == "target_started") | .target' "$evidence/all-json.stdout" >"$evidence/all-json.targets"
 test "$ws" = "$tree/env/workspace" && rm -rf "$ws/beta"
-run all-gone ws init --all
+run all-gone setup --all
 test ! -e "$ws/beta"
 ```
 
@@ -2477,13 +2552,13 @@ SHOWN=$shown awk '{ print } $0 == "name = \"api\"" { print "nested = true"; prin
 cp "$tree/nested.toml" "$ws/.winter/config.toml"
 venv=$tree/venv; later=${pin[2]#PATH=}
 given=$venv/./bin:$venv/bin/:$venv//bin:$later
-(cd "$ws" && "${pin[@]}" "VIRTUAL_ENV=$venv" "PATH=$given" "$binary" ws init --json) \
+(cd "$ws" && "${pin[@]}" "VIRTUAL_ENV=$venv" "PATH=$given" "$binary" setup --json) \
   >"$evidence/nested.stdout" 2>"$evidence/nested.stderr"
 printf '%s\n' "$?" >"$evidence/nested.exit"
 for repo in api healthy; do
   jq -r --arg repo "$repo" 'select(.type=="cmd_output_line" and .repo==$repo) | .line' "$evidence/nested.stdout"
 done
-(cd "$ws" && "${pin[@]}" "PATH=$given" "$binary" ws init --json) \
+(cd "$ws" && "${pin[@]}" "PATH=$given" "$binary" setup --json) \
   >"$evidence/nested-no-venv.stdout" 2>"$evidence/nested-no-venv.stderr"
 printf '%s\n' "$?" >"$evidence/nested-no-venv.exit"
 jq -r 'select(.type=="cmd_output_line" and .repo=="api") | .line' "$evidence/nested-no-venv.stdout"
@@ -2492,9 +2567,9 @@ jq -r 'select(.type=="cmd_output_line" and .repo=="api") | .line' "$evidence/nes
 Both `.exit` files hold 0. In the first, `api` prints `path=` followed by `$later` alone and `venv=unset`; `healthy` prints
 `path=` followed by `$given` and `venv=` followed by `$venv`. In the second, `api` prints `path=` followed by `$given`.
 
-**Nested step.** After **Setup**, in a fixture of its own. A local `child` remote holds a workspace, and a stand-in
-`winter` on the pinned `PATH` plays the CLI run in it: it notes each call, reports the directory it runs in as its
-workspace root unless `$tree/reported` names another, and answers `ws init` with one line.
+**Nested step.** After **Setup**, in a fixture of its own. A local `child` remote holds a workspace. A stand-in for the
+separate installed `winter` on the pinned `PATH` records each delegated call, reports the directory it runs in as its
+workspace root unless `$tree/reported` names another, and answers the installed CLI's `ws init` with one line.
 
 ```bash
 g init -b main "$tree/seed-child"
@@ -2526,26 +2601,26 @@ fi
 SH
 chmod +x "$tree/bin/winter"
 : >"$evidence/winter-calls"
-run nested-bare ws init
+run nested-bare setup
 cp "$evidence/winter-calls" "$evidence/winter-calls.bare"
 overlay=$ws/alpha/child/.winter/config.local.toml
-run nested-json ws init alpha --json
+run nested-json env create alpha --json
 jq -c 'select(.repo == "child") | [.type, .action, .detail, .command, .line]' "$evidence/nested-json.stdout" \
   >"$evidence/nested-json.child"
 cp "$overlay" "$evidence/nested-overlay.first"
 cp "$ws/.winter/state.toml" "$evidence/nested-state"
 cp "$evidence/winter-calls" "$evidence/winter-calls.json"
-run nested-text ws init alpha
-run nested-all ws init --all
+run nested-text env create alpha
+run nested-all setup --all
 cp "$evidence/winter-calls" "$evidence/winter-calls.all"
 sed -i '0,/^\[/s/^\[/ports_per_env = 50\n[/' "$overlay"
 cp "$overlay" "$evidence/nested-overlay.large"
-run nested-refused ws init alpha --json
+run nested-refused env create alpha --json
 cmp "$evidence/nested-overlay.large" "$overlay"
 cp "$evidence/winter-calls" "$evidence/winter-calls.refused"
 cp "$evidence/nested-overlay.first" "$overlay"
 printf '/\n' >"$tree/reported"
-run nested-mismatch ws init alpha --json
+run nested-mismatch env create alpha --json
 cmp "$evidence/nested-overlay.first" "$overlay"
 diff "$evidence/winter-calls.refused" "$evidence/winter-calls" >"$evidence/winter-calls.mismatch"
 rm "$tree/reported" "$tree/bin/winter"
@@ -2573,14 +2648,14 @@ evidence directory. Capture expected/observed exits and both streams for every i
 
 | Case | Exercise and required observations |
 | ---- | ---------------------------------- |
-| First and repeated projection | In the fixture's root-level `skills` directory, create `a/SKILL.md` and `b/SKILL.md` without frontmatter names, with a nested asset. Run bare `ws init --json`, an unchanged JSON repeat, and a text repeat. Each exits 0. Claude/Codex have relative `ws-a`/`ws-b` links; OpenCode has real copies with installed frontmatter names and retained assets. Source bytes remain unchanged; unchanged projection entry metadata remains stable. Each successful positive-skill run emits exactly one workspace summary, `prefix=ws skills=2`, after the exclude step, and no `skill_*` events. Text uses the workspace summary renderer. |
+| First and repeated projection | In the fixture's root-level `skills` directory, create `a/SKILL.md` and `b/SKILL.md` without frontmatter names, with a nested asset. Run bare `setup --json`, an unchanged JSON repeat, and a text repeat. Each exits 0. Claude/Codex have relative `ws-a`/`ws-b` links; OpenCode has real copies with installed frontmatter names and retained assets. Source bytes remain unchanged; unchanged projection entry metadata remains stable. Each successful positive-skill run emits exactly one workspace summary, `prefix=ws skills=2`, after the exclude step, and no `skill_*` events. Text uses the workspace summary renderer. |
 | Mode and source selection | In separate fixtures, disable extension adoption and configure a custom workspace prefix/source directory. Projection still occurs with the configured source and prefix, without extension fallback. |
 | Withdrawal | Remove one skill, then its source root, and reconcile after each change. Owned projections withdraw while unrelated artifacts remain. An absent source root does not create absent harness directories. |
 | Guard refusals | In separate fixtures with a healthy local standalone, add a frontmatter-name offender or non-UTF-8 skill. Exercise JSON and text: exit 1, a path-bearing workspace error, projects failure, and successful later-target continuation. No projection, pruning, new harness directories, or new workspace-skills block may occur. Repeat with existing good projections and a block; both are preserved. |
 | Destination conflict | Put a real directory at the Claude destination. Reconciliation exits 1 with a workspace error, preserves that directory, and leaves later harnesses untouched. |
 | Prefix collision | Configure an exact workspace/standalone prefix collision. Configuration refusal exits 1 before any target begins and changes no fixture state. |
 | Competing projection | Follow **Projection concurrency evidence** below for several overlapping pairs and a successful repair. Accept only success or individually classified projection-race errors permitted by staged-write recovery. |
-| Served guidance | Read `context ws` and `context ws/init` through the built binary. Confirm the Projects description includes workspace-prefix projection into all three harness directories under every adoption mode, and the scope statements exclude extension projection rather than workspace skills. Run `workspace:manual-registration` separately in its own disposable scratch checkout and retain its prescribed discovery/failure evidence. |
+| Served guidance | Read `context setup` through the built binary. Confirm the Projects description includes workspace-prefix projection into all three harness directories under every adoption mode, and the scope statements distinguish extension projection from workspace skills. Run `workspace:manual-registration` separately in its own disposable scratch checkout and retain its prescribed discovery/failure evidence. |
 
 Retain source and projection byte snapshots and entry metadata, excludes before/after, and remote-ref comparisons.
 
@@ -2633,7 +2708,7 @@ source checkout, real workspace, or service is changed.
 
 ### `workspace:manual-ws-restack`
 
-Exercises preview, refusal, replay, and Git-mediated recovery through the built `ws restack` command. Use it when
+Exercises preview, refusal, replay, and Git-mediated recovery through the built `restack` command. Use it when
 changing the command adapter, planning/execution integration, or recovery guidance. Component tests cover the automatic
 contract; this method checks the public command and actual history together. It needs Bash, Git, GNU `timeout`, and
 `jq`; no service is needed.
@@ -2750,15 +2825,15 @@ Exit 124 or 137 is a timeout and a failed exercise, never an expected command re
 ```bash
 case_name=clean; fixture "$case_name"
 observe clean-before
-run preview-json ws restack upper lower main --dry-run --json
-run preview-text ws restack upper lower main --dry-run
+run preview-json restack upper lower main --dry-run --json
+run preview-text restack upper lower main --dry-run
 snapshot >"$evidence/preview-after.files"
 cmp "$evidence/clean-before.files" "$evidence/preview-after.files"
 jq -s -e 'length == 1 and (.[0] | keys == ["links"])' "$evidence/preview-json.stdout"
 printf 'dirty\n' >>"$ws/lower/second/shared"
 snapshot >"$evidence/dirty-before.files"
-run dirty-json ws restack upper lower main --json
-run dirty-text ws restack upper lower main
+run dirty-json restack upper lower main --json
+run dirty-text restack upper lower main
 snapshot >"$evidence/dirty-after.files"
 cmp "$evidence/dirty-before.files" "$evidence/dirty-after.files"
 # Restore only the edit made above, without refreshing the index.
@@ -2777,9 +2852,9 @@ printf 'seed\n' >"$ws/lower/second/shared"
 **Replay and repeat.**
 
 ```bash
-run clean-run ws restack upper lower main --json
+run clean-run restack upper lower main --json
 observe clean-after
-run clean-repeat ws restack upper lower main
+run clean-repeat restack upper lower main
 observe clean-repeat
 for repo in first second later partial; do
   for env in lower upper; do
@@ -2800,7 +2875,7 @@ shows the same bottom-first tables, all participating outcomes `up-to-date`, and
 environment names. Logs show new main followed by lower work and, on upper, upper work; `old-only` is gone, `new-only`
 and dependent work remain. Status is clean. Compare before/after/repeat `.config` and `.remote` evidence with `cmp`;
 all are unchanged. Pinned refs, all pinned worktree bytes/indexes, and configuration bytes remain unchanged. Repeat refs
-match the first run's refs. Also use `fixture clean-text` and `run clean-text ws restack upper lower main` to inspect a
+match the first run's refs. Also use `fixture clean-text` and `run clean-text restack upper lower main` to inspect a
 fresh successful human report with `rebased`, not just the repeat's `up-to-date`.
 
 **Conflict and same-cut recovery.** Run this block twice, with `mode=json` and then `mode=text`. Each builds a fresh
@@ -2811,7 +2886,7 @@ mode=json                         # repeat this entire block with mode=text
 case_name=conflict-$mode; fixture "$case_name" conflict
 observe "$case_name-before"
 args=(); test "$mode" != json || args=(--json)
-run "$case_name" ws restack upper lower main --cut old-base "${args[@]}"
+run "$case_name" restack upper lower main --cut old-base "${args[@]}"
 observe "$case_name-stopped"
 g -C "$ws/lower/second" rev-parse --git-path rebase-merge/stopped-sha
 g -C "$ws/lower/second" diff --name-only --diff-filter=U
@@ -2823,7 +2898,7 @@ g -C "$ws/lower/second" add shared
 (cd "$ws/lower/second" && "${pin[@]}" GIT_EDITOR=true timeout --kill-after=5s 30s \
   "$git_bin" rebase --continue) >"$evidence/$case_name.continue.stdout" 2>"$evidence/$case_name.continue.stderr"
 printf '%s\n' "$?" >"$evidence/$case_name.continue.exit"
-run "$case_name-resumed" ws restack upper lower main --cut old-base "${args[@]}"
+run "$case_name-resumed" restack upper lower main --cut old-base "${args[@]}"
 observe "$case_name-resumed"
 ```
 
@@ -2850,11 +2925,11 @@ lock=$(g -C "$ws/lower/second" rev-parse --path-format=absolute --git-path index
 test ! -e "$lock" || exit 1
 printf 'fixture-owned lock\n' >"$lock"
 observe locked-before
-run locked ws restack upper lower main --cut old-base --json
+run locked restack upper lower main --cut old-base --json
 observe locked-stopped
 test "$(cat "$lock")" = 'fixture-owned lock' || exit 1
 rm -- "$lock"                     # remove only the lock this fixture created
-run locked-resumed ws restack upper lower main --cut old-base --json
+run locked-resumed restack upper lower main --cut old-base --json
 observe locked-resumed
 ```
 
@@ -2865,9 +2940,9 @@ unchanged. Later lower and all upper worktrees are untouched, checked as in the 
 the identical invocation exits 0 and retains first's completed work; inspect content/history and invariant
 configuration/remote evidence as above. Keep the lock case distinct from conflict resolution.
 
-**Discovery.** From any fixture, capture `run help ws restack --help`, `run context-ws context ws`, and
-`run context-restack context ws/restack`. All exit 0. Help exposes `ENV... BASE`, `--cut`, `--dry-run`, and `--json`;
-the group points to the served topic. Compare README and topic claims to the observed chain direction, bottom-first
+**Discovery.** From any fixture, capture `run help restack --help`, `run context-root context`, and
+`run context-restack context restack`. All exit 0. Help exposes `ENV... BASE`, `--cut`, `--dry-run`, and `--json`;
+the root context points to the served topic. Compare README and topic claims to the observed chain direction, bottom-first
 execution, participation and pinned exclusion, bottom-only cut, preview, and Git resolution/same-command rerun.
 Run `workspace:manual-registration` separately in its own scratch checkout when changing topic discovery.
 
@@ -2889,7 +2964,7 @@ never signal another environment's processes. Archive evidence outside `$tree`, 
 
 ### `workspace:manual-ws-prune`
 
-Exercises `ws prune` through the built binary: its preview, prompt, removals, retentions, JSON, and the refresh of
+Exercises `prune` through the built binary: its preview, prompt, removals, retentions, JSON, and the refresh of
 extension exclude blocks. Use it when changing the scan, the retention checks, the removal, the confirmation, the
 refresh, or the command wiring. Component and executable tests cover the same contract automatically; this exercise
 checks the built binary against disposable repositories. It needs `jq`.
@@ -2954,24 +3029,24 @@ g -C "$ws" config --list >"$evidence/config.before"
 snapshot >"$evidence/before"
 ```
 
-1. **Dry run.** `run dry ws prune --dry-run </dev/null`. Expect exit 0 and empty stderr. The preview names
+1. **Dry run.** `run dry prune --dry-run </dev/null`. Expect exit 0 and empty stderr. The preview names
    `projects/clean` safe with `[projects/]`; `dirty`, `stash`, and `plain` marked `!` with
    `uncommitted or untracked changes`, `has stashes`, and `not a git clone (delete by hand if intentional)`; `gone` marked
    `!` with `[block gone]` and the last of those notes; and the link safe with `[dangling link]`. `projects/api` is absent.
    `snapshot >"$evidence/dry.after"` equals `before` by `cmp`, and so does `g -C "$ws" config --list` against
    `config.before`.
-2. **Declined.** `run declined ws prune < <(printf 'n\n')`. Expect exit 1, `aborted` on stderr, stdout ending in
+2. **Declined.** `run declined prune < <(printf 'n\n')`. Expect exit 1, `aborted` on stderr, stdout ending in
    `Remove 2 orphan(s)? [y/N]: `, and a `snapshot` equal to `before`.
-3. **Confirmed.** `run confirmed ws prune < <(printf 'y\n')`. Expect exit 0, a `remove` line for `projects/clean` and
+3. **Confirmed.** `run confirmed prune < <(printf 'y\n')`. Expect exit 0, a `remove` line for `projects/clean` and
    for the dangling link, a `skip` line with its note for each retained orphan, and no
    `workspace excludes updated` line, since no extension block changed. `projects/clean` and the link are gone; `projects/api`, `projects/dirty/untracked`, `projects/plain`, `gone/notes`, and the stash
    (`g -C "$ws/projects/stash" stash list`) are intact; the exclude file still holds the `gone` block.
-4. **JSON alone.** `run refused ws prune --json </dev/null`. Expect exit 1, zero stdout bytes, and a stderr that names
+4. **JSON alone.** `run refused prune --json </dev/null`. Expect exit 1, zero stdout bytes, and a stderr that names
    `--force`.
 5. **JSON.** Restore a safe orphan with `g clone -q "$tree/remote.git" "$ws/projects/clean"`. Run
-   `run json-dry ws prune --json --dry-run </dev/null` and `jq -e . "$evidence/json-dry.stdout"`: `dry_run` is true,
+   `run json-dry prune --json --dry-run </dev/null` and `jq -e . "$evidence/json-dry.stdout"`: `dry_run` is true,
    `projects/clean` has `would_remove`, the retained orphans `skipped` with their notes, there is no `excludes_updated`,
-   and the directory is still there. Then `run json-force ws prune --json --force </dev/null`. Expect exit 0, every line
+   and the directory is still there. Then `run json-force prune --json --force </dev/null`. Expect exit 0, every line
    parsing with `jq -c .`, any `type` events before the last line, and that line's document giving `dry_run` false,
    `removed` for `projects/clean`, `skipped` for the retained, and `excludes_updated` true.
 6. **Extension lines.** Declare an extension and refresh its block twice, then once with a malformed `[excludes]`:
@@ -2983,14 +3058,14 @@ snapshot >"$evidence/before"
      >>"$ws/.winter/config.toml"
    block() { sed -n "/^# >>> $1 (managed by winter)\$/,/^# <<< $1\$/p" "$ws/.git/info/exclude"; }
    g clone -q "$tree/remote.git" "$ws/projects/clean"
-   run kit-first ws prune --json --force </dev/null
+   run kit-first prune --json --force </dev/null
    block kit >"$evidence/kit.first"
    g clone -q "$tree/remote.git" "$ws/projects/clean"
-   run kit-kept ws prune --json --force </dev/null
+   run kit-kept prune --json --force </dev/null
    block kit | cmp - "$evidence/kit.first"
    printf 'excludes = "x"\n' >"$ws/kit/winter-ext.toml"
    g clone -q "$tree/remote.git" "$ws/projects/clean"
-   run kit-malformed ws prune --json --force </dev/null
+   run kit-malformed prune --json --force </dev/null
    block kit >"$evidence/kit.malformed"
    ```
 
@@ -3006,7 +3081,7 @@ after step 6 as after the setup. Keep the evidence under `$BLIZZARD_TMPDIR`; not
 
 ### `workspace:manual-ws-connect`
 
-Exercises `ws connect` and `ws disconnect` through the built binary: the configuration they write, their results, and
+Exercises `connect` and `disconnect` through the built binary: the configuration they write, their results, and
 their refusals. Use it when changing the selection they make, their writes, their results, or the command wiring.
 Component tests cover the same contract automatically; this exercise checks the built binary against disposable
 repositories. It needs `jq`.
@@ -3075,38 +3150,38 @@ configs() { sha256sum "$ws"/projects/*/.git/config; }
 g -C "$tree/remote.git" show-ref >"$evidence/remote.before"
 ```
 
-1. **Connect.** `run connect ws connect 'alpha/*' feat/x`. Expect exit 0, empty stderr, and stdout
+1. **Connect.** `run connect connect 'alpha/*' feat/x`. Expect exit 0, empty stderr, and stdout
    `✓ Connected 2 worktree(s) → feat/x`, then `alpha/api`, `alpha/web`, and `skipped (pinned): alpha/docs`. In
    `alpha/api` and `alpha/web`, `get` reads `branch.alpha.remote` as `origin`, `branch.alpha.merge` as
    `refs/heads/feat/x`, and `push.default` as `upstream`; in `alpha/docs` all three are unset. The remote's `show-ref`
    equals `remote.before`.
-2. **JSON.** `run json ws connect 'alpha/*' feat/x --json`. With `jq`: `connected` names `api` and `web`, `count` is 2,
+2. **JSON.** `run json connect 'alpha/*' feat/x --json`. With `jq`: `connected` names `api` and `web`, `count` is 2,
    `failed` is null, `unattempted` and `missing` are empty, and `skipped_pinned` names `alpha/docs`.
-3. **Detached.** `g -C "$ws/beta/api" checkout -q --detach`, then `run detached ws connect beta/api feat/y`. Expect
+3. **Detached.** `g -C "$ws/beta/api" checkout -q --detach`, then `run detached connect beta/api feat/y`. Expect
    exit 0, the warning that `api` is detached on stderr, `branch.beta.merge` read as `refs/heads/feat/y`, and
    `g -C "$ws/beta/api" symbolic-ref -q HEAD` still exiting 1.
-4. **Pinned only.** `run pinned ws connect 'alpha/d*' feat/x`. Expect exit 0 and stdout with the skipped row alone.
-5. **No match.** `run nomatch ws connect 'alpha/nomatch*' feat/x`. Expect exit 0 and
+4. **Pinned only.** `run pinned connect 'alpha/d*' feat/x`. Expect exit 0 and stdout with the skipped row alone.
+5. **No match.** `run nomatch connect 'alpha/nomatch*' feat/x`. Expect exit 0 and
    `No worktrees matched: alpha/nomatch*`.
-6. **Missing.** `rm -rf "$ws/beta/web"`, then `run missing ws connect 'beta/*' feat/z`: exit 0 and the missing-on-disk
-   warning for `beta/web`. `run missing-json ws connect 'beta/*' feat/z --json` gives `missing` with `beta/web` and
+6. **Missing.** `rm -rf "$ws/beta/web"`, then `run missing connect 'beta/*' feat/z`: exit 0 and the missing-on-disk
+   warning for `beta/web`. `run missing-json connect 'beta/*' feat/z --json` gives `missing` with `beta/web` and
    `reason` `absent`.
-7. **Failed write.** `: >"$ws/projects/web/.git/config.lock"`, then `run failed ws connect 'alpha/*' feat/q`. Expect
+7. **Failed write.** `: >"$ws/projects/web/.git/config.lock"`, then `run failed connect 'alpha/*' feat/q`. Expect
    exit 1, `alpha/api` now on `feat/q`, stderr holding `alpha/web: ` and no `not attempted:` row, since `docs` is
-   pinned. Remove the lock, lock `projects/api` in the same way, and `run failed-first ws connect 'alpha/*' feat/r`:
+   pinned. Remove the lock, lock `projects/api` in the same way, and `run failed-first connect 'alpha/*' feat/r`:
    exit 1, empty stdout but for the skipped row, and `not attempted: alpha/web`. Remove the lock.
-8. **Disconnect.** `run disconnect ws disconnect 'alpha/*'`: exit 0 and `✓ Disconnected 2 worktree(s)`;
+8. **Disconnect.** `run disconnect disconnect 'alpha/*'`: exit 0 and `✓ Disconnected 2 worktree(s)`;
    `branch.alpha.remote` is unset in `api` and `web`. Then `configs >"$evidence/configs.before"`,
-   `run again ws disconnect 'alpha/*'`, and `configs` again: both are listed again and the files are equal.
+   `run again disconnect 'alpha/*'`, and `configs` again: both are listed again and the files are equal.
 9. **Refusals.** `configs >"$evidence/refusals.before"`, then:
 
    ```bash
-   run one ws connect feat/x
-   run empty ws connect 'alpha/*' ''
-   run shape ws connect a/b/c feat/x
-   run unknown ws connect nope/api feat/x
-   run bare-connect ws connect
-   run bare-disconnect ws disconnect
+   run one connect feat/x
+   run empty connect 'alpha/*' ''
+   run shape connect a/b/c feat/x
+   run unknown connect nope/api feat/x
+   run bare-connect connect
+   run bare-disconnect disconnect
    configs | cmp - "$evidence/refusals.before"
    ```
 
@@ -3118,7 +3193,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-destroy`
 
-Exercises `ws destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
+Exercises `env destroy` through the built binary: its refusals, preview, prompt, teardown, recovery, no-match line, JSON,
 nested audit, nested preview, nested retirement, provision teardown, service stop, and environment hooks. Use it when
 changing the selection, the confirmation, the teardown, its provision teardown, its service stop, its hooks, or the
 command wiring. Component tests cover the same contract automatically; this
@@ -3172,7 +3247,7 @@ snapshot() {
   (cd "$ws" && find . ! -name index -printf '%y %p %l\n' | sort &&
     find . -type f ! -name index -print0 | sort -z | xargs -0 -r sha256sum)
 }
-for env in alpha beta gamma delta; do run "init-$env" ws init "$env" </dev/null; done
+for env in alpha beta gamma delta; do run "init-$env" env create "$env" </dev/null; done
 rm -rf "$ws/delta"
 g -C "$tree/remote.git" show-ref >"$evidence/refs.before"
 snapshot >"$evidence/before"
@@ -3181,35 +3256,36 @@ snapshot >"$evidence/before"
 Every `init-*.exit` is 0. A `snapshot` leaves git's `index` files out, since the `git status` of the dirty check may
 rewrite them.
 
-1. **Refusals.** `run slash ws destroy a/b </dev/null` and `run reserved ws destroy projects </dev/null`. Expect exit 1,
+1. **Refusals.** `run slash env destroy a/b </dev/null` and `run reserved env destroy projects </dev/null`. Expect exit 1,
    zero stdout bytes, a stderr that says why, and a `snapshot` equal to `before`.
-2. **Unknown literal.** `run unknown ws destroy nosuch </dev/null`. Expect exit 1, zero stdout bytes, so no prompt, a
+2. **Unknown literal.** `run unknown env destroy nosuch </dev/null`. Expect exit 1, zero stdout bytes, so no prompt, a
    stderr that names `nosuch`, and a `snapshot` equal to `before`.
-3. **Dry run.** `run dry ws destroy 'a*' beta --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, the rows of
+3. **Dry run.** `run dry env destroy 'a*' beta --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, the rows of
    `beta` and then of `alpha`, each naming `would remove worktree`, `would remove env directory`, and
    `would strip workspace exclude block`, and a `snapshot` equal to `before`.
-4. **Declined.** `run declined ws destroy 'a*' beta < <(printf 'n\n')`. Expect exit 1, `aborted` on stderr, a stdout of
+4. **Declined.** `run declined env destroy 'a*' beta < <(printf 'n\n')`. Expect exit 1, `aborted` on stderr, a stdout of
    `This will destroy 2 environment(s): beta, alpha` and then `Continue? [y/N]: `, and a `snapshot` equal to `before`.
-5. **One literal, JSON.** `run json ws destroy gamma --json </dev/null`. Expect exit 0, empty stderr, and every stdout
+5. **One literal, JSON.** `run json env destroy gamma --json </dev/null`. Expect exit 0, empty stderr, and every stdout
    line parsing with `jq -c .`, so no prompt. `gamma/` is gone, as are its block in `.git/info/exclude` and its entry in
    `.winter/state.toml`; `g -C "$ws/projects/api" rev-parse --verify refs/heads/gamma` still succeeds.
 6. **Confirmed, partial.** `printf 'work\n' >"$ws/beta/api/untracked"`, then
-   `run partial ws destroy 'a*' beta < <(printf 'y\n')`. Expect exit 1, both `beta` and `alpha` started, a stderr that
+   `run partial env destroy 'a*' beta < <(printf 'y\n')`. Expect exit 1, both `beta` and `alpha` started, a stderr that
    refuses `beta` as dirty and marks it failed, and `alpha` done on stdout. `beta/api/untracked` and the block and
    record of `beta` remain; `alpha/`, its block, and its record are gone.
-7. **Recovery.** `run recovery ws destroy delta </dev/null`. Expect exit 0, empty stderr, a line saying the directory is
+7. **Recovery.** `run recovery env destroy delta </dev/null`. Expect exit 0, empty stderr, a line saying the directory is
    already gone and the index released, and no `delta` entry in `.winter/state.toml`.
-8. **No match.** `run nomatch ws destroy 'zz*' --json </dev/null`. Expect exit 0, empty stderr, and a stdout of exactly
+8. **No match.** `run nomatch env destroy 'zz*' --json </dev/null`. Expect exit 0, empty stderr, and a stdout of exactly
    `No environments matched: zz*` and a newline.
 
-9. **Nested audit.** Make the project nested, with a stand-in `winter` first on `PATH` that answers its status read, and
+9. **Nested audit.** Make the project nested, with a stand-in for the installed `winter` first on `PATH` that answers
+   the delegated `ws status --json` read, and
    a new environment `eta`:
 
    ```bash
    mkdir -p "$tree/bin" "$ws/eta"
    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/winter.calls"\ncat "%s/status.json"\n' "$evidence" "$tree" >"$tree/bin/winter"
    chmod +x "$tree/bin/winter"
-   run init-eta ws init eta </dev/null
+   run init-eta env create eta </dev/null
    printf 'nested = true\n' >>"$ws/.winter/config.toml"
    mkdir -p "$ws/eta/api/.winter" && : >"$ws/eta/api/.winter/config.toml"
    mkdir -p "$ws/projects/api/.git/info"
@@ -3217,10 +3293,10 @@ rewrite them.
    printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[{"repo":"lib","dirty":0,"ahead":1,"tracking_ahead":0,"upstream":null}]}],"projects":[],"standalones":[]}' \
      "$ws/eta/api" >"$tree/status.json"
    pin[2]="PATH=$tree/bin:${pin[2]#PATH=}"
-   run nested ws destroy eta </dev/null
-   run nested-dry ws destroy eta --dry-run </dev/null
+   run nested env destroy eta </dev/null
+   run nested-dry env destroy eta --dry-run </dev/null
    printf 'not a document' >"$tree/status.json"
-   run nested-unreadable ws destroy eta --force </dev/null
+   run nested-unreadable env destroy eta --force </dev/null
    ```
 
    Expect exit 1 from all three. `nested` and `nested-dry` each say on stderr that `api (nested: beta/lib (unpushed
@@ -3235,9 +3311,9 @@ rewrite them.
     printf '{"schema_version":1,"workspace":{"root_path":"%s"},"environments":[{"name":"beta","worktrees":[]},{"name":"gamma","worktrees":[]}],"projects":[],"standalones":[]}' \
       "$ws/eta/api" >"$tree/status.json"
     snapshot >"$evidence/before-preview"
-    run nested-preview ws destroy eta --dry-run </dev/null
+    run nested-preview env destroy eta --dry-run </dev/null
     mv "$ws/eta/api/.winter/config/service-tmux" "$ws/eta/api/.winter/config/winter-service-tmux"
-    run nested-preview-old ws destroy eta --dry-run </dev/null
+    run nested-preview-old env destroy eta --dry-run </dev/null
     mv "$ws/eta/api/.winter/config/winter-service-tmux" "$ws/eta/api/.winter/config/service-tmux"
     ```
 
@@ -3247,7 +3323,7 @@ rewrite them.
     `nested-preview-old`, where the child holds only `winter-service-tmux/config.toml`, meets the same expectations:
     exit 0, empty stderr, and the same stdout lines in the same order. The `snapshot` is taken after both previews.
 
-11. **Nested retirement.** Replace the stand-in with one that answers by command, report one clean child environment
+11. **Nested retirement.** Replace the installed-`winter` stand-in with one that answers by command, report one clean child environment
     `beta`, and give the nested workspace a service provider:
 
     ```bash
@@ -3273,18 +3349,18 @@ rewrite them.
       } >"$evidence/$1.kept"
     }
     : >"$evidence/winter.calls"
-    run retire-env ws destroy eta --force </dev/null
+    run retire-env env destroy eta --force </dev/null
     cp "$evidence/winter.calls" "$evidence/retire-env.calls"
     kept retire-env
     echo 0 >"$tree/destroy.exit"
     echo 1 >"$tree/service.exit"
     : >"$evidence/winter.calls"
-    run retire-service ws destroy eta --force </dev/null
+    run retire-service env destroy eta --force </dev/null
     cp "$evidence/winter.calls" "$evidence/retire-service.calls"
     kept retire-service
     echo 0 >"$tree/service.exit"
     : >"$evidence/winter.calls"
-    run retire ws destroy eta --json --strict --no-provision-teardown </dev/null
+    run retire env destroy eta --json --strict --no-provision-teardown </dev/null
     cp "$evidence/winter.calls" "$evidence/retire.calls"
     ```
 
@@ -3304,15 +3380,15 @@ rewrite them.
 12. **Service stop.** A tmux configuration under the removed layout reaches no backend: it is one warning for each
     environment. No step creates a tmux or process-compose configuration under its current name, since either would
     activate its built-in provider and start that program from the `PATH` of the run. Step 9 left the project nested,
-    under which a new `ws init` fails, so remove that line first:
+    under which a new `setup` fails, so remove that line first:
 
     ```bash
     sed -i '/^nested = true$/d' "$ws/.winter/config.toml"
-    for env in iota kappa; do run "init-$env" ws init "$env" </dev/null; done
+    for env in iota kappa; do run "init-$env" env create "$env" </dev/null; done
     mkdir -p "$ws/.winter/config/winter-service-tmux" && : >"$ws/.winter/config/winter-service-tmux/config.toml"
-    run svc-dry ws destroy iota kappa --dry-run </dev/null
+    run svc-dry env destroy iota kappa --dry-run </dev/null
     test -d "$ws/iota" && test -d "$ws/kappa" && echo kept >"$evidence/svc-dry.kept"
-    run svc-removed ws destroy iota kappa --force --json </dev/null
+    run svc-removed env destroy iota kappa --force --json </dev/null
     ```
 
     Expect every `init-*` to exit 0, and:
@@ -3330,7 +3406,7 @@ rewrite them.
 
     ```bash
     mv "$ws/.winter/config/winter-service-tmux" "$tree/removed-layout"
-    run init-sigma ws init sigma </dev/null
+    run init-sigma env create sigma </dev/null
     mkdir -p "$tree/bin" "$tree/calls" "$tree/stub" || exit 1
     cat >"$tree/bin/docker" <<'STUB'
     #!/bin/sh
@@ -3369,7 +3445,7 @@ rewrite them.
     pin+=("PATH=$tree/bin:$(dirname "$git_bin"):/usr/bin:/bin")
     found=$("${pin[@]}" sh -c 'command -v docker')
     test "$found" = "$tree/bin/docker" || { printf 'docker resolves to %s, not the stand-in\n' "$found" >&2; exit 1; }
-    run svc-docker ws destroy sigma --force --json </dev/null
+    run svc-docker env destroy sigma --force --json </dev/null
     unset 'pin[-1]'
     cat "$tree"/calls/* >"$evidence/svc-docker.calls"
     rm -rf "$docker_config"
@@ -3387,7 +3463,7 @@ rewrite them.
 
     ```bash
     rm -rf "$ws/.winter/config/winter-service-tmux"
-    for env in lambda mu nu xi; do run "init-$env" ws init "$env" </dev/null; done
+    for env in lambda mu nu xi; do run "init-$env" env create "$env" </dev/null; done
     cat >>"$ws/.winter/config.toml" <<EOF
     [[provision.data]]
     name = "db"
@@ -3405,14 +3481,14 @@ rewrite them.
     apply = "true"
     destroy = "echo shared >>$evidence/provision.log"
     EOF
-    run prov-dry ws destroy lambda --dry-run --json </dev/null
-    run prov-dry-skip ws destroy lambda --dry-run --no-provision-teardown --json </dev/null
-    run prov ws destroy lambda --json </dev/null
+    run prov-dry env destroy lambda --dry-run --json </dev/null
+    run prov-dry-skip env destroy lambda --dry-run --no-provision-teardown --json </dev/null
+    run prov env destroy lambda --json </dev/null
     cp "$evidence/provision.log" "$evidence/prov.log"
-    run prov-skip ws destroy mu --no-provision-teardown </dev/null
+    run prov-skip env destroy mu --no-provision-teardown </dev/null
     : >"$tree/fail-data"
-    run prov-fail ws destroy nu </dev/null
-    run prov-strict ws destroy xi --strict </dev/null
+    run prov-fail env destroy nu </dev/null
+    run prov-strict env destroy xi --strict </dev/null
     kept() {
       {
         test -d "$ws/$2" && echo worktree
@@ -3422,7 +3498,7 @@ rewrite them.
     }
     kept prov-strict xi
     cp "$evidence/provision.log" "$evidence/prov-strict.log"
-    run prov-both ws destroy xi --strict --no-provision-teardown </dev/null
+    run prov-both env destroy xi --strict --no-provision-teardown </dev/null
     ```
 
     Expect every `init-*` to exit 0, and:
@@ -3445,7 +3521,7 @@ rewrite them.
     reports where it runs and fails for `pi` and `rho`:
 
     ```bash
-    for env in omicron pi rho; do run "init-$env" ws init "$env" </dev/null; done
+    for env in omicron pi rho; do run "init-$env" env create "$env" </dev/null; done
     grep -E '^(omicron|pi|rho) = ' "$ws/.winter/state.toml" >"$evidence/hook.indexes"
     mkdir -p "$ws/hooker" "$ws/legacy"
     printf '[hooks]\non_env_init = "init-hook"\non_env_destroy = "hook"\n' >"$ws/hooker/winter-ext.toml"
@@ -3463,12 +3539,12 @@ rewrite them.
     chmod +x "$ws/hooker/hook"
     printf '[[standalone_repository]]\nname = "hooker"\n' >>"$ws/.winter/config.toml"
     printf '[[standalone_repository]]\nname = "legacy"\n' >>"$ws/.winter/config.toml"
-    run hook-init ws init omicron --json </dev/null
-    run hook-dry ws destroy omicron --dry-run --no-provision-teardown --json </dev/null
-    run hook ws destroy omicron --no-provision-teardown --json </dev/null
-    run hook-fail ws destroy pi --no-provision-teardown </dev/null
+    run hook-init env create omicron --json </dev/null
+    run hook-dry env destroy omicron --dry-run --no-provision-teardown --json </dev/null
+    run hook env destroy omicron --no-provision-teardown --json </dev/null
+    run hook-fail env destroy pi --no-provision-teardown </dev/null
     kept hook-fail pi
-    run hook-strict ws destroy rho --force --strict --json </dev/null
+    run hook-strict env destroy rho --force --strict --json </dev/null
     kept hook-strict rho
     ```
 
@@ -3493,7 +3569,7 @@ environment or in `projects/`; and after the last step, `g -C "$tree/remote.git"
 
 ### `workspace:manual-ws-fetch`
 
-Exercises `ws fetch` through the built binary: what it fetches and fast-forwards, its rows and events, and its
+Exercises `fetch` through the built binary: what it fetches and fast-forwards, its rows and events, and its
 refusals. Use it when changing the source sync, the selection it makes, its results, or the command wiring. Component
 tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
 needs `jq`.
@@ -3563,25 +3639,25 @@ run() {
 rev() { g -C "$1" rev-parse "$2"; }
 ```
 
-1. **Advance.** `rev "$ws/alpha/api" HEAD` and the same for `beta/api`, then `push api` and `run advance ws fetch`.
+1. **Advance.** `rev "$ws/alpha/api" HEAD` and the same for `beta/api`, then `push api` and `run advance fetch`.
    Expect exit 0, empty stderr, and stdout `→ fetching`, `[project/api] ok (+1)` and `[project/web] up to date` in
    either order, a blank line, and `✓ fetch complete`. `rev "$ws/projects/api" HEAD` equals
    `rev "$tree/api.git" main`, and both worktree heads are as before.
-2. **JSON.** `run json ws fetch --json`. With `jq -c .` every line parses: `fetch_started`, one `repo_fetched` per
+2. **JSON.** `run json fetch --json`. With `jq -c .` every line parses: `fetch_started`, one `repo_fetched` per
    project with `scope` `project`, then `fetch_completed` with `success` true.
-3. **Off main.** `g -C "$ws/projects/web" checkout -q -b side`, `push web`, then `run off ws fetch`. Expect exit 0, the
+3. **Off main.** `g -C "$ws/projects/web" checkout -q -b side`, `push web`, then `run off fetch`. Expect exit 0, the
    stderr row `[project/web] warning: source checkout is on branch 'side', …`, `side` still checked out at its commit,
    and `rev "$ws/projects/web" origin/main` equal to `rev "$tree/web.git" main`.
 4. **Cannot fast-forward.** `g -C "$ws/projects/api" commit -q --allow-empty -m local`, `push api`, then
-   `run diverged ws fetch`. Expect exit 1, a stderr row `[project/api] error:`, `✗ fetch had errors` on stderr, and
+   `run diverged fetch`. Expect exit 1, a stderr row `[project/api] error:`, `✗ fetch had errors` on stderr, and
    `[project/web]` still reported.
-5. **Standalone.** `push lib`, then `run standalone ws fetch --standalone`: exit 0, `[standalone/lib] up to date`,
-   `origin/main` of `lib` at the pushed commit, and its `HEAD` unchanged. `run all ws fetch --all`: exit 1, a row for
+5. **Standalone.** `push lib`, then `run standalone fetch --standalone`: exit 0, `[standalone/lib] up to date`,
+   `origin/main` of `lib` at the pushed commit, and its `HEAD` unchanged. `run all fetch --all`: exit 1, a row for
    `api`, `web`, and `lib`, with `[project/api] error:`.
-6. **Nothing.** `run nothing ws fetch 'nomatch*/*'` exits 0 with `Nothing to fetch`. `run nothing-json ws fetch
+6. **Nothing.** `run nothing fetch 'nomatch*/*'` exits 0 with `Nothing to fetch`. `run nothing-json fetch
    'nomatch*/*' --json` exits 0 with zero stdout bytes.
-7. **Refusals.** `run both ws fetch --standalone alpha`, `run exclusive ws fetch --standalone --all`, and
-   `run shape ws fetch a/b/c` each exit 1 with zero stdout bytes, and stderr names the fault.
+7. **Refusals.** `run both fetch --standalone alpha`, `run exclusive fetch --standalone --all`, and
+   `run shape fetch a/b/c` each exit 1 with zero stdout bytes, and stderr names the fault.
 8. **Nothing else changed.** `for name in api web lib; do refs "$name" | cmp - "$evidence/$name.pushed"; done` writes
    nothing: each remote holds the refs it had after the setup or the last `push` of the exercise.
 
@@ -3590,7 +3666,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-pull`
 
-Exercises `ws pull` through the built binary: what it integrates, its rows, events, hint, and refusals. Use it when
+Exercises `pull` through the built binary: what it integrates, its rows, events, hint, and refusals. Use it when
 changing the order of a pull, the upstream it chooses, its results, or the command wiring. Component tests cover the
 same contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
 
@@ -3605,25 +3681,25 @@ for name in api web; do
 done
 ```
 
-1. **Fast-forward.** `push api`, then `run ff ws pull`. Expect exit 0, empty stderr, `→ pulling`, one
+1. **Fast-forward.** `push api`, then `run ff pull`. Expect exit 0, empty stderr, `→ pulling`, one
    `[<env>/<repo>] fast_forwarded (+1)` row for each `api` worktree and `up_to_date (+0)` for each `web` one, a blank
    line, and `✓ pull complete`. Both `api` worktrees are at `rev "$tree/api.git" main`.
-2. **Diverged.** `g -C "$ws/alpha/api" commit -q --allow-empty -m local`, `push api`, then `run diverged ws pull
+2. **Diverged.** `g -C "$ws/alpha/api" commit -q --allow-empty -m local`, `push api`, then `run diverged pull
    alpha/api`. Expect exit 1, stderr `[alpha/api] diverged: +1/-1` and `✗ pull had errors`, and on stdout the hint
-   `retry with --merge or --rebase, or resolve with raw git`. `run merged ws pull --merge alpha/api`: exit 0 and
+   `retry with --merge or --rebase, or resolve with raw git`. `run merged pull --merge alpha/api`: exit 0 and
    `merged (+1)`.
-3. **Dirty.** `printf 'mine\n' >"$ws/beta/web/log"`, `push web`, then `run dirty ws pull beta/web`: exit 1, a stderr
+3. **Dirty.** `printf 'mine\n' >"$ws/beta/web/log"`, `push web`, then `run dirty pull beta/web`: exit 1, a stderr
    row `[beta/web] blocked …`, and the file unchanged.
 4. **Lock.** `: >"$ws/projects/api/.git/worktrees/api1/index.lock"`, where `api1` is the git directory of `beta/api`
-   (`g -C "$ws/beta/api" rev-parse --git-dir`), `push api`, then `run lock ws pull '*/api'`. Expect exit 1,
+   (`g -C "$ws/beta/api" rev-parse --git-dir`), `push api`, then `run lock pull '*/api'`. Expect exit 1,
    `[beta/api] error` with git's `index.lock': File exists` after it on stderr, and `alpha/api` still reported. Remove
    the lock.
-5. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone ws pull alpha/web --json`. Expect exit 1, one
+5. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone pull alpha/web --json`. Expect exit 1, one
    `refresh_failed` line naming `web`, then a `repo_synced` line for `alpha/web`, and `pull_completed` with `success`
    false. Move the remote back.
-6. **Standalone.** `push lib`, then `run standalone ws pull --standalone`: exit 0, `[standalone/lib] fast_forwarded
+6. **Standalone.** `push lib`, then `run standalone pull --standalone`: exit 0, `[standalone/lib] fast_forwarded
    (+1)`.
-7. **Refusals.** `run modes ws pull --merge --rebase` and `run scope ws pull --standalone alpha` each exit 1 with zero
+7. **Refusals.** `run modes pull --merge --rebase` and `run scope pull --standalone alpha` each exit 1 with zero
    stdout bytes, and stderr names the fault.
 
 **Success.** Every step has the stated exit, streams, and state. Keep the evidence under `$BLIZZARD_TMPDIR`; nothing
@@ -3631,7 +3707,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-merge`
 
-Exercises `ws merge` through the built binary: what it merges and where, its results, and its refusals. Use it when
+Exercises `merge` through the built binary: what it merges and where, its results, and its refusals. Use it when
 changing how it merges, the selection it makes, its results, or the command wiring. Component tests cover the same
 contract automatically; this exercise checks the built binary against disposable repositories. It needs `jq`.
 
@@ -3673,7 +3749,7 @@ mkdir -p "$ws/.winter"
   printf '[[standalone_repository]]\nname = "lib"\nref = "v1"\n'
   printf '[[standalone_repository]]\nname = "tool"\nref = "main"\n'
 } >"$ws/.winter/config.toml"
-printf '# untouched by ws merge\n' >"$ws/.winter/config.lock"
+printf '# untouched by merge\n' >"$ws/.winter/config.lock"
 cp "$ws/.winter/config.lock" "$evidence/config.lock"
 for name in api web lib tool; do
   g init -q -b main "$tree/seed-$name"
@@ -3720,38 +3796,39 @@ parents() { g -C "$1" log -1 --format=%P | wc -w; }
 ```
 
 1. **Fast-forward.** Note `rev "$ws/beta/api" HEAD` and the same for `beta/web`, then
-   `run ff ws merge '{main}' 'alpha/*'`. Expect exit 0, empty stderr, and stdout `→ merging {main}`,
+   `run ff merge 'alpha/*' '{main}'`. Expect exit 0, empty stderr, and stdout `→ merging {main}`,
    `[alpha/api] fast-forwarded` and `[alpha/web] fast-forwarded` in either order, a blank line, and `✓ merge complete`.
    `alpha/api` is at `rev "$ws/projects/api" main`, `alpha/web` at `rev "$ws/projects/web" trunk`, and both `beta`
    heads are as before.
-2. **JSON.** `advance`, then `run json ws merge '{main}' '*/*' --json`. With `jq -c .` every line parses:
+2. **JSON.** `advance`, then `run json merge '*/*' '{main}' --json`. With `jq -c .` every line parses:
    `merge_started` with `source_ref` `{main}`, four `repo_merged`, then `merge_completed` with `success` true.
-3. **Bad token.** `run typo ws merge '{mian}' '*/*'` exits 1 with zero stdout bytes, and stderr names `{mian}`.
+3. **Bad token.** `run typo merge '*/*' '{mian}'` exits 1 with zero stdout bytes, and stderr names `{mian}`.
 4. **Missing ref.** `g -C "$ws/projects/api" branch side main`, `g -C "$ws/projects/api" checkout -q side`,
-   `commit "$ws/projects/api" side`, `g -C "$ws/projects/api" checkout -q main`, then `run side ws merge side '*/*'`.
+   `commit "$ws/projects/api" side`, `g -C "$ws/projects/api" checkout -q main`, then `run side merge '*/*' side`.
    Expect exit 1, `[alpha/api] fast-forwarded` and `[beta/api] fast-forwarded` on stdout, and on stderr
    `skipped: source ref not found` for `alpha/web` and `beta/web`, then `✗ merge had errors`.
 5. **Diverged.** `g -C "$ws/projects/api" merge -q --ff-only side`, `commit "$ws/projects/api" theirs`, and
-   `commit "$ws/beta/api" mine`. `run diverged ws merge '{main}' beta/api` exits 1 with
+   `commit "$ws/beta/api" mine`. `run diverged merge beta/api '{main}'` exits 1 with
    `[beta/api] diverged: +1/-1` on stderr, and `g -C "$ws/beta/api" rev-parse -q --verify MERGE_HEAD` exits 1.
-   `run merged ws merge '{main}' beta/api --merge` exits 0 and `parents "$ws/beta/api"` is 2. Then
+   `run merged merge beta/api '{main}' --merge` exits 0 and `parents "$ws/beta/api"` is 2. Then
    `commit "$ws/projects/api" clash one`, `commit "$ws/beta/api" clash two`, and
-   `run conflict ws merge '{main}' beta/api --merge`: exit 1, a `diverged:` row, no `MERGE_HEAD`, the head of
+   `run conflict merge beta/api '{main}' --merge`: exit 1, a `diverged:` row, no `MERGE_HEAD`, the head of
    `beta/api` as before the run, and `g -C "$ws/beta/api" status --porcelain` empty.
-6. **No fast-forward.** `run noff ws merge '{main}' alpha/api --no-ff` exits 0 with
+6. **No fast-forward.** `run noff merge alpha/api '{main}' --no-ff` exits 0 with
    `[alpha/api] merged (merge commit created)`, and `parents "$ws/alpha/api"` is 2.
 7. **Pinned.** `g -C "$ws/alpha/api" reset -q --hard main`, `advance`, and note the head of `alpha/web`.
-   `run exclude ws merge '{main}' alpha --exclude-pinned` exits 0 with `[alpha/web] skipped (pinned)`, and `alpha/web`
+   `run exclude merge alpha '{main}' --exclude-pinned` exits 0 with `[alpha/web] skipped (pinned)`, and `alpha/web`
    has not moved. The row is dim on a terminal, and plain here, where stdout is a file. `advance`, note the head of
-   `alpha/api`, and `run only ws merge '{main}' alpha --only-pinned`: exit 0, a row for `alpha/web` alone, and
+   `alpha/api`, and `run only merge alpha '{main}' --only-pinned`: exit 0, a row for `alpha/web` alone, and
    `alpha/api` has not moved.
-8. **Standalones.** Note `rev "$ws/lib" HEAD`, then `run standalone ws merge v1 --standalone`. Expect exit 0,
+8. **Standalones.** Note `rev "$ws/lib" HEAD`, then `run standalone merge --standalone v1`. Expect exit 0,
    `[standalone/lib] held @ v1`, `[standalone/tool] fast-forwarded`, `lib` at the noted commit, `tool` at
    `rev "$ws/tool" v1`, and `cmp "$ws/.winter/config.lock" "$evidence/config.lock"` writes nothing.
-9. **Refusals.** `run none ws merge side`, `run all ws merge side --all`,
-   `run modes ws merge side alpha --ff-only --merge`,
-   `run pinned ws merge side alpha --exclude-pinned --only-pinned`, and
-   `run lone ws merge side --standalone --only-pinned` each exit 1 with zero stdout bytes, and stderr names the fault.
+9. **Refusals.** `run none merge side`, `run all merge side --all`,
+   `run modes merge alpha side --ff-only --merge`,
+   `run pinned merge alpha side --exclude-pinned --only-pinned`, and
+   `run lone merge side --standalone --only-pinned`, and `run extra merge --standalone alpha side` each exit 1
+   with zero stdout bytes, and stderr names the fault.
 10. **Nothing fetched or pushed.** Each remote holds a commit its clone has not seen.
     `tracked | cmp - "$evidence/tracked.refs"` writes nothing, so nothing was fetched, and
     `for name in api web lib tool; do refs "$name" | cmp - "$evidence/$name.refs"; done` writes nothing, so nothing was
@@ -3762,7 +3839,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-status`
 
-Exercises `ws status` through the built binary: its text and document, the markers, the PATTERNS scoping of the exit,
+Exercises `status` through the built binary: its text and document, the markers, the PATTERNS scoping of the exit,
 `--fetch`, its refusals, and the nested workspaces of a nested project. Use it when changing the snapshot, its
 document or text, its exit code, the nested reads, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built binary against disposable
 repositories. It needs `jq`.
@@ -3783,40 +3860,41 @@ revs() {
 revs >"$evidence/revs"
 ```
 
-1. **Clean.** `run clean ws status`: exit 0, empty stderr, and `Env: alpha` and `Env: beta`, each over a
-   `REPO BRANCH UPSTREAM SYNC DIRTY` table with `api` and `web`. `run topic context ws/status` exits 0 and its text
+1. **Clean.** `run clean status`: exit 0, empty stderr, and `Env: alpha` and `Env: beta`, each over a
+   `REPO BRANCH UPSTREAM SYNC DIRTY` table with `api` and `web`. `run topic context status` exits 0 and its text
    agrees with what the steps below show.
-2. **JSON.** `run json ws status --json`: exit 0. `jq -e '.schema_version == 1 and (.environments | length) == 2 and
+2. **JSON.** `run json status --json`: exit 0. `jq -e '.schema_version == 1 and (.environments | length) == 2 and
    .environments[0].extensions == {}' "$evidence/json.stdout"` succeeds, and `jq -c '.environments[].worktrees[] | keys'`
    names, on every row, exactly the 15 required keys of `WorktreeSnapshot` in
    `crates/core/tests/data/ws-status-v1.json`.
 3. **Markers.** `g -C "$ws/alpha/api" checkout -q --detach`; `g -C "$ws/beta/web" checkout -q --orphan fresh &&
    g -C "$ws/beta/web" rm -rqf .`; `g -C "$ws/alpha/web" config branch.alpha.merge refs/heads/nothere`. Then
-   `run markers ws status`: exit 0, with rows holding `(detached)`, `fresh (unborn)`, and `origin/nothere (not
+   `run markers status`: exit 0, with rows holding `(detached)`, `fresh (unborn)`, and `origin/nothere (not
    fetched)`. Restore with `g -C "$ws/alpha/api" checkout -q alpha`, `g -C "$ws/beta/web" checkout -qf beta`, and
    `g -C "$ws/alpha/web" config branch.alpha.merge refs/heads/alpha`.
-4. **Parked.** `g -C "$ws/beta/api" checkout -q -b parked`, then `run parked ws status --json`: the `api` row of `beta`
+4. **Parked.** `g -C "$ws/beta/api" checkout -q -b parked`, then `run parked status --json`: the `api` row of `beta`
    has `branch` `parked`. Restore with `g -C "$ws/beta/api" checkout -q beta`.
 5. **Scoping.** `printf x >"$ws/alpha/api/new"`, `printf x >"$ws/projects/web/stray"`, and
-   `g clone -q "$tree/api.git" "$ws/projects/ghost"`. `run dirty ws status` exits 1, and `run scoped ws status beta`
-   exits 0. `run unscoped-json ws status --json`: `workspace.orphans` names `projects/ghost` and
+   `g clone -q "$tree/api.git" "$ws/projects/ghost"`. `run dirty status` exits 1, and `run scoped status beta`
+   exits 0. `run unscoped-json status --json`: `workspace.orphans` names `projects/ghost` and
    `workspace.drift_undeclared` holds `ghost`. Remove the two files and the clone.
 6. **Fetch.** First, nothing so far has changed a remote or a checkout: for each of `api`, `web`, and `lib`,
    `refs "$name" | cmp - "$evidence/$name.pushed"` writes nothing, and `revs | cmp - "$evidence/revs"` writes nothing.
-   `push api`, then `run nofetch ws status`: `rev "$ws/projects/api" origin/main` has not moved. `run fetch ws status
+   `push api`, then `run nofetch status`: `rev "$ws/projects/api" origin/main` has not moved. `run fetch status
    --fetch`: exit 0, stdout holds `→ fetching`, `[project/api] ok (+1)`, `[project/web] up to date`, and
    `✓ fetch complete` before the tables, and `rev "$ws/projects/api" HEAD` equals `rev "$tree/api.git" main`.
-   `run fetch-json ws status --fetch --json`: every line parses with `jq -c .`, the first is `fetch_started`, and the
+   `run fetch-json status --fetch --json`: every line parses with `jq -c .`, the first is `fetch_started`, and the
    last has `schema_version` 1.
-7. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone ws status --fetch`: exit 1, stderr holds
+7. **Remote gone.** `mv "$tree/web.git" "$tree/web.gone"`, then `run gone status --fetch`: exit 1, stderr holds
    `[project/web] error:` and `✗ fetch had errors`, and stdout still holds the tables. Move it back.
-8. **Refusals.** `run unknown ws status nope` exits 2 with zero stdout bytes, and stderr names `nope`.
-   `run nomatch ws status 'zz*/*'` exits 2 with `no worktrees match: zz*/*` on stderr. `run shape ws status a/b/c` exits
-   1 with zero stdout bytes. Copy `.winter/config.toml` aside and append `[[` to it: `run badcfg ws status` and
-   `run badcfg-fetch ws status --fetch` each exit 1 with zero stdout bytes. Restore the copy.
+8. **Refusals.** `run unknown status nope` exits 2 with zero stdout bytes, and stderr names `nope`.
+   `run nomatch status 'zz*/*'` exits 2 with `no worktrees match: zz*/*` on stderr. `run shape status a/b/c` exits
+   1 with zero stdout bytes. Copy `.winter/config.toml` aside and append `[[` to it: `run badcfg status` and
+   `run badcfg-fetch status --fetch` each exit 1 with zero stdout bytes. Restore the copy.
 
 9. **Nested.** Declare `api` nested, ignore `.winter/` in its worktrees, give each `api` worktree a nested workspace,
-   and put a stand-in `winter` first on the pinned `PATH`. It notes each call and writes the document left in the
+   and put a stand-in for the installed `winter` first on the pinned `PATH`. It notes each delegated `ws status --json`
+   call and writes the document left in the
    directory it runs in, and fails when there is none. In `alpha` the document has a dirty worktree, in `beta` a branch
    with no upstream that is ahead.
 
@@ -3843,16 +3921,16 @@ revs >"$evidence/revs"
    child beta 0 1
    ```
 
-   - `run nested-json ws status --json alpha beta` exits 1, and `jq -c '.environments[].worktrees[] | [.repo, .nested]'`
+   - `run nested-json status --json alpha beta` exits 1, and `jq -c '.environments[].worktrees[] | [.repo, .nested]'`
      gives `alpha`'s `api` the member `{"dirty":true,"env_count":1,"error":null,"unpushed":false}` in some key order,
      `beta`'s the same with `dirty` false and `unpushed` true, and each `web` row `null`.
-   - `run nested ws status alpha beta` exits 1, with the lines `  api (nested): 1 env, dirty` under the table of `alpha`
+   - `run nested status alpha beta` exits 1, with the lines `  api (nested): 1 env, dirty` under the table of `alpha`
      and `  api (nested): 1 env, unpushed` under that of `beta`.
-   - `run nested-unpushed ws status beta` exits 0.
-   - `: >"$evidence/winter-calls"`, then `run nested-web ws status '*/web'` exits 0 and `winter-calls` stays empty.
-   - `rm "$ws/beta/api/.winter/document"`, then `run nested-failed ws status beta` exits 1 with a line starting
+   - `run nested-unpushed status beta` exits 0.
+   - `: >"$evidence/winter-calls"`, then `run nested-web status '*/web'` exits 0 and `winter-calls` stays empty.
+   - `rm "$ws/beta/api/.winter/document"`, then `run nested-failed status beta` exits 1 with a line starting
      ``  api (nested): unreadable — `winter ws status --json` failed``.
-   - `rm "$ws/beta/api/.winter/config.toml"`, empty `winter-calls`, then `run nested-noconfig ws status beta` exits 1
+   - `rm "$ws/beta/api/.winter/config.toml"`, empty `winter-calls`, then `run nested-noconfig status beta` exits 1
      with a line starting `  api (nested): unreadable — nested workspace at` and ending
      `has no .winter/config.toml; refusing to run winter there`, and `winter-calls` stays empty.
 
@@ -3861,7 +3939,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-diff`
 
-Exercises `ws diff` through the built binary: its modes, its text, that its output applies, and its
+Exercises `diff` through the built binary: its modes, its text, that its output applies, and its
 refusals. Use it when changing what it reads or writes, the selection it makes, or its command wiring. Component
 tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
 needs `jq`.
@@ -3879,26 +3957,26 @@ printf 'committed\n' >"$ws/beta/web/README" && g -C "$ws/beta/web" commit -qam c
 printf 'untracked\n' >"$ws/alpha/api/untracked"
 ```
 
-1. **Unstaged.** `run plain ws diff`: exit 0, empty stderr, `=== api ===` and `=== web ===` over diffs of `a/api/README`
+1. **Unstaged.** `run plain diff`: exit 0, empty stderr, `=== api ===` and `=== web ===` over diffs of `a/api/README`
    and `a/web/README`, no environment line, and no `untracked`.
-2. **Staged and branch.** `run staged ws diff --staged`: exit 0, `=== api ===` over one diff, which adds `new file`.
-   `run branch ws diff --branch`: exit 0, `=== web (+1 commit) ===` over one diff, of `a/web/README`.
+2. **Staged and branch.** `run staged diff --staged`: exit 0, `=== api ===` over one diff, which adds `new file`.
+   `run branch diff --branch`: exit 0, `=== web (+1 commit) ===` over one diff, of `a/web/README`.
 3. **Environments.** `g -C "$ws/beta/api" reset -q` and `printf 'more\n' >"$ws/beta/web/README"`, then
-   `run envs ws diff`: `alpha` and `beta` stand above their repositories, with a blank line between the two.
-4. **Apply.** `run patch ws diff alpha --no-headers`, then `cp -r "$ws/alpha" "$tree/copy"`,
+   `run envs diff`: `alpha` and `beta` stand above their repositories, with a blank line between the two.
+4. **Apply.** `run patch diff alpha --no-headers`, then `cp -r "$ws/alpha" "$tree/copy"`,
    `for repo in api web docs; do printf 'fixture\n' >"$tree/copy/$repo/README"; rm "$tree/copy/$repo/.git"; done`, and
    `(cd "$tree/copy" && g apply "$evidence/patch.stdout")`. Expect exit 0, and `README` of `api` and `web` equal to
    those of `alpha`.
-5. **JSON and missing.** `rm -rf "$ws/beta/api"`, then `run json ws diff --json`: exit 0, the missing-on-disk warning
+5. **JSON and missing.** `rm -rf "$ws/beta/api"`, then `run json diff --json`: exit 0, the missing-on-disk warning
    for `beta/api`, and with `jq` `patterns` `["*/*"]`, `mode` `uncommitted`, one result per environment, and `missing`
    naming `beta/api` as `absent`.
-6. **Failure.** `g -C "$ws/alpha/web" update-ref -d refs/remotes/origin/main`, then `run failed ws diff alpha --branch`:
+6. **Failure.** `g -C "$ws/alpha/web" update-ref -d refs/remotes/origin/main`, then `run failed diff alpha --branch`:
    exit 1, zero stdout bytes, and `diff failed for web` on stderr.
-7. **Refusals.** `run both ws diff --staged --branch`, `run shape ws diff a/b/c`, and `run unknown ws diff nope`: each
+7. **Refusals.** `run both diff --staged --branch`, `run shape diff a/b/c`, and `run unknown diff nope`: each
    exits 1 with zero stdout bytes.
 8. **Rename and user settings.** `g -C "$ws/alpha/docs" mv README MOVED`, then
    `g -C "$ws/projects/docs" config color.ui always` and `g -C "$ws/projects/docs" config diff.external true`.
-   `run rename ws diff alpha/docs --staged --no-headers`: exit 0, stdout with no escape character, a deletion of
+   `run rename diff alpha/docs --staged --no-headers`: exit 0, stdout with no escape character, a deletion of
    `a/docs/README` and an addition of `b/docs/MOVED`. `cp -r "$ws/alpha/docs" "$tree/docs"`, then
    `mkdir "$tree/renamed" && mv "$tree/docs" "$tree/renamed/docs"`, `rm "$tree/renamed/docs/.git"`,
    `mv "$tree/renamed/docs/MOVED" "$tree/renamed/docs/README"`, and
@@ -3909,7 +3987,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-push`
 
-Exercises `ws push` through the built binary: what it pushes and where, the local copies it moves, its results, and its
+Exercises `push` through the built binary: what it pushes and where, the local copies it moves, its results, and its
 refusals. Use it when changing what it pushes, the selection it makes, its results, or the command wiring. Component
 tests cover the same contract automatically; this exercise checks the built binary against disposable repositories. It
 needs `jq`.
@@ -3979,44 +4057,44 @@ commit() { date +%N >>"$1/log" && g -C "$1" add log && g -C "$1" commit -qm "${2
 keep
 ```
 
-1. **Nothing.** `run nothing ws push`: exit 0, stdout `No repos with commits to push`.
-2. **No upstream.** `commit "$ws/alpha/api"`, then `run noup ws push alpha`: exit 1, the `api` row reads
-   `no upstream` with ``no upstream — run `winter ws connect` first``, and the last line is
+1. **Nothing.** `run nothing push`: exit 0, stdout `No repos with commits to push`.
+2. **No upstream.** `commit "$ws/alpha/api"`, then `run noup push alpha`: exit 1, the `api` row reads
+   `no upstream` with ``no upstream — run `winter-workspace connect` first``, and the last line is
    `! push had errors or skipped envs`. `same` writes nothing.
-3. **Connect and push.** `run connect ws connect alpha feat/x`, then `run pushed ws push alpha`: exit 0, `api` shows
+3. **Connect and push.** `run connect connect alpha feat/x`, then `run pushed push alpha`: exit 0, `api` shows
    `yes` and `1`, `web` shows `up to date`, and the last line is `✓ push complete`. `rev "$tree/api.git" feat/x`
    equals `rev "$ws/alpha/api" HEAD`. Then `keep`.
-4. **Level.** `run level ws push alpha/api --json`: exit 0, and with `jq` `api` has `status` `up_to_date` and `pushed`
+4. **Level.** `run level push alpha/api --json`: exit 0, and with `jq` `api` has `status` `up_to_date` and `pushed`
    false. `same` writes nothing.
 5. **Local copy.** `g -C "$ws/projects/api" fetch -q origin && g -C "$ws/projects/api" branch -q feat/x origin/feat/x`,
-   then `commit "$ws/alpha/api"` and `run ff ws push alpha/api`: the `LOCAL` column reads `feat/x +1`, and
+   then `commit "$ws/alpha/api"` and `run ff push alpha/api`: the `LOCAL` column reads `feat/x +1`, and
    `rev "$ws/projects/api" feat/x` equals `rev "$tree/api.git" feat/x`. Give the copy a commit of its own:
    `g -C "$ws/projects/api" worktree add -q "$tree/side" feat/x`, `commit "$tree/side" own`, then
    `g -C "$ws/projects/api" worktree remove "$tree/side"`. Note `rev "$ws/projects/api" feat/x`,
-   `commit "$ws/alpha/api"`, and `run sync ws push alpha/api`: exit 0, `yes` beside `feat/x skipped (not in sync)`,
+   `commit "$ws/alpha/api"`, and `run sync push alpha/api`: exit 0, `yes` beside `feat/x skipped (not in sync)`,
    and the copy is where it was.
 6. **Pinned.** `g -C "$ws/projects/docs" config push.default upstream`,
    `g -C "$ws/alpha/docs" branch -q --set-upstream-to=origin/main`, and `commit "$ws/alpha/docs"`. Then
-   `run pinned ws push alpha/docs`: exit 1 and
+   `run pinned push alpha/docs`: exit 1 and
    `! alpha: 1 pinned repo(s) with commits skipped — use --include-pinned or --only-pinned`.
-   `commit "$ws/alpha/web"` and `run beside ws push alpha`: exit 0, with a `docs` row `skipped (pinned)`.
-   `run include ws push alpha/docs --include-pinned`: exit 0, `rev "$tree/docs.git" main` equals
+   `commit "$ws/alpha/web"` and `run beside push alpha`: exit 0, with a `docs` row `skipped (pinned)`.
+   `run include push alpha/docs --include-pinned`: exit 0, `rev "$tree/docs.git" main` equals
    `rev "$ws/alpha/docs" HEAD`, and `LOCAL` reads `main +1`, with `rev "$ws/projects/docs" HEAD` there too. Then
    `printf 'changed\n' >"$ws/projects/docs/README"`, `commit "$ws/alpha/docs"`, and
-   `run dirty ws push alpha/docs --only-pinned`: exit 0 and `main skipped (dirty)`.
-7. **Standalones.** `commit "$ws/lib"`, then `run sa ws push --standalone`: exit 0, `lib` shows `yes` and `1`, `tool`
+   `run dirty push alpha/docs --only-pinned`: exit 0 and `main skipped (dirty)`.
+7. **Standalones.** `commit "$ws/lib"`, then `run sa push --standalone`: exit 0, `lib` shows `yes` and `1`, `tool`
    shows `held`, and `rev "$tree/lib.git" main` equals `rev "$ws/lib" HEAD`. Then `rm -rf "${ws:?}/lib"` and
-   `run sa-missing ws push --standalone --json`: exit 0, the missing-on-disk warning on stderr, and with `jq` `missing`
+   `run sa-missing push --standalone --json`: exit 0, the missing-on-disk warning on stderr, and with `jq` `missing`
    names `lib` as `absent`.
 8. **Unreachable remote.** `printf '#!/bin/sh\nexec sleep 60\n' >"$tree/slow-ssh" && chmod +x "$tree/slow-ssh"`,
    `g -C "$ws/projects/web" remote set-url origin ssh://fixture.invalid/web.git`, `commit "$ws/beta/web"`, and
-   `run connect-beta ws connect beta/web feat/y`. Then `saved=("${pin[@]}")`,
-   `pin+=("GIT_SSH_COMMAND=$tree/slow-ssh" WINTER_GIT_TIMEOUT_S=0.5)`, and `time run slow ws push beta/web`. Expect exit
+   `run connect-beta connect beta/web feat/y`. Then `saved=("${pin[@]}")`,
+   `pin+=("GIT_SSH_COMMAND=$tree/slow-ssh" WINTER_GIT_TIMEOUT_S=0.5)`, and `time run slow push beta/web`. Expect exit
    1, a `failed` row that holds `Timeout:`, two `transient git error` warnings on stderr, and under 15 s. No name is
    resolved: git hands the host to the stand-in. Afterwards `pin=("${saved[@]}")` and
    `g -C "$ws/projects/web" remote set-url origin "$tree/web.git"`.
-9. **Refusals.** `keep`, then `run a ws push --standalone alpha`, `run b ws push --standalone --include-pinned`,
-   `run c ws push --standalone --all`, `run d ws push --include-pinned --only-pinned`, and `run e ws push a/b/c`: each
+9. **Refusals.** `keep`, then `run a push --standalone alpha`, `run b push --standalone --include-pinned`,
+   `run c push --standalone --all`, `run d push --include-pinned --only-pinned`, and `run e push a/b/c`: each
    exits 1 with zero stdout bytes, and stderr names the fault.
 10. **Nothing else changed.** `same` writes nothing: no refusal changed a remote.
 
@@ -4025,7 +4103,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-ws-reset`
 
-Exercises `ws reset` through the built binary: what it moves and leaves, its preview and prompt, its refusals, and its
+Exercises `reset` through the built binary: what it moves and leaves, its preview and prompt, its refusals, and its
 results. Use it when changing the selection it makes, the preflight, the reset, its results, or the command wiring.
 Component tests cover the same contract automatically; this exercise checks the built binary against disposable
 repositories. It needs `jq`.
@@ -4036,7 +4114,7 @@ setup block of [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) does
 then this, in the same shell:
 
 ```bash
-run connect ws connect 'alpha/*' main
+run connect connect 'alpha/*' main
 printf 'local\n' >"$ws/alpha/api/local" && g -C "$ws/alpha/api" add . && g -C "$ws/alpha/api" commit -qm local
 printf 'edited\n' >"$ws/alpha/web/README"
 printf 'staged\n' >"$ws/beta/api/README" && g -C "$ws/beta/api" add README
@@ -4056,39 +4134,83 @@ state >"$evidence/state.before"
 
 `connect.exit` is 0.
 
-1. **Dry run.** `run dry ws reset 'alpha/*' 'origin/{main}' --dry-run </dev/null`. Expect exit 0, empty stderr, no
+1. **Dry run.** `run dry reset 'alpha/*' 'origin/{main}' --dry-run </dev/null`. Expect exit 0, empty stderr, no
    prompt, `alpha/api` and `alpha/web` as `reset` to `origin/main`, a `would reset` line, and a `state` equal to
    `state.before`.
-2. **Declined.** `run declined ws reset 'alpha/*' 'origin/{main}' --hard < <(printf 'n\n')`. Expect exit 1, `aborted`
+2. **Declined.** `run declined reset 'alpha/*' 'origin/{main}' --hard < <(printf 'n\n')`. Expect exit 1, `aborted`
    on stderr, a stdout of `This will hard-reset 2 worktree(s): alpha/api, alpha/web` and then `Continue? [y/N]: `, and a
    `state` equal to `state.before`.
-3. **Refused.** `run refused ws reset 'alpha/*' 'origin/{main}' --hard < <(printf 'y\n')`. Expect exit 1, the prompt,
+3. **Refused.** `run refused reset 'alpha/*' 'origin/{main}' --hard < <(printf 'y\n')`. Expect exit 1, the prompt,
    `alpha/api` as `refused-abandonment` and `alpha/web` as `refused-dirty` on stdout, a stderr that says nothing changed
    and names `--force`, and a `state` equal to `state.before`.
 4. **Forced, JSON.** Note `tip alpha/api` and `tip alpha/web`, then
-   `run forced ws reset 'alpha/*' 'origin/{main}' --hard --force --json </dev/null`. Expect exit 0, empty stderr, and
+   `run forced reset 'alpha/*' 'origin/{main}' --hard --force --json </dev/null`. Expect exit 0, empty stderr, and
    every stdout line parsing with `jq -c .`: `reset_started`, one `repo_reset` for `api` and one for `web`, each `reset`
    with `previous` the noted id, and `reset_completed` with `success` true; no line names `docs`. Both tips are
    `origin/main`, `alpha/web/README` holds `fixture`, `alpha/api/local` is gone, and `get alpha/api branch.alpha.merge`
    is `refs/heads/main`.
-5. **Mixed.** Note `tip beta/api`, then `run mixed ws reset beta/api 'HEAD~0' --mixed </dev/null`. Expect exit 0, no
+5. **Mixed.** Note `tip beta/api`, then `run mixed reset beta/api 'HEAD~0' --mixed </dev/null`. Expect exit 0, no
    prompt, `reset`, and the noted id as the previous commit. `g -C "$ws/beta/api" diff --cached --quiet` exits 0, and
    `beta/api/README` still holds `staged`.
-6. **Ambiguous sha.** `state >"$evidence/state.kept"`, then `run sha ws reset 'beta/*' abc1234 </dev/null`. Expect exit
+6. **Ambiguous sha.** `state >"$evidence/state.kept"`, then `run sha reset 'beta/*' abc1234 </dev/null`. Expect exit
    1, `refused-ambiguous-sha` for `beta/api` and `beta/web`, a stderr that says to target one worktree, and a `state`
    equal to `state.kept`.
-7. **Refusals.** `run both ws reset beta HEAD --soft --hard` and `run one ws reset HEAD`. Each exits 1 with zero stdout
+7. **Refusals.** `run both reset beta HEAD --soft --hard` and `run one reset HEAD`. Each exits 1 with zero stdout
    bytes, stderr names the fault, and a `state` equals `state.kept`.
-8. **Missing ref.** `run missing ws reset 'beta/*' only-api </dev/null`. Expect exit 1, `refused-missing-ref` for
+8. **Missing ref.** `run missing reset 'beta/*' only-api </dev/null`. Expect exit 1, `refused-missing-ref` for
    `beta/web` alone, a stderr that says to fetch, and a `state` equal to `state.kept`.
 
 **Success.** Every step has the stated exit, streams, and state; and after step 8,
 `g -C "$tree/remote.git" show-ref | cmp - "$evidence/remote.before"` exits 0. Keep the evidence under
 `$BLIZZARD_TMPDIR`; nothing outside `$tree` is touched.
 
+### `workspace:manual-env-reset`
+
+Exercises environment-wide preflight, preview, reset and disconnection through `env reset`. Use it when changing the
+`env_reset` domain or its command wiring.
+
+**Setup.** Use a fresh temporary directory outside any real workspace and verify that no ancestor holds `.winter/config.toml`.
+Work only in a new `workspace/` beneath it with a `.winter/config.toml` made for this run.
+Use the [`workspace:manual-ws-connect`](#workspacemanual-ws-connect) fixture and its `run` wrapper, with Git 2.45+
+for `--no-lazy-fetch`. Run `run track connect alpha main`. Commit a new tracked file `new-main` in `$tree/seed`,
+push it to the fixture remote,
+and fetch that local remote into the `api` and `web` source checkouts. Save their local `refs/remotes/origin/main`
+targets. Advance the fixture remote a second time without fetching. Save each worktree's branch, tip, index and file
+state, and local Git configuration and remote-tracking refs under `$evidence`. Leave an unrelated untracked file in
+`alpha/api`, and include its bytes in the snapshots.
+
+1. `run preview env reset alpha --dry-run --json` exits 0 and reports `would-reset` for `api` and `web`, with the
+   saved local targets, and `skipped-pinned` for `docs`. Compare pre- and post-preview snapshots.
+2. Introduce each fault separately in `alpha/web`: edit a tracked file, make an unpublished commit, put an untracked
+   file at `new-main` (repeat with the path ignored), and create a Git index lock in that worktree's admin directory.
+   For each, capture fixture state after introducing the fault, then `run refuse env reset alpha --json` using a
+   distinct label. Expect exit 1, an aborted report with the offending `web` row and `api` unattempted, and identical
+   before/after evidence. Restore the baseline between faults.
+   For a preview-only filter check, configure a local `filter.record.clean` in the fixture that writes a marker
+   under `$evidence` and passes stdin through `cat`. Select it for `README` in the fixture repository's
+   `.git/info/attributes`, then change the size of `alpha/web/README`. Run `run filter env reset alpha --dry-run
+   --json`. Expect exit 1, a filter refusal, and no marker. Remove the attribute and filter before using Git
+   to inspect or restore that file.
+   In a separate fresh run of this local fixture, move the loose blob for `origin/main:new-main` from the `web`
+   clone only into `$evidence` for restoration. Use `g -C "$ws/alpha/web" rev-parse origin/main:new-main` to find
+   its object ID; the first two hex digits name the directory under `$ws/projects/web/.git/objects/`, the
+   remainder names the file. Use a fresh fixture with loose objects if that file is absent.
+   Run `run missing-preview env reset alpha --dry-run --json`
+   and `run missing-apply env reset alpha --json`. Expect exit 1 for both, a refusal naming `new-main`,
+   no move of `api` or `web`, and no retrieval of the missing blob. Restore it before the successful case.
+3. `run reset env reset alpha --json` exits 0. `api` and `web` still have branch `alpha`, with their tips, indexes
+   and tracked files at the saved local `origin/main` commits, and both upstreams removed. The untracked file, pinned
+   `docs`, all `beta` worktrees, the source checkout branches, and all remote-tracking refs are unchanged. Check the
+   remote still has its second advance and neither local ref picked it up. Snapshot the resulting state, then
+   `run repeat env reset alpha`. Check the wrapper's `repeat` exit and streams for success and human output,
+   and compare a fresh snapshot with the post-reset one.
+
+**Success.** Keep the exits, streams, decoded reports, and before/after Git and filesystem evidence. The only changed
+worktrees on success are the eligible worktrees of `alpha`; all refused and previewed runs preserve their inputs.
+
 ### `workspace:manual-ws-clean`
 
-Exercises `ws clean` through the built binary: what it removes and keeps, its preview and prompt, its refusal of a bare
+Exercises `env clean` through the built binary: what it removes and keeps, its preview and prompt, its refusal of a bare
 `--json`, a run that stops, and its results. Use it when changing the selection it makes, the listing, the removal, its
 results, or the command wiring. Component tests cover the same contract automatically; this exercise checks the built
 binary against disposable repositories. It needs `jq`, and a user other than root.
@@ -4120,23 +4242,23 @@ state() {
 state >"$evidence/state.before"
 ```
 
-1. **Dry run.** `run dry ws clean alpha --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, `alpha/api (3)`
+1. **Dry run.** `run dry env clean alpha --dry-run </dev/null`. Expect exit 0, empty stderr, no prompt, `alpha/api (3)`
    with `build/`, `empty/`, and `scratch.txt`, `alpha/web (1)` with `web.txt`, a line that says nothing was removed, no
    mention of `keep.log` or `docs`, and a `state` equal to `state.before`.
-2. **JSON refused.** `run bare ws clean alpha --json </dev/null`. Expect exit 1, zero stdout bytes, a stderr that names
+2. **JSON refused.** `run bare env clean alpha --json </dev/null`. Expect exit 1, zero stdout bytes, a stderr that names
    `--force` and `--dry-run`, and an unchanged `state`.
-3. **Declined.** `run declined ws clean alpha < <(printf 'n\n')` and `run ended ws clean alpha </dev/null`. Each exits
+3. **Declined.** `run declined env clean alpha < <(printf 'n\n')` and `run ended env clean alpha </dev/null`. Each exits
    1 with `aborted` on stderr and a stdout that lists every path per worktree, says the removal cannot be undone, and
    ends with `Continue? [y/N]: `. `state` is unchanged.
-4. **One worktree still asks.** `run one ws clean alpha/web </dev/null`. Expect exit 1, the prompt, and an unchanged
+4. **One worktree still asks.** `run one env clean alpha/web </dev/null`. Expect exit 1, the prompt, and an unchanged
    `state`.
-5. **Forced, JSON.** `run forced ws clean alpha --force --json </dev/null`. Expect exit 0, empty stderr, and every
+5. **Forced, JSON.** `run forced env clean alpha --force --json </dev/null`. Expect exit 0, empty stderr, and every
    stdout line parsing with `jq -c .`: `clean_started` with `dry_run` false, `repo_clean` for `api` with its three
    paths and for `web`, and `clean_completed` with `success` true and `total` 4. The untracked content of `alpha/api`
    and `alpha/web` is gone; `alpha/api/keep.log`, the edit of `alpha/api/README`, and `alpha/docs/docs.txt` remain.
-6. **Nothing to clean, and nothing matched.** `run empty ws clean alpha --force` exits 0 with `Nothing to clean` and no
-   prompt. `run nomatch ws clean 'alpha/nomatch*'` exits 0 with `No worktrees matched: alpha/nomatch*`.
-7. **Stopped.** `run stopped ws clean beta --force </dev/null`. Expect exit 1, a `beta/api` listing that names
+6. **Nothing to clean, and nothing matched.** `run empty env clean alpha --force` exits 0 with `Nothing to clean` and no
+   prompt. `run nomatch env clean 'alpha/nomatch*'` exits 0 with `No worktrees matched: alpha/nomatch*`.
+7. **Stopped.** `run stopped env clean beta --force </dev/null`. Expect exit 1, a `beta/api` listing that names
    `gone.txt`, a stdout that says it stopped on `beta/api` with git's message, that the listed paths are gone for good,
    and that `beta/web` was not reached; `beta/web/kept.txt` remains. Afterwards `chmod 0755 "$ws/beta/api/locked"`.
 
@@ -4146,7 +4268,7 @@ state >"$evidence/state.before"
 
 ### `workspace:manual-ws-checkout`
 
-Exercises `ws checkout` through the built binary: what it moves and tracks, its refusals, `--force` and `--new`, a run
+Exercises `checkout` through the built binary: what it moves and tracks, its refusals, `--force` and `--new`, a run
 that stops, and its results. Use it when changing its checks, its writes, the selection it makes, its results, or the
 command wiring. Component tests cover the same contract automatically; this exercise checks the built binary against
 disposable repositories. It needs `jq`.
@@ -4167,57 +4289,57 @@ rev() { g -C "$ws/$1" rev-parse "$2"; }
 heads() { local wt; for wt in {alpha,beta}/{api,web,docs}; do rev "$wt" HEAD; done; }
 ```
 
-1. **Unknown branch.** `heads >"$evidence/heads.before"`, then `run unknown ws checkout alpha feat/x`. Expect exit 1,
-   the `api` and `web` rows `refused-unknown-branch`, and a last line that names `winter ws fetch` and `--new`.
+1. **Unknown branch.** `heads >"$evidence/heads.before"`, then `run unknown checkout alpha feat/x`. Expect exit 1,
+   the `api` and `web` rows `refused-unknown-branch`, and a last line that names `winter-workspace fetch` and `--new`.
    `heads | cmp - "$evidence/heads.before"` exits 0.
-2. **Adopt.** `g -C "$ws/projects/api" fetch -q origin`, then `run adopt ws checkout alpha feat/x`. Expect exit 0,
+2. **Adopt.** `g -C "$ws/projects/api" fetch -q origin`, then `run adopt checkout alpha feat/x`. Expect exit 0,
    `api` `reset-feature`, `web` `reset-main`, the previous commits of both, and the last line
    `✓ Checked out alpha → feat/x (1 to feature, 1 from main)`. `rev alpha/api HEAD` equals
    `rev alpha/api origin/feat/x`. In `alpha/api` and `alpha/web`, `get` reads `branch.alpha.remote` as `origin`,
    `branch.alpha.merge` as `refs/heads/feat/x`, and `push.default` as `upstream`; in `alpha/docs`
    `branch.alpha.merge` is unset, and its `HEAD` is where it was. The remote's `show-ref` equals `remote.before`.
 3. **Untracked in the way.** `printf 'mine\n' >"$ws/beta/api/added.txt"` and `heads >"$evidence/heads.before"`, then
-   `run blocked ws checkout beta feat/x --json`. Expect exit 1 and, with `jq`, `aborted` true and one row, `api`, with
+   `run blocked checkout beta feat/x --json`. Expect exit 1 and, with `jq`, `aborted` true and one row, `api`, with
    `result` `refused-untracked` and `blocking` `["added.txt"]`. The file still reads `mine`, and
-   `heads | cmp - "$evidence/heads.before"` exits 0. Then `run forced ws checkout beta feat/x --json --force`: exit 0,
+   `heads | cmp - "$evidence/heads.before"` exits 0. Then `run forced checkout beta feat/x --json --force`: exit 0,
    `aborted` false, `missing` `[]`, each row with `previous.head` and `previous.branch` set and `error` and `blocking`
    null, and the file reads `added`.
 4. **Dirty and abandonment.** `printf 'changed\n' >"$ws/alpha/api/README"`,
    `g -C "$ws/alpha/web" commit -q --allow-empty -m work`, and `heads >"$evidence/heads.before"`, then
-   `run refused ws checkout alpha feat/x`. Expect exit 1, `api` `refused-dirty`, `web` `refused-abandonment`, a last
+   `run refused checkout alpha feat/x`. Expect exit 1, `api` `refused-dirty`, `web` `refused-abandonment`, a last
    line that names `--force`, and `heads | cmp - "$evidence/heads.before"` exiting 0. Then
-   `run discard ws checkout alpha feat/x --force`: exit 0, and `README` of `alpha/api` reads `fixture`.
-5. **New and tokens.** `run new ws checkout alpha feat/new --new`: exit 0, every row `reset-main`, and `get` reads
-   `branch.alpha.merge` in `alpha/api` as `refs/heads/feat/new`. `run token ws checkout alpha '{main}'`: exit 0, and it
+   `run discard checkout alpha feat/x --force`: exit 0, and `README` of `alpha/api` reads `fixture`.
+5. **New and tokens.** `run new checkout alpha feat/new --new`: exit 0, every row `reset-main`, and `get` reads
+   `branch.alpha.merge` in `alpha/api` as `refs/heads/feat/new`. `run token checkout alpha '{main}'`: exit 0, and it
    reads `refs/heads/main`.
-6. **Stopped.** `: >"$ws/projects/api/.git/config.lock"`, then `run stopped ws checkout alpha feat/x --json`. Expect
+6. **Stopped.** `: >"$ws/projects/api/.git/config.lock"`, then `run stopped checkout alpha feat/x --json`. Expect
    exit 1 and, with `jq`, `aborted` false, `api` `failed` with `previous` and `error`, and `web` `unattempted` with
    `previous` null. `rev alpha/api HEAD` equals `rev alpha/api origin/feat/x`, while `branch.alpha.merge` still reads
-   `refs/heads/main`. Then `run stopped-text ws checkout alpha feat/x --force`, with `--force` because `api` now holds
+   `refs/heads/main`. Then `run stopped-text checkout alpha feat/x --force`, with `--force` because `api` now holds
    the commit of `feat/x` while it tracks `main`: exit 1, stdout holding `alpha stopped at api`, a line saying `api` is
    on `origin/feat/x` with its old tracking, and `Not attempted: web`. Remove the lock.
-   `run recover-refused ws checkout alpha feat/x` exits 1 with `api` `refused-abandonment`. Then
-   `run recover-connect ws connect alpha/api feat/x` and `run recovered ws checkout alpha feat/x`: both exit 0.
+   `run recover-refused checkout alpha feat/x` exits 1 with `api` `refused-abandonment`. Then
+   `run recover-connect connect alpha/api feat/x` and `run recovered checkout alpha feat/x`: both exit 0.
 7. **Ignored.** `mkdir -p "$ws/projects/api/.git/info"`,
-   `printf 'added.txt\n' >>"$ws/projects/api/.git/info/exclude"`, `run away ws checkout beta '{main}'`,
-   `printf 'mine\n' >"$ws/beta/api/added.txt"`, and `run ignored ws checkout beta feat/x`: exit 0, and the file reads
+   `printf 'added.txt\n' >>"$ws/projects/api/.git/info/exclude"`, `run away checkout beta '{main}'`,
+   `printf 'mine\n' >"$ws/beta/api/added.txt"`, and `run ignored checkout beta feat/x`: exit 0, and the file reads
    `added`.
 8. **Moved, then failed.** `g -C "$ws/alpha/api" commit -q --allow-empty -m local` and note `rev alpha/api HEAD`. Make
    the hook `$ws/projects/api/.git/hooks/post-checkout` an executable `#!/bin/sh` script that runs `exit 1`, then
-   `run hook ws checkout alpha feat/x --force --json`: exit 1 and, with `jq`, `api` `failed` with `previous.head` the
+   `run hook checkout alpha feat/x --force --json`: exit 1 and, with `jq`, `api` `failed` with `previous.head` the
    noted commit, and `web` `unattempted`. `rev alpha/api HEAD` equals `rev alpha/api origin/feat/x`. Remove the hook,
-   then `run hook-connect ws connect alpha/api feat/x` and `run hook-again ws checkout alpha feat/x`: both exit 0.
-9. **Files alone.** `run level ws checkout alpha '{main}'`, `: >"$ws/projects/api/.git/refs/heads/alpha.lock"`, and
-   `run files ws checkout alpha feat/x --json`: exit 1, `api` `failed` with `previous` null, `rev alpha/api HEAD` equal
+   then `run hook-connect connect alpha/api feat/x` and `run hook-again checkout alpha feat/x`: both exit 0.
+9. **Files alone.** `run level checkout alpha '{main}'`, `: >"$ws/projects/api/.git/refs/heads/alpha.lock"`, and
+   `run files checkout alpha feat/x --json`: exit 1, `api` `failed` with `previous` null, `rev alpha/api HEAD` equal
    to `rev alpha/api origin/main`, and `added.txt` in `alpha/api`. Remove the lock, `g -C "$ws/alpha/api" reset -q --hard`,
-   and `run files-again ws checkout alpha feat/x`: exit 0.
+   and `run files-again checkout alpha feat/x`: exit 0.
 10. **Refusals.** `heads >"$evidence/heads.before"`, then:
 
    ```bash
-   run glob ws checkout 'a*' feat/x
-   run unknown-env ws checkout nope feat/x
-   run one ws checkout alpha
-   run name ws checkout alpha feat/x~1 --force
+   run glob checkout 'a*' feat/x
+   run unknown-env checkout nope feat/x
+   run one checkout alpha
+   run name checkout alpha feat/x~1 --force
    heads | cmp - "$evidence/heads.before"
    ```
 
@@ -4228,7 +4350,7 @@ outside `$tree` is touched.
 
 ### `workspace:manual-provision`
 
-Exercises `provision` and `clean` through the built binary: what they run and in which order, their refusals and
+Exercises `provision` and `provision clean` through the built binary: what they run and in which order, their refusals and
 selection, their preview, the handling of shared destructive commands and required services, and what SIGINT does to a
 run. Use it when changing the selection they make, their refusals, how a run is made or interrupted, their results, or
 the command wiring. Component tests cover the same contract automatically, except SIGINT, which
@@ -4294,7 +4416,7 @@ step() {
 4. **Selection.** `step sorted provision beta alpha alpha` exits 0; the log holds the workspace line, then the three
    lines of `alpha`, then the three of `beta`, once each. `step nomatch provision 'zz*'` exits 0 with stdout
    `No environments matched: zz*` and an empty log.
-5. **Missing.** `step typo provision typo` exits 1 with a stderr that names `winter ws init typo`, zero stdout bytes,
+5. **Missing.** `step typo provision typo` exits 1 with a stderr that names `winter-workspace env create typo`, zero stdout bytes,
    and an empty log. `step partial provision alpha typo` exits 1; the log holds the lines of case 1, stdout ends
    with the opening line of `typo`, and stderr says that it does not exist.
 6. **Preview.** `step preview provision alpha --dry-run` exits 0 with an empty log, and its last stdout line is
@@ -4305,7 +4427,12 @@ step() {
    of `resource destroy alpha` and `resource destroy beta` alone, and a stdout that says the workspace-scope handler was
    skipped and names `--name workspace.db`. `step destroy-json provision alpha beta --destroy --stage resource --json`
    has one `handler_warn`, with `notice` `shared_skipped`.
-8. **Clean.** `step clean clean alpha`. Expect exit 0 and a log of `resource clean alpha` alone.
+8. **Clean.** `step clean-refused provision clean alpha` exits 2, names `--confirm-clean` on stderr, and has empty
+   stdout and log. `step clean-preview provision clean alpha --dry-run` exits 0 and previews the handler with an
+   empty log. `step clean provision clean alpha --confirm-clean` exits 0 with a log of `resource clean alpha` alone.
+   Create a fixture environment literally named `clean` by adding `$ws/clean` and appending `clean = 6` to
+   `[env_index]` in `.winter/state.toml`. `step literal provision -- clean` exits 0 with the ordinary apply chain for
+   that environment, including `resource apply clean`; it never logs `resource clean clean`.
 9. **Required service.** A handler that requires a service is declared for this case alone:
 
    ```bash
@@ -4451,7 +4578,7 @@ server reads no configuration of the host, since `HOME` is the fixture's. Each o
 and the line discipline. A person may attach to `drive` with `tmux -L drive attach -t d` from a shell with the same
 `TMUX_TMPDIR` to click and resize by hand; the recorded evidence is the flags and captures below.
 
-The service's launch line runs `winter env alpha --resolve` with the provider's own `PATH`; where that finds no
+The service's launch line runs the installed `winter env alpha --resolve` with the provider's own `PATH`; where that finds no
 `winter`, the pane reports it and the service's command does not start. This method judges only the session, which
 exists either way; `winter` is never the built binary.
 
@@ -4573,7 +4700,7 @@ g -C "$ws/kit" init -q -b main
 g -C "$ws/kit" add .
 g -C "$ws/kit" commit -qm "fixture kit"
 cp "$ws/.winter/config.toml" "$base/config.good"
-run init ws init && run init-alpha ws init alpha && run init-beta ws init beta
+run init setup && run init-alpha env create alpha && run init-beta env create beta
 cat "$evidence"/init*.exit
 cp "$ws/.winter/config.local.toml" "$base/local.good"
 cp "$ws/.claude/agents/kit-rev.md" "$base/claude.staged" || exit 1
@@ -4581,7 +4708,7 @@ cat >"$ws/.winter/config.local.toml" <<'TOML'
 [model_tiers.opus]
 codex = "edited-opus"
 TOML
-run stage-edited ws init
+run stage-edited setup
 test "$(cat "$evidence/stage-edited.exit")" = 0 || exit 1
 cp "$ws/.codex/agents/kit-rev.toml" "$base/codex.staged" || exit 1
 cp "$base/local.good" "$ws/.winter/config.local.toml"
@@ -4595,7 +4722,7 @@ t send-keys -t d -l "cd $(printf %q "$ws")"
 t send-keys -t d Enter
 ```
 
-The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each create the worktrees of `api` and `web`.
+The three `setup` runs exit 0, and `env create alpha` and `env create beta` each create the worktrees of `api` and `web`.
 
 1. **Tabs, details, scrolling, and terminal restoration.** Take a workspace snapshot before the first launch and after
    quitting. Include file names, links, file hashes, and Git index metadata. Use `launch tabs`, then capture `shot tabs-1`.
@@ -4667,7 +4794,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
       `g -C "$ws/alpha/web" rev-parse --path-format=absolute --git-path index.lock` only after confirming it is
       under `$ws`. Press `F`, then `M`; expect Failed with both `alpha/api` divergence and `alpha/web` failure
       in toast and Diagnostics, and unchanged `alpha/web` head. Remove only that fixture lock afterwards.
-     - For the cap, create `extra01` through `extra12` with `run "init-$env" ws init "$env"`; require exit 0 for
+     - For the cap, create `extra01` through `extra12` with `run "init-$env" env create "$env"`; require exit 0 for
       each. Commit once in `alpha/api` and each `$ws/$env/api`, advance and push `seed-api` main, then `F` and `M`.
       Together with `alpha/api` these produce 13 divergences. Expect ten scoped divergence rows and
       `3 additional exceptions`, with all 13 distinct scopes in Diagnostics. The processed count also includes
@@ -4686,7 +4813,7 @@ The three `ws init` runs exit 0, and `ws init alpha` and `ws init beta` each cre
        Diagnostics and require the `alpha/api` entry to contain the Git failure detail, not merely `error`. Check its
        head is unchanged and remove only that fixture lock. Restore tracking.
      - For a dirty branch-pinned standalone, save configuration, add `ref = "main"` to the `lib` standalone entry,
-       and run `ws update` to establish its branch pin before making changes. Modify its tracked `README`, advance and
+       and run `standalone update` to establish its branch pin before making changes. Modify its tracked `README`, advance and
        push `seed-lib` main, and press `P` without autostash. Capture a warning naming `lib` and uncommitted changes,
        not a failed operation; its head and dirty bytes remain unchanged. Restore the fixture file and configuration.
 

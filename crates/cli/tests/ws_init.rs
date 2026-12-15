@@ -12,7 +12,7 @@ use winter_workspace_test_support::{
 
 fn invocation(tree: &TempTree, participant: &str) -> Invocation {
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = ["ws", "init"].map(Into::into).into();
+    invocation.args = ["setup"].map(Into::into).into();
     invocation.env.set("WINTER_TEST_PARTICIPANT", participant);
     invocation
 }
@@ -239,7 +239,7 @@ url = "https://fixture.invalid/api.git"
         .expect("workspace and seeded remote");
     let environment = |name: &str| {
         let mut invocation = invocation(&tree, name);
-        invocation.args.push(name.into());
+        invocation.args = ["env", "create", name].map(Into::into).into();
         invocation
     };
 
@@ -351,7 +351,7 @@ fn the_workspace_hook_reads_the_binary_stdin_and_sees_no_git_prompt_the_invocati
     )
     .expect("executable hook");
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = ["ws", "init"].map(Into::into).into();
+    invocation.args = ["setup"].map(Into::into).into();
     invocation.stdin = b"answer\n".to_vec();
     invocation.env.remove("GIT_TERMINAL_PROMPT");
 

@@ -77,7 +77,7 @@ fn installed_copy_states_are_reported_without_writes() {
         .file("kit/agents/bad.md", b"---\nname: bad\ndescription: bad\nmodel: unknown\n---\n")
         .build().unwrap();
     let check = |expected: [&str; 3]| {
-        let doc = inspect(&tree, &["agents", "--json"]).document("copy states");
+        let doc = inspect(&tree, &["inspect", "agents", "--json"]).document("copy states");
         let rows = doc["agents"].as_array().unwrap();
         for (harness, state) in ["claude", "codex", "opencode"].into_iter().zip(expected) {
             let row = rows
@@ -93,7 +93,7 @@ fn installed_copy_states_are_reported_without_writes() {
         );
     };
     check(["missing"; 3]);
-    let human = inspect(&tree, &["agents"]);
+    let human = inspect(&tree, &["inspect", "agents"]);
     human.assert_succeeded("human missing copies");
     let row = human
         .stdout
@@ -123,7 +123,7 @@ fn installed_copy_states_are_reported_without_writes() {
     check(["in_sync"; 3]);
     std::fs::write(root.join(".codex/agents/kit-rev.toml"), b"edited\n").unwrap();
     check(["in_sync", "stale", "in_sync"]);
-    let human = inspect(&tree, &["agents"]);
+    let human = inspect(&tree, &["inspect", "agents"]);
     human.assert_succeeded("human copy states");
     let row = human
         .stdout
@@ -138,9 +138,12 @@ fn installed_copy_states_are_reported_without_writes() {
 #[test]
 fn document_keeps_provenance_nulls_order_duplicates_and_failed_cells() {
     let tree = fixture("all");
-    let ended = inspect(&tree, &["agents", "--json"]);
+    let ended = inspect(&tree, &["inspect", "agents", "--json"]);
     ended.assert_succeeded("inspection with failed cells");
-    assert_eq!(ended.announced, Some(vec!["agents".to_owned()]));
+    assert_eq!(
+        ended.announced,
+        Some(vec!["inspect".to_owned(), "agents".to_owned()])
+    );
     assert_eq!(ended.stdout.lines().count(), 1);
     let doc: Value = serde_json::from_str(&ended.stdout).expect("one document");
     assert_eq!(doc.as_object().unwrap().len(), 3);
@@ -284,7 +287,7 @@ fn document_keeps_provenance_nulls_order_duplicates_and_failed_cells() {
 #[test]
 fn human_inspection_collapses_duplicate_rows_and_adds_only_the_unmatched_notice() {
     let tree = fixture("all");
-    let ended = inspect(&tree, &["agents"]);
+    let ended = inspect(&tree, &["inspect", "agents"]);
     ended.assert_succeeded("human inspection");
     for text in [
         "Code defaults",
@@ -308,7 +311,7 @@ fn human_inspection_collapses_duplicate_rows_and_adds_only_the_unmatched_notice(
 #[test]
 fn adoption_none_is_empty_and_marks_every_override_unmatched() {
     let tree = fixture("none");
-    let ended = inspect(&tree, &["agents", "--json"]);
+    let ended = inspect(&tree, &["inspect", "agents", "--json"]);
     ended.assert_succeeded("adoption disabled");
     let doc: Value = serde_json::from_str(&ended.stdout).unwrap();
     assert_eq!(doc["agents"], json!([]));
@@ -325,7 +328,7 @@ fn adoption_none_is_empty_and_marks_every_override_unmatched() {
             .stderr
             .contains("overrides matching no installed agent")
     );
-    let human = inspect(&tree, &["agents"]);
+    let human = inspect(&tree, &["inspect", "agents"]);
     human.assert_succeeded("human adoption disabled");
     assert!(human.stdout.contains("(no installed agents)"));
     assert!(human.stderr.contains("aghost, layered, zghost"));
@@ -351,7 +354,8 @@ fn local_tier_and_installed_effort_only_override_keep_distinct_provenance() {
         )
         .build()
         .unwrap();
-    let doc = inspect(&tree, &["agents", "--json"]).document("local tier and effort override");
+    let doc =
+        inspect(&tree, &["inspect", "agents", "--json"]).document("local tier and effort override");
     let tier = doc["tiers"]
         .as_array()
         .unwrap()
@@ -431,7 +435,7 @@ fn invalid_utf8_warns_and_continues_while_nested_agents_are_excluded() {
         )
         .build()
         .unwrap();
-    let ended = inspect(&tree, &["agents", "--json"]);
+    let ended = inspect(&tree, &["inspect", "agents", "--json"]);
     ended.assert_succeeded("invalid UTF-8 leaves other agents available");
     assert_eq!(
         ended.stderr,
@@ -462,7 +466,10 @@ fn unknown_model_tier_vendor_is_a_config_error_without_writes() {
         .config("[model_tiers]\nopus = { unknown_vendor = \"model\" }\n")
         .build()
         .unwrap();
-    for args in [&["agents"][..], &["agents", "--json"][..]] {
+    for args in [
+        &["inspect", "agents"][..],
+        &["inspect", "agents", "--json"][..],
+    ] {
         let ended = inspect(&tree, args);
         let winter_workspace_core::Termination::Config(error) =
             ended.wrote_nothing(1, "unknown tier vendor")
@@ -487,7 +494,10 @@ fn invalid_configuration_is_refused_without_a_document_or_any_write() {
     ] {
         let tree = TempTree::new().unwrap();
         WorkspaceBuilder::new(&tree).config(config).build().unwrap();
-        for args in [&["agents"][..], &["agents", "--json"][..]] {
+        for args in [
+            &["inspect", "agents"][..],
+            &["inspect", "agents", "--json"][..],
+        ] {
             let ended = inspect(&tree, args);
             assert!(matches!(
                 ended.wrote_nothing(1, "invalid model configuration"),

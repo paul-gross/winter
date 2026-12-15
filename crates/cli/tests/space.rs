@@ -11,7 +11,7 @@ fn success_prints_exact_path_from_pinned_home() {
         .build()
         .expect("workspace");
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
-    invocation.args = vec!["space".into(), "scores".into()];
+    invocation.args = vec!["inspect".into(), "path".into(), "scores".into()];
     let ended = invoke(invocation).expect("runs");
     assert_eq!(ended.exit, Exit::Code(0));
     assert_eq!(
@@ -42,7 +42,7 @@ fn invalid_kinds_precede_workspace_and_configuration_errors() {
         ] {
             let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
             invocation.cwd = cwd.clone();
-            invocation.args = vec!["space".into(), kind.into()];
+            invocation.args = vec!["inspect".into(), "path".into(), kind.into()];
             let ended = invoke(invocation).expect("runs");
             assert_eq!(ended.exit, Exit::Code(1), "{kind:?}");
             assert!(ended.stdout.is_empty());
@@ -53,7 +53,7 @@ fn invalid_kinds_precede_workspace_and_configuration_errors() {
     }
     let mut invocation = tree.invocation(Path::new(env!("CARGO_BIN_EXE_winter-workspace")));
     invocation.cwd = bad;
-    invocation.args = vec!["space".into(), "scores".into()];
+    invocation.args = vec!["inspect".into(), "path".into(), "scores".into()];
     let ended = invoke(invocation).expect("runs");
     assert_eq!(ended.exit, Exit::Code(1));
     assert!(ended.stdout.is_empty());

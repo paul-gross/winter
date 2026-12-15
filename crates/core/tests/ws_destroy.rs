@@ -1,4 +1,4 @@
-//! `ws destroy` through its command, against the host's git in fixture workspaces: what it selects and in
+//! `env destroy` through its command, against the host's git in fixture workspaces: what it selects and in
 //! which order, what it refuses before doing anything, when it asks, and how a run over several environments
 //! ends.
 
@@ -52,7 +52,7 @@ fn state(tree: &TempTree) -> String {
 }
 
 fn destroy(tree: &TempTree, arguments: &[&str], stdin: &str) -> Ended {
-    InProcess::new(&[&["ws", "destroy"], arguments].concat())
+    InProcess::new(&[&["env", "destroy"], arguments].concat())
         .cwd(&tree.workspace_dir())
         .pinned(&tree.env())
         .stdin(stdin.as_bytes())
@@ -465,7 +465,7 @@ fn a_stdout_that_cannot_be_written_ends_the_run_with_the_later_environments_unat
 
     // `--force` asks nothing, so the first write is the first event of `alpha`. The handle would take every
     // later one, so only the ending of the run keeps `beta`.
-    let ended = InProcess::new(&["ws", "destroy", "alpha", "beta", "--force"])
+    let ended = InProcess::new(&["env", "destroy", "alpha", "beta", "--force"])
         .cwd(&tree.workspace_dir())
         .pinned(&tree.env())
         .run_with_stdout(&mut RefusesOnce::default());

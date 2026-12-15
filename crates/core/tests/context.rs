@@ -141,10 +141,10 @@ fn the_dashboard_topic_serves_agent_view_navigation_refresh_and_init_guidance() 
     let (_, agent) = stdout.split_once("### Agent view").expect("agent view");
     let (agent, _) = agent.split_once("### Diagnostics").expect("next section");
     for text in [
-        "`winter-workspace agents`",
+        "`winter-workspace inspect agents`",
         "`[stale]` or `[missing]`",
         "`r` reread",
-        "`I` runs `winter-workspace ws init` with no arguments",
+        "`I` runs `winter-workspace setup` with no arguments",
         "non-interactive",
         "empty stdin and `GIT_TERMINAL_PROMPT=0`",
         "waits for the run to finish",
@@ -196,6 +196,13 @@ fn an_unknown_topic_ends_as_a_context_error_with_nothing_on_stdout() {
         "../x",
         "",
         "workspace/context",
+        "ws",
+        "ws/index",
+        "agents",
+        "graph",
+        "space",
+        "clean",
+        "setup/walkthrough",
     ] {
         for json in [false, true] {
             let mut args = vec!["context", id];
@@ -244,54 +251,54 @@ fn a_workspace_whose_configuration_does_not_parse_changes_nothing_and_prints_the
 }
 
 #[test]
-fn the_setup_topic_lists_exactly_its_five_leaves() {
-    let document = InProcess::new(&["context", "setup", "--json"])
+fn the_guide_topic_lists_exactly_its_five_leaves() {
+    let document = InProcess::new(&["context", "guide", "--json"])
         .run()
-        .document("setup");
+        .document("guide");
 
     assert_eq!(
         document["next"],
         serde_json::json!([
-            "setup/walkthrough",
-            "setup/contributing",
-            "setup/project-setup",
-            "setup/service-discovery",
-            "setup/service-orchestration"
+            "guide/walkthrough",
+            "guide/contributing",
+            "guide/project-setup",
+            "guide/service-discovery",
+            "guide/service-orchestration"
         ])
     );
 }
 
 #[test]
-fn the_setup_walkthrough_names_init_then_repo_add_then_ws_init() {
-    let stdout = printed(&["setup/walkthrough"]);
+fn the_walkthrough_names_init_then_repo_add_then_setup() {
+    let stdout = printed(&["guide/walkthrough"]);
 
     let at = |command: &str| {
         stdout
             .find(&format!("`winter-workspace {command}"))
             .unwrap_or_else(|| panic!("no {command}"))
     };
-    let (init, add, reconcile) = (at("init`"), at("repo add "), at("ws init`"));
+    let (init, add, reconcile) = (at("init`"), at("repo add "), at("setup`"));
     assert!(init < add && add < reconcile, "{init} {add} {reconcile}");
 }
 
 #[test]
-fn the_setup_walkthrough_refers_to_service_discovery_where_it_records_the_services() {
-    let stdout = printed(&["setup/walkthrough"]);
+fn the_walkthrough_refers_to_service_discovery_where_it_records_the_services() {
+    let stdout = printed(&["guide/walkthrough"]);
 
     let (_, step) = stdout
         .split_once("Record the application's services")
         .expect("the step that records the services");
     let step = step.split("\n## ").next().expect("the step's body");
     assert!(
-        step.contains("`winter-workspace context setup/service-discovery`"),
+        step.contains("`winter-workspace context guide/service-discovery`"),
         "{step}"
     );
 }
 
-/// The lines of `setup/service-orchestration` that are the entry of `backend`.
+/// The lines of `guide/service-orchestration` that are the entry of `backend`.
 fn backend_lines(backend: &str) -> Vec<String> {
     let entry = format!("- `{backend}`:");
-    printed(&["setup/service-orchestration"])
+    printed(&["guide/service-orchestration"])
         .lines()
         .filter(|line| line.starts_with(&entry))
         .map(str::to_owned)
@@ -300,7 +307,7 @@ fn backend_lines(backend: &str) -> Vec<String> {
 
 #[test]
 fn service_orchestration_describes_the_docker_provider() {
-    let stdout = printed(&["setup/service-orchestration"]);
+    let stdout = printed(&["guide/service-orchestration"]);
 
     assert!(stdout.contains("## Docker"), "{stdout}");
     assert!(
@@ -314,7 +321,7 @@ fn service_orchestration_describes_the_docker_provider() {
 
 #[test]
 fn service_orchestration_describes_the_process_compose_provider() {
-    let stdout = printed(&["setup/service-orchestration"]);
+    let stdout = printed(&["guide/service-orchestration"]);
 
     assert_eq!(
         backend_lines("process-compose"),
@@ -336,7 +343,7 @@ fn service_orchestration_describes_the_process_compose_provider() {
 
 #[test]
 fn service_orchestration_describes_the_tmux_provider() {
-    let stdout = printed(&["setup/service-orchestration"]);
+    let stdout = printed(&["guide/service-orchestration"]);
 
     assert_eq!(
         backend_lines("tmux"),
@@ -385,8 +392,8 @@ fn the_service_topics_say_docker_process_compose_and_tmux_are_built_in() {
 }
 
 #[test]
-fn the_ws_init_topic_names_the_context_file_its_adoption_mode_and_the_legacy_file() {
-    let stdout = printed(&["ws/init"]);
+fn the_setup_topic_names_the_context_file_its_adoption_mode_and_the_legacy_file() {
+    let stdout = printed(&["setup"]);
 
     for name in ["AGENTS.winter.md", "adopt_extensions", "CLAUDE.winter.md"] {
         assert!(stdout.contains(name), "{name}: {stdout}");
@@ -394,8 +401,8 @@ fn the_ws_init_topic_names_the_context_file_its_adoption_mode_and_the_legacy_fil
 }
 
 #[test]
-fn the_ws_prune_topic_names_the_declared_excludes() {
-    let stdout = printed(&["ws/prune"]);
+fn the_prune_topic_names_the_declared_excludes() {
+    let stdout = printed(&["prune"]);
 
     assert!(stdout.contains("[excludes]"), "{stdout}");
 }

@@ -1,4 +1,4 @@
-//! `ws disconnect`: the upstream removed from each selected worktree of a fixture workspace.
+//! `disconnect`: the upstream removed from each selected worktree of a fixture workspace.
 
 use std::path::PathBuf;
 
@@ -53,7 +53,7 @@ impl Fixture {
     }
 
     fn disconnect(&self, args: &[&str]) -> Ended {
-        InProcess::new(&[&["ws", "disconnect"], args].concat())
+        InProcess::new(&[&["disconnect"], args].concat())
             .cwd(&self.root)
             .pinned(&self.tree.env())
             .run()
@@ -122,7 +122,7 @@ fn each_upstream_is_removed_and_a_pinned_worktree_keeps_its_own() {
     assert_eq!(
         fixture
             .disconnect(&["alpha", "--json"])
-            .document("ws disconnect"),
+            .document("disconnect"),
         document()
     );
 

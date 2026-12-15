@@ -9,6 +9,14 @@ use clap::ArgMatches;
 
 use crate::termination::{InternalError, Termination};
 
+/// Full invocation from the registry, or just the node name in isolated argument tests.
+pub(crate) fn invocation(command: &clap::Command) -> String {
+    command
+        .get_bin_name()
+        .unwrap_or_else(|| command.get_name())
+        .to_owned()
+}
+
 /// The parsed arguments hold no value of the asked type under `id`.
 #[derive(Debug, thiserror::Error)]
 #[error("the parsed arguments hold no value for '{id}'")]

@@ -97,11 +97,11 @@ fn a_command_that_writes_a_document_ends_as_its_stdout_decides() {
         let (stderr, exit) = run(
             &tree,
             &workspace.root,
-            &["ws", "index", "feature-x", "--json"],
+            &["env", "index", "feature-x", "--json"],
             fault,
         );
 
-        assert_ending(fault, &stderr, exit, &format!("ws index under {fault:?}"));
+        assert_ending(fault, &stderr, exit, &format!("env index under {fault:?}"));
     }
 }
 

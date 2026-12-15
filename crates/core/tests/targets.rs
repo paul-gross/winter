@@ -48,7 +48,7 @@ fn a_missing_standalone_is_warned_and_left_out_in_declaration_order() {
     );
     assert_eq!(
         String::from_utf8(err).expect("utf-8"),
-        "warning: standalone/zeta — missing on disk (run `winter ws init`)\n\
+        "warning: standalone/zeta — missing on disk (run `winter-workspace setup`)\n\
          warning: standalone/plain — not a git repository\n"
     );
 }

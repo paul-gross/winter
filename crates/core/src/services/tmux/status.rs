@@ -436,7 +436,7 @@ fn port_base(s: &[(String, String)], scope: &str) -> Option<i64> {
 }
 
 /// The port `service` declares, when it names one in `1..=65535`.
-fn ports(service: &ServiceDecl, base: Option<i64>) -> Vec<u16> {
+pub(super) fn ports(service: &ServiceDecl, base: Option<i64>) -> Vec<u16> {
     let port = match service.port.as_ref() {
         None => None,
         Some(Port::Literal(port)) => Some(*port),

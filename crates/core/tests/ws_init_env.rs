@@ -1,4 +1,4 @@
-//! `ws init <env>` through its public command, with isolated repositories and pinned children.
+//! `env create <env>` through its public command, with isolated repositories and pinned children.
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
@@ -33,7 +33,7 @@ fn setup(name: &str) -> String {
 }
 
 fn init(tree: &TempTree, name: &str) -> Ended {
-    InProcess::in_tree(tree, &["ws", "init", name, "--json"]).run()
+    InProcess::in_tree(tree, &["env", "create", name, "--json"]).run()
 }
 
 fn of<'a>(events: &'a [Value], repo: &str) -> Vec<&'a Value> {
@@ -104,8 +104,8 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
     let tree = fixture(&[setup("api"), setup("web")].concat(), &["api", "web"]);
 
     let first = init(&tree, "alpha");
-    assert_eq!(first.announced, Some(vec!["ws".into(), "init".into()]));
-    let rows = first.events(0, "ws init <env>");
+    assert_eq!(first.announced, Some(vec!["env".into(), "create".into()]));
+    let rows = first.events(0, "env create <env>");
 
     completed(&rows, "alpha", true);
     assert_eq!(
@@ -144,7 +144,7 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
     );
     let metadata = fs::metadata(path(&tree, EXCLUDE)).expect("exclude metadata");
 
-    let again = init(&tree, "alpha").events(0, "ws init <env>");
+    let again = init(&tree, "alpha").events(0, "env create <env>");
 
     completed(&again, "alpha", true);
     assert_eq!(again.len(), 10, "{again:?}");
@@ -166,7 +166,7 @@ fn an_environment_is_created_and_a_repeat_only_reruns_its_commands() {
 fn text_rows_name_the_target_and_each_step() {
     let tree = fixture(&setup("api"), &["api"]);
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "alpha"]).run();
+    let ended = InProcess::in_tree(&tree, &["env", "create", "alpha"]).run();
 
     assert!(matches!(ended.termination, Termination::Success));
     assert_eq!(ended.stderr, "");
@@ -235,7 +235,7 @@ fn a_full_band_creates_nothing() {
     let tree = fixture(&config, &["api"]);
     state(&tree, "[env_index]\na = 3\nb = 4\n");
 
-    let rows = init(&tree, "beta").events(1, "ws init <env>");
+    let rows = init(&tree, "beta").events(1, "env create <env>");
 
     completed(&rows, "beta", false);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -285,7 +285,7 @@ fn a_moved_alias_is_reported_before_the_state_file_changes() {
             written: Vec::new(),
         };
 
-        let mut ended = InProcess::in_tree(&tree, &["ws", "init", "alpha", "--json"])
+        let mut ended = InProcess::in_tree(&tree, &["env", "create", "alpha", "--json"])
             .run_with_stdout(&mut output);
 
         assert_eq!(output.seen.as_deref(), Some(OFF), "refuse = {refuse}");
@@ -300,7 +300,7 @@ fn a_moved_alias_is_reported_before_the_state_file_changes() {
             continue;
         }
         ended.stdout = String::from_utf8(output.written).expect("UTF-8 events");
-        let rows = ended.events(0, "ws init <env>");
+        let rows = ended.events(0, "env create <env>");
         assert_eq!(
             rows[1],
             json!({
@@ -334,13 +334,13 @@ fn a_state_file_that_does_not_parse_ends_the_run_with_nothing_created() {
 fn a_missing_source_checkout_fails_that_project_alone() {
     let tree = fixture(&[setup("api"), setup("web")].concat(), &["web"]);
 
-    let rows = init(&tree, "alpha").events(1, "ws init <env>");
+    let rows = init(&tree, "alpha").events(1, "env create <env>");
 
     completed(&rows, "alpha", false);
     assert_eq!(
         errors(&rows, "api"),
         [format!(
-            "source checkout missing at {}. Run `winter ws init` first.",
+            "source checkout missing at {}. Run `winter-workspace setup` first.",
             path(&tree, "projects/api").display()
         )]
     );
@@ -355,7 +355,7 @@ fn a_directory_that_cannot_be_made_fails_the_target_and_keeps_the_index() {
     let tree = fixture(&setup("api"), &["api"]);
     fs::write(path(&tree, "alpha"), "a file\n").expect("a file where the directory goes");
 
-    let rows = init(&tree, "alpha").events(1, "ws init <env>");
+    let rows = init(&tree, "alpha").events(1, "env create <env>");
 
     completed(&rows, "alpha", false);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -380,7 +380,7 @@ fn the_upstream_the_siblings_agree_on_is_inferred() {
         track(&tree, name, "feature");
     }
 
-    let rows = init(&tree, "alpha").events(0, "ws init <env>");
+    let rows = init(&tree, "alpha").events(0, "env create <env>");
 
     assert_eq!(
         kinds(&rows, "docs"),
@@ -405,7 +405,7 @@ fn siblings_that_disagree_infer_nothing() {
         track(&tree, name, branch);
     }
 
-    let rows = init(&tree, "alpha").events(0, "ws init <env>");
+    let rows = init(&tree, "alpha").events(0, "env create <env>");
 
     assert_eq!(kinds(&rows, "docs"), ["worktree_created"]);
 }
@@ -424,7 +424,7 @@ fn neither_a_worktree_of_this_run_nor_a_pinned_one_votes() {
     add_worktree(&tree, "web");
     track(&tree, "web", "pinned");
 
-    let rows = init(&tree, "alpha").events(0, "ws init <env>");
+    let rows = init(&tree, "alpha").events(0, "env create <env>");
 
     assert_eq!(kinds(&rows, "api"), ["worktree_created"]);
     assert_eq!(kinds(&rows, "docs"), ["worktree_created"]);
@@ -451,7 +451,7 @@ fn what_is_no_worktree_of_the_project_has_no_vote() {
             );
         }
 
-        let rows = init(&tree, "alpha").events(1, "ws init <env>");
+        let rows = init(&tree, "alpha").events(1, "env create <env>");
 
         assert_eq!(kinds(&rows, "api"), ["repo_error"], "foreign = {foreign}");
         for name in ["web", "docs"] {
@@ -482,7 +482,7 @@ fn a_sibling_whose_tracking_cannot_be_read_fails_the_target_and_stops_nothing() 
         ),
     );
 
-    let rows = init(&tree, "alpha").events(1, "ws init <env>");
+    let rows = init(&tree, "alpha").events(1, "env create <env>");
 
     completed(&rows, "alpha", false);
     let failures = errors(&rows, "api");

@@ -1,4 +1,4 @@
-//! The environments present, as `ws list` reports them: each with its index, path, and feature branch.
+//! The environments present, as `env list` reports them: each with its index, path, and feature branch.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

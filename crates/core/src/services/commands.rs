@@ -12,9 +12,7 @@ use super::dispatch::{
     CellOutcome, CellResult, DispatchError, DispatchPorts, Dispatched, PatternParts, Verb, dispatch,
 };
 use super::observe::{Collected, Readiness, ReadyRule, await_ready, collect_status};
-use super::provider::{
-    Backend, Health, ProviderFailure, ServiceStatus, State, StatusDocument, Target,
-};
+use super::provider::{Backend, ProviderFailure, ServiceStatus, StatusDocument, Target};
 use super::{ProviderIndex, ReadDeclared, active, catalog, declared_index};
 use crate::diagnostics::{self, Diagnostics};
 use crate::output;
@@ -451,8 +449,8 @@ fn as_json(document: &StatusDocument) -> Value {
 fn service_json(service: &ServiceStatus) -> Value {
     json!({
         "name": service.name,
-        "state": state(service.state),
-        "health": health(service.health),
+        "state": service.state.as_str(),
+        "health": service.health.as_str(),
         "ports": service.ports,
         "handle": service.handle,
         "log_path": service.log_path,
@@ -482,8 +480,8 @@ fn as_text(document: &StatusDocument) -> String {
                 let ports: Vec<String> = service.ports.iter().map(u16::to_string).collect();
                 vec![
                     service.name.clone(),
-                    state(service.state).to_owned(),
-                    health(service.health).to_owned(),
+                    service.state.as_str().to_owned(),
+                    service.health.as_str().to_owned(),
                     if ports.is_empty() {
                         "-".to_owned()
                     } else {
@@ -504,29 +502,13 @@ fn as_text(document: &StatusDocument) -> String {
     blocks.join("\n")
 }
 
-fn state(state: State) -> &'static str {
-    match state {
-        State::Running => "running",
-        State::Stopped => "stopped",
-        State::Unknown => "unknown",
-    }
-}
-
-fn health(health: Health) -> &'static str {
-    match health {
-        Health::Healthy => "healthy",
-        Health::Unhealthy => "unhealthy",
-        Health::Unknown => "unknown",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use super::super::provider::{Declared, EnvStatus};
+    use super::super::provider::{Declared, EnvStatus, Health, State};
     use super::super::testing::{
         Fixture, LOOKUP, Lookup, NoLookup, Recorded, RecordingProvider, STATE, Script, declaring,
         env_service, failure, owned, shown, succeeding, workspace_service,
@@ -1814,11 +1796,11 @@ mod tests {
     #[test]
     fn every_state_and_health_is_its_lowercase_name() {
         assert_eq!(
-            [State::Running, State::Stopped, State::Unknown].map(state),
+            [State::Running, State::Stopped, State::Unknown].map(State::as_str),
             ["running", "stopped", "unknown"]
         );
         assert_eq!(
-            [Health::Healthy, Health::Unhealthy, Health::Unknown].map(health),
+            [Health::Healthy, Health::Unhealthy, Health::Unknown].map(Health::as_str),
             ["healthy", "unhealthy", "unknown"]
         );
     }

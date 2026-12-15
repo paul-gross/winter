@@ -1,4 +1,4 @@
-//! `ws init --all` through its public command, with isolated repositories and pinned children.
+//! `setup --all` through its public command, with isolated repositories and pinned children.
 use std::fs;
 use std::io::{self, Write};
 
@@ -29,13 +29,13 @@ fn unclonable(kind: &str, name: &str) -> String {
 }
 
 fn create(tree: &TempTree, env: &str) {
-    InProcess::in_tree(tree, &["ws", "init", env, "--json"])
+    InProcess::in_tree(tree, &["env", "create", env, "--json"])
         .run()
-        .events(0, "ws init <env>");
+        .events(0, "env create <env>");
 }
 
 fn all(tree: &TempTree) -> Ended {
-    InProcess::in_tree(tree, &["ws", "init", "--all", "--json"]).run()
+    InProcess::in_tree(tree, &["setup", "--all", "--json"]).run()
 }
 
 /// The events on the stdout of a run that may also have written warnings.
@@ -193,7 +193,7 @@ fn each_registry_finding_is_warned_once_before_the_first_environment() {
     )
     .expect("a state file");
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all"]).run();
+    let ended = InProcess::in_tree(&tree, &["setup", "--all"]).run();
 
     assert!(
         matches!(ended.termination, Termination::Success),
@@ -378,7 +378,7 @@ fn a_refused_event_ends_the_run_and_no_later_environment_is_attempted() {
     create(&tree, "alpha");
     create(&tree, "beta");
 
-    let ended = InProcess::in_tree(&tree, &["ws", "init", "--all", "--json"])
+    let ended = InProcess::in_tree(&tree, &["setup", "--all", "--json"])
         .run_with_stdout(&mut ClosesAtAlpha::default());
 
     assert!(

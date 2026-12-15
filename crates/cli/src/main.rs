@@ -545,10 +545,10 @@ mod tests {
 
     fn usage() -> Termination {
         Termination::Usage(Box::new(UsageError::Parse {
-            command_path: vec!["ws".to_owned(), "index".to_owned()],
+            command_path: vec!["env".to_owned(), "index".to_owned()],
             usage: Usage {
-                line: "Usage: winter-workspace ws index [OPTIONS] <NAME>".to_owned(),
-                help_command: "winter-workspace ws index --help".to_owned(),
+                line: "Usage: winter-workspace env index [OPTIONS] <NAME>".to_owned(),
+                help_command: "winter-workspace env index --help".to_owned(),
             },
             fault: ParseFault::UnknownOption {
                 name: "--nope".to_owned(),
