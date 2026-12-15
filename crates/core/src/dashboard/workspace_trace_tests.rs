@@ -71,6 +71,7 @@ fn workspace_refresh_uses_the_dashboard_workspace_root() {
         launch: config_load::load(&files, Path::new("/ws")).expect("workspace"),
         history: History::default(),
         notices: Notices::default(),
+        plugins: crate::dashboard::plugins::PluginRegistry::empty(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let ports = SharedPorts {

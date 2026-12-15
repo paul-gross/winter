@@ -43,11 +43,8 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
-#[allow(
-    dead_code,
-    reason = "the declaration decoder precedes the registry that reads it"
-)]
-mod plugin_manifest;
+pub(crate) mod plugin_manifest;
+pub(crate) mod plugins;
 mod programs;
 mod services;
 mod tabs;
@@ -147,6 +144,7 @@ fn open_session(
         Ok(map) => map,
         Err(error) => return Termination::Config(Box::new(error)).into(),
     };
+    let plugins = plugins::resolve_plugins(cx.files, cx.homes, &launch);
     cx.panics.hold();
     let terminal = match cx.terminal.open() {
         Ok(terminal) => terminal,
@@ -164,6 +162,7 @@ fn open_session(
         launch,
         history: History::default(),
         notices: Notices::default(),
+        plugins,
         clock: Clock::new(cx.host, cx.local_offset),
     };
     if session.launch.config.debug_logger_test {
@@ -872,6 +871,9 @@ pub(crate) struct Session<'h> {
     pub init: agents::init::InitRun,
     pub history: History,
     pub notices: Notices,
+    /// The plugin sources found at launch. Nothing rebuilds it.
+    #[allow(dead_code, reason = "the inventory view reads the registry")]
+    pub plugins: plugins::PluginRegistry,
     pub clock: Clock<'h>,
 }
 

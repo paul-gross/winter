@@ -63,6 +63,7 @@ pub enum Contribution {
     Retraction,
     Context,
     Hooks,
+    Dashboard,
     Doctor,
     Lint,
     Requires,
@@ -94,9 +95,13 @@ pub fn adopts(mode: AdoptExtensions, extension: &Extension, contribution: Contri
                     All => true,
                 }
         }
-        (Contribution::Hooks | Contribution::Doctor | Contribution::Lint, Membership::Adopted) => {
-            mode != Off && manifest
-        }
+        (
+            Contribution::Hooks
+            | Contribution::Dashboard
+            | Contribution::Doctor
+            | Contribution::Lint,
+            Membership::Adopted,
+        ) => mode != Off && manifest,
         (Contribution::Requires, Membership::Adopted) => manifest,
         _ => false,
     }
@@ -270,13 +275,14 @@ mod tests {
         AdoptExtensions::Winter,
         AdoptExtensions::All,
     ];
-    const KINDS: [Contribution; 9] = [
+    const KINDS: [Contribution; 10] = [
         Contribution::Skills,
         Contribution::Agents,
         Contribution::ExcludeGlobs,
         Contribution::Retraction,
         Contribution::Context,
         Contribution::Hooks,
+        Contribution::Dashboard,
         Contribution::Doctor,
         Contribution::Lint,
         Contribution::Requires,
@@ -300,6 +306,7 @@ mod tests {
             }
             for kind in [
                 Contribution::Hooks,
+                Contribution::Dashboard,
                 Contribution::Doctor,
                 Contribution::Lint,
             ] {

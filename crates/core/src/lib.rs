@@ -129,6 +129,12 @@ pub use config_model::{
     Nested, Ports, ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository,
     Vendor, VendorModel, Workspace, WorkspaceConfig, space_dir,
 };
+pub use dashboard::plugin_manifest::{Failure as PluginFailure, FileFailure as PluginFileFailure};
+pub use dashboard::plugins::{
+    AdoptionRefusal, GrantFault, GrantStatus, MIGRATION_GUIDE, PluginAction, PluginLegacy,
+    PluginRegistry, PluginSource, Recheck, RecordProblem, RestartReason, SourceKind, SourceState,
+    Unusable, resolve_plugins,
+};
 pub use dashboard::terminal::{
     Key, KeyCode, Modifiers, OpenError, OpenTerminal, Terminal, TerminalEvent,
 };

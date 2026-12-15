@@ -27,6 +27,7 @@ fn draw(tables: Tables, width: u16) -> Buffer {
         launch: config_load::load(&files, Path::new("/ws")).unwrap(),
         history: History::default(),
         notices: Notices::default(),
+        plugins: crate::dashboard::plugins::PluginRegistry::empty(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let mut view = AgentView {

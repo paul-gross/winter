@@ -91,6 +91,7 @@ fn exercise(name: &str, implicit: bool, selected: usize, expected: &str) {
         launch,
         history: History::default(),
         notices: Notices::default(),
+        plugins: crate::dashboard::plugins::PluginRegistry::empty(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let ports = SharedPorts {

@@ -1129,6 +1129,7 @@ mod tests {
             launch: launch.clone(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1183,6 +1184,7 @@ mod tests {
             launch: launch.clone(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
@@ -1270,6 +1272,7 @@ mod tests {
             launch: launch.clone(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
@@ -1366,6 +1369,7 @@ mod tests {
             launch: launch.clone(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1521,6 +1525,7 @@ mod tests {
             launch: launch.clone(),
             history: History::default(),
             notices: Notices::default(),
+            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1638,6 +1643,7 @@ mod tests {
                 launch: launch.clone(),
                 history: History::default(),
                 notices: Notices::default(),
+                plugins: crate::dashboard::plugins::PluginRegistry::empty(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
             let kind = match name {
@@ -1707,6 +1713,7 @@ mod tests {
                 launch: launch.clone(),
                 history: History::default(),
                 notices: Notices::default(),
+                plugins: crate::dashboard::plugins::PluginRegistry::empty(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
             let mut screen = StandaloneDetail::for_target(
