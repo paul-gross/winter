@@ -48,6 +48,3 @@ stdout = "json-lines"
 
 [[step]]
 args = ["doctor"]
-
-[compare]
-message_text = ["/message"]

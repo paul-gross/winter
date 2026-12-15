@@ -564,7 +564,7 @@ fn a_comparison_rule_that_relaxes_nothing_is_reported_as_a_malformed_scenario() 
     let stage = Stage::new("echo plain");
     stage.scenario(
         ID,
-        &format!("{ONE_STEP}[compare]\nmessage_text = [\"/message\"]\n"),
+        &format!("{ONE_STEP}[[compare.fan_out]]\ntypes = [\"progress\"]\nkey = \"/repo\"\n"),
     );
 
     let outcome = stage.run(&[ID]);
@@ -572,7 +572,7 @@ fn a_comparison_rule_that_relaxes_nothing_is_reported_as_a_malformed_scenario() 
     assert_eq!(outcome.code, 1, "{outcome:?}");
     assert!(
         outcome.report.contains(&format!(
-            "refused {ID}: the scenario {ID} is malformed at the comparison rule `message_text /message`"
+            "refused {ID}: the scenario {ID} is malformed at the comparison rule `fan_out progress`"
         )),
         "{outcome:?}"
     );

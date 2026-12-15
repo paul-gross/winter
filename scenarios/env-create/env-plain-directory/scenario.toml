@@ -14,9 +14,6 @@ files = { "README.md" = "api fixture\n" }
 remote = "api"
 path = "projects/api"
 
-[compare]
-message_text = ["/error"]
-
 [[step]]
 args = ["env", "create", "alpha", "--json"]
 stdout = "json-lines"

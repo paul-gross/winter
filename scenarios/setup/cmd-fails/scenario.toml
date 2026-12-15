@@ -17,9 +17,6 @@ name = "web"
 message = "Initial web"
 files = { "README.md" = "web fixture\n" }
 
-[compare]
-message_text = ["/error"]
-
 [[compare.fan_out]]
 types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
 key = "/repo"

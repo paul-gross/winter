@@ -14,9 +14,6 @@ files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix =
 remote = "kit"
 path = "kit"
 
-[compare]
-message_text = ["/error"]
-
 [[step]]
 args = ["setup", "--json"]
 stdout = "json-lines"

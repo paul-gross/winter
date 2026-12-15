@@ -210,7 +210,6 @@ pub struct Step {
 /// The comparison rules of a scenario.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compare {
-    pub message_text: Vec<String>,
     pub git_config_ignore: Vec<String>,
     pub fan_out: Vec<FanOut>,
     pub files: Vec<FileRule>,
@@ -692,10 +691,7 @@ fn parse_description(text: &str, dir: &Path) -> Result<Description, InvalidKey> 
         return Err(top.invalid("step", "a scenario has at least one [[step]]"));
     }
 
-    let compare = match top.section(
-        "compare",
-        &["message_text", "git_config_ignore", "fan_out", "file"],
-    )? {
+    let compare = match top.section("compare", &["git_config_ignore", "fan_out", "file"])? {
         Some(section) => parse_compare(&section)?,
         None => Compare::default(),
     };
@@ -892,7 +888,6 @@ fn parse_compare(section: &Section<'_>) -> Result<Compare, InvalidKey> {
         })
         .collect::<Result<_, _>>()?;
     Ok(Compare {
-        message_text: section.strs("message_text")?,
         git_config_ignore: section.strs("git_config_ignore")?,
         fan_out,
         files,

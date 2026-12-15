@@ -13,5 +13,3 @@ stdout = "json-lines"
 [[step]]
 args = ["lint", "api", "--json", "--show-ignored"]
 stdout = "json-lines"
-[compare]
-message_text = ["/message"]

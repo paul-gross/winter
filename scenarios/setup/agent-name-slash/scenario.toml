@@ -10,9 +10,6 @@ name = "kit"
 message = "Initial kit"
 files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix = \"kit\"\n", "index.md" = "# Kit\n", "agents/rev.md" = "---\nname: a/b\ndescription: Reviews a change\nmodel: sonnet\n---\n\nReview the change.\n" }
 
-[compare]
-message_text = ["/detail"]
-
 [[step]]
 args = ["setup", "--json"]
 stdout = "json-lines"

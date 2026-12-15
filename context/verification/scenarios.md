@@ -53,7 +53,7 @@ are:
 | `[[fixture.checkout]]`, `[[fixture.worktree]]`    | clones of a remote and worktrees of a checkout                         |
 | `[[fixture.git]]`                                 | a raw git call, after everything above                                 |
 | `[[step]]`                                        | `args`, `cwd`, `stdin`, `stdout`, `env`                                |
-| `[compare]`                                       | `message_text`, `git_config_ignore`                                    |
+| `[compare]`                                       | `git_config_ignore`                                                    |
 | `[[compare.fan_out]]`                             | JSON event `types` whose order across `key` partitions is not compared |
 | `[[compare.file]]`                                | a glob `path`, a `mode`, and a `reason`                                |
 | `[[stub]]`                                        | a recording program on the step's `PATH`                               |
@@ -72,12 +72,11 @@ What a reader would not guess:
   scenario malformed and nothing runs.
 - A `[[stub]]` call leaves `calls/<nnn>.json`, numbered in start order within the step, with the program, argv, cwd, and
   the declared `env` variables that were set. Its stdin is stored but never compared.
-- A step's `PATH` holds no `winter`, so a nested call that gets past its refusal fails to start and can look exactly
-  like the refusal. Prove which refusal was made with a crate test, as `crates/cli/tests/nested.rs` does.
-- `message_text` lists JSON pointers (`*` matches any one key or index) whose string's text is not compared.
-- Every comparison rule must relax something: a `message_text` pointer, fan-out, or file rule that does not read or
-  matches nothing fails the comparison, and bless refuses the scenario. Remove a rule that no longer applies. A
-  `git_config_ignore` key that no repository has is the exception.
+- A step's `PATH` holds no `winter-workspace`, so a nested call that gets past its refusal fails to start and can look
+  exactly like the refusal. Prove which refusal was made with a crate test, as `crates/cli/tests/nested.rs` does.
+- Every comparison rule must relax something: a fan-out or file rule that does not read or matches nothing fails the
+  comparison, and bless refuses the scenario. Remove a rule that no longer applies. A `git_config_ignore` key that no
+  repository has is the exception.
 
 ### Seeding an earlier run
 
@@ -174,9 +173,8 @@ recorded and observed values as a unified diff. The first lines of each failing 
 
 Replay compares the exit code, the parsed JSON, the tree listing, files under the [file comparison](#file-comparison)
 rules, and the git state. It never compares stderr or stdout as text, so a message there never fails replay, but a
-string inside compared JSON does unless a `message_text` pointer names it. The tree listing keeps only whether a file
-has an execute bit. A failing `--json` run that prints nothing stores an empty `stdout.json`, as `repo-remove/not-found`
-does.
+string inside compared JSON does. The tree listing keeps only whether a file has an execute bit. A failing `--json` run
+that prints nothing stores an empty `stdout.json`, as `repo-remove/not-found` does.
 
 ## Keep the tree
 

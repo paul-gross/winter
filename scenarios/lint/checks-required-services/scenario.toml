@@ -20,6 +20,3 @@ start = "main"
 [[step]]
 args = ["lint", "alpha", "--json"]
 stdout = "json-lines"
-
-[compare]
-message_text = ["/message", "/remediation"]

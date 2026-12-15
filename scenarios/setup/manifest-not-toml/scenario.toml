@@ -21,6 +21,3 @@ exit = 0
 [[step]]
 args = ["setup", "--json"]
 stdout = "json-lines"
-
-[compare]
-message_text = ["/error"]

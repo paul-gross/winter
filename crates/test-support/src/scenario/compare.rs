@@ -15,7 +15,7 @@
 //!   is neither `~0` nor `~1`, a path that is no confined relative path or no glob, a fan-out without a
 //!   type or with a type another fan-out lists, a configuration key git could not have written, is one
 //!   difference of [`Dimension::Malformed`] whose subject is the key, and nothing else is compared;
-//! - a rule that relaxes nothing, a message-text pointer no string of the recorded output is at, a fan-out
+//! - a rule that relaxes nothing, a fan-out
 //!   no recorded value has a type of, a file rule that decides the mode of no path either side lists, is
 //!   one difference in the dimension the rule would have relaxed, without a step.
 //!
@@ -49,8 +49,7 @@
 //! its `stdout.json`, an object whose one member is a string at `$text` stands for such a line, as the
 //! form stores it. Under `json` no value stands for a line.
 //!
-//! A pointer of `message_text` is read against each value of the stream, and `*` in it stands for any one
-//! key or index, so a key that is `*` cannot be named alone. The `key` of a fan-out is a plain pointer.
+//! The `key` of a fan-out is a plain pointer.
 //! The values of a fan-out run that lack the key, or hold it twice, form one partition.
 //!
 //! The subject of a difference in a value is its pointer, the empty pointer for the value as a whole; in
@@ -306,14 +305,6 @@ pub fn stale_record(meta: &Meta, environment: &str, description: &str) -> Vec<Di
     .collect()
 }
 
-/// One token of a message-text pointer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
-    /// `*`: any one key or index.
-    Any,
-    Key(String),
-}
-
 /// One fan-out of a scenario, read.
 #[derive(Clone, Debug)]
 struct FanOut {
@@ -334,8 +325,6 @@ enum Segment {
 /// The comparison rules of a scenario, read.
 #[derive(Clone, Debug, Default)]
 struct Rules {
-    /// Each pointer as it is written, and its tokens.
-    message_text: Vec<(String, Vec<Token>)>,
     fan_out: Vec<FanOut>,
     /// Each glob as it is written, its segments, and the mode of the paths it matches.
     files: Vec<(String, Vec<Segment>, FileMode)>,
@@ -355,24 +344,6 @@ impl Rules {
             });
         };
         let mut rules = Self::default();
-
-        for pointer in &compare.message_text {
-            match pointer_tokens(pointer) {
-                Ok(tokens) => {
-                    let tokens = tokens.into_iter().map(|token| match token.as_str() {
-                        "*" => Token::Any,
-                        _ => Token::Key(token),
-                    });
-                    rules.message_text.push((pointer.clone(), tokens.collect()));
-                }
-                Err(reason) => refuse(
-                    "message_text",
-                    pointer,
-                    "[compare]".to_owned(),
-                    reason.to_owned(),
-                ),
-            }
-        }
 
         for key in &compare.git_config_ignore {
             let written = key.contains('.') && !key.contains(['=', '\n', '\r']);
@@ -427,13 +398,6 @@ impl Rules {
         }
     }
 
-    /// Whether a message-text pointer matches the place `path` of a value.
-    fn is_message_text(&self, path: &[String]) -> bool {
-        self.message_text
-            .iter()
-            .any(|(_, tokens)| matches_pointer(tokens, path))
-    }
-
     /// The fan-out that lists `name`, the type of a value.
     fn fan_out_of(&self, name: &str) -> Option<usize> {
         self.fan_out
@@ -475,15 +439,6 @@ fn pointer(path: &[String]) -> String {
     path.iter()
         .map(|token| format!("/{}", token.replace('~', "~0").replace('/', "~1")))
         .collect()
-}
-
-/// Whether `tokens`, a message-text pointer, names the place `path`.
-fn matches_pointer(tokens: &[Token], path: &[String]) -> bool {
-    tokens.len() == path.len()
-        && tokens.iter().zip(path).all(|(token, at)| match token {
-            Token::Any => true,
-            Token::Key(key) => key == at,
-        })
 }
 
 /// The segments of the glob `path`, or why it is none: a segment is empty, `.`, or `..`, none of which a
@@ -893,6 +848,8 @@ fn member<'v>(value: &'v Json, key: &str) -> Option<&'v Json> {
         .map(|(_, value)| value)
 }
 
+/// The value `tokens` walk to from `value`: an array element by plain decimal index, an object member by name, or
+/// none where a step does not resolve.
 fn at<'v>(value: &'v Json, tokens: &[String]) -> Option<&'v Json> {
     tokens.iter().try_fold(value, |value, token| match value {
         Json::Array(items) => {
@@ -984,7 +941,6 @@ fn subject(
 struct Comparison {
     rules: Rules,
     toml_by_extension: bool,
-    message_text_used: Vec<bool>,
     fan_out_used: Vec<bool>,
     files_used: Vec<bool>,
     found: Vec<Difference>,
@@ -994,7 +950,6 @@ impl Comparison {
     fn new(rules: Rules, toml_by_extension: bool) -> Self {
         Self {
             toml_by_extension,
-            message_text_used: vec![false; rules.message_text.len()],
             fan_out_used: vec![false; rules.fan_out.len()],
             files_used: vec![false; rules.files.len()],
             found: Vec::new(),
@@ -1025,16 +980,6 @@ impl Comparison {
             let unused = used.iter().enumerate().filter(|(_, used)| !**used);
             unused.map(|(index, _)| index).collect()
         };
-        for index in unused(&self.message_text_used) {
-            let pointer = self.rules.message_text[index].0.clone();
-            self.report(
-                Dimension::Json,
-                None,
-                format!("message_text {pointer}"),
-                "no string of the recorded output is at the pointer",
-                "the rule relaxes nothing",
-            );
-        }
         for index in unused(&self.fan_out_used) {
             let types = self.rules.fan_out[index].types.join(", ");
             self.report(
@@ -1135,11 +1080,6 @@ impl Comparison {
             }
         };
 
-        for item in &recorded {
-            if let Item::Document(value) = item {
-                self.mark_message_text(&mut Vec::new(), value);
-            }
-        }
         let single = recorded.len() == 1 && observed.len() == 1;
         let (recorded_parts, observed_parts) = (self.parts(&recorded), self.parts(&observed));
         for part in &recorded_parts {
@@ -1174,34 +1114,6 @@ impl Comparison {
                     self.report(Dimension::Json, Some(step), subject, r, o);
                 }
             }
-        }
-    }
-
-    /// Marks every message-text pointer that a string of `value`, a recorded value, is at.
-    fn mark_message_text(&mut self, path: &mut Vec<String>, value: &Json) {
-        match value {
-            Json::Text(_) => {
-                for (index, (_, tokens)) in self.rules.message_text.iter().enumerate() {
-                    if matches_pointer(tokens, path) {
-                        self.message_text_used[index] = true;
-                    }
-                }
-            }
-            Json::Array(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    path.push(index.to_string());
-                    self.mark_message_text(path, item);
-                    path.pop();
-                }
-            }
-            Json::Object(members) => {
-                for (key, member) in members {
-                    path.push(key.clone());
-                    self.mark_message_text(path, member);
-                    path.pop();
-                }
-            }
-            Json::Null | Json::Bool(_) | Json::Number(_) => {}
         }
     }
 
@@ -1336,7 +1248,7 @@ impl Comparison {
             (Json::Null, Json::Null) => {}
             (Json::Bool(a), Json::Bool(b)) if a == b => {}
             (Json::Number(a), Json::Number(b)) if same_number(a, b) => {}
-            (Json::Text(a), Json::Text(b)) if a == b || self.rules.is_message_text(path) => {}
+            (Json::Text(a), Json::Text(b)) if a == b => {}
             (Json::Array(a), Json::Array(b)) => {
                 for index in 0..a.len().max(b.len()) {
                     path.push(index.to_string());

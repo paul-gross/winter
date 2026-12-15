@@ -57,7 +57,6 @@ stdout = "json"
 env = { WINTER_LOG_LEVEL = "debug" }
 
 [compare]
-message_text = ["/warnings/*"]
 git_config_ignore = ["core.fsmonitor"]
 
 [[compare.fan_out]]
@@ -203,7 +202,6 @@ fn a_description_with_every_key_parses_to_its_values() {
     );
 
     let compare = &scenario.compare;
-    assert_eq!(compare.message_text, ["/warnings/*"]);
     assert_eq!(compare.git_config_ignore, ["core.fsmonitor"]);
     let [fan_out] = &compare.fan_out[..] else {
         panic!("one fan-out: {:?}", compare.fan_out)

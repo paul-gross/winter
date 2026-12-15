@@ -48,6 +48,3 @@ start = "main"
 [[step]]
 args = ["env", "clean", "alpha", "--force", "--json"]
 stdout = "json-lines"
-
-[compare]
-message_text = ["/failure/message"]

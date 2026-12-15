@@ -763,52 +763,6 @@ fn a_repository_or_block_that_one_side_lacks_is_a_difference_of_the_repositories
     );
 }
 
-fn message_text(pointers: &[&str]) -> Compare {
-    Compare {
-        message_text: pointers
-            .iter()
-            .map(|pointer| (*pointer).to_owned())
-            .collect(),
-        ..Compare::default()
-    }
-}
-
-#[test]
-fn a_string_at_a_message_text_pointer_equals_any_string_and_nothing_else() {
-    let rules = || message_text(&["/warnings/*", "/error/message"]);
-    let recorded = r#"{"warnings": ["alpha is dirty", "beta is behind"], "error": {"message": "failed", "code": "E1"}}"#;
-    let found = |observed: &str| compared_output(StdoutMode::Json, rules(), recorded, observed);
-
-    assert_eq!(
-        found(r#"{"warnings": ["other", ""], "error": {"message": "broke", "code": "E1"}}"#),
-        []
-    );
-    let number =
-        found(r#"{"warnings": ["other", 7], "error": {"message": "broke", "code": "E1"}}"#);
-    assert_eq!(named(&number), [(Dimension::Json, Some(1), "/warnings/1")]);
-    assert_eq!(
-        (number[0].recorded.as_str(), number[0].observed.as_str()),
-        ("\"beta is behind\"", "7")
-    );
-    // A string beside the pointer, and one more or one less under it, are compared as ever.
-    let beside = found(r#"{"warnings": ["a", "b"], "error": {"message": "failed", "code": "E2"}}"#);
-    assert_eq!(named(&beside), [(Dimension::Json, Some(1), "/error/code")]);
-    let fewer = found(r#"{"warnings": ["a"], "error": {"message": "failed", "code": "E1"}}"#);
-    assert_eq!(named(&fewer), [(Dimension::Json, Some(1), "/warnings/1")]);
-    let deeper =
-        found(r#"{"warnings": [["a"], "b"], "error": {"message": "failed", "code": "E1"}}"#);
-    assert_eq!(named(&deeper), [(Dimension::Json, Some(1), "/warnings/0")]);
-
-    // Without the rule the text is compared.
-    let plain = compared_output(
-        StdoutMode::Json,
-        Compare::default(),
-        r#"{"warnings": ["a"]}"#,
-        r#"{"warnings": ["b"]}"#,
-    );
-    assert_eq!(named(&plain), [(Dimension::Json, Some(1), "/warnings/0")]);
-}
-
 fn fan_out(types: &[&str], key: &str) -> Compare {
     Compare {
         fan_out: vec![FanOut {
@@ -955,14 +909,10 @@ fn the_partitions_of_a_fan_out_run_are_a_set_and_each_is_in_order() {
 #[test]
 fn a_rule_that_does_not_read_is_malformed_and_nothing_else_is_compared() {
     let both = |first: Compare, second: Compare| Compare {
-        message_text: first.message_text,
         fan_out: [first.fan_out, second.fan_out].concat(),
         ..Compare::default()
     };
     for (rules, subject, written) in [
-        (message_text(&["warnings/*"]), "message_text", "warnings/*"),
-        (message_text(&["/a", "*"]), "message_text", "*"),
-        (message_text(&["/a~2"]), "message_text", "/a~2"),
         (fan_out(&[], "/repo"), "types", "[]"),
         (fan_out(&["progress"], "repo"), "key", "repo"),
         (
@@ -1035,14 +985,6 @@ fn a_rule_that_relaxes_nothing_is_a_difference() {
     let output = r#"{"warnings": [], "count": 3, "error": {"message": "failed"}}"#;
     let found = |rules: Compare| compared_output(StdoutMode::Json, rules, output, output);
 
-    assert_eq!(found(message_text(&["/error/message"])), []);
-    for pointer in ["/warnings/*", "/count", "/error", "/nothing", ""] {
-        let subject = format!("message_text {pointer}");
-        assert_eq!(
-            named(&found(message_text(&[pointer]))),
-            [(Dimension::Json, None, subject.as_str())]
-        );
-    }
     assert_eq!(
         named(&found(fan_out(&["progress", "result"], "/repo"))),
         [(Dimension::Json, None, "fan_out progress, result")]
@@ -1071,14 +1013,11 @@ fn a_rule_that_relaxes_nothing_is_a_difference() {
     // A rule of the JSON output in a scenario whose steps print text relaxes nothing.
     let text = compared_output(
         StdoutMode::Text,
-        message_text(&["/error/message"]),
+        fan_out(&["progress"], "/repo"),
         output,
         output,
     );
-    assert_eq!(
-        named(&text),
-        [(Dimension::Json, None, "message_text /error/message")]
-    );
+    assert_eq!(named(&text), [(Dimension::Json, None, "fan_out progress")]);
 }
 
 #[test]

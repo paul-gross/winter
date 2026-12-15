@@ -29,9 +29,6 @@ env = [
   "WINTER_PORT_BASE",
 ]
 
-[compare]
-message_text = ["/error"]
-
 [[compare.fan_out]]
 types = ["repo_action", "repo_error", "cmd_started", "cmd_output_line", "cmd_completed"]
 key = "/repo"
