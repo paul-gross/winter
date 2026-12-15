@@ -43,7 +43,7 @@ log
     227d2427772fb465c87489fad40366f5b6c434f4  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial good
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -53,7 +53,7 @@ head
 refs
     refs/heads/main 792f54331ee03e8e156a11328956338bdfe2d835  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD 792f54331ee03e8e156a11328956338bdfe2d835
     branch refs/heads/main
     
@@ -73,7 +73,7 @@ log
     792f54331ee03e8e156a11328956338bdfe2d835  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Workspace root
 
 repository
-    ws/bad
+    workspace/bad
     kind: main
 dot-git
     directory
@@ -85,7 +85,7 @@ refs
     refs/remotes/origin/HEAD c1a22cda304a60e03e563ca841175c0c6cbc7010  refs/remotes/origin/main
     refs/remotes/origin/main c1a22cda304a60e03e563ca841175c0c6cbc7010  
 worktrees
-    worktree <ROOT>/ws/bad
+    worktree <ROOT>/workspace/bad
     HEAD c1a22cda304a60e03e563ca841175c0c6cbc7010
     branch refs/heads/main
     
@@ -111,7 +111,7 @@ log
     c1a22cda304a60e03e563ca841175c0c6cbc7010  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial bad
 
 repository
-    ws/good
+    workspace/good
     kind: main
 dot-git
     directory
@@ -123,7 +123,7 @@ refs
     refs/remotes/origin/HEAD 227d2427772fb465c87489fad40366f5b6c434f4  refs/remotes/origin/main
     refs/remotes/origin/main 227d2427772fb465c87489fad40366f5b6c434f4  
 worktrees
-    worktree <ROOT>/ws/good
+    worktree <ROOT>/workspace/good
     HEAD 227d2427772fb465c87489fad40366f5b6c434f4
     branch refs/heads/main
     

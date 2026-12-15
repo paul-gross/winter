@@ -2,11 +2,11 @@ f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
 d home
 d home/.config
 d remotes
-d ws
-d ws/.git
-d ws/.winter
-f - 535d54de64112dddfe0e8a73b19043df2c807795 ws/.winter/config.toml
-d ws/ext
-l ws/ext/a -> b
-l ws/ext/b -> a
-l ws/ext/c -> a
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 535d54de64112dddfe0e8a73b19043df2c807795 workspace/.winter/config.toml
+d workspace/ext
+l workspace/ext/a -> b
+l workspace/ext/b -> a
+l workspace/ext/c -> a

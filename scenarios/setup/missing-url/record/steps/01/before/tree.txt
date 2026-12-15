@@ -3,7 +3,7 @@ d home
 d home/.config
 d remotes
 d remotes/web.git
-d ws
-d ws/.git
-d ws/.winter
-f - 5fc3e64d5ee2ebeb166314faa089b6b109051bed ws/.winter/config.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 5fc3e64d5ee2ebeb166314faa089b6b109051bed workspace/.winter/config.toml

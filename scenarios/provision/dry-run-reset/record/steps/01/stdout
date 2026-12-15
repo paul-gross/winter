@@ -1,7 +1,7 @@
 Resetting 'alpha': resource
 
 [resource]
-would reset: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource reset (cwd=<ROOT>/ws/alpha)
+would reset: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource reset (cwd=<ROOT>/workspace/alpha)
 
 Done.
 Commands run through sh -c with the caller's permissions; a working directory is where a command starts, not a limit on what it can reach.

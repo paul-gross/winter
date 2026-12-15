@@ -8,7 +8,7 @@ use winter_workspace_test_support::TempTree;
 #[test]
 fn a_name_is_known_by_the_registry_or_by_a_directory_under_the_root() {
     let tree = TempTree::new().expect("an isolated tree");
-    let root = tree.root().join("ws");
+    let root = tree.root().join("workspace");
     std::fs::create_dir(root.join("loose")).expect("a directory");
     symlink(root.join("loose"), root.join("linked")).expect("a link");
     symlink(root.join("absent"), root.join("dangling")).expect("a dangling link");

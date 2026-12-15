@@ -3,12 +3,12 @@ d home
 d home/.config
 d remotes
 d remotes/kit.git
-d ws
-d ws/.git
-d ws/.winter
-f - 2419dc33e587b86ec1deb450ae400294ef0e65cc ws/.winter/config.toml
-d ws/kit
-d ws/kit/.git
-f - 610e49ee971e580db3dc71618eb6061aed0cdc63 ws/kit/index.md
-f - fc71015945ea0e00ffa89a01eb42bf32d3271f3a ws/kit/winter-ext.toml
-f x 6f4e1bce1d06637329389f019af9fc43b47bde2b ws/kit/workspace-hook
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 2419dc33e587b86ec1deb450ae400294ef0e65cc workspace/.winter/config.toml
+d workspace/kit
+d workspace/kit/.git
+f - 610e49ee971e580db3dc71618eb6061aed0cdc63 workspace/kit/index.md
+f - fc71015945ea0e00ffa89a01eb42bf32d3271f3a workspace/kit/winter-ext.toml
+f x 6f4e1bce1d06637329389f019af9fc43b47bde2b workspace/kit/workspace-hook

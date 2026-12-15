@@ -5,12 +5,12 @@ d remotes
 d remotes/api.git
 d remotes/root.git
 d remotes/tools.git
-d ws
-d ws/linked
-f - 6f124ee3ff69a4b0c0de8433232a8bfedcbaf69e ws/linked/.git
-d ws/linked/.winter
-f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad ws/linked/.winter/config.toml
-d ws/main
-d ws/main/.git
-d ws/main/.winter
-f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad ws/main/.winter/config.toml
+d workspace
+d workspace/linked
+f - 6d2aef6f5613d20bbbefd87b4f494b2dd55d0365 workspace/linked/.git
+d workspace/linked/.winter
+f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad workspace/linked/.winter/config.toml
+d workspace/main
+d workspace/main/.git
+d workspace/main/.winter
+f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad workspace/main/.winter/config.toml

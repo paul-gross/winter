@@ -15,8 +15,8 @@ scenarios/
   <command>/              the command path joined by "-": env-index/, repo-remove/
     <name>/               the id is <command>/<name>; both match [a-z0-9][a-z0-9-]*
       scenario.toml       fixture, steps, comparison rules
-      files/              optional; copied into the workspace, <ROOT>/ws
-      dirty/              optional; copied into <ROOT>/ws after the fixture's git steps, left uncommitted
+      files/              optional; copied into the workspace, <ROOT>/workspace
+      dirty/              optional; copied into <ROOT>/workspace after the fixture's git steps, left uncommitted
       record/             written by cargo dev bless only
         meta.toml
         steps/<nn>/       exit-code, stdout, stderr, stdout.json, before/ and after/ snapshots, calls/<nnn>.json
@@ -181,8 +181,8 @@ does.
 ## Keep the tree
 
 With `WINTER_TEST_KEEP=1`, replay keeps the tree of each failed scenario and prints its path. A scenario that fails
-before its fixture is built, malformed, unrecorded, or stale, has no tree. In a kept tree, `ws/` is the workspace the
-steps ran in and `remotes/` holds the fixture's remotes. Remove the tree when done.
+before its fixture is built, malformed, unrecorded, or stale, has no tree. In a kept tree, `workspace/` is the workspace
+the steps ran in and `remotes/` holds the fixture's remotes. Remove the tree when done.
 
 ## Mark a facility
 

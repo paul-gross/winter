@@ -2,14 +2,14 @@
 [alpha] provision_teardown_started data → resource
 [alpha] provision_subtarget_started
 [alpha] $ project/data[feature-environment]
-[alpha] data destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[alpha] data destroy env=alpha pwd=<ROOT>/workspace/alpha worktree=present
 [alpha] provision_handler_done destroy
 [alpha] provision_subtarget_started
 [alpha] $ project/resource[feature-environment]
-[alpha] resource destroy env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[alpha] resource destroy env=alpha pwd=<ROOT>/workspace/alpha worktree=present
 [alpha] provision_handler_done destroy
 [alpha] provision_teardown_finished ok
-[api] worktree removed at <ROOT>/ws/alpha/api
-[alpha] env directory removed at <ROOT>/ws/alpha
+[api] worktree removed at <ROOT>/workspace/alpha/api
+[alpha] env directory removed at <ROOT>/workspace/alpha
 [alpha] workspace excludes updated: removed /alpha/
 ✓ alpha done

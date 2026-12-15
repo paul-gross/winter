@@ -1114,7 +1114,15 @@ mod tests {
         for path in [".", "feature-one/alpha", "a/../b", "a/b/../..", "./a"] {
             assert_eq!(unconfined(path), None, "{path}");
         }
-        for path in ["", "/tmp/x", "..", "../ws", "a/../../b", "a\0b", "./.."] {
+        for path in [
+            "",
+            "/tmp/x",
+            "..",
+            "../workspace",
+            "a/../../b",
+            "a\0b",
+            "./..",
+        ] {
             assert!(unconfined(path).is_some(), "{path:?}");
         }
     }

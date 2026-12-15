@@ -4,8 +4,8 @@ Provisioning 'alpha': dependency → resource → data
 (no handlers declared for 'dependency')
 
 [resource]
-[apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
-resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=present
+[apply] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=present
 ✓ project/resource[feature-environment] → exit 0
 
 [data]
@@ -18,8 +18,8 @@ Provisioning 'alto': dependency → resource → data
 (no handlers declared for 'dependency')
 
 [resource]
-[apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alto)
-resource apply env=alto pwd=<ROOT>/ws/alto worktree=present
+[apply] project/resource[feature-environment] (cwd=<ROOT>/workspace/alto)
+resource apply env=alto pwd=<ROOT>/workspace/alto worktree=present
 ✓ project/resource[feature-environment] → exit 0
 
 [data]

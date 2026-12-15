@@ -5,7 +5,7 @@
 [alpha] provision_subtarget_started
 [alpha] provision_no_handlers
 [alpha] provision_teardown_finished ok
-[api] worktree removed at <ROOT>/ws/alpha/api
-[web] worktree removed at <ROOT>/ws/alpha/web
+[api] worktree removed at <ROOT>/workspace/alpha/api
+[web] worktree removed at <ROOT>/workspace/alpha/web
 [alpha] workspace excludes updated: removed /alpha/
 ✓ alpha done

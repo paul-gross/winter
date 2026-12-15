@@ -30,7 +30,7 @@ const LAST_BLOCK: &str = "repo-remove/removes-last-block";
 const MIDDLE_BLOCK: &str = "repo-remove/removes-middle-block";
 
 /// The configuration file `repo remove` edits, as a snapshot names it: from the root of a tree.
-const CONFIGURATION: &str = "ws/.winter/config.toml";
+const CONFIGURATION: &str = "workspace/.winter/config.toml";
 
 /// The same file from the workspace directory, where a step is started.
 const CONFIGURATION_IN_WORKSPACE: &str = ".winter/config.toml";
@@ -40,13 +40,13 @@ const CONFIGURATION_IN_WORKSPACE: &str = ".winter/config.toml";
 const NOT_FOUND: &str = "repo-remove/not-found";
 
 /// The local configuration file, which no `repo-remove` scenario holds, from the root of a tree.
-const LOCAL_CONFIGURATION: &str = "ws/.winter/config.local.toml";
+const LOCAL_CONFIGURATION: &str = "workspace/.winter/config.local.toml";
 
 /// The same file from the workspace directory.
 const LOCAL_CONFIGURATION_IN_WORKSPACE: &str = ".winter/config.local.toml";
 
 /// Where a step of a record stores that file as the step left it.
-const CONFIGURATION_STORED: &str = "after/files/ws/.winter/config.toml";
+const CONFIGURATION_STORED: &str = "after/files/workspace/.winter/config.toml";
 
 /// A write of the configuration file that is not the one replay compares with differs in the line of
 /// that file in the listing and in its content, and in nothing else: the status of the root repository
@@ -361,7 +361,7 @@ fn a_stand_in_that_exits_1_and_creates_the_local_configuration_file_differs_in_t
         [
             (Dimension::Tree, Some(1), LOCAL_CONFIGURATION),
             (Dimension::Files, Some(1), LOCAL_CONFIGURATION),
-            (Dimension::Git, Some(1), "ws status"),
+            (Dimension::Git, Some(1), "workspace status"),
         ]
     );
 }

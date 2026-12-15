@@ -1,11 +1,11 @@
 Provisioning 'alpha': resource
 
 [resource]
-[apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
-resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+[apply] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
 ✓ project/resource[feature-environment] → exit 0
-[apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
-resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+[apply] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
 ✓ project/resource[feature-environment] → exit 0
 
 Done.

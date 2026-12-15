@@ -1,4 +1,4 @@
-{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"label":"repo: api","paths":["<ROOT>/workspace/projects/api"],"scope":"repo","type":"started"}
 {"check":"lint-ignore","file":"projects/api/winter-ext.toml","line":null,"message":"unknown key `lint.ignore.unknown` — expected one of `checks`, `paths`","remediation":"Fix the ignore declaration — as written it suppresses nothing.","source":"core","status":"warn","type":"finding"}
 {"check":"lint-ignore","file":"projects/api/winter-ext.toml","line":null,"message":"`lint.ignore.paths` must be a glob or a list of globs","remediation":"Fix the ignore declaration — as written it suppresses nothing.","source":"core","status":"warn","type":"finding"}
 {"check":"lint-ignore","file":".winter/config.toml","line":null,"message":"unknown key `lint.ignore.unknown` — expected one of `checks`, `paths`, `repo`, `repos`","remediation":"Fix the declaration or remove it. A rule winter cannot read suppresses nothing.","source":"core","status":"warn","type":"finding"}

@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ project repo: api — <ROOT>/workspace/projects/api
   ✗ AGENTS.md shim — CLAUDE.md is not the @AGENTS.md shim (body has drifted back or shim points elsewhere)
       → Reduce CLAUDE.md to a single `@AGENTS.md` import and move its body into AGENTS.md.
 

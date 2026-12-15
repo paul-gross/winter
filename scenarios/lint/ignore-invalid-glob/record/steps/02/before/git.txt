@@ -21,7 +21,7 @@ log
     7206a3ce9a007a746d3fca56d94d18d8ea2dabd5  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Invalid glob
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -33,7 +33,7 @@ refs
     refs/remotes/origin/HEAD 7206a3ce9a007a746d3fca56d94d18d8ea2dabd5  refs/remotes/origin/main
     refs/remotes/origin/main 7206a3ce9a007a746d3fca56d94d18d8ea2dabd5  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD 7206a3ce9a007a746d3fca56d94d18d8ea2dabd5
     branch refs/heads/main
     

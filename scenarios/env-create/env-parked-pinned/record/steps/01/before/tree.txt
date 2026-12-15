@@ -3,15 +3,15 @@ d home
 d home/.config
 d remotes
 d remotes/lib.git
-d ws
-d ws/.git
-d ws/.winter
-f - 89c29cfb194a3f8b50a72ebf3091ba78ff8c53c1 ws/.winter/config.toml
-d ws/alpha
-d ws/alpha/lib
-f - 51fcab0c2d917de35ba6df4d4857a5df186b82a1 ws/alpha/lib/.git
-f - 3b782138930ab1c12cb49cd77ba066ebe0fd3ef0 ws/alpha/lib/README.md
-d ws/projects
-d ws/projects/lib
-d ws/projects/lib/.git
-f - 3b782138930ab1c12cb49cd77ba066ebe0fd3ef0 ws/projects/lib/README.md
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 89c29cfb194a3f8b50a72ebf3091ba78ff8c53c1 workspace/.winter/config.toml
+d workspace/alpha
+d workspace/alpha/lib
+f - 09cadc4a93c86b3873eda72b15afbb4a450846b7 workspace/alpha/lib/.git
+f - 3b782138930ab1c12cb49cd77ba066ebe0fd3ef0 workspace/alpha/lib/README.md
+d workspace/projects
+d workspace/projects/lib
+d workspace/projects/lib/.git
+f - 3b782138930ab1c12cb49cd77ba066ebe0fd3ef0 workspace/projects/lib/README.md

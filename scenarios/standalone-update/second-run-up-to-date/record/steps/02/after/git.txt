@@ -24,7 +24,7 @@ log
     b85a7e5fa3a3140155a73e22a2795bc41d5f3cec  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial lib
 
 repository
-    ws/lib
+    workspace/lib
     kind: main
 dot-git
     directory
@@ -38,7 +38,7 @@ refs
     refs/tags/v1 b85a7e5fa3a3140155a73e22a2795bc41d5f3cec  
     refs/tags/v2 2d33a7b66b130b4e058b59bc3ed656505c41376a  
 worktrees
-    worktree <ROOT>/ws/lib
+    worktree <ROOT>/workspace/lib
     HEAD 2d33a7b66b130b4e058b59bc3ed656505c41376a
     detached
     

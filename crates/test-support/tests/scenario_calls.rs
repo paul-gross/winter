@@ -122,7 +122,7 @@ fn two_calls_are_recorded_in_start_order_with_their_facts() {
     let first = Call::from_json(&root.calls_file("001.json")).expect("a call");
     assert_eq!(first.program, "docker");
     assert_eq!(first.argv, ["compose", "up", "-d"]);
-    assert_eq!(first.cwd, "<ROOT>/ws");
+    assert_eq!(first.cwd, "<ROOT>/workspace");
     assert_eq!(first.stdin_bytes, 0);
     Call::from_json(&root.calls_file("002.json")).expect("a second call");
     assert!(!root.dir().join("record/steps/01/calls/003.json").exists());

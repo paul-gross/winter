@@ -1,2 +1,2 @@
-{"label":"env: beta","paths":["<ROOT>/ws/beta/api","<ROOT>/ws/beta/app"],"scope":"env","type":"started"}
+{"label":"env: beta","paths":["<ROOT>/workspace/beta/api","<ROOT>/workspace/beta/app"],"scope":"env","type":"started"}
 {"contributors":3,"fails":0,"ignored":0,"total":0,"type":"finished","warns":0}

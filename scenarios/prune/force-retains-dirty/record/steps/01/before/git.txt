@@ -21,7 +21,7 @@ log
     1ffe073c09f22c72c2e23f66c3e1332704d1119d  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial busy
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -31,7 +31,7 @@ head
 refs
     refs/heads/main a6bbccdd186a1772d1131510988edef2105bcf81  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD a6bbccdd186a1772d1131510988edef2105bcf81
     branch refs/heads/main
     
@@ -51,7 +51,7 @@ log
     a6bbccdd186a1772d1131510988edef2105bcf81  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
 
 repository
-    ws/projects/busy
+    workspace/projects/busy
     kind: main
 dot-git
     directory
@@ -63,7 +63,7 @@ refs
     refs/remotes/origin/HEAD 1ffe073c09f22c72c2e23f66c3e1332704d1119d  refs/remotes/origin/main
     refs/remotes/origin/main 1ffe073c09f22c72c2e23f66c3e1332704d1119d  
 worktrees
-    worktree <ROOT>/ws/projects/busy
+    worktree <ROOT>/workspace/projects/busy
     HEAD 1ffe073c09f22c72c2e23f66c3e1332704d1119d
     branch refs/heads/main
     

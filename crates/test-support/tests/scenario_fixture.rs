@@ -231,9 +231,9 @@ fn two_builds_of_one_description_have_equal_object_ids() {
     assert_ne!(first.root(), second.root());
     for repository in [
         "remotes/alpha.git",
-        "ws",
-        "ws/projects/alpha",
-        "ws/feature-one/alpha",
+        "workspace",
+        "workspace/projects/alpha",
+        "workspace/feature-one/alpha",
     ] {
         let ids = refs(&first, repository);
         assert!(!ids.is_empty(), "{repository}");
@@ -915,8 +915,10 @@ fn a_read_only_link_that_lands_in_a_git_directory_is_malformed() {
         "[fixture]\nread_only = [\"gitlink\"]\n{REMOTE}\n[[fixture.checkout]]\nremote = \"alpha\"\n\
          path = \"projects/alpha\"\n"
     );
-    let written =
-        Written::new(&fixture).link("files/gitlink", Path::new("<ROOT>/ws/projects/alpha/.git"));
+    let written = Written::new(&fixture).link(
+        "files/gitlink",
+        Path::new("<ROOT>/workspace/projects/alpha/.git"),
+    );
     let scenario = written.scenario();
     let tree = TempTree::new().expect("an isolated tree");
     let _restored = Restored(&scenario, &tree);

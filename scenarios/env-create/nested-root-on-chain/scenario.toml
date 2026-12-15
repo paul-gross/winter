@@ -32,4 +32,4 @@ key = "/repo"
 [[step]]
 args = ["env", "create", "alpha", "--json"]
 stdout = "json-lines"
-env = { WINTER_NESTED_CHAIN = "<ROOT>/ws" }
+env = { WINTER_NESTED_CHAIN = "<ROOT>/workspace" }

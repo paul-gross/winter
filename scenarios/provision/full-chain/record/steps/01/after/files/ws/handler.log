@@ -1,3 +1,0 @@
-dependency apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
-resource apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent
-data apply env=alpha pwd=<ROOT>/ws/alpha worktree=absent

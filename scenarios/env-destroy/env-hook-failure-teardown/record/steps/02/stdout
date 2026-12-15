@@ -9,6 +9,6 @@
 [a] hook-failed
 [b] $ hook on_env_destroy
 [b] on_env_destroy ran
-[api] worktree removed at <ROOT>/ws/feat/api
-[feat] env directory removed at <ROOT>/ws/feat
+[api] worktree removed at <ROOT>/workspace/feat/api
+[feat] env directory removed at <ROOT>/workspace/feat
 [feat] workspace excludes updated: removed /feat/

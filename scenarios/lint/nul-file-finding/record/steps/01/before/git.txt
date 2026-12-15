@@ -21,7 +21,7 @@ log
     8e95265f2555f932603e9a6136c8b562f1ecb0fb  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -31,7 +31,7 @@ head
 refs
     refs/heads/main 0791b1bfb3e8f8209569147cae45364f66e79a63  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD 0791b1bfb3e8f8209569147cae45364f66e79a63
     branch refs/heads/main
     
@@ -51,7 +51,7 @@ log
     0791b1bfb3e8f8209569147cae45364f66e79a63  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -63,7 +63,7 @@ refs
     refs/remotes/origin/HEAD 8e95265f2555f932603e9a6136c8b562f1ecb0fb  refs/remotes/origin/main
     refs/remotes/origin/main 8e95265f2555f932603e9a6136c8b562f1ecb0fb  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD 8e95265f2555f932603e9a6136c8b562f1ecb0fb
     branch refs/heads/main
     

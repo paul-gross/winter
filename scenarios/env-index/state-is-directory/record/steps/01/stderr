@@ -1,1 +1,1 @@
-error: cannot load <ROOT>/ws/.winter/state.toml: Is a directory (os error 21)
+error: cannot load <ROOT>/workspace/.winter/state.toml: Is a directory (os error 21)

@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ project repo: api — <ROOT>/workspace/projects/api
   ✗ AGENTS.md shim — CLAUDE.md exists but AGENTS.md is missing
       → Create AGENTS.md with the canonical body and reduce CLAUDE.md to a single `@AGENTS.md` import.
 

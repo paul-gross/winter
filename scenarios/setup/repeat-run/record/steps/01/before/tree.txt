@@ -5,7 +5,7 @@ d remotes
 d remotes/api.git
 d remotes/tools.git
 d remotes/web.git
-d ws
-d ws/.git
-d ws/.winter
-f - d53da7e45e89a90afe4ec5ed58a5688e89c84859 ws/.winter/config.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - d53da7e45e89a90afe4ec5ed58a5688e89c84859 workspace/.winter/config.toml

@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
+  ✓ project repo: api — <ROOT>/workspace/projects/api
   ✓ env: alpha — 1 worktrees consistent
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
 

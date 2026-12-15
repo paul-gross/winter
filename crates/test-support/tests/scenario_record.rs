@@ -292,7 +292,7 @@ fn a_record_of_two_steps_holds_what_each_step_did_and_what_it_was_made_with() {
             String::from_utf8_lossy(&stored("stdout.json")),
             format!("{{\"n\":1,\"step\":\"{name}\"}}\n")
         );
-        assert_eq!(stored("after/files/ws/log.txt"), log.as_bytes());
+        assert_eq!(stored("after/files/workspace/log.txt"), log.as_bytes());
     }
     let record = written.dir.join("record");
     assert_eq!(entries(&record), ["meta.toml", "steps"]);
@@ -325,7 +325,7 @@ fn a_record_of_two_steps_holds_what_each_step_did_and_what_it_was_made_with() {
     let after = read("steps/02/after", Some(&before));
     assert_eq!(
         after.files.keys().collect::<Vec<_>>(),
-        ["ws/log.txt"],
+        ["workspace/log.txt"],
         "the second step changed one file"
     );
 
@@ -348,7 +348,12 @@ fn a_record_of_two_steps_holds_what_each_step_did_and_what_it_was_made_with() {
     let roots = std::fs::read_to_string(written.outside().join("roots")).expect("the roots");
     let roots: Vec<&Path> = roots
         .lines()
-        .map(|line| Path::new(line.strip_suffix("/ws").expect("the workspace directory")))
+        .map(|line| {
+            Path::new(
+                line.strip_suffix("/workspace")
+                    .expect("the workspace directory"),
+            )
+        })
         .collect();
     assert_eq!(roots.len(), 4);
     assert_eq!((roots[0], roots[2]), (roots[1], roots[3]));
@@ -423,7 +428,7 @@ fn a_record_that_is_kept_leaves_both_trees_on_disk_and_names_them() {
     let stderr = String::from_utf8_lossy(&observation.stderr);
     for tree in &kept {
         let root = trees.join(tree);
-        assert!(root.join("ws").join(STAND_IN).is_file());
+        assert!(root.join("workspace").join(STAND_IN).is_file());
         let named = format!("kept the isolated tree {}\n", root.display());
         assert_eq!(stderr.matches(&named).count(), 1, "{stderr}");
     }
@@ -536,7 +541,7 @@ fn a_step_of_a_scenario_built_in_code_asks_for_nothing_the_runner_refuses() {
     type Change = fn(&mut Scenario);
     let cases: [(&str, Change); 7] = [
         ("env", |scenario| {
-            let path = ("PATH".to_owned(), "<ROOT>/ws".to_owned());
+            let path = ("PATH".to_owned(), "<ROOT>/workspace".to_owned());
             scenario.steps[1].env.extend([path]);
         }),
         ("env", |scenario| {
@@ -647,14 +652,17 @@ fn a_value_the_caller_adds_names_the_root_of_the_tree_the_step_runs_in() {
     let tree = build(&scenario).expect("the fixture builds");
     let caller = [
         ("PATH".to_owned(), "<ROOT>/bin:/usr/bin:/bin".to_owned()),
-        ("CALLER".to_owned(), "<ROOT>/ws".to_owned()),
+        ("CALLER".to_owned(), "<ROOT>/workspace".to_owned()),
     ];
 
     let records = run_steps(&scenario, &tree, Path::new("/bin/sh"), &caller).expect("a run");
 
     // What is stored has the root replaced again, so the directory test of the script is what shows that
     // the child saw a path of its own tree.
-    assert_eq!(records[0].stdout, b"<ROOT>/bin:/usr/bin:/bin\n<ROOT>/ws\n");
+    assert_eq!(
+        records[0].stdout,
+        b"<ROOT>/bin:/usr/bin:/bin\n<ROOT>/workspace\n"
+    );
 }
 
 #[test]
@@ -691,14 +699,16 @@ fn a_text_output_that_differs_between_two_roots_is_recorded() {
 #[test]
 fn a_file_that_differs_between_two_roots_is_refused_unless_a_rule_leaves_it_out() {
     let rule = |path: &str, mode: &str| {
-        format!("[[compare.file]]\npath = \"ws/{path}\"\nmode = \"{mode}\"\nreason = \"r\"\n")
+        format!(
+            "[[compare.file]]\npath = \"workspace/{path}\"\nmode = \"{mode}\"\nreason = \"r\"\n"
+        )
     };
 
     // By its bytes the file differs in the listing first, which holds its hash.
     let written = Written::new("echo \"$$\" > made\n", ONE_STEP);
     assert_eq!(
         unstable_at(written.record()),
-        (Dimension::Tree, "ws/made".to_owned())
+        (Dimension::Tree, "workspace/made".to_owned())
     );
     assert!(!written.has_record());
 
@@ -707,7 +717,7 @@ fn a_file_that_differs_between_two_roots_is_refused_unless_a_rule_leaves_it_out(
     let written = Written::new(script, &format!("{ONE_STEP}{}", rule("made.toml", "toml")));
     assert_eq!(
         unstable_at(written.record()),
-        (Dimension::Files, "ws/made.toml".to_owned())
+        (Dimension::Files, "workspace/made.toml".to_owned())
     );
     assert!(!written.has_record());
 
@@ -716,7 +726,7 @@ fn a_file_that_differs_between_two_roots_is_refused_unless_a_rule_leaves_it_out(
         written.record().expect("the scenario records");
         assert!(
             written
-                .stored(&format!("steps/01/after/files/ws/{path}"))
+                .stored(&format!("steps/01/after/files/workspace/{path}"))
                 .len()
                 > 1
         );
@@ -729,7 +739,7 @@ fn the_working_directory_a_step_prints_is_recorded_under_the_root_token() {
 
     written.record().expect("the scenario records");
 
-    assert_eq!(written.stored("steps/01/stdout"), b"<ROOT>/ws\n");
+    assert_eq!(written.stored("steps/01/stdout"), b"<ROOT>/workspace\n");
 }
 
 /// [`ONE_STEP`] over a fixture with the read-only directory `locked`.
@@ -765,7 +775,7 @@ fn a_kept_record_of_a_scenario_with_a_read_only_directory_leaves_it_writable_in_
 
     let modes: Vec<u32> = entries(&trees)
         .iter()
-        .map(|tree| unlocked_mode(&trees.join(tree).join("ws/locked")))
+        .map(|tree| unlocked_mode(&trees.join(tree).join("workspace/locked")))
         .collect();
     assert_eq!(modes.len(), 2, "{modes:?}");
     assert!(modes.iter().all(|mode| mode & 0o200 != 0), "{modes:?}");
@@ -843,7 +853,7 @@ fn a_step_sees_its_own_additions_to_the_pinned_environment_and_nothing_of_this_p
     unsafe { std::env::set_var("WINTER_TEST_LEAK_PROBE", "leaked") };
     let script = "test -d \"$PROBE\" && echo \"$PROBE\"\necho \"${WINTER_TEST_LEAK_PROBE-unset}\"\n\
                   echo \"$HOME\"\n";
-    let steps = format!("{ONE_STEP}env = {{ PROBE = \"<ROOT>/ws\" }}\n");
+    let steps = format!("{ONE_STEP}env = {{ PROBE = \"<ROOT>/workspace\" }}\n");
     let written = Written::new(script, &steps);
 
     written.record().expect("the scenario records");
@@ -851,7 +861,7 @@ fn a_step_sees_its_own_additions_to_the_pinned_environment_and_nothing_of_this_p
     assert!(std::env::var_os("WINTER_TEST_LEAK_PROBE").is_some());
     assert_eq!(
         written.stored("steps/01/stdout"),
-        b"<ROOT>/ws\nunset\n<ROOT>/home\n"
+        b"<ROOT>/workspace\nunset\n<ROOT>/home\n"
     );
 }
 
@@ -973,17 +983,26 @@ fn the_steps_of_a_run_are_observed_with_the_state_before_and_after_each() {
 
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].exit, Exit::Code(0));
-    assert_eq!(records[0].stdout, b"{\"b\": 1, \"a\": 2}\n<ROOT>/ws\n");
+    assert_eq!(
+        records[0].stdout,
+        b"{\"b\": 1, \"a\": 2}\n<ROOT>/workspace\n"
+    );
     assert_eq!(
         records[0].stdout_json.as_deref(),
-        Some("{\"a\":2,\"b\":1}\n{\"$text\":\"<ROOT>/ws\"}\n")
+        Some("{\"a\":2,\"b\":1}\n{\"$text\":\"<ROOT>/workspace\"}\n")
     );
     assert_eq!(records[1].stdout_json, None);
     assert_eq!(records[0].before.files, BTreeMap::new());
-    assert_eq!(records[0].after.files["ws/seen"], b"<ROOT>/ws\n");
+    assert_eq!(
+        records[0].after.files["workspace/seen"],
+        b"<ROOT>/workspace\n"
+    );
     assert_eq!(records[1].before.tree, records[0].after.tree);
     assert_eq!(records[1].before.files, BTreeMap::new());
-    assert_eq!(records[1].after.files["ws/seen"], b"<ROOT>/ws\n<ROOT>/ws\n");
+    assert_eq!(
+        records[1].after.files["workspace/seen"],
+        b"<ROOT>/workspace\n<ROOT>/workspace\n"
+    );
 }
 
 #[test]
@@ -1003,7 +1022,7 @@ fn a_scenario_that_needs_a_facility_the_runner_lacks_is_not_recorded() {
 #[test]
 fn stored_content_that_still_holds_the_root_is_not_recorded() {
     // A file that is not UTF-8 keeps the root, and a rule that ignores it keeps the comparison from seeing.
-    let rule = "[[compare.file]]\npath = \"ws/made\"\nmode = \"ignore\"\nreason = \"r\"\n";
+    let rule = "[[compare.file]]\npath = \"workspace/made\"\nmode = \"ignore\"\nreason = \"r\"\n";
     let written = Written::new(
         "printf '\\377' > made\npwd >> made\n",
         &format!("{ONE_STEP}{rule}"),
@@ -1012,7 +1031,7 @@ fn stored_content_that_still_holds_the_root_is_not_recorded() {
     let error = written.record().expect_err("no record");
 
     assert!(
-        matches!(&error, RecordError::HoldsRoot { step: 1, path } if path == "ws/made"),
+        matches!(&error, RecordError::HoldsRoot { step: 1, path } if path == "workspace/made"),
         "{error:?}"
     );
     assert!(!written.has_record());

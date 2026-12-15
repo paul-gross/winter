@@ -43,10 +43,10 @@ log
     f1c7b74cace6cfb9a545aa663316f14d7e2a8152  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial tools
 
 repository
-    ws/alpha/alpha
+    workspace/alpha/alpha
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/alpha/.git/worktrees/alpha
+    gitdir: <ROOT>/workspace/projects/alpha/.git/worktrees/alpha
 head
     ed2fab2a45ed9ebd9684207234f204e5c038b0ea
     refs/heads/alpha
@@ -77,7 +77,7 @@ log
     ed2fab2a45ed9ebd9684207234f204e5c038b0ea  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial alpha
 
 repository
-    ws/projects/alpha
+    workspace/projects/alpha
     kind: main
 dot-git
     directory
@@ -90,11 +90,11 @@ refs
     refs/remotes/origin/HEAD ed2fab2a45ed9ebd9684207234f204e5c038b0ea  refs/remotes/origin/main
     refs/remotes/origin/main ed2fab2a45ed9ebd9684207234f204e5c038b0ea  
 worktrees
-    worktree <ROOT>/ws/projects/alpha
+    worktree <ROOT>/workspace/projects/alpha
     HEAD ed2fab2a45ed9ebd9684207234f204e5c038b0ea
     branch refs/heads/main
     
-    worktree <ROOT>/ws/alpha/alpha
+    worktree <ROOT>/workspace/alpha/alpha
     HEAD ed2fab2a45ed9ebd9684207234f204e5c038b0ea
     branch refs/heads/alpha
     
@@ -122,7 +122,7 @@ log
     ed2fab2a45ed9ebd9684207234f204e5c038b0ea  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial alpha
 
 repository
-    ws/tools
+    workspace/tools
     kind: main
 dot-git
     directory
@@ -134,7 +134,7 @@ refs
     refs/remotes/origin/HEAD f1c7b74cace6cfb9a545aa663316f14d7e2a8152  refs/remotes/origin/main
     refs/remotes/origin/main f1c7b74cace6cfb9a545aa663316f14d7e2a8152  
 worktrees
-    worktree <ROOT>/ws/tools
+    worktree <ROOT>/workspace/tools
     HEAD f1c7b74cace6cfb9a545aa663316f14d7e2a8152
     branch refs/heads/main
     

@@ -4,17 +4,17 @@ d home/.config
 d remotes
 d remotes/alpha.git
 d remotes/tools.git
-d ws
-d ws/.winter
-f - 96661e28a7616eece2cdfb8344d5a7e52e18be0f ws/.winter/config.toml
-d ws/alpha
-d ws/alpha/alpha
-f - d825f319d9f6ea596102a39ab6833cf414f90af8 ws/alpha/alpha/.git
-f - d046cd9b7ffb7661e449683313d41f6fc33e3130 ws/alpha/alpha/README.md
-d ws/projects
-d ws/projects/alpha
-d ws/projects/alpha/.git
-f - d046cd9b7ffb7661e449683313d41f6fc33e3130 ws/projects/alpha/README.md
-d ws/tools
-d ws/tools/.git
-f - 2b08073ec0e2a81ccc85f9d78dd5ac061536fa1e ws/tools/winter-ext.toml
+d workspace
+d workspace/.winter
+f - 96661e28a7616eece2cdfb8344d5a7e52e18be0f workspace/.winter/config.toml
+d workspace/alpha
+d workspace/alpha/alpha
+f - 5588ee7f4133fe1d0f6203be7868193d87624503 workspace/alpha/alpha/.git
+f - d046cd9b7ffb7661e449683313d41f6fc33e3130 workspace/alpha/alpha/README.md
+d workspace/projects
+d workspace/projects/alpha
+d workspace/projects/alpha/.git
+f - d046cd9b7ffb7661e449683313d41f6fc33e3130 workspace/projects/alpha/README.md
+d workspace/tools
+d workspace/tools/.git
+f - 2b08073ec0e2a81ccc85f9d78dd5ac061536fa1e workspace/tools/winter-ext.toml

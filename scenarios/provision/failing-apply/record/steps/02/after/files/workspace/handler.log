@@ -1,0 +1,4 @@
+dependency apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+dependency apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent

@@ -18,7 +18,7 @@ const KEEP_VARIABLE: &str = "WINTER_TEST_KEEP";
 
 /// The directories of a tree, relative to its root.
 const DIRECTORIES: [&str; 8] = [
-    "ws",
+    "workspace",
     "remotes",
     "home/.config",
     "cache",
@@ -120,9 +120,9 @@ impl TempTree {
         Path::new(&self.root)
     }
 
-    /// The workspace directory, `ws` under the root.
+    /// The workspace directory, `workspace` under the root.
     pub fn workspace_dir(&self) -> PathBuf {
-        self.root().join("ws")
+        self.root().join("workspace")
     }
 
     /// The pinned environment of this tree.

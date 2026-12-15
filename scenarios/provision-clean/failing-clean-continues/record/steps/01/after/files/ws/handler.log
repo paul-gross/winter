@@ -1,2 +1,0 @@
-resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent
-resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent

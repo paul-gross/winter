@@ -4,21 +4,21 @@ d home/.config
 d remotes
 d remotes/api.git
 d remotes/web.git
-d ws
-d ws/.git
-d ws/.winter
-f - 7fea7112cefd5b91d06358e3ae6625fb1e94765a ws/.winter/config.toml
-f - 497a71ce9107ece3574b6d0d3f37051b83a1a8ae ws/.winter/state.toml
-f - 111c0110602c62ff90bd68f44a98d84e4fc38b62 ws/AGENTS.md
-f - c140473a3a5fbe89301c99d9d0d1b76c5971f2c3 ws/CLAUDE.md
-d ws/alpha
-d ws/alpha/api
-f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/alpha/api/README.md
-d ws/projects
-d ws/projects/api
-d ws/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
-d ws/projects/web
-d ws/projects/web/.git
-f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/projects/web/README.md
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 7fea7112cefd5b91d06358e3ae6625fb1e94765a workspace/.winter/config.toml
+f - 497a71ce9107ece3574b6d0d3f37051b83a1a8ae workspace/.winter/state.toml
+f - 111c0110602c62ff90bd68f44a98d84e4fc38b62 workspace/AGENTS.md
+f - c140473a3a5fbe89301c99d9d0d1b76c5971f2c3 workspace/CLAUDE.md
+d workspace/alpha
+d workspace/alpha/api
+f - b660f20679c5edbce74674c4efe4233ef60357f0 workspace/alpha/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/alpha/api/README.md
+d workspace/projects
+d workspace/projects/api
+d workspace/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/projects/api/README.md
+d workspace/projects/web
+d workspace/projects/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 workspace/projects/web/README.md

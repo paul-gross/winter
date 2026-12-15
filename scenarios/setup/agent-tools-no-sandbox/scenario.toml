@@ -14,7 +14,7 @@ files = { "winter-ext.toml" = "description = \"Kit fixture extension\"\nprefix =
 message_text = ["/detail"]
 
 [[compare.file]]
-path = "ws/.claude/agents/kit-rev.md"
+path = "workspace/.claude/agents/kit-rev.md"
 mode = "presence"
 reason = "The layout of a YAML block sequence is the emitter's."
 

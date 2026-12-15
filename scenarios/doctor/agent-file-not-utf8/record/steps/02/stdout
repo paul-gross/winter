@@ -2,8 +2,8 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
-  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ project repo: api — <ROOT>/workspace/projects/api
+  ✓ standalone repo: kit — <ROOT>/workspace/kit
   ✓ env: alpha — 1 worktrees consistent
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
 
@@ -27,6 +27,6 @@
   ✓ agent copies: codex — 0 agent(s) in sync
   ✓ agent copies: opencode — 0 agent(s) in sync
   ✓ agent names: uniqueness — all canonical agent names are unique across extensions
-  ! agent source: kit — extension kit: <ROOT>/ws/kit/agents/bad.md is not UTF-8
+  ! agent source: kit — extension kit: <ROOT>/workspace/kit/agents/bad.md is not UTF-8
 
 ! 2 warn / 20 total

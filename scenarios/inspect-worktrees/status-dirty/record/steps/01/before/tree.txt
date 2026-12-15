@@ -3,19 +3,19 @@ d home
 d home/.config
 d remotes
 d remotes/web.git
-d ws
-d ws/.winter
-f - ccdd6da43a7c68060bdeec6e4c8333f7a41a4c14 ws/.winter/config.toml
-d ws/alpha
-d ws/alpha/web
-f - 5778fd4c2860b4c68d9d76a3b8f7cd441c3f2662 ws/alpha/web/.git
-f - d4bfb8fb87e2c8c92582033f1057d05793148d8b ws/alpha/web/loose.txt
-f - 79360496abb10060857a13177587882969a0fe9c ws/alpha/web/notes.txt
-d ws/alpha/web/scratch
-f - 3f786850e387550fdab836ed7e6dc881de23001b ws/alpha/web/scratch/a.txt
-f - 89e6c98d92887913cadf06b2adb97f26cde4849b ws/alpha/web/scratch/b.txt
-d ws/projects
-d ws/projects/web
-d ws/projects/web/.git
-f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/projects/web/README.md
-f - 3a1cc0773990297ecda98ac5980e10c5e294292b ws/projects/web/notes.txt
+d workspace
+d workspace/.winter
+f - ccdd6da43a7c68060bdeec6e4c8333f7a41a4c14 workspace/.winter/config.toml
+d workspace/alpha
+d workspace/alpha/web
+f - bf5e1c4c9c31c99a5c827878c69d9679888e155d workspace/alpha/web/.git
+f - d4bfb8fb87e2c8c92582033f1057d05793148d8b workspace/alpha/web/loose.txt
+f - 79360496abb10060857a13177587882969a0fe9c workspace/alpha/web/notes.txt
+d workspace/alpha/web/scratch
+f - 3f786850e387550fdab836ed7e6dc881de23001b workspace/alpha/web/scratch/a.txt
+f - 89e6c98d92887913cadf06b2adb97f26cde4849b workspace/alpha/web/scratch/b.txt
+d workspace/projects
+d workspace/projects/web
+d workspace/projects/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 workspace/projects/web/README.md
+f - 3a1cc0773990297ecda98ac5980e10c5e294292b workspace/projects/web/notes.txt

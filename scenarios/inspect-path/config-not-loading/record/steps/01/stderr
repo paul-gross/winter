@@ -1,4 +1,4 @@
-error: cannot load <ROOT>/ws/.winter/config.toml: TOML parse error at line 1, column 2
+error: cannot load <ROOT>/workspace/.winter/config.toml: TOML parse error at line 1, column 2
   |
 1 | [
   |  ^

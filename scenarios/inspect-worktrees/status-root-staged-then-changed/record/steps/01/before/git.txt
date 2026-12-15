@@ -1,5 +1,5 @@
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -9,7 +9,7 @@ head
 refs
     refs/heads/main 9aac8bad83a86904e6db3417ecaa23ff8af7cd9b  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD 9aac8bad83a86904e6db3417ecaa23ff8af7cd9b
     branch refs/heads/main
     

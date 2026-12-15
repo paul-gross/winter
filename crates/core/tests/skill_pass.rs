@@ -15,19 +15,19 @@ const DIRS: [&str; 3] = [".claude/skills", ".codex/skills", ".opencode/skill"];
 /// A workspace holding the checkout of the extension `ext`, whose manifest's prefix is `kit`.
 struct Pass {
     _tree: TempTree,
-    ws: PathBuf,
+    workspace: PathBuf,
     source: PathBuf,
 }
 
 impl Pass {
     fn new() -> Self {
         let tree = TempTree::new().unwrap();
-        let ws = tree.workspace_dir();
-        let source = ws.join("standalone/ext");
+        let workspace = tree.workspace_dir();
+        let source = workspace.join("standalone/ext");
         fs::create_dir_all(&source).unwrap();
         Pass {
             _tree: tree,
-            ws,
+            workspace,
             source,
         }
     }
@@ -53,7 +53,7 @@ impl Pass {
             prefix: None,
             load: None,
             entry: None,
-            config_dir: self.ws.join(".winter/config/ext"),
+            config_dir: self.workspace.join(".winter/config/ext"),
         };
         let m = ExtensionManifest {
             prefix: "kit".to_owned(),
@@ -70,16 +70,24 @@ impl Pass {
             exclude_space_kinds: Vec::new(),
         };
         let mut events = Vec::new();
-        let outcome = project_skills(&OsFiles, &OsFiles, &self.ws, mode, &e, &m, &mut |event| {
-            events.push(event);
-            Ok(())
-        })
+        let outcome = project_skills(
+            &OsFiles,
+            &OsFiles,
+            &self.workspace,
+            mode,
+            &e,
+            &m,
+            &mut |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
         .unwrap_or_else(|_| panic!("the sink refused"));
         (outcome, events)
     }
 
     fn listed(&self, dir: &str) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(self.ws.join(dir)) else {
+        let Ok(entries) = fs::read_dir(self.workspace.join(dir)) else {
             return Vec::new();
         };
         let mut names: Vec<String> = entries
@@ -99,17 +107,17 @@ impl Pass {
     /// Asserts that no harness's skill directory exists.
     fn holds_no_directory(&self) {
         for dir in DIRS {
-            assert!(!self.ws.join(dir).exists(), "{dir}");
+            assert!(!self.workspace.join(dir).exists(), "{dir}");
         }
     }
 
     /// An owned link in each Link harness and an owned copy in the Copy one, all named `name`.
     fn holding_owned(&self, name: &str) {
         for dir in &DIRS[..2] {
-            fs::create_dir_all(self.ws.join(dir)).unwrap();
-            symlink("nowhere", self.ws.join(dir).join(name)).unwrap();
+            fs::create_dir_all(self.workspace.join(dir)).unwrap();
+            symlink("nowhere", self.workspace.join(dir).join(name)).unwrap();
         }
-        let copy = self.ws.join(DIRS[2]).join(name);
+        let copy = self.workspace.join(DIRS[2]).join(name);
         fs::create_dir_all(&copy).unwrap();
         fs::write(copy.join("SKILL.md"), "").unwrap();
     }
@@ -179,7 +187,7 @@ fn an_absent_declared_directory_projects_nothing_and_prunes_every_owned_entry() 
     assert_eq!(
         actions(&events),
         DIRS.map(|dir| {
-            let path = pass.ws.join(dir).join("kit-old");
+            let path = pass.workspace.join(dir).join("kit-old");
             (Action::SkillRemoved, path.display().to_string())
         })
     );
@@ -227,8 +235,8 @@ fn a_skills_root_that_cannot_be_listed_fails_before_any_harness_directory() {
 fn a_name_set_under_winter_fails_with_nothing_projected_or_pruned() {
     let pass = Pass::new();
     pass.skill("skills/a", b"---\nname: other\n---\n");
-    fs::create_dir_all(pass.ws.join(".claude/skills")).unwrap();
-    symlink("nowhere", pass.ws.join(".claude/skills/kit-old")).unwrap();
+    fs::create_dir_all(pass.workspace.join(".claude/skills")).unwrap();
+    symlink("nowhere", pass.workspace.join(".claude/skills/kit-old")).unwrap();
     let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
     assert_eq!(outcome, PassOutcome::Failed);
     assert_eq!(events.len(), 1);
@@ -241,8 +249,8 @@ fn a_name_set_under_winter_fails_with_nothing_projected_or_pruned() {
         "{error}"
     );
     assert_eq!(pass.listed(".claude/skills"), ["kit-old"]);
-    assert!(!pass.ws.join(".codex/skills").exists());
-    assert!(!pass.ws.join(".opencode/skill").exists());
+    assert!(!pass.workspace.join(".codex/skills").exists());
+    assert!(!pass.workspace.join(".opencode/skill").exists());
 }
 
 #[test]
@@ -291,14 +299,14 @@ fn a_skill_file_that_is_not_utf8_abandons() {
 fn a_refused_destination_fails_and_leaves_the_later_harnesses_unvisited() {
     let pass = Pass::new();
     pass.skill("skills/a", b"");
-    fs::create_dir_all(pass.ws.join(".codex/skills/kit-a")).unwrap();
+    fs::create_dir_all(pass.workspace.join(".codex/skills/kit-a")).unwrap();
     let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
     assert_eq!(outcome, PassOutcome::Failed);
     assert_eq!(
         errors(&events),
         ["cannot create skill symlink kit-a: path exists and is not a symlink"]
     );
-    let link = pass.ws.join(".claude/skills/kit-a");
+    let link = pass.workspace.join(".claude/skills/kit-a");
     assert_eq!(
         fs::read_link(&link).unwrap(),
         Path::new("../../standalone/ext/skills/a")
@@ -307,26 +315,26 @@ fn a_refused_destination_fails_and_leaves_the_later_harnesses_unvisited() {
         actions(&events),
         [(Action::SkillCreated, link.display().to_string())]
     );
-    assert!(!pass.ws.join(".opencode/skill").exists());
+    assert!(!pass.workspace.join(".opencode/skill").exists());
 }
 
 #[test]
 fn a_harness_directory_that_cannot_be_created_fails_naming_it() {
     let pass = Pass::new();
     pass.skill("skills/a", b"");
-    fs::create_dir_all(pass.ws.join(".claude")).unwrap();
-    fs::write(pass.ws.join(".claude/skills"), "").unwrap();
+    fs::create_dir_all(pass.workspace.join(".claude")).unwrap();
+    fs::write(pass.workspace.join(".claude/skills"), "").unwrap();
     let (outcome, events) = pass.run(AdoptExtensions::Winter, None);
     assert_eq!(outcome, PassOutcome::Failed);
     let [error] = errors(&events)[..] else {
         panic!("not one error");
     };
-    let dir = pass.ws.join(".claude/skills");
+    let dir = pass.workspace.join(".claude/skills");
     assert!(
         error.starts_with(&format!("{} — ", dir.display())),
         "{error}"
     );
-    assert!(!pass.ws.join(".codex/skills").exists());
+    assert!(!pass.workspace.join(".codex/skills").exists());
 }
 
 #[test]
@@ -337,7 +345,7 @@ fn a_clean_run_creates_each_skill_on_each_harness_in_order() {
     assert_eq!(outcome, PassOutcome::Done);
     let wanted: Vec<_> = DIRS
         .iter()
-        .flat_map(|dir| ["kit-a", "kit-b"].map(|name| pass.ws.join(dir).join(name)))
+        .flat_map(|dir| ["kit-a", "kit-b"].map(|name| pass.workspace.join(dir).join(name)))
         .map(|path| (Action::SkillCreated, path.display().to_string()))
         .collect();
     assert_eq!(events.len(), wanted.len());

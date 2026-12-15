@@ -62,9 +62,9 @@ fn assert_summary(events: &[Value], prefix: &str, count: usize) {
 }
 
 fn assert_projection(tree: &TempTree, prefix: &str, name: &str) {
-    let ws = tree.workspace_dir();
+    let workspace = tree.workspace_dir();
     for dir in DIRS {
-        let dest = ws.join(dir).join(format!("{prefix}-{name}"));
+        let dest = workspace.join(dir).join(format!("{prefix}-{name}"));
         let meta = fs::symlink_metadata(&dest).unwrap();
         if dir == ".opencode/skill" {
             assert!(meta.is_dir());
@@ -90,8 +90,8 @@ fn first_and_repeat_project_all_harnesses_without_touching_sources_or_metadata()
     for name in ["a", "b"] {
         skill(&tree, "skills", name, b"# Skill\n");
     }
-    let ws = tree.workspace_dir();
-    let source = snapshot(&ws.join("skills"));
+    let workspace = tree.workspace_dir();
+    let source = snapshot(&workspace.join("skills"));
     let first = run(&tree).events(0, "first projection");
     assert_summary(&first, "ws", 2);
     for name in ["a", "b"] {
@@ -106,7 +106,7 @@ fn first_and_repeat_project_all_harnesses_without_touching_sources_or_metadata()
     ];
     let metadata = || {
         paths.map(|path| {
-            let m = fs::symlink_metadata(ws.join(path)).unwrap();
+            let m = fs::symlink_metadata(workspace.join(path)).unwrap();
             (m.ino(), m.mtime(), m.mtime_nsec())
         })
     };
@@ -114,7 +114,7 @@ fn first_and_repeat_project_all_harnesses_without_touching_sources_or_metadata()
     let repeat = run(&tree).events(0, "repeat projection");
     assert_summary(&repeat, "ws", 2);
     assert_eq!(metadata(), before);
-    assert_eq!(snapshot(&ws.join("skills")), source);
+    assert_eq!(snapshot(&workspace.join("skills")), source);
     let summary = first
         .iter()
         .position(|event| event["action"] == "workspace_skills_installed")
@@ -125,7 +125,7 @@ fn first_and_repeat_project_all_harnesses_without_touching_sources_or_metadata()
         .unwrap();
     assert!(summary < completed);
     assert!(
-        fs::read_to_string(ws.join(".git/info/exclude"))
+        fs::read_to_string(workspace.join(".git/info/exclude"))
             .unwrap()
             .contains(BLOCK)
     );
@@ -161,21 +161,24 @@ fn removed_skill_and_source_prune_only_owned_artifacts() {
         skill(&tree, "skills", name, b"# Skill\n");
     }
     run(&tree).assert_success("baseline");
-    let ws = tree.workspace_dir();
+    let workspace = tree.workspace_dir();
     for dir in DIRS {
-        fs::write(ws.join(dir).join("other-note"), b"mine").unwrap();
+        fs::write(workspace.join(dir).join("other-note"), b"mine").unwrap();
     }
-    fs::remove_dir_all(ws.join("skills/b")).unwrap();
+    fs::remove_dir_all(workspace.join("skills/b")).unwrap();
     assert_summary(&run(&tree).events(0, "remove b"), "ws", 1);
     for dir in DIRS {
-        assert!(fs::symlink_metadata(ws.join(dir).join("ws-b")).is_err());
+        assert!(fs::symlink_metadata(workspace.join(dir).join("ws-b")).is_err());
     }
-    fs::remove_dir_all(ws.join("skills")).unwrap();
+    fs::remove_dir_all(workspace.join("skills")).unwrap();
     let events = run(&tree).events(0, "remove root");
     assert!(summaries(&events).is_empty());
     for dir in DIRS {
-        assert!(fs::symlink_metadata(ws.join(dir).join("ws-a")).is_err());
-        assert_eq!(fs::read(ws.join(dir).join("other-note")).unwrap(), b"mine");
+        assert!(fs::symlink_metadata(workspace.join(dir).join("ws-a")).is_err());
+        assert_eq!(
+            fs::read(workspace.join(dir).join("other-note")).unwrap(),
+            b"mine"
+        );
     }
 }
 
@@ -207,13 +210,17 @@ fn guard_failures_precede_all_projection_and_pruning_and_allow_later_targets() {
         for baseline in [false, true] {
             let tree = fixture(STANDALONE);
             skill(&tree, "skills", "a", b"# Good\n");
-            let ws = tree.workspace_dir();
+            let workspace = tree.workspace_dir();
             if baseline {
                 run(&tree).assert_success("good baseline");
-                fs::remove_dir_all(ws.join("tools")).unwrap();
+                fs::remove_dir_all(workspace.join("tools")).unwrap();
             }
-            let before: Vec<_> = DIRS.iter().map(|dir| snapshot(&ws.join(dir))).collect();
-            let old_exclude = fs::read_to_string(ws.join(".git/info/exclude")).unwrap_or_default();
+            let before: Vec<_> = DIRS
+                .iter()
+                .map(|dir| snapshot(&workspace.join(dir)))
+                .collect();
+            let old_exclude =
+                fs::read_to_string(workspace.join(".git/info/exclude")).unwrap_or_default();
             skill(&tree, "skills", "a", body);
             let events = run(&tree).events(1, "invalid source");
             let errors: Vec<_> = events
@@ -229,11 +236,14 @@ fn guard_failures_precede_all_projection_and_pruning_and_allow_later_targets() {
                     && event["target"] == "projects/"
                     && event["success"] == false
             }));
-            assert!(ws.join("tools/README").exists(), "later checkout ran");
+            assert!(
+                workspace.join("tools/README").exists(),
+                "later checkout ran"
+            );
             for (dir, before) in DIRS.iter().zip(before) {
-                assert_eq!(snapshot(&ws.join(dir)), before);
+                assert_eq!(snapshot(&workspace.join(dir)), before);
             }
-            let after = fs::read_to_string(ws.join(".git/info/exclude")).unwrap();
+            let after = fs::read_to_string(workspace.join(".git/info/exclude")).unwrap();
             assert_eq!(after.contains(BLOCK), baseline);
             if baseline {
                 assert_eq!(after, old_exclude);
@@ -246,23 +256,23 @@ fn guard_failures_precede_all_projection_and_pruning_and_allow_later_targets() {
 fn claude_conflict_preserves_destination_and_skips_later_harnesses() {
     let tree = fixture(STANDALONE);
     skill(&tree, "skills", "a", b"# Skill\n");
-    let ws = tree.workspace_dir();
-    fs::create_dir_all(ws.join(".claude/skills/ws-a")).unwrap();
-    fs::write(ws.join(".claude/skills/ws-a/keep"), b"mine").unwrap();
-    let before = snapshot(&ws.join(".claude"));
+    let workspace = tree.workspace_dir();
+    fs::create_dir_all(workspace.join(".claude/skills/ws-a")).unwrap();
+    fs::write(workspace.join(".claude/skills/ws-a/keep"), b"mine").unwrap();
+    let before = snapshot(&workspace.join(".claude"));
     let events = run(&tree).events(1, "destination conflict");
     assert!(events.iter().any(|event| {
         event["type"] == "repo_error"
             && event["repo"] == "workspace"
             && event.to_string().contains("ws-a")
     }));
-    assert_eq!(snapshot(&ws.join(".claude")), before);
-    assert!(!ws.join(".codex").exists());
-    assert!(!ws.join(".opencode").exists());
-    assert!(ws.join("tools/README").exists());
+    assert_eq!(snapshot(&workspace.join(".claude")), before);
+    assert!(!workspace.join(".codex").exists());
+    assert!(!workspace.join(".opencode").exists());
+    assert!(workspace.join("tools/README").exists());
     assert!(summaries(&events).is_empty());
     assert!(
-        !fs::read_to_string(ws.join(".git/info/exclude"))
+        !fs::read_to_string(workspace.join(".git/info/exclude"))
             .unwrap()
             .contains(BLOCK)
     );

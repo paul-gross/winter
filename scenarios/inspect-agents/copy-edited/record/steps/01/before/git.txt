@@ -21,7 +21,7 @@ log
     3142f01c27015925851998e95ed68005648147f0  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -31,7 +31,7 @@ head
 refs
     refs/heads/main 70a45f1fd95208cc08ba2fac82a5e5a73633c595  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD 70a45f1fd95208cc08ba2fac82a5e5a73633c595
     branch refs/heads/main
     
@@ -58,7 +58,7 @@ log
     70a45f1fd95208cc08ba2fac82a5e5a73633c595  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
 
 repository
-    ws/kit
+    workspace/kit
     kind: main
 dot-git
     directory
@@ -70,7 +70,7 @@ refs
     refs/remotes/origin/HEAD 3142f01c27015925851998e95ed68005648147f0  refs/remotes/origin/main
     refs/remotes/origin/main 3142f01c27015925851998e95ed68005648147f0  
 worktrees
-    worktree <ROOT>/ws/kit
+    worktree <ROOT>/workspace/kit
     HEAD 3142f01c27015925851998e95ed68005648147f0
     branch refs/heads/main
     

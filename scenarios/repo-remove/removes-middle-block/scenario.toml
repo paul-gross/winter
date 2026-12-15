@@ -8,6 +8,6 @@ args = ["repo", "remove", "project/web", "--json"]
 stdout = "json"
 
 [[compare.file]]
-path = "ws/.winter/config.toml"
+path = "workspace/.winter/config.toml"
 mode = "bytes"
 reason = "The lines a removal takes, comments included, are pinned byte for byte."

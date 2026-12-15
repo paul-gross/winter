@@ -3,7 +3,7 @@ d home
 d home/.config
 d remotes
 d remotes/pkg.git
-d ws
-d ws/.git
-d ws/.winter
-f - f68d0f0d9fb72c5071edb3e4485c5b11f0549946 ws/.winter/config.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - f68d0f0d9fb72c5071edb3e4485c5b11f0549946 workspace/.winter/config.toml

@@ -21,7 +21,7 @@ log
     4986f218fcce5537175c811de8921226e244dc36  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
 
 repository
-    ws/kit
+    workspace/kit
     kind: main
 dot-git
     directory
@@ -33,7 +33,7 @@ refs
     refs/remotes/origin/HEAD 4986f218fcce5537175c811de8921226e244dc36  refs/remotes/origin/main
     refs/remotes/origin/main 4986f218fcce5537175c811de8921226e244dc36  
 worktrees
-    worktree <ROOT>/ws/kit
+    worktree <ROOT>/workspace/kit
     HEAD 4986f218fcce5537175c811de8921226e244dc36
     branch refs/heads/main
     
@@ -59,7 +59,7 @@ log
     4986f218fcce5537175c811de8921226e244dc36  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial kit
 
 repository
-    ws/projects/kit
+    workspace/projects/kit
     kind: main
 dot-git
     directory
@@ -71,7 +71,7 @@ refs
     refs/remotes/origin/HEAD 4986f218fcce5537175c811de8921226e244dc36  refs/remotes/origin/main
     refs/remotes/origin/main 4986f218fcce5537175c811de8921226e244dc36  
 worktrees
-    worktree <ROOT>/ws/projects/kit
+    worktree <ROOT>/workspace/projects/kit
     HEAD 4986f218fcce5537175c811de8921226e244dc36
     branch refs/heads/main
     

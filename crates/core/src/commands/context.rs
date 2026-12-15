@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn the_topic_and_the_flag_are_optional() {
         let bare = params(&parsed(&[]).unwrap()).unwrap();
-        let both = params(&parsed(&["ws/init", "--json"]).unwrap()).unwrap();
+        let both = params(&parsed(&["env/create", "--json"]).unwrap()).unwrap();
 
         assert_eq!(
             bare,
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(
             both,
             Params {
-                topic: Some("ws/init".to_owned()),
+                topic: Some("env/create".to_owned()),
                 json: true
             }
         );

@@ -3,11 +3,11 @@ d home
 d home/.config
 d remotes
 d remotes/kit.git
-d ws
-d ws/.claude
-d ws/.claude/skills
-d ws/.claude/skills/kit-beta
-f - fd1901d2daca06b8d66759141eb2aaea9f434c2f ws/.claude/skills/kit-beta/notes.md
-d ws/.git
-d ws/.winter
-f - 3fc45a9b4e507d2a999fce216c4a78f2c1022482 ws/.winter/config.toml
+d workspace
+d workspace/.claude
+d workspace/.claude/skills
+d workspace/.claude/skills/kit-beta
+f - fd1901d2daca06b8d66759141eb2aaea9f434c2f workspace/.claude/skills/kit-beta/notes.md
+d workspace/.git
+d workspace/.winter
+f - 3fc45a9b4e507d2a999fce216c4a78f2c1022482 workspace/.winter/config.toml

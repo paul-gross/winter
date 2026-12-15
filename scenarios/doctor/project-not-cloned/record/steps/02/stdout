@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✗ project repo: api — missing directory <ROOT>/ws/projects/api
+  ✗ project repo: api — missing directory <ROOT>/workspace/projects/api
       → Run `winter-workspace setup` to clone declared repos.
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
 

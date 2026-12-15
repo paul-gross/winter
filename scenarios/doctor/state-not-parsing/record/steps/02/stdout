@@ -2,9 +2,9 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
-  ✓ standalone repo: kit — <ROOT>/ws/kit
-  ✗ envs — failed to enumerate envs: cannot load <ROOT>/ws/.winter/state.toml: TOML parse error at line 1, column 11
+  ✓ project repo: api — <ROOT>/workspace/projects/api
+  ✓ standalone repo: kit — <ROOT>/workspace/kit
+  ✗ envs — failed to enumerate envs: cannot load <ROOT>/workspace/.winter/state.toml: TOML parse error at line 1, column 11
   |
 1 | [env_index
   |           ^
@@ -14,7 +14,7 @@ unclosed table, expected `]`
 
 [port]
   ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
-  ✗ registry drift — cannot load <ROOT>/ws/.winter/state.toml: TOML parse error at line 1, column 11
+  ✗ registry drift — cannot load <ROOT>/workspace/.winter/state.toml: TOML parse error at line 1, column 11
   |
 1 | [env_index
   |           ^

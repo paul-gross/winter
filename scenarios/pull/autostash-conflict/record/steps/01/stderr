@@ -1,6 +1,6 @@
 integration failed for web
   $ git merge --autostash --ff-only origin/main
-  cwd: <ROOT>/ws/alpha/web
+  cwd: <ROOT>/workspace/alpha/web
   exit 0
   stderr: Your local changes are stashed, however applying them
 resulted in conflicts.  You can either resolve the conflicts

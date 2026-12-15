@@ -22,7 +22,7 @@ log
     23e2f3cd0c1fd1d4bd3e86165d11e7a583df84cd  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial hub
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -34,7 +34,7 @@ refs
     refs/remotes/origin/HEAD a805f67f6fc41ff7b23b9acb56d56aa6bd903684  refs/remotes/origin/main
     refs/remotes/origin/main a805f67f6fc41ff7b23b9acb56d56aa6bd903684  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD fd5c3470e08f10e3040738a030b5c0995e39f6a9
     branch refs/heads/main
     

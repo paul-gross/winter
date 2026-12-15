@@ -18,7 +18,7 @@ mod stand_in_git;
 use in_process::{Ended, InProcess};
 
 const CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"]\n\
-    [lint]\nscripts = \"ws.sh\"\n\n\
+    [lint]\nscripts = \"workspace.sh\"\n\n\
     [[project_repository]]\nname = \"api\"\n\n[[project_repository]]\nname = \"web\"\n";
 
 struct Fixture {
@@ -27,7 +27,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Environments `alpha` and `beta` holding worktrees of `api` and `web`, the workspace lint script `ws.sh`
+    /// Environments `alpha` and `beta` holding worktrees of `api` and `web`, the workspace lint script `workspace.sh`
     /// running `script`, and `config_tail` after the configuration.
     fn new(script: &str, config_tail: &str) -> Self {
         Self::with(&format!("{CONFIG}{config_tail}"), script, |builder| {
@@ -47,8 +47,11 @@ impl Fixture {
             .build()
             .expect("a workspace")
             .root;
-        tree.executable(&root.join("ws.sh"), &format!("#!/bin/sh\n{script}\n"))
-            .expect("a script");
+        tree.executable(
+            &root.join("workspace.sh"),
+            &format!("#!/bin/sh\n{script}\n"),
+        )
+        .expect("a script");
         Self { tree, root }
     }
 
@@ -121,8 +124,8 @@ fn the_json_events_of_a_scope_run_from_started_to_finished_with_exactly_their_ke
 
 #[test]
 fn an_ignored_event_is_written_only_with_show_ignored_and_the_count_is_always_given() {
-    let script = "echo '{\"check\": \"x\", \"status\": \"fail\", \"file\": \"ws/x.md\"}'";
-    let f = Fixture::new(script, "\n[lint.ignore]\npaths = 'ws/**'\n");
+    let script = "echo '{\"check\": \"x\", \"status\": \"fail\", \"file\": \"workspace/x.md\"}'";
+    let f = Fixture::new(script, "\n[lint.ignore]\npaths = 'workspace/**'\n");
 
     let hidden = f.run(&["alpha", "--json"]);
     let events = hidden.events(0, "without --show-ignored");
@@ -134,10 +137,10 @@ fn an_ignored_event_is_written_only_with_show_ignored_and_the_count_is_always_gi
     let ignored: Vec<&Value> = events.iter().filter(|e| e["type"] == "ignored").collect();
     assert_eq!(ignored.len(), 1);
     assert_eq!(ignored[0]["check"], "x");
-    assert_eq!(ignored[0]["file"], "ws/x.md");
+    assert_eq!(ignored[0]["file"], "workspace/x.md");
     assert_eq!(
         ignored[0]["rule"],
-        "workspace [lint.ignore] paths = \"ws/**\""
+        "workspace [lint.ignore] paths = \"workspace/**\""
     );
     assert_eq!(
         keys(ignored[0]),

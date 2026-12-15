@@ -4,13 +4,13 @@ Cleaning 'alpha': dependency → resource → data
 (no handlers declared for 'dependency')
 
 [resource]
-[clean] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
-resource clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+[clean] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
+resource clean env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
 ✓ project/resource[feature-environment] → exit 0
 
 [data]
-[clean] project/data[feature-environment] (cwd=<ROOT>/ws/alpha)
-data clean env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+[clean] project/data[feature-environment] (cwd=<ROOT>/workspace/alpha)
+data clean env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
 ✓ project/data[feature-environment] → exit 0
 
 Done.

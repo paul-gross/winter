@@ -1351,7 +1351,7 @@ mod tests {
             "<ROOT>/bin:/usr/local/bin",
             "key=/etc",
             "<ROOT>/..",
-            "<ROOT>/ws/../../x",
+            "<ROOT>/workspace/../../x",
             "..",
             "a:../b",
             "a\0b",
@@ -1363,8 +1363,8 @@ mod tests {
         }
         for added in [
             "debug",
-            "<ROOT>/ws/state",
-            "<ROOT>/bin:<ROOT>/ws/bin",
+            "<ROOT>/workspace/state",
+            "<ROOT>/bin:<ROOT>/workspace/bin",
             "https://fixture.invalid/alpha.git",
             "a..b",
             "",
@@ -1378,7 +1378,7 @@ mod tests {
         for refused in ["/etc", "--config=/etc/x", "-C/etc", "a=b=/c", "a\0b"] {
             assert!(refused_arg(refused).is_some(), "{refused:?} is not refused");
         }
-        for passed in ["ws", "--json", "a/b", "--name=value", "", "-v", "~"] {
+        for passed in ["workspace", "--json", "a/b", "--name=value", "", "-v", "~"] {
             assert_eq!(refused_arg(passed), None);
         }
     }
@@ -1434,7 +1434,7 @@ mod tests {
     fn a_step_that_outran_its_deadline_is_a_difference_of_its_exit() {
         let failure = RunFailure::Timeout {
             step: 2,
-            stdout: b"at /root/ws".to_vec(),
+            stdout: b"at /root/workspace".to_vec(),
             stderr: Vec::new(),
         };
 
@@ -1447,7 +1447,7 @@ mod tests {
         let streams = streams.expect("what the step had written");
         assert_eq!(
             (streams.step, streams.stdout),
-            (2, b"at <ROOT>/ws".to_vec())
+            (2, b"at <ROOT>/workspace".to_vec())
         );
     }
 

@@ -1,0 +1,2 @@
+resource clean env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+resource clean env=alpha pwd=<ROOT>/workspace/alpha worktree=absent

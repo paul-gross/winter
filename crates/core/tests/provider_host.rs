@@ -25,7 +25,7 @@ fn filesystem_operations_preserve_the_provider_contract() {
         "/opt/winter/bin/winter-workspace".into(),
         &RefusingHttp,
     );
-    let directory = tree.root().join("ws/private/nested");
+    let directory = tree.root().join("workspace/private/nested");
     host.create_dir_all(&directory, 0o700)
         .expect("private directories");
     assert!(host.is_dir(&directory));
@@ -87,7 +87,7 @@ fn executable_access_distinguishes_regular_file_permissions() {
         .expect("executable fixture");
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
         .expect("executable mode");
-    let plain = tree.root().join("ws/plain");
+    let plain = tree.root().join("workspace/plain");
     std::fs::write(&plain, b"not executable").expect("plain file");
     std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("plain mode");
     assert!(host.is_executable(&executable));
@@ -98,7 +98,7 @@ fn executable_access_distinguishes_regular_file_permissions() {
 #[test]
 fn lock_waits_for_the_other_guards_drop() {
     let tree = TempTree::new().expect("isolated tree");
-    let path = tree.root().join("ws/provider.lock");
+    let path = tree.root().join("workspace/provider.lock");
     let root = tree.root().to_path_buf();
     let host = OsProviderHost::new(
         root.clone(),
@@ -160,7 +160,7 @@ fn process_observation_and_signals_are_confined_to_an_owned_child() {
     .expect("owned child fixture");
     let mut child = OwnedChild(
         Command::new(&executable)
-            .current_dir(tree.root().join("ws"))
+            .current_dir(tree.root().join("workspace"))
             .env_clear()
             .envs(tree.env().variables())
             .stdin(Stdio::null())
@@ -175,7 +175,7 @@ fn process_observation_and_signals_are_confined_to_an_owned_child() {
     // exits before Term, it remains unreaped and its PID cannot be reused.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if let Ok(ready) = std::fs::read_to_string(tree.root().join("ws/ready"))
+        if let Ok(ready) = std::fs::read_to_string(tree.root().join("workspace/ready"))
             && ready == "ready\n"
         {
             break;
@@ -219,7 +219,7 @@ fn stat_accepts_non_utf8_comm_and_preserves_each_field() {
         .expect("non-UTF-8 child fixture");
     let child = OwnedChild(
         Command::new(&executable)
-            .current_dir(tree.root().join("ws"))
+            .current_dir(tree.root().join("workspace"))
             .env_clear()
             .envs(tree.env().variables())
             .stdin(Stdio::null())
@@ -280,7 +280,7 @@ fn probe_reports_no_such_process_after_reaping_with_its_process_group_held() {
         let child = OwnedChild(
             Command::new("/bin/sh")
                 .args(["-c", "kill -STOP $$; exit 0"])
-                .current_dir(tree.root().join("ws"))
+                .current_dir(tree.root().join("workspace"))
                 .env_clear()
                 .envs(tree.env().variables())
                 .stdin(Stdio::null())
@@ -347,11 +347,11 @@ impl Drop for OwnedChild {
 fn working_directory_is_the_one_the_host_was_given() {
     let tree = TempTree::new().expect("isolated tree");
     let host = OsProviderHost::new(
-        tree.root().join("ws"),
+        tree.root().join("workspace"),
         "/opt/winter/bin/winter-workspace".into(),
         &RefusingHttp,
     );
-    assert_eq!(host.working_dir(), tree.root().join("ws"));
+    assert_eq!(host.working_dir(), tree.root().join("workspace"));
 }
 
 #[test]
@@ -362,17 +362,17 @@ fn writable_directory_needs_a_directory_with_write_access() {
         "/opt/winter/bin/winter-workspace".into(),
         &RefusingHttp,
     );
-    let directory = tree.root().join("ws/open");
+    let directory = tree.root().join("workspace/open");
     host.create_dir_all(&directory, 0o700).expect("directory");
     let file = directory.join("file");
     std::fs::write(&file, b"bytes").expect("file");
-    let locked = tree.root().join("ws/locked");
+    let locked = tree.root().join("workspace/locked");
     host.create_dir_all(&locked, 0o700)
         .expect("locked directory");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("mode");
     assert!(host.is_writable_dir(&directory));
     assert!(!host.is_writable_dir(&file));
     assert!(!host.is_writable_dir(&locked));
-    assert!(!host.is_writable_dir(&tree.root().join("ws/missing")));
+    assert!(!host.is_writable_dir(&tree.root().join("workspace/missing")));
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("restore");
 }

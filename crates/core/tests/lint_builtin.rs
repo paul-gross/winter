@@ -16,7 +16,7 @@ fn write(root: &Path, rel: &str, content: &[u8]) {
 
 fn tree() -> (TempTree, PathBuf) {
     let tree = TempTree::new().expect("an isolated tree");
-    let root = tree.root().join("ws");
+    let root = tree.root().join("workspace");
     fs::create_dir_all(&root).expect("a root");
     (tree, root)
 }

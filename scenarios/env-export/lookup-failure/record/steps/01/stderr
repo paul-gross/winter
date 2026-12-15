@@ -1,4 +1,4 @@
 error: env.workspace.vars key 'FAIL': command `sh ./fail.sh` failed
-  cwd: <ROOT>/ws
+  cwd: <ROOT>/workspace
   exit 7
   stderr: fixture-error

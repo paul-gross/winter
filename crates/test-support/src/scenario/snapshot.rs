@@ -1278,7 +1278,7 @@ mod tests {
                 entry(
                     "link",
                     EntryKind::Link {
-                        target: "<ROOT>/ws/a -> b".to_owned(),
+                        target: "<ROOT>/workspace/a -> b".to_owned(),
                     },
                 ),
             ],
@@ -1289,7 +1289,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "f - {hash} a -> b\nd a b\nf x {hash} a b/run me\nl link -> <ROOT>/ws/a -> b\n"
+                "f - {hash} a -> b\nd a b\nf x {hash} a b/run me\nl link -> <ROOT>/workspace/a -> b\n"
             )
         );
         assert_eq!(
@@ -1358,16 +1358,16 @@ mod tests {
                     blocks: vec![block("head", &["unborn", "refs/heads/main"])],
                 },
                 Repository {
-                    path: "ws/projects/alpha".to_owned(),
+                    path: "workspace/projects/alpha".to_owned(),
                     kind: RepositoryKind::Main,
                     blocks: vec![
-                        block("worktrees", &["worktree <ROOT>/ws", "", "bare"]),
+                        block("worktrees", &["worktree <ROOT>/workspace", "", "bare"]),
                         block("in-progress", &[]),
                         block("exclude", &["", "    indented", "head", "trailing  "]),
                     ],
                 },
                 Repository {
-                    path: "ws/feature/alpha".to_owned(),
+                    path: "workspace/feature/alpha".to_owned(),
                     kind: RepositoryKind::Worktree,
                     blocks: Vec::new(),
                 },
@@ -1394,9 +1394,9 @@ mod tests {
         for text in [
             "    a line\n",
             "head\n    unborn\n",
-            "repository\n    ws\n",
-            "repository\n    ws\n    kind: other\n",
-            "repository\n    ws\n    main\n",
+            "repository\n    workspace\n",
+            "repository\n    workspace\n    kind: other\n",
+            "repository\n    workspace\n    main\n",
         ] {
             let error = parse_git(Path::new("git.txt"), text).expect_err("no section");
             assert!(matches!(error, SnapshotError::Stored { .. }), "{text:?}");
@@ -1406,13 +1406,19 @@ mod tests {
     #[test]
     fn a_path_is_stored_in_a_form_no_repository_reads_as_its_own_and_read_back() {
         for (path, stored) in [
-            ("ws/feature-one/alpha/.git", "ws/feature-one/alpha/%2Egit"),
-            ("ws/.gitignore", "ws/%2Egitignore"),
-            ("ws/docs/.gitattributes", "ws/docs/%2Egitattributes"),
-            ("ws/50%.txt", "ws/50%25.txt"),
-            ("ws/%2Egit", "ws/%252Egit"),
-            ("ws/.github/x", "ws/%2Egithub/x"),
-            ("ws/a.git/x", "ws/a.git/x"),
+            (
+                "workspace/feature-one/alpha/.git",
+                "workspace/feature-one/alpha/%2Egit",
+            ),
+            ("workspace/.gitignore", "workspace/%2Egitignore"),
+            (
+                "workspace/docs/.gitattributes",
+                "workspace/docs/%2Egitattributes",
+            ),
+            ("workspace/50%.txt", "workspace/50%25.txt"),
+            ("workspace/%2Egit", "workspace/%252Egit"),
+            ("workspace/.github/x", "workspace/%2Egithub/x"),
+            ("workspace/a.git/x", "workspace/a.git/x"),
             (".git/.git", "%2Egit/%2Egit"),
             (".git%", "%2Egit%25"),
             ("%25/100%", "%2525/100%25"),
@@ -1427,18 +1433,18 @@ mod tests {
     #[test]
     fn a_segment_that_is_not_in_the_stored_form_stands_for_no_path() {
         for stored in [
-            "ws/.git",
+            "workspace/.git",
             ".gitignore/x",
-            "ws/.github",
-            "ws/50%.txt",
-            "ws/%",
-            "ws/%2",
-            "ws/a%2Egit",
-            "ws/%2egit",
-            "ws/%2Efoo",
-            "ws/%2E",
-            "ws/%24",
-            "ws/x%25%",
+            "workspace/.github",
+            "workspace/50%.txt",
+            "workspace/%",
+            "workspace/%2",
+            "workspace/a%2Egit",
+            "workspace/%2egit",
+            "workspace/%2Efoo",
+            "workspace/%2E",
+            "workspace/%24",
+            "workspace/x%25%",
         ] {
             assert_eq!(tree_path(stored), None, "{stored}");
         }

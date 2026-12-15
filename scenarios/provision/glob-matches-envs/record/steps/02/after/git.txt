@@ -21,7 +21,7 @@ log
     7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -31,7 +31,7 @@ head
 refs
     refs/heads/main eef8057ac3562898259f5d69eff0de0f6fc07ecb  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD eef8057ac3562898259f5d69eff0de0f6fc07ecb
     branch refs/heads/main
     
@@ -59,10 +59,10 @@ log
     eef8057ac3562898259f5d69eff0de0f6fc07ecb  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Workspace root
 
 repository
-    ws/alto/api
+    workspace/alto/api
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api1
+    gitdir: <ROOT>/workspace/projects/api/.git/worktrees/api1
 head
     7ec1d022a36bca0926f29c459eca6cfdd9549c1b
     refs/heads/alto
@@ -96,10 +96,10 @@ log
     7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
 
 repository
-    ws/beta/api
+    workspace/beta/api
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+    gitdir: <ROOT>/workspace/projects/api/.git/worktrees/api
 head
     7ec1d022a36bca0926f29c459eca6cfdd9549c1b
     refs/heads/beta
@@ -133,7 +133,7 @@ log
     7ec1d022a36bca0926f29c459eca6cfdd9549c1b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial api
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -147,15 +147,15 @@ refs
     refs/remotes/origin/HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  refs/remotes/origin/main
     refs/remotes/origin/main 7ec1d022a36bca0926f29c459eca6cfdd9549c1b  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
     branch refs/heads/main
     
-    worktree <ROOT>/ws/alto/api
+    worktree <ROOT>/workspace/alto/api
     HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
     branch refs/heads/alto
     
-    worktree <ROOT>/ws/beta/api
+    worktree <ROOT>/workspace/beta/api
     HEAD 7ec1d022a36bca0926f29c459eca6cfdd9549c1b
     branch refs/heads/beta
     

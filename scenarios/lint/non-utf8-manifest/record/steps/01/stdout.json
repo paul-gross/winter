@@ -1,4 +1,4 @@
-{"label":"repo: api","paths":["<ROOT>/ws/projects/api"],"scope":"repo","type":"started"}
+{"label":"repo: api","paths":["<ROOT>/workspace/projects/api"],"scope":"repo","type":"started"}
 {"check":"extractability","file":null,"line":null,"message":"`projects/api/winter-ext.toml` is not UTF-8","remediation":"Re-encode `projects/api/winter-ext.toml` as UTF-8; until then its module is named for its directory and declares nothing in `requires`.","source":"core","status":"fail","type":"finding"}
 {"check":"manifest","file":null,"line":null,"message":"cannot read winter-ext.toml: invalid utf-8 sequence of 1 bytes from index 0\n","remediation":null,"source":"api","status":"fail","type":"finding"}
 {"check":"lint-ignore","file":"projects/api/winter-ext.toml","line":null,"message":"cannot read winter-ext.toml — invalid utf-8 sequence of 1 bytes from index 0\n","remediation":"Fix the ignore declaration — as written it suppresses nothing.","source":"core","status":"fail","type":"finding"}

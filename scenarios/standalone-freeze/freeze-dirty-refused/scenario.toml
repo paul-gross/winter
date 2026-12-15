@@ -18,7 +18,7 @@ remote = "lib"
 path = "lib"
 
 [[compare.file]]
-path = "ws/.winter/*.toml"
+path = "workspace/.winter/*.toml"
 mode = "bytes"
 reason = "The Set a standalone ref writer keeps the file's other bytes, which the parsed-TOML default would not show."
 

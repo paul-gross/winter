@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ standalone repo: kit — <ROOT>/workspace/kit
   ✓ extension symlinks — no orphaned symlinks
 
 [port]

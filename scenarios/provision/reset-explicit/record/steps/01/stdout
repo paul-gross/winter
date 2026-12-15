@@ -1,8 +1,8 @@
 Resetting 'alpha': resource
 
 [resource]
-[reset] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
-resource reset env=alpha pwd=<ROOT>/ws/alpha worktree=absent
+[reset] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
+resource reset env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
 ✓ project/resource[feature-environment] → exit 0
 
 Done.

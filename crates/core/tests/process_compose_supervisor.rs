@@ -25,7 +25,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tree = TempTree::new().expect("isolated tree");
-        let root = tree.root().join("ws");
+        let root = tree.root().join("workspace");
         std::fs::create_dir_all(root.join("alpha")).expect("scope root");
         let mut env = tree.env();
         env.set("PATH", tree.root().join("bin").to_str().expect("utf-8"));

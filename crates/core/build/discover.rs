@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_file_in_a_removed_group_directory_is_refused() {
-        for path in ["ext/new.rs", "ws/new.rs"] {
+        for path in ["ext/new.rs", "graph/new.rs"] {
             let error = refused(path, &registering);
             assert_eq!(
                 error,

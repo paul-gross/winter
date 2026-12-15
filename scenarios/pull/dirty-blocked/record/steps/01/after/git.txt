@@ -45,10 +45,10 @@ log
     1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
 
 repository
-    ws/alpha/api
+    workspace/alpha/api
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+    gitdir: <ROOT>/workspace/projects/api/.git/worktrees/api
 head
     26365a716eae7d63359e6f99a961805ff1e38cfd
     refs/heads/alpha
@@ -85,10 +85,10 @@ log
     0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
 
 repository
-    ws/alpha/web
+    workspace/alpha/web
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/web/.git/worktrees/web
+    gitdir: <ROOT>/workspace/projects/web/.git/worktrees/web
 head
     1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
     refs/heads/alpha
@@ -125,7 +125,7 @@ log
     1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial web
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -138,11 +138,11 @@ refs
     refs/remotes/origin/HEAD 26365a716eae7d63359e6f99a961805ff1e38cfd  refs/remotes/origin/main
     refs/remotes/origin/main 26365a716eae7d63359e6f99a961805ff1e38cfd  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD 26365a716eae7d63359e6f99a961805ff1e38cfd
     branch refs/heads/main
     
-    worktree <ROOT>/ws/alpha/api
+    worktree <ROOT>/workspace/alpha/api
     HEAD 26365a716eae7d63359e6f99a961805ff1e38cfd
     branch refs/heads/alpha
     
@@ -174,7 +174,7 @@ log
     0156fd72eacb90729ce79299b06cfd50f29a4c64  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial api
 
 repository
-    ws/projects/web
+    workspace/projects/web
     kind: main
 dot-git
     directory
@@ -187,11 +187,11 @@ refs
     refs/remotes/origin/HEAD f8ec9818e628a0fd30e32ed9d74eba40df0c38c3  refs/remotes/origin/main
     refs/remotes/origin/main f8ec9818e628a0fd30e32ed9d74eba40df0c38c3  
 worktrees
-    worktree <ROOT>/ws/projects/web
+    worktree <ROOT>/workspace/projects/web
     HEAD f8ec9818e628a0fd30e32ed9d74eba40df0c38c3
     branch refs/heads/main
     
-    worktree <ROOT>/ws/alpha/web
+    worktree <ROOT>/workspace/alpha/web
     HEAD 1f035a9d7c9d64f27bf5e1e5741cf79b2cc77677
     branch refs/heads/alpha
     

@@ -1,0 +1,2 @@
+resource reset env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+resource reset env=alpha pwd=<ROOT>/workspace/alpha worktree=absent

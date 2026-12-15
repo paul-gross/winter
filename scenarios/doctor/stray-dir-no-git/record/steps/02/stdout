@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✗ project repo: api — not a git repository (<ROOT>/ws/projects/api)
+  ✗ project repo: api — not a git repository (<ROOT>/workspace/projects/api)
       → Remove the stray directory and re-run `winter-workspace setup`.
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
 

@@ -193,7 +193,7 @@ fn a_tree_holds_its_layout_and_is_removed_on_drop_unless_kept() {
     let root = tree.root().to_path_buf();
 
     for directory in [
-        "ws",
+        "workspace",
         "remotes",
         "home",
         "home/.config",
@@ -214,7 +214,7 @@ fn a_tree_holds_its_layout_and_is_removed_on_drop_unless_kept() {
     );
     assert_eq!(entries(&root).len(), 9, "{:?}", entries(&root));
     assert_eq!(entries(&root.join("git-template")), Vec::<PathBuf>::new());
-    assert_eq!(tree.workspace_dir(), root.join("ws"));
+    assert_eq!(tree.workspace_dir(), root.join("workspace"));
 
     drop(tree);
 
@@ -262,7 +262,7 @@ fn a_tree_is_kept_and_its_path_printed_when_keeping_is_asked_for() {
     assert_eq!(observation.exit, Exit::Code(0), "{observation:?}");
     let kept = entries(&parent);
     assert_eq!(kept.len(), 1, "{kept:?}");
-    assert!(kept[0].join("ws").is_dir(), "{kept:?}");
+    assert!(kept[0].join("workspace").is_dir(), "{kept:?}");
     assert!(kept[0].join("gitconfig").is_file(), "{kept:?}");
     let stderr = text(&observation.stderr);
     let root = kept[0].to_str().expect("a root that is text");

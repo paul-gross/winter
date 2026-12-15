@@ -177,7 +177,7 @@ case!(
     scripts_observe_the_scope_and_their_context,
     observed_fixture,
     {
-        let f = Fixture::new(&format!("lint = 'ws.sh'\n{}", config(&["ext"])));
+        let f = Fixture::new(&format!("lint = 'workspace.sh'\n{}", config(&["ext"])));
         let observe = |to: &str| {
             format!(
                 "printf '%s|%s|%s|%s\\n' \"$WINTER_CLI\" \"$WINTER_LINT_SCOPE\" \"$PWD\" \"$WINTER_WORKSPACE_DIR\" > {to}\n\
@@ -185,7 +185,7 @@ case!(
              printf '%s|%s|%s|%s\\n' \"${{WINTER_EXT_DIR-unset}}\" \"${{WINTER_EXT_PREFIX-unset}}\" \"${{WINTER_EXT_CONFIG_DIR-unset}}\" \"${{WINTER_SERVICE_PREFIX-unset}}\" > {to}.ext"
             )
         };
-        f.script("ws.sh", &observe("ws-seen"));
+        f.script("workspace.sh", &observe("ws-seen"));
         f.manifest("ext", "prefix = 'px'\nlint = ['check.sh']\n");
         f.script("ext/check.sh", &observe("ext-seen"));
         let paths = vec![f.root().join("a"), f.root().join("b/c")];
@@ -293,10 +293,10 @@ case!(
     unadopted_fixture,
     {
         let f = Fixture::new(&format!(
-            "adopt_extensions = 'none'\nlint = 'ws.sh'\n{}",
+            "adopt_extensions = 'none'\nlint = 'workspace.sh'\n{}",
             config(&["ext"])
         ));
-        f.script("ws.sh", &passes("ws"));
+        f.script("workspace.sh", &passes("workspace"));
         f.manifest("ext", "lint = ['check.sh']\n");
         f.script("ext/check.sh", "touch ext-ran");
 
@@ -307,7 +307,7 @@ case!(
             workspace,
             Some(LintCheckOutcome {
                 source: "project".into(),
-                findings: vec![pass("project", "ws")],
+                findings: vec![pass("project", "workspace")],
             })
         );
         assert_eq!(extensions, []);

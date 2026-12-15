@@ -992,7 +992,7 @@ mod tests {
         ] {
             assert_eq!(normalized(path).as_deref(), Some(read), "{path}");
         }
-        for path in ["", "/tmp/x", "..", "../ws", "a/../../b", "a\0b"] {
+        for path in ["", "/tmp/x", "..", "../workspace", "a/../../b", "a\0b"] {
             assert_eq!(normalized(path), None, "{path:?}");
         }
     }

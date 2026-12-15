@@ -1,5 +1,5 @@
 → alpha
-[api] worktree removed at <ROOT>/ws/alpha/api
-[alpha] env directory removed at <ROOT>/ws/alpha
+[api] worktree removed at <ROOT>/workspace/alpha/api
+[alpha] env directory removed at <ROOT>/workspace/alpha
 [alpha] workspace excludes updated: removed /alpha/
 ✓ alpha done

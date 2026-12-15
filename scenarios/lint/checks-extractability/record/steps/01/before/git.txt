@@ -65,10 +65,10 @@ log
     13161663ca853dfb621ebca11374b973a021f068  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial fixture
 
 repository
-    ws/alpha/api
+    workspace/alpha/api
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/projects/api/.git/worktrees/api
+    gitdir: <ROOT>/workspace/projects/api/.git/worktrees/api
 head
     35207e2a21b6339dcf82dc68f610692295b09dc4
     refs/heads/alpha
@@ -99,7 +99,7 @@ log
     35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -112,11 +112,11 @@ refs
     refs/remotes/origin/HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4  refs/remotes/origin/main
     refs/remotes/origin/main 35207e2a21b6339dcf82dc68f610692295b09dc4  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4
     branch refs/heads/main
     
-    worktree <ROOT>/ws/alpha/api
+    worktree <ROOT>/workspace/alpha/api
     HEAD 35207e2a21b6339dcf82dc68f610692295b09dc4
     branch refs/heads/alpha
     
@@ -144,7 +144,7 @@ log
     35207e2a21b6339dcf82dc68f610692295b09dc4  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial fixture
 
 repository
-    ws/winter-b
+    workspace/winter-b
     kind: main
 dot-git
     directory
@@ -156,7 +156,7 @@ refs
     refs/remotes/origin/HEAD a23a1bce603743550c029d6df5b704e5d1f9a41c  refs/remotes/origin/main
     refs/remotes/origin/main a23a1bce603743550c029d6df5b704e5d1f9a41c  
 worktrees
-    worktree <ROOT>/ws/winter-b
+    worktree <ROOT>/workspace/winter-b
     HEAD a23a1bce603743550c029d6df5b704e5d1f9a41c
     branch refs/heads/main
     
@@ -182,7 +182,7 @@ log
     a23a1bce603743550c029d6df5b704e5d1f9a41c  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial fixture
 
 repository
-    ws/winter-c
+    workspace/winter-c
     kind: main
 dot-git
     directory
@@ -194,7 +194,7 @@ refs
     refs/remotes/origin/HEAD 13161663ca853dfb621ebca11374b973a021f068  refs/remotes/origin/main
     refs/remotes/origin/main 13161663ca853dfb621ebca11374b973a021f068  
 worktrees
-    worktree <ROOT>/ws/winter-c
+    worktree <ROOT>/workspace/winter-c
     HEAD 13161663ca853dfb621ebca11374b973a021f068
     branch refs/heads/main
     

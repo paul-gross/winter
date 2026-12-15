@@ -43,7 +43,7 @@ log
     c8f8fe6f45cdb86d9ac18d0ebfa5134a57e95f67  Fixture Author author@fixture.invalid 946684860 Fixture Committer committer@fixture.invalid 946684860 Initial old
 
 repository
-    ws
+    workspace
     kind: main
 dot-git
     directory
@@ -53,7 +53,7 @@ head
 refs
     refs/heads/main 0c44ac201fc8ef0e0805d25052d52dd0853c55ff  
 worktrees
-    worktree <ROOT>/ws
+    worktree <ROOT>/workspace
     HEAD 0c44ac201fc8ef0e0805d25052d52dd0853c55ff
     branch refs/heads/main
     
@@ -109,7 +109,7 @@ log
     0c44ac201fc8ef0e0805d25052d52dd0853c55ff  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Workspace root
 
 repository
-    ws/kit
+    workspace/kit
     kind: main
 dot-git
     directory
@@ -121,7 +121,7 @@ refs
     refs/remotes/origin/HEAD bea9b91a69d4f398ac01a087fc4d3d16ae440f85  refs/remotes/origin/main
     refs/remotes/origin/main bea9b91a69d4f398ac01a087fc4d3d16ae440f85  
 worktrees
-    worktree <ROOT>/ws/kit
+    worktree <ROOT>/workspace/kit
     HEAD bea9b91a69d4f398ac01a087fc4d3d16ae440f85
     branch refs/heads/main
     

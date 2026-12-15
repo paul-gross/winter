@@ -3,11 +3,11 @@ d home
 d home/.config
 d remotes
 d remotes/kit.git
-d ws
-d ws/.git
-d ws/.winter
-f - 706985de78259935611227e6e865011cfcdbf0cc ws/.winter/config.toml
-d ws/kit
-d ws/kit/.git
-f - 610e49ee971e580db3dc71618eb6061aed0cdc63 ws/kit/index.md
-f - ad08050db2f587c627c6824882e680ac994dac74 ws/kit/winter-ext.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 706985de78259935611227e6e865011cfcdbf0cc workspace/.winter/config.toml
+d workspace/kit
+d workspace/kit/.git
+f - 610e49ee971e580db3dc71618eb6061aed0cdc63 workspace/kit/index.md
+f - ad08050db2f587c627c6824882e680ac994dac74 workspace/kit/winter-ext.toml

@@ -2,7 +2,7 @@ f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
 d home
 d home/.config
 d remotes
-d ws
-d ws/.git
-d ws/.winter
-f - 874f67726711c338614ed6f13d2f44fdd3b0adfb ws/.winter/config.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 874f67726711c338614ed6f13d2f44fdd3b0adfb workspace/.winter/config.toml

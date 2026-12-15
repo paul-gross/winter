@@ -4,7 +4,7 @@ Cleaning 'alpha': dependency → resource → data
 (no handlers declared for 'dependency')
 
 [resource]
-would clean: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource clean (cwd=<ROOT>/ws/alpha)
+would clean: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource clean (cwd=<ROOT>/workspace/alpha)
 
 [data]
 (no handlers declared for 'data')

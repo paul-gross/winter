@@ -14,7 +14,7 @@ use in_process::RefusingHttp;
 fn tree_with_scopes() -> TempTree {
     let tree = TempTree::new().expect("isolated tree");
     for scope in ["alpha", "beta"] {
-        std::fs::create_dir_all(tree.root().join("ws").join(scope)).expect("scope root");
+        std::fs::create_dir_all(tree.root().join("workspace").join(scope)).expect("scope root");
     }
     tree
 }
@@ -22,7 +22,7 @@ fn tree_with_scopes() -> TempTree {
 #[test]
 fn a_second_lock_of_one_scope_waits_for_the_first_guard() {
     let tree = tree_with_scopes();
-    let root = tree.root().join("ws");
+    let root = tree.root().join("workspace");
     let host = OsProviderHost::new(
         root.clone(),
         "/opt/winter/bin/winter-workspace".into(),
@@ -60,7 +60,7 @@ fn a_second_lock_of_one_scope_waits_for_the_first_guard() {
 #[test]
 fn locks_of_two_scopes_do_not_block_each_other() {
     let tree = tree_with_scopes();
-    let root = tree.root().join("ws");
+    let root = tree.root().join("workspace");
     let host = OsProviderHost::new(
         root.clone(),
         "/opt/winter/bin/winter-workspace".into(),

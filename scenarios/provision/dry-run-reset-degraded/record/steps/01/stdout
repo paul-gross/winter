@@ -2,7 +2,7 @@ Resetting 'alpha': resource
 
 [resource]
 ! project/resource[feature-environment] db — no reset or destroy command declared — degrading to apply
-would apply: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource apply (cwd=<ROOT>/ws/alpha)
+would apply: project/resource[feature-environment] db → sh "$WINTER_WORKSPACE_DIR/handler.sh" resource apply (cwd=<ROOT>/workspace/alpha)
 
 Done.
 Commands run through sh -c with the caller's permissions; a working directory is where a command starts, not a limit on what it can reach.

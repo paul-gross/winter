@@ -2,7 +2,7 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ standalone repo: kit — <ROOT>/workspace/kit
 
 [port]
   ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12

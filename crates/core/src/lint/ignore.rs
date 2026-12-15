@@ -448,7 +448,7 @@ impl<'f> Exemptions<'f> {
         };
         let mut rules = Vec::new();
         for (check, glob) in self.rule_globs(ignore, "lint.ignore", file, WS_FIX, diags) {
-            rules.push(ws_rule(
+            rules.push(workspace_rule(
                 &self.root,
                 "workspace",
                 "lint.ignore",
@@ -530,7 +530,7 @@ impl<'f> Exemptions<'f> {
             }
             if let Some(found) = dirs.get(&name) {
                 for dir in found {
-                    rules.push(ws_rule(
+                    rules.push(workspace_rule(
                         dir,
                         &name,
                         "lint.ignore",
@@ -564,7 +564,7 @@ impl<'f> Exemptions<'f> {
                     if let Some(found) = dirs.get(name) {
                         for (check, glob) in &globs {
                             for dir in found {
-                                rules.push(ws_rule(
+                                rules.push(workspace_rule(
                                     dir,
                                     name,
                                     &prefix,
@@ -628,7 +628,7 @@ fn walk_entries(files: &dyn ReadFiles, root: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-fn ws_rule(
+fn workspace_rule(
     root: &Path,
     repo: &str,
     table: &str,

@@ -2,8 +2,8 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
-  ✓ project repo: web — <ROOT>/ws/projects/web
+  ✓ project repo: api — <ROOT>/workspace/projects/api
+  ✓ project repo: web — <ROOT>/workspace/projects/web
   ✗ env: alpha — web missing
       → Run `winter-workspace env create alpha` to reconcile worktrees.
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim

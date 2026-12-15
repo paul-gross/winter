@@ -227,8 +227,8 @@ fn the_root_of_the_tree_is_written_only_to_worktree_pointers_and_the_record_of_a
 
     assert!(files.len() > 20, "{files:?}");
     let pointers = [
-        "ws/feature-one/alpha/.git",
-        "ws/projects/alpha/.git/worktrees/alpha/gitdir",
+        "workspace/feature-one/alpha/.git",
+        "workspace/projects/alpha/.git/worktrees/alpha/gitdir",
     ];
     let allowed =
         |holder: &String| pointers.contains(&holder.as_str()) || holder.ends_with("/FETCH_HEAD");

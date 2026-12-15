@@ -273,7 +273,7 @@ fn the_notice_is_written_as_it_is_whatever_the_log_level_asks_for() {
 #[test]
 fn outside_a_workspace_the_list_ends_as_the_missing_root_with_nothing_written() {
     let tree = TempTree::new().expect("an isolated tree");
-    let outside = tree.root().join("ws");
+    let outside = tree.root().join("workspace");
     let before = snapshot(&outside);
 
     for args in [&["--json"][..], &[]] {

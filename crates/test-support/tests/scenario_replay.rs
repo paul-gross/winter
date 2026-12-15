@@ -365,12 +365,15 @@ fn a_record_that_does_not_read_whole_fails_naming_the_entry_and_is_not_run() {
     type Damage = fn(&Path);
     let damage: [(&str, Damage); 5] = [
         ("record/steps/01/after", |record| {
-            std::fs::remove_file(record.join("steps/01/after/files/ws/made.txt"))
+            std::fs::remove_file(record.join("steps/01/after/files/workspace/made.txt"))
                 .expect("the stored content is removed");
         }),
         ("record/steps/01/after", |record| {
-            std::fs::write(record.join("steps/01/after/files/ws/made.txt"), "other\n")
-                .expect("the stored content is changed");
+            std::fs::write(
+                record.join("steps/01/after/files/workspace/made.txt"),
+                "other\n",
+            )
+            .expect("the stored content is changed");
         }),
         ("record/steps/01/exit-code", |record| {
             std::fs::write(record.join("steps/01/exit-code"), "none\n")
@@ -474,7 +477,7 @@ fn a_difference_of_more_than_one_line_is_written_as_a_unified_diff() {
     root.recorded(&["a-cmd/one"]);
     // The record now states another content for the file the step makes, with the hash of that content.
     let record = root.root.join("a-cmd/one/record/steps/01/after");
-    std::fs::write(record.join("files/ws/made.txt"), "made\nonce\n").expect("the content");
+    std::fs::write(record.join("files/workspace/made.txt"), "made\nonce\n").expect("the content");
     let tree = std::fs::read_to_string(record.join("tree.txt")).expect("the listing");
     let tree = tree.replace(
         "c924b71ea6613bd011834f42d0b441afadffaa30",
@@ -488,12 +491,13 @@ fn a_difference_of_more_than_one_line_is_written_as_a_unified_diff() {
     assert!(
         differences
             .iter()
-            .any(|found| found.dimension == Dimension::Files && found.subject == "ws/made.txt"),
+            .any(|found| found.dimension == Dimension::Files
+                && found.subject == "workspace/made.txt"),
         "{differences:?}"
     );
     assert!(
         output.contains(
-            "  a-cmd/one: Files, step 1, ws/made.txt\n    --- recorded\n    +++ observed\n    \
+            "  a-cmd/one: Files, step 1, workspace/made.txt\n    --- recorded\n    +++ observed\n    \
              @@ -1,3 +1,2 @@\n     made\n    -once\n     \n"
         ),
         "{output}"
@@ -650,7 +654,7 @@ fn a_replay_where_trees_are_kept_keeps_the_tree_of_a_failed_scenario_alone() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     // Made writable before anything else can fail, so that this test's own tree is removed.
-    let locked = kept[0].join("ws/locked");
+    let locked = kept[0].join("workspace/locked");
     let mode = std::fs::metadata(&locked)
         .expect("the directory")
         .permissions()
@@ -658,7 +662,7 @@ fn a_replay_where_trees_are_kept_keeps_the_tree_of_a_failed_scenario_alone() {
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode | 0o200))
         .expect("its mode");
     assert_ne!(mode & 0o200, 0, "{mode:o}");
-    assert!(kept[0].join("ws/made.txt").is_file());
+    assert!(kept[0].join("workspace/made.txt").is_file());
     let named = format!(
         "  a-cmd/two: kept the isolated tree {}\n",
         kept[0].display()

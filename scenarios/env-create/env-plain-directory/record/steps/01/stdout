@@ -1,4 +1,4 @@
 {"target":"alpha","type":"target_started"}
-{"action":"workspace_excludes_updated","detail":"/alpha/","location":"<ROOT>/ws/.git/info/exclude","repo":"winter","type":"repo_action"}
-{"error":"<ROOT>/ws/alpha/api is not a worktree of the source checkout of api\n  cwd: <ROOT>/ws/alpha/api (failed at location; not attempted: identity, excludes, tracking, cmd)","repo":"api","type":"repo_error"}
+{"action":"workspace_excludes_updated","detail":"/alpha/","location":"<ROOT>/workspace/.git/info/exclude","repo":"winter","type":"repo_action"}
+{"error":"<ROOT>/workspace/alpha/api is not a worktree of the source checkout of api\n  cwd: <ROOT>/workspace/alpha/api (failed at location; not attempted: identity, excludes, tracking, cmd)","repo":"api","type":"repo_error"}
 {"success":false,"target":"alpha","type":"target_completed"}

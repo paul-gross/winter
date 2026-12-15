@@ -3,16 +3,16 @@ d home
 d home/.config
 d remotes
 d remotes/api.git
-d ws
-d ws/.claude
-d ws/.claude/skills
-l ws/.claude/skills/x-old -> ../../gone/skill
-d ws/.git
-d ws/.winter
-f - ab4c3d0db72d5ef7edf83974792bad661b34ee98 ws/.winter/config.toml
-f - 111c0110602c62ff90bd68f44a98d84e4fc38b62 ws/AGENTS.md
-f - c140473a3a5fbe89301c99d9d0d1b76c5971f2c3 ws/CLAUDE.md
-d ws/projects
-d ws/projects/api
-d ws/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
+d workspace
+d workspace/.claude
+d workspace/.claude/skills
+l workspace/.claude/skills/x-old -> ../../gone/skill
+d workspace/.git
+d workspace/.winter
+f - ab4c3d0db72d5ef7edf83974792bad661b34ee98 workspace/.winter/config.toml
+f - 111c0110602c62ff90bd68f44a98d84e4fc38b62 workspace/AGENTS.md
+f - c140473a3a5fbe89301c99d9d0d1b76c5971f2c3 workspace/CLAUDE.md
+d workspace/projects
+d workspace/projects/api
+d workspace/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/projects/api/README.md

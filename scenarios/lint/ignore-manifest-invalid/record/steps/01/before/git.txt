@@ -21,7 +21,7 @@ log
     e87d32d27d2a071a3b97a671418af0f4402a42fa  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Invalid manifest
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -33,7 +33,7 @@ refs
     refs/remotes/origin/HEAD e87d32d27d2a071a3b97a671418af0f4402a42fa  refs/remotes/origin/main
     refs/remotes/origin/main e87d32d27d2a071a3b97a671418af0f4402a42fa  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD e87d32d27d2a071a3b97a671418af0f4402a42fa
     branch refs/heads/main
     

@@ -21,7 +21,7 @@ const CONFIG: &str = "main_branch = \"main\"\nenv_aliases = [\"alpha\", \"beta\"
     [[project_repository]]\nname = \"api\"\n\n[[project_repository]]\nname = \"web\"\n";
 
 /// The workspace's lint script.
-const LINT: &str = "\n[lint]\nscripts = \"ws.sh\"\n";
+const LINT: &str = "\n[lint]\nscripts = \"workspace.sh\"\n";
 
 /// A standalone repository `ext` whose manifest carries the prefix `px` and one lint script.
 const EXTENSION: &str = "\n[[standalone_repository]]\nname = \"ext\"\n";
@@ -43,7 +43,7 @@ struct Fixture {
 type Seen = RefCell<Vec<String>>;
 
 impl Fixture {
-    /// Environments `alpha` and `beta` holding worktrees of `api` and `web`, and the lint script `ws.sh`.
+    /// Environments `alpha` and `beta` holding worktrees of `api` and `web`, and the lint script `workspace.sh`.
     fn new(script: &str) -> Self {
         Self::with(&format!("{CONFIG}{LINT}"), script, |builder| {
             builder
@@ -96,7 +96,7 @@ impl Fixture {
             env,
             host,
         };
-        f.script("ws.sh", script);
+        f.script("workspace.sh", script);
         f
     }
 
@@ -284,13 +284,13 @@ fn observe(to: &str) -> String {
 fn scripts_see_the_hosts_executable_and_the_scopes_paths_whatever_a_rule_covers() {
     let root_of = |f: &Fixture, name: &str| f.root.join(name).display().to_string();
     let f = Fixture::extended("", "", "");
-    f.script("ws.sh", &observe(&root_of(&f, "ws")));
+    f.script("workspace.sh", &observe(&root_of(&f, "workspace")));
     f.script("ext/check.sh", &observe(&root_of(&f, "ext-seen")));
     let (end, plain) = f.seen(&named(&["alpha"]));
     assert!(!completed(end));
     let cli = f.root.join("never-started/winter").display().to_string();
-    let paths = f.read("ws.paths");
-    assert_eq!(f.read("ws.cli"), cli);
+    let paths = f.read("workspace.paths");
+    assert_eq!(f.read("workspace.cli"), cli);
     assert_eq!(f.read("ext-seen.cli"), cli);
     assert_eq!(f.read("ext-seen.paths"), paths);
     assert_eq!(
@@ -301,14 +301,17 @@ fn scripts_see_the_hosts_executable_and_the_scopes_paths_whatever_a_rule_covers(
     );
 
     let covered = Fixture::extended("", "", "\n[lint.ignore]\npaths = '**'\n");
-    covered.script("ws.sh", &observe(&root_of(&covered, "ws")));
+    covered.script("workspace.sh", &observe(&root_of(&covered, "workspace")));
     covered.script("ext/check.sh", &observe(&root_of(&covered, "ext-seen")));
     let (end, ruled) = covered.seen(&named(&["alpha"]));
     assert!(!completed(end));
-    assert_eq!(covered.read("ws.paths"), covered.read("ext-seen.paths"));
+    assert_eq!(
+        covered.read("workspace.paths"),
+        covered.read("ext-seen.paths")
+    );
     assert_eq!(
         covered
-            .read("ws.paths")
+            .read("workspace.paths")
             .replace(&covered.root.display().to_string(), ""),
         paths.replace(&f.root.display().to_string(), "")
     );
@@ -369,7 +372,7 @@ fn a_changed_scope_with_no_changed_file_starts_finishes_in_zeros_and_runs_nothin
     let mut f = Fixture::with(&format!("{CONFIG}{LINT}"), "", |builder| {
         builder.remote("api", vec![seed]).project("api")
     });
-    f.script("ws.sh", "echo x >> \"$WINTER_WORKSPACE_DIR/marker\"");
+    f.script("workspace.sh", "echo x >> \"$WINTER_WORKSPACE_DIR/marker\"");
     f.cwd = fs::canonicalize(f.root.join("projects/api")).expect("the clone");
     let request = LintRequest {
         changed: true,

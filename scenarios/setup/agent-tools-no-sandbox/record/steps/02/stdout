@@ -1,7 +1,7 @@
 {"target":"projects/","type":"target_started"}
 {"success":true,"target":"projects/","type":"target_completed"}
 {"target":"standalone/","type":"target_started"}
-{"action":"exists","detail":"","location":"<ROOT>/ws/kit","repo":"kit","type":"repo_action"}
+{"action":"exists","detail":"","location":"<ROOT>/workspace/kit","repo":"kit","type":"repo_action"}
 {"action":"agent_render_warning","detail":"agent rev: `tools` has no codex equivalent and is dropped; set `codex.sandbox_mode` to restrict it","location":"","repo":"kit","type":"repo_action"}
 {"action":"agent_render_warning","detail":"agent rev: `tools` has no opencode equivalent and is dropped; set `opencode.permission` to restrict it","location":"","repo":"kit","type":"repo_action"}
 {"success":true,"target":"standalone/","type":"target_completed"}

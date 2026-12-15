@@ -69,22 +69,22 @@ mod tests {
         let scratch = Scratch::new("format-files");
         let root = scratch.path();
         let commands = root.join(COMMANDS_DIR);
-        std::fs::create_dir_all(commands.join("ws")).unwrap();
+        std::fs::create_dir_all(commands.join("env")).unwrap();
         std::fs::create_dir_all(commands.join("repo")).unwrap();
-        for file in ["ws/index.rs", "ws/add.rs", "repo/list.rs", "version.rs"] {
+        for file in ["env/index.rs", "env/add.rs", "repo/list.rs", "version.rs"] {
             std::fs::write(commands.join(file), "").unwrap();
         }
-        std::fs::write(commands.join("ws/notes.txt"), "").unwrap();
+        std::fs::write(commands.join("env/notes.txt"), "").unwrap();
 
         assert_eq!(
             format_files(root),
             [
                 root.join("crates/core/build/discover.rs"),
                 root.join("crates/core/build/topics.rs"),
+                root.join("crates/core/src/commands/env/add.rs"),
+                root.join("crates/core/src/commands/env/index.rs"),
                 root.join("crates/core/src/commands/repo/list.rs"),
                 root.join("crates/core/src/commands/version.rs"),
-                root.join("crates/core/src/commands/ws/add.rs"),
-                root.join("crates/core/src/commands/ws/index.rs"),
             ]
         );
     }

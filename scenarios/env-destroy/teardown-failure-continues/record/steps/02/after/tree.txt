@@ -3,14 +3,14 @@ d home
 d home/.config
 d remotes
 d remotes/api.git
-d ws
-d ws/.git
-d ws/.winter
-f - 3ee3c378a69513d5015ef274601a39a507b3e332 ws/.winter/config.toml
-f - 996003bf26d0ccb7ca7499c68fd54e072173acc8 ws/.winter/state.toml
-f - d8a4337b8b4c082622a218e371b7cd8b7e35913d ws/handler.log
-f - 5413a874089892302f4238763bcbd7710df30aa5 ws/handler.sh
-d ws/projects
-d ws/projects/api
-d ws/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 3ee3c378a69513d5015ef274601a39a507b3e332 workspace/.winter/config.toml
+f - 996003bf26d0ccb7ca7499c68fd54e072173acc8 workspace/.winter/state.toml
+f - f2fdb886cf81693a1fb9f6f0db7f35e9f12d9a6a workspace/handler.log
+f - 5413a874089892302f4238763bcbd7710df30aa5 workspace/handler.sh
+d workspace/projects
+d workspace/projects/api
+d workspace/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/projects/api/README.md

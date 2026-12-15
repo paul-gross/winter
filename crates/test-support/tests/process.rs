@@ -354,7 +354,7 @@ fn a_relative_executable_is_refused_and_nothing_starts() {
     let mark = tree.workspace_dir().join("started");
     std::fs::remove_file(&mark).expect("the mark the script left when it did run");
 
-    for relative in ["sh", "./mark", "../ws/mark"] {
+    for relative in ["sh", "./mark", "../workspace/mark"] {
         invocation.executable = relative.into();
         invocation.args = vec!["mark".into()];
 
@@ -369,7 +369,7 @@ fn a_relative_executable_is_refused_and_nothing_starts() {
 fn a_relative_working_directory_is_refused() {
     let tree = TempTree::new().expect("an isolated tree");
     let mut invocation = shell(&tree, "exit 0", &[]);
-    invocation.cwd = "ws".into();
+    invocation.cwd = "workspace".into();
 
     let failure = invoke(invocation).expect_err("a failure");
 

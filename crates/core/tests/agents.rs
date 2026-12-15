@@ -441,7 +441,9 @@ fn invalid_utf8_warns_and_continues_while_nested_agents_are_excluded() {
         ended.stderr,
         format!(
             "extension kit: {}: the file is not UTF-8\n",
-            tree.root().join("ws/kit/agents/00-nonutf8.md").display()
+            tree.root()
+                .join("workspace/kit/agents/00-nonutf8.md")
+                .display()
         )
     );
     let doc: Value = serde_json::from_str(&ended.stdout).unwrap();

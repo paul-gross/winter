@@ -1,0 +1,6 @@
+resource apply env=workspace pwd=<ROOT>/workspace worktree=absent
+data apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+data apply env=beta pwd=<ROOT>/workspace/beta worktree=absent
+resource apply env=workspace pwd=<ROOT>/workspace worktree=absent
+data apply env=alpha pwd=<ROOT>/workspace/alpha worktree=absent
+data apply env=beta pwd=<ROOT>/workspace/beta worktree=absent

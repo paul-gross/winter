@@ -16,12 +16,12 @@ use winter_workspace_test_support::TempTree;
 const BODY: &str = "# Title\n";
 const NAMED: &str = "---\nname: kit-a\n---\n\n# Title\n";
 
-/// A tree with the workspace at `ws/` and the source skill `a` under `ext/skills`.
+/// A tree with the workspace at `workspace/` and the source skill `a` under `ext/skills`.
 fn tree() -> (TempTree, PathBuf, Vec<SourceSkill>) {
     let tree = TempTree::new().expect("a tree");
-    let ws = tree.workspace_dir();
+    let workspace = tree.workspace_dir();
     let src = source(&tree.root().join("ext/skills"), "x1");
-    (tree, ws, src)
+    (tree, workspace, src)
 }
 
 /// The skill `a` under `root`, its asset holding `asset`.
@@ -36,8 +36,8 @@ fn source(root: &Path, asset: &str) -> Vec<SourceSkill> {
     }]
 }
 
-fn skills(ws: &Path) -> PathBuf {
-    ws.join(".opencode/skill")
+fn skills(workspace: &Path) -> PathBuf {
+    workspace.join(".opencode/skill")
 }
 
 /// What a pass reported, and how it ended.
@@ -46,7 +46,7 @@ struct Pass {
     result: Result<(), InstallError>,
 }
 
-fn run_with(ws: &Path, src: Option<&[SourceSkill]>, writer: &dyn WriteFiles) -> Pass {
+fn run_with(workspace: &Path, src: Option<&[SourceSkill]>, writer: &dyn WriteFiles) -> Pass {
     let mut events = Vec::new();
     let mut emit = |event: InitEvent| {
         if let InitEvent::RepoAction {
@@ -62,7 +62,7 @@ fn run_with(ws: &Path, src: Option<&[SourceSkill]>, writer: &dyn WriteFiles) -> 
         Ok(())
     };
     let at = SkillTarget {
-        root: ws,
+        root: workspace,
         prefix: "kit",
         owner: "ext",
     };
@@ -78,8 +78,8 @@ fn run_with(ws: &Path, src: Option<&[SourceSkill]>, writer: &dyn WriteFiles) -> 
     Pass { events, result }
 }
 
-fn run(ws: &Path, src: Option<&[SourceSkill]>) -> Pass {
-    run_with(ws, src, &OsFiles)
+fn run(workspace: &Path, src: Option<&[SourceSkill]>) -> Pass {
+    run_with(workspace, src, &OsFiles)
 }
 
 fn entries(dir: &Path) -> Vec<String> {
@@ -103,18 +103,18 @@ fn updated() -> Vec<(Action, String)> {
 
 #[test]
 fn a_first_run_copies_with_the_name_and_a_second_run_changes_nothing() {
-    let (_tree, ws, src) = tree();
-    let first = run(&ws, Some(&src));
+    let (_tree, workspace, src) = tree();
+    let first = run(&workspace, Some(&src));
     first.result.expect("installed");
     assert_eq!(first.events, created());
-    let copy = skills(&ws).join("kit-a");
+    let copy = skills(&workspace).join("kit-a");
     assert_eq!(fs::read_to_string(copy.join("SKILL.md")).unwrap(), NAMED);
     assert_eq!(fs::read_to_string(copy.join("assets/x.txt")).unwrap(), "x1");
     assert_eq!(
         fs::read_to_string(src[0].dir.join("SKILL.md")).unwrap(),
         BODY
     );
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
     let marks = |p: &Path| {
         [
             copy.join("SKILL.md"),
@@ -125,7 +125,7 @@ fn a_first_run_copies_with_the_name_and_a_second_run_changes_nothing() {
         .map(|path| fs::metadata(path).unwrap().mtime_nsec())
     };
     let before = marks(&copy);
-    let second = run(&ws, Some(&src));
+    let second = run(&workspace, Some(&src));
     second.result.expect("installed");
     assert_eq!(second.events, []);
     assert_eq!(marks(&copy), before);
@@ -133,26 +133,26 @@ fn a_first_run_copies_with_the_name_and_a_second_run_changes_nothing() {
 
 #[test]
 fn a_changed_source_asset_replaces_the_copy_and_leaves_no_staging_entry() {
-    let (_tree, ws, src) = tree();
-    run(&ws, Some(&src)).result.unwrap();
+    let (_tree, workspace, src) = tree();
+    run(&workspace, Some(&src)).result.unwrap();
     fs::write(src[0].dir.join("assets/x.txt"), "x2").unwrap();
-    let pass = run(&ws, Some(&src));
+    let pass = run(&workspace, Some(&src));
     pass.result.expect("installed");
     assert_eq!(pass.events, updated());
     assert_eq!(
-        fs::read_to_string(skills(&ws).join("kit-a/assets/x.txt")).unwrap(),
+        fs::read_to_string(skills(&workspace).join("kit-a/assets/x.txt")).unwrap(),
         "x2"
     );
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 #[test]
 fn an_edited_copy_is_replaced() {
-    let (_tree, ws, src) = tree();
-    run(&ws, Some(&src)).result.unwrap();
-    let edited = skills(&ws).join("kit-a/assets/x.txt");
+    let (_tree, workspace, src) = tree();
+    run(&workspace, Some(&src)).result.unwrap();
+    let edited = skills(&workspace).join("kit-a/assets/x.txt");
     fs::write(&edited, "mine").unwrap();
-    let pass = run(&ws, Some(&src));
+    let pass = run(&workspace, Some(&src));
     pass.result.expect("installed");
     assert_eq!(pass.events, updated());
     assert_eq!(fs::read_to_string(&edited).unwrap(), "x1");
@@ -160,24 +160,24 @@ fn an_edited_copy_is_replaced() {
 
 #[test]
 fn a_crlf_source_naming_the_skill_is_copied_again_on_every_run() {
-    let (_tree, ws, src) = tree();
+    let (_tree, workspace, src) = tree();
     let crlf = "---\r\nname: kit-a\r\n---\r\nbody\r\n";
     fs::write(src[0].dir.join("SKILL.md"), crlf).unwrap();
-    let first = run(&ws, Some(&src));
+    let first = run(&workspace, Some(&src));
     assert_eq!(first.events, created());
     for _ in 0..2 {
-        let pass = run(&ws, Some(&src));
+        let pass = run(&workspace, Some(&src));
         pass.result.expect("installed");
         assert_eq!(pass.events, updated());
     }
-    let copy = skills(&ws).join("kit-a/SKILL.md");
+    let copy = skills(&workspace).join("kit-a/SKILL.md");
     assert_eq!(fs::read_to_string(copy).unwrap(), crlf);
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 #[test]
 fn a_link_to_a_differing_directory_is_refused_and_the_directory_is_unchanged() {
-    let (tree, ws, mut src) = tree();
+    let (tree, workspace, mut src) = tree();
     src.push(SourceSkill {
         dir: src[0].dir.clone(),
         installed: "kit-b".to_owned(),
@@ -185,9 +185,9 @@ fn a_link_to_a_differing_directory_is_refused_and_the_directory_is_unchanged() {
     let other = tree.root().join("other");
     fs::create_dir_all(&other).unwrap();
     fs::write(other.join("keep"), "mine").unwrap();
-    fs::create_dir_all(skills(&ws)).unwrap();
-    symlink(&other, skills(&ws).join("kit-a")).unwrap();
-    let pass = run(&ws, Some(&src));
+    fs::create_dir_all(skills(&workspace)).unwrap();
+    symlink(&other, skills(&workspace).join("kit-a")).unwrap();
+    let pass = run(&workspace, Some(&src));
     let Err(InstallError::NotACopy { name }) = pass.result else {
         panic!("not refused");
     };
@@ -195,24 +195,24 @@ fn a_link_to_a_differing_directory_is_refused_and_the_directory_is_unchanged() {
     assert_eq!(pass.events, []);
     assert_eq!(entries(&other), ["keep"]);
     assert_eq!(fs::read_to_string(other.join("keep")).unwrap(), "mine");
-    assert!(!skills(&ws).join("kit-b").exists());
+    assert!(!skills(&workspace).join("kit-b").exists());
 }
 
 #[test]
 fn a_file_at_the_destination_is_refused() {
-    let (_tree, ws, src) = tree();
-    fs::create_dir_all(skills(&ws)).unwrap();
-    fs::write(skills(&ws).join("kit-a"), "x").unwrap();
+    let (_tree, workspace, src) = tree();
+    fs::create_dir_all(skills(&workspace)).unwrap();
+    fs::write(skills(&workspace).join("kit-a"), "x").unwrap();
     assert!(matches!(
-        run(&ws, Some(&src)).result,
+        run(&workspace, Some(&src)).result,
         Err(InstallError::NotACopy { .. })
     ));
 }
 
 #[test]
 fn owned_directories_not_installed_are_pruned_and_the_rest_stays() {
-    let (tree, ws, src) = tree();
-    let dir = skills(&ws);
+    let (tree, workspace, src) = tree();
+    let dir = skills(&workspace);
     for name in [
         "kit-old",
         "kit-.winter-staging-x1",
@@ -226,7 +226,7 @@ fn owned_directories_not_installed_are_pruned_and_the_rest_stays() {
     let live = tree.root().join("live");
     fs::create_dir_all(&live).unwrap();
     symlink(&live, dir.join("other-link")).unwrap();
-    let pass = run(&ws, Some(&src));
+    let pass = run(&workspace, Some(&src));
     pass.result.expect("installed");
     assert_eq!(
         pass.events,
@@ -250,13 +250,13 @@ fn owned_directories_not_installed_are_pruned_and_the_rest_stays() {
 
 #[test]
 fn an_owned_link_to_a_directory_fails_the_pass() {
-    let (tree, ws, src) = tree();
-    let dir = skills(&ws);
+    let (tree, workspace, src) = tree();
+    let dir = skills(&workspace);
     fs::create_dir_all(dir.join("kit-old")).unwrap();
     let live = tree.root().join("live");
     fs::create_dir_all(&live).unwrap();
     symlink(&live, dir.join("kit-l")).unwrap();
-    let pass = run(&ws, Some(&src));
+    let pass = run(&workspace, Some(&src));
     let Err(InstallError::CopyIsLink { name }) = pass.result else {
         panic!("not refused");
     };
@@ -270,10 +270,10 @@ fn an_owned_link_to_a_directory_fails_the_pass() {
 
 #[test]
 fn with_no_source_an_absent_directory_stays_absent() {
-    let (_tree, ws, _src) = tree();
-    let pass = run(&ws, None);
+    let (_tree, workspace, _src) = tree();
+    let pass = run(&workspace, None);
     pass.result.expect("pruned");
-    assert!(!skills(&ws).exists());
+    assert!(!skills(&workspace).exists());
 }
 
 /// A write port that does what `OsFiles` does, except one call, which fails with a raw OS error.
@@ -334,8 +334,8 @@ impl WriteFiles for Failing {
         if self.lose_stage {
             let stage = path.parent().expect("staged file has a parent");
             assert!(stage.join("assets/x.txt").is_file(), "copy completed");
-            let ws = stage.ancestors().nth(3).expect("workspace ancestor");
-            let prune = run(ws, None);
+            let workspace = stage.ancestors().nth(3).expect("workspace ancestor");
+            let prune = run(workspace, None);
             prune.result.expect("competing prune succeeds");
             assert_eq!(prune.events.len(), 1);
             assert_eq!(prune.events[0].0, Action::SkillRemoved);
@@ -387,18 +387,18 @@ const ENOTSUP: i32 = 95;
 
 #[test]
 fn a_stage_lost_before_transform_is_not_recreated_and_published_empty() {
-    let (_tree, ws, src) = tree();
+    let (_tree, workspace, src) = tree();
     let writer = Failing {
         lose_stage: true,
         ..Failing::new("", EIO)
     };
-    let pass = run_with(&ws, Some(&src), &writer);
+    let pass = run_with(&workspace, Some(&src), &writer);
     let Err(InstallError::StageUpdate { path, source }) = pass.result else {
         panic!("the missing staged skill must fail the copy");
     };
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
     assert_eq!(path.file_name().unwrap(), "SKILL.md");
-    assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&ws));
+    assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&workspace));
     assert!(
         path.parent()
             .unwrap()
@@ -409,22 +409,24 @@ fn a_stage_lost_before_transform_is_not_recreated_and_published_empty() {
             .starts_with("kit-.winter-staging-")
     );
     assert!(pass.events.is_empty());
-    assert!(entries(&skills(&ws)).is_empty());
-    run(&ws, Some(&src)).result.expect("next run repairs");
-    assert_eq!(asset(&ws), "x1");
+    assert!(entries(&skills(&workspace)).is_empty());
+    run(&workspace, Some(&src))
+        .result
+        .expect("next run repairs");
+    assert_eq!(asset(&workspace), "x1");
 }
 
 #[test]
 fn unrelated_copy_enoent_keeps_its_source_and_destination_context() {
-    let (_tree, ws, src) = tree();
-    let pass = run_with(&ws, Some(&src), &Failing::new("copy_tree", ENOENT));
+    let (_tree, workspace, src) = tree();
+    let pass = run_with(&workspace, Some(&src), &Failing::new("copy_tree", ENOENT));
     let error = pass.result.expect_err("injected copy failure");
     let message = error.to_string();
     let InstallError::Copy { from, to, source } = error else {
         panic!("copy failure must not be reported as a staged update");
     };
     assert_eq!(from, src[0].dir);
-    assert_eq!(to.parent().unwrap(), skills(&ws));
+    assert_eq!(to.parent().unwrap(), skills(&workspace));
     assert_eq!(source.raw_os_error(), Some(ENOENT));
     assert_eq!(
         message,
@@ -435,20 +437,24 @@ fn unrelated_copy_enoent_keeps_its_source_and_destination_context() {
         )
     );
     assert!(pass.events.is_empty());
-    assert!(entries(&skills(&ws)).is_empty());
+    assert!(entries(&skills(&workspace)).is_empty());
 }
 
 #[test]
 fn a_missing_copy_source_names_the_source_operation_not_a_pruned_stage() {
-    let (_tree, ws, src) = tree();
-    let pass = run_with(&ws, Some(&src), &Failing::new("source_disappears", ENOENT));
+    let (_tree, workspace, src) = tree();
+    let pass = run_with(
+        &workspace,
+        Some(&src),
+        &Failing::new("source_disappears", ENOENT),
+    );
     let error = pass.result.expect_err("source removed before copy");
     let message = error.to_string();
     let InstallError::Copy { from, to, source } = error else {
         panic!("source failure belongs to copying, not staging update");
     };
     assert_eq!(from, src[0].dir);
-    assert_eq!(to.parent().unwrap(), skills(&ws));
+    assert_eq!(to.parent().unwrap(), skills(&workspace));
     assert_eq!(source.kind(), io::ErrorKind::NotFound);
     assert_eq!(
         message,
@@ -460,14 +466,14 @@ fn a_missing_copy_source_names_the_source_operation_not_a_pruned_stage() {
         )
     );
     assert!(pass.events.is_empty());
-    assert!(entries(&skills(&ws)).is_empty());
+    assert!(entries(&skills(&workspace)).is_empty());
 }
 
 #[test]
 fn staged_update_context_does_not_claim_that_an_unrelated_failure_was_a_prune() {
     for errno in [ENOENT, EIO] {
-        let (_tree, ws, src) = tree();
-        let pass = run_with(&ws, Some(&src), &Failing::new("update", errno));
+        let (_tree, workspace, src) = tree();
+        let pass = run_with(&workspace, Some(&src), &Failing::new("update", errno));
         let error = pass
             .result
             .expect_err("injected update failure with stage present");
@@ -476,24 +482,24 @@ fn staged_update_context_does_not_claim_that_an_unrelated_failure_was_a_prune() 
             panic!("update failure retains operation context");
         };
         assert_eq!(source.raw_os_error(), Some(errno));
-        assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&ws));
+        assert_eq!(path.parent().unwrap().parent().unwrap(), skills(&workspace));
         assert_eq!(
             message,
             format!("update staged skill {}: {source}", path.display())
         );
         assert!(!message.contains("prune"), "context is not causal proof");
         assert!(pass.events.is_empty());
-        assert!(entries(&skills(&ws)).is_empty());
-        run(&ws, Some(&src)).result.expect("repair");
-        assert_eq!(asset(&ws), "x1");
+        assert!(entries(&skills(&workspace)).is_empty());
+        run(&workspace, Some(&src)).result.expect("repair");
+        assert_eq!(asset(&workspace), "x1");
     }
 }
 
 #[test]
 fn pruning_detaches_staging_before_a_recursive_remover_can_follow_it_into_publication() {
     for errno in [0, ENOTSUP] {
-        let (_tree, ws, src) = tree();
-        let dir = skills(&ws);
+        let (_tree, workspace, src) = tree();
+        let dir = skills(&workspace);
         fs::create_dir_all(&dir).unwrap();
         let stage = dir.join("kit-.winter-staging-competing");
         OsFiles.copy_tree(&src[0].dir, &stage).unwrap();
@@ -502,7 +508,7 @@ fn pruning_detaches_staging_before_a_recursive_remover_can_follow_it_into_public
             publish_during_remove: Some((stage, destination.clone())),
             ..Failing::new(if errno == 0 { "" } else { "rename_new" }, errno)
         };
-        let pass = run_with(&ws, None, &writer);
+        let pass = run_with(&workspace, None, &writer);
         pass.result.expect("pruned");
         assert_eq!(
             pass.events,
@@ -513,69 +519,71 @@ fn pruning_detaches_staging_before_a_recursive_remover_can_follow_it_into_public
         );
         assert!(!destination.exists(), "the racing publication was refused");
         assert!(entries(&dir).is_empty());
-        run(&ws, Some(&src)).result.expect("next run repairs");
-        assert_eq!(asset(&ws), "x1");
+        run(&workspace, Some(&src))
+            .result
+            .expect("next run repairs");
+        assert_eq!(asset(&workspace), "x1");
     }
 }
 
 /// A tree whose copy of `a` holds the asset `x1` and whose source now holds `x2`.
 fn stale() -> (TempTree, PathBuf, Vec<SourceSkill>) {
-    let (tree, ws, src) = tree();
-    run(&ws, Some(&src)).result.unwrap();
+    let (tree, workspace, src) = tree();
+    run(&workspace, Some(&src)).result.unwrap();
     fs::write(src[0].dir.join("assets/x.txt"), "x2").unwrap();
-    (tree, ws, src)
+    (tree, workspace, src)
 }
 
-fn asset(ws: &Path) -> String {
-    fs::read_to_string(skills(ws).join("kit-a/assets/x.txt")).unwrap()
+fn asset(workspace: &Path) -> String {
+    fs::read_to_string(skills(workspace).join("kit-a/assets/x.txt")).unwrap()
 }
 
 #[test]
 fn a_failing_copy_leaves_the_destination_and_no_staging_entry() {
-    let (_tree, ws, src) = stale();
-    let pass = run_with(&ws, Some(&src), &Failing::new("copy_tree", EIO));
+    let (_tree, workspace, src) = stale();
+    let pass = run_with(&workspace, Some(&src), &Failing::new("copy_tree", EIO));
     let Err(InstallError::Copy { source: error, .. }) = pass.result else {
         panic!("not the io error");
     };
     assert_eq!(error.raw_os_error(), Some(EIO));
-    assert_eq!(asset(&ws), "x1");
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(asset(&workspace), "x1");
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 #[test]
 fn a_swap_the_filesystem_cannot_make_takes_the_fallback() {
-    let (_tree, ws, src) = stale();
-    let pass = run_with(&ws, Some(&src), &Failing::new("exchange", EINVAL));
+    let (_tree, workspace, src) = stale();
+    let pass = run_with(&workspace, Some(&src), &Failing::new("exchange", EINVAL));
     pass.result.expect("installed");
     assert_eq!(pass.events, updated());
-    assert_eq!(asset(&ws), "x2");
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(asset(&workspace), "x2");
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 #[test]
 fn a_swap_that_fails_otherwise_leaves_the_old_tree_whole() {
-    let (_tree, ws, src) = stale();
-    let pass = run_with(&ws, Some(&src), &Failing::new("exchange", EIO));
+    let (_tree, workspace, src) = stale();
+    let pass = run_with(&workspace, Some(&src), &Failing::new("exchange", EIO));
     assert!(
         matches!(pass.result, Err(InstallError::Publish { source, operation: "exchange", .. }) if source.raw_os_error() == Some(EIO))
     );
     assert_eq!(pass.events, []);
-    assert_eq!(asset(&ws), "x1");
+    assert_eq!(asset(&workspace), "x1");
     assert_eq!(
-        fs::read_to_string(skills(&ws).join("kit-a/SKILL.md")).unwrap(),
+        fs::read_to_string(skills(&workspace).join("kit-a/SKILL.md")).unwrap(),
         NAMED
     );
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 #[test]
 fn a_rename_without_flags_fails_over_an_entry_another_run_put_there() {
-    let (_tree, ws, src) = tree();
+    let (_tree, workspace, src) = tree();
     let double = Failing {
         competing: Some(PathBuf::from("theirs")),
         ..Failing::new("rename_new", ENOTSUP)
     };
-    let pass = run_with(&ws, Some(&src), &double);
+    let pass = run_with(&workspace, Some(&src), &double);
     let Err(InstallError::Publish {
         source: error,
         operation: "rename",
@@ -586,32 +594,32 @@ fn a_rename_without_flags_fails_over_an_entry_another_run_put_there() {
     };
     assert_eq!(error.raw_os_error(), Some(39), "ENOTEMPTY");
     assert_eq!(pass.events, []);
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
-    assert_eq!(entries(&skills(&ws).join("kit-a")), ["theirs"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace).join("kit-a")), ["theirs"]);
 }
 
 #[test]
 fn an_old_tree_that_cannot_be_removed_stays_for_the_next_prune() {
-    let (_tree, ws, src) = stale();
-    let pass = run_with(&ws, Some(&src), &Failing::new("remove", EIO));
+    let (_tree, workspace, src) = stale();
+    let pass = run_with(&workspace, Some(&src), &Failing::new("remove", EIO));
     assert!(matches!(pass.result, Err(InstallError::Io(_))));
     assert_eq!(pass.events, updated());
-    assert_eq!(asset(&ws), "x2");
-    let left: Vec<String> = entries(&skills(&ws))
+    assert_eq!(asset(&workspace), "x2");
+    let left: Vec<String> = entries(&skills(&workspace))
         .into_iter()
         .filter(|name| name != "kit-a")
         .collect();
     assert_eq!(left.len(), 1);
     assert!(left[0].starts_with("kit-.winter-staging-"));
     assert_eq!(
-        fs::read_to_string(skills(&ws).join(&left[0]).join("assets/x.txt")).unwrap(),
+        fs::read_to_string(skills(&workspace).join(&left[0]).join("assets/x.txt")).unwrap(),
         "x1"
     );
 
-    let next = run(&ws, Some(&src));
+    let next = run(&workspace, Some(&src));
     next.result.expect("installed");
     assert_eq!(next.events, [(Action::SkillRemoved, left[0].clone())]);
-    assert_eq!(entries(&skills(&ws)), ["kit-a"]);
+    assert_eq!(entries(&skills(&workspace)), ["kit-a"]);
 }
 
 /// The text of `kit-a`'s two files read through one handle on the directory, or `None` when the tree went
@@ -645,16 +653,18 @@ fn marked(root: &Path, marker: &str) -> Vec<SourceSkill> {
 #[test]
 fn two_runs_at_once_leave_one_tree_whole_for_a_reader() {
     let tree = TempTree::new().expect("a tree");
-    let ws = tree.workspace_dir();
+    let workspace = tree.workspace_dir();
     let sources = [
         marked(&tree.root().join("one"), "one"),
         marked(&tree.root().join("two"), "two"),
     ];
-    let copy = skills(&ws).join("kit-a");
-    run(&ws, Some(&sources[0])).result.expect("baseline copy");
+    let copy = skills(&workspace).join("kit-a");
+    run(&workspace, Some(&sources[0]))
+        .result
+        .expect("baseline copy");
     let seen = concurrent_copies(
         sources.len(),
-        |index, _round| match run(&ws, Some(&sources[index])).result {
+        |index, _round| match run(&workspace, Some(&sources[index])).result {
             Ok(())
             | Err(
                 InstallError::Io(_)

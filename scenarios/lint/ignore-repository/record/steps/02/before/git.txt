@@ -21,7 +21,7 @@ log
     e46bba992cb8beebe9decde3195554c33363a94b  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Repository ignore rules
 
 repository
-    ws/projects/api
+    workspace/projects/api
     kind: main
 dot-git
     directory
@@ -33,7 +33,7 @@ refs
     refs/remotes/origin/HEAD e46bba992cb8beebe9decde3195554c33363a94b  refs/remotes/origin/main
     refs/remotes/origin/main e46bba992cb8beebe9decde3195554c33363a94b  
 worktrees
-    worktree <ROOT>/ws/projects/api
+    worktree <ROOT>/workspace/projects/api
     HEAD e46bba992cb8beebe9decde3195554c33363a94b
     branch refs/heads/main
     

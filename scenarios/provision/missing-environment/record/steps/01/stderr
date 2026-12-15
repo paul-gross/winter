@@ -1,4 +1,4 @@
 
 Error.
-  precondition: environment aaa does not exist (expected <ROOT>/ws/aaa); run `winter-workspace env create aaa`
+  precondition: environment aaa does not exist (expected <ROOT>/workspace/aaa); run `winter-workspace env create aaa`
   not attempted: project/dependency[feature-environment] deps (dependency), project/resource[feature-environment] db (resource), project/data[feature-environment] seed (data)

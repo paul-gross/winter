@@ -759,7 +759,8 @@ fn no_helper_runs_git_or_writes_outside_the_tree() {
         git.init(&outside.join("repo"), "main"),
         git.clone_remote("alpha", &outside.join("clone")),
         git.add_worktree(&repo, &outside.join("worktree"), "side", "HEAD"),
-        git.bare_remote("../../ws/alpha", "main", &[]).map(drop),
+        git.bare_remote("../../workspace/alpha", "main", &[])
+            .map(drop),
         git.clone_remote("nested/alpha", &tree.workspace_dir().join("clone")),
         git.commit(&repo, &change("escapes", "../escaped.txt", "x"))
             .map(drop),
@@ -1008,7 +1009,7 @@ fn the_root_of_a_tree_is_never_made_a_repository() {
         "refs/heads/main\n"
     );
     // Below the root, a repository is made, the link followed.
-    git.init(&to_root.join("ws/below"), "main")
+    git.init(&to_root.join("workspace/below"), "main")
         .expect("a repository below the root");
     assert!(tree.workspace_dir().join("below/.git").is_dir());
     // An entry of that name made by other means is not entered through a link either.
@@ -1070,7 +1071,7 @@ fn commit_at_the_root_of_a_tree_leaves_the_git_configuration_of_the_tree_as_it_w
     // Even were the root a repository, made by other means, no commit is made in it, whatever its files.
     git.run(root, &["init", "--quiet"]).expect("a repository");
     let before = own_entries(&tree);
-    let below_an_entry = change("plants", "ws/planted.txt", "x");
+    let below_an_entry = change("plants", "workspace/planted.txt", "x");
     all_unconfined(&[
         git.commit(root, &blanks),
         git.commit(root, &on_a_branch),
@@ -1218,8 +1219,11 @@ fn no_helper_writes_or_removes_an_entry_of_the_root_of_the_tree() {
         "refs/heads/main\n"
     );
     // Under an entry of the root, the same link is followed.
-    git.commit(&repo, &change("below an entry", "up/ws/landed.txt", "x"))
-        .expect("a commit");
+    git.commit(
+        &repo,
+        &change("below an entry", "up/workspace/landed.txt", "x"),
+    )
+    .expect("a commit");
     assert!(tree.workspace_dir().join("landed.txt").is_file());
 
     // Nor when the links come with the branch of the commit, after its paths were first looked at.

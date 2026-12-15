@@ -4,7 +4,7 @@ d home/.config
 d remotes
 d remotes/kit.git
 d remotes/notes.git
-d ws
-d ws/.git
-d ws/.winter
-f - beea9dd5102ccaef54f465a5965d0a3ae2f8aae5 ws/.winter/config.toml
+d workspace
+d workspace/.git
+d workspace/.winter
+f - beea9dd5102ccaef54f465a5965d0a3ae2f8aae5 workspace/.winter/config.toml

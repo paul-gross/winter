@@ -13,7 +13,7 @@ const ID: &str = "env-index/basic";
 
 /// The smallest description that parses.
 const MINIMAL: &str =
-    "summary = \"lists one environment\"\n\n[[step]]\nargs = [\"ws\", \"index\"]\n";
+    "summary = \"lists one environment\"\n\n[[step]]\nargs = [\"env\", \"index\"]\n";
 
 /// A description that uses every key of the format.
 const EVERY_KEY: &str = r#"
@@ -50,7 +50,7 @@ cwd = "feature-one/alpha"
 args = ["commit", "--allow-empty", "-m", "local"]
 
 [[step]]
-args = ["ws", "index", "feature-one", "--json"]
+args = ["env", "index", "feature-one", "--json"]
 cwd = "feature-one"
 stdin = "stdin"
 stdout = "json"
@@ -193,7 +193,7 @@ fn a_description_with_every_key_parses_to_its_values() {
     let [step] = &scenario.steps[..] else {
         panic!("one step: {:?}", scenario.steps)
     };
-    assert_eq!(step.args, ["ws", "index", "feature-one", "--json"]);
+    assert_eq!(step.args, ["env", "index", "feature-one", "--json"]);
     assert_eq!(step.cwd, "feature-one");
     assert_eq!(step.stdin.as_deref(), Some("stdin"));
     assert_eq!(step.stdout, StdoutMode::Json);
@@ -347,20 +347,20 @@ fn an_invalid_scenario_name_is_malformed() {
 fn an_invalid_command_directory_name_is_malformed() {
     let tree = TempTree::new().expect("a tree is created");
     let root = scenarios_root(&tree);
-    let dir = write_scenario(&root, "ws_index/basic", MINIMAL);
+    let dir = write_scenario(&root, "env_index/basic", MINIMAL);
 
     let malformed = Scenario::load(&dir).expect_err("the name is invalid");
-    assert_names(&malformed, "ws_index/basic", "ws_index");
+    assert_names(&malformed, "env_index/basic", "env_index");
 
     let found = discover(&root).expect("the root is read");
     let [entry] = &found[..] else {
         panic!("one entry: {found:?}")
     };
-    assert_eq!(entry.id, "ws_index");
+    assert_eq!(entry.id, "env_index");
     let State::Malformed(malformed) = &entry.state else {
         panic!("malformed: {entry:?}")
     };
-    assert_names(malformed, "ws_index", "ws_index");
+    assert_names(malformed, "env_index", "env_index");
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn a_step_cwd_of_the_parent_directory_is_malformed() {
 
 #[test]
 fn a_step_cwd_beside_the_workspace_directory_is_malformed() {
-    assert_malformed(&step_with("cwd = \"../ws\""), "cwd");
+    assert_malformed(&step_with("cwd = \"../workspace\""), "cwd");
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn fixture_git_arguments_that_hold_a_git_directory_option_are_malformed() {
 #[test]
 fn a_step_argument_that_starts_with_a_slash_is_malformed() {
     assert_malformed(
-        "summary = \"s\"\n[[step]]\nargs = [\"ws\", \"index\", \"/tmp/x\"]\n",
+        "summary = \"s\"\n[[step]]\nargs = [\"env\", \"index\", \"/tmp/x\"]\n",
         "args",
     );
 }
@@ -559,12 +559,12 @@ fn a_step_cwd_that_goes_up_and_down_again_parses() {
 
 #[test]
 fn a_step_environment_value_under_the_root_token_parses() {
-    let scenario = parse(&step_with("env = { WINTER_HOME = \"<ROOT>/ws/x\" }"))
+    let scenario = parse(&step_with("env = { WINTER_HOME = \"<ROOT>/workspace/x\" }"))
         .expect("the description parses");
 
     assert_eq!(
         scenario.steps[0].env.get("WINTER_HOME").map(String::as_str),
-        Some("<ROOT>/ws/x")
+        Some("<ROOT>/workspace/x")
     );
 }
 
@@ -713,7 +713,7 @@ fn the_digest_is_the_sha1_of_the_description_and_each_file_in_order() {
 
     // The SHA-1 of the description, then `files/.winter/config.toml`, `dirty/notes.txt`, and `stdin`, each as
     // its path, a NUL, its length, a NUL, and its content.
-    assert_eq!(digest(&dir), "f08ef7d9a765273a62bb0223d06599fa383c2014");
+    assert_eq!(digest(&dir), "812f3c16e927292b62061c4568f854944421b9f1");
 }
 
 #[test]

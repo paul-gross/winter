@@ -32,7 +32,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let tree = TempTree::new().expect("an isolated tree");
     let git = Git::new(&tree).expect("git");
-    let path = tree.root().join("ws/alpha/api");
+    let path = tree.root().join("workspace/alpha/api");
     git.init(&path, "main").expect("a repository");
     let first = CommitSpec {
         message: "one".to_owned(),

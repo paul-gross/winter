@@ -5,19 +5,19 @@ d remotes
 d remotes/api.git
 d remotes/root.git
 d remotes/tools.git
-d ws
-d ws/linked
-f - 6f124ee3ff69a4b0c0de8433232a8bfedcbaf69e ws/linked/.git
-d ws/linked/.winter
-f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad ws/linked/.winter/config.toml
-d ws/linked/projects
-d ws/linked/projects/api
-d ws/linked/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/linked/projects/api/README.md
-d ws/linked/tools
-d ws/linked/tools/.git
-f - 72349df8c5edbc852548455fb21ca186ad290fb7 ws/linked/tools/README.md
-d ws/main
-d ws/main/.git
-d ws/main/.winter
-f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad ws/main/.winter/config.toml
+d workspace
+d workspace/linked
+f - 6d2aef6f5613d20bbbefd87b4f494b2dd55d0365 workspace/linked/.git
+d workspace/linked/.winter
+f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad workspace/linked/.winter/config.toml
+d workspace/linked/projects
+d workspace/linked/projects/api
+d workspace/linked/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/linked/projects/api/README.md
+d workspace/linked/tools
+d workspace/linked/tools/.git
+f - 72349df8c5edbc852548455fb21ca186ad290fb7 workspace/linked/tools/README.md
+d workspace/main
+d workspace/main/.git
+d workspace/main/.winter
+f - e716d1418a553b61992aa6ad12a2ad319ec1f8ad workspace/main/.winter/config.toml

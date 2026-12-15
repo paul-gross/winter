@@ -1,4 +1,4 @@
-error: cannot load <ROOT>/ws/.winter/state.toml: TOML parse error at line 1, column 11
+error: cannot load <ROOT>/workspace/.winter/state.toml: TOML parse error at line 1, column 11
   |
 1 | [env_index
   |           ^

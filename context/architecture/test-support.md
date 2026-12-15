@@ -12,7 +12,7 @@ canonical and made only of `A-Z a-z 0-9 / . _ -`.
 
 | Entry                    | Use                                                                 |
 | ------------------------ | ------------------------------------------------------------------- |
-| `ws/`                    | The workspace directory, and the working directory of an invocation |
+| `workspace/`             | The workspace directory, and the working directory of an invocation |
 | `remotes/`               | Bare repositories, one `<name>.git` each                            |
 | `home/`, `home/.config/` | `HOME` and `XDG_CONFIG_HOME`                                        |
 | `cache/`                 | `XDG_CACHE_HOME`                                                    |
@@ -71,12 +71,12 @@ the same object ids on every host: SHA-1 objects, refs stored as files, and comm
 the tree already holds. A clone's remote is `https://fixture.invalid/<name>.git`, which the tree's `gitconfig` maps to
 `remotes/<name>.git`, so no name is resolved.
 
-`WorkspaceBuilder` builds a fixture workspace under `ws/` from literal inputs: configuration files, remotes, project
-clones, environment worktrees, and optionally a root repository. `rooted_workspace` builds the common case in a tree of
-its own: a root repository, a configuration, and a seeded project per name. `workspace_path`, `read_workspace_file`, and
-`workspace_git` take paths relative to the workspace, and `stand_in_git` writes a git that comes before the host's on
-the pinned `PATH`. `StackedEnvs` holds a workspace with environments `lower` and `upper` whose commits stack one on the
-other, for tests of moving one environment onto another.
+`WorkspaceBuilder` builds a fixture workspace under `workspace/` from literal inputs: configuration files, remotes,
+project clones, environment worktrees, and optionally a root repository. `rooted_workspace` builds the common case in a
+tree of its own: a root repository, a configuration, and a seeded project per name. `workspace_path`,
+`read_workspace_file`, and `workspace_git` take paths relative to the workspace, and `stand_in_git` writes a git that
+comes before the host's on the pinned `PATH`. `StackedEnvs` holds a workspace with environments `lower` and `upper`
+whose commits stack one on the other, for tests of moving one environment onto another.
 
 ### What the helpers guarantee
 

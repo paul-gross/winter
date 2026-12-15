@@ -4,7 +4,7 @@ Provisioning 'alpha': dependency → resource → data
 (no handlers declared for 'dependency')
 
 [resource]
-[apply] project/resource[feature-environment] (cwd=<ROOT>/ws/alpha)
+[apply] project/resource[feature-environment] (cwd=<ROOT>/workspace/alpha)
 band env=alpha BAND_KEY=from-band WINTER_PORT_BASE=5010
 ✓ project/resource[feature-environment] → exit 0
 

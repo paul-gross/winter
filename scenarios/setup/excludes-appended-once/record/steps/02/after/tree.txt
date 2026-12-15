@@ -4,14 +4,14 @@ d home/.config
 d remotes
 d remotes/api.git
 d remotes/tools.git
-d ws
-d ws/.git
-d ws/.winter
-f - 3af1a513643ded020f7b7410fbb4e9f8acb4f2b5 ws/.winter/config.toml
-d ws/projects
-d ws/projects/api
-d ws/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
-d ws/tools
-d ws/tools/.git
-f - 72349df8c5edbc852548455fb21ca186ad290fb7 ws/tools/README.md
+d workspace
+d workspace/.git
+d workspace/.winter
+f - 3af1a513643ded020f7b7410fbb4e9f8acb4f2b5 workspace/.winter/config.toml
+d workspace/projects
+d workspace/projects/api
+d workspace/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/projects/api/README.md
+d workspace/tools
+d workspace/tools/.git
+f - 72349df8c5edbc852548455fb21ca186ad290fb7 workspace/tools/README.md

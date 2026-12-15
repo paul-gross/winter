@@ -3,7 +3,7 @@
 [winter] workspace excludes updated: /.winter/logs/
 ✓ projects/ done
 → standalone/
-[kit] cloned to <ROOT>/ws/kit
+[kit] cloned to <ROOT>/workspace/kit
 [winter-extensions] workspace excludes updated: kit
 [winter-extensions] exclude block kit created
 ✓ standalone/ done

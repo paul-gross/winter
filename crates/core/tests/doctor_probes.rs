@@ -228,13 +228,13 @@ case!(
         f.script("ext/doctor", "touch forbidden");
         f.script(
             "doctor",
-            "printf '{\"name\":\"ws\",\"status\":\"pass\"}\\n'",
+            "printf '{\"name\":\"workspace\",\"status\":\"pass\"}\\n'",
         );
         assert_eq!(f.extension_probes(&f.programs), []);
         assert!(!f.root().join("forbidden").exists());
         assert_eq!(
             f.workspace_probe(&f.programs),
-            [result("project", "ws", CheckStatus::Pass, "")]
+            [result("project", "workspace", CheckStatus::Pass, "")]
         );
     }
 );

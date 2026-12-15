@@ -3,16 +3,16 @@
 [winter] workspace excludes updated: /.winter/logs/
 ✓ projects/ done
 → standalone/
-[kit] cloned to <ROOT>/ws/kit
-[kit] skill created: <ROOT>/ws/.claude/skills/kit-alpha
-[kit] skill created: <ROOT>/ws/.codex/skills/kit-alpha
-[kit] skill created: <ROOT>/ws/.opencode/skill/kit-alpha
-[kit] agent created: <ROOT>/ws/.claude/agents/kit-rev.md
-[kit] agent created: <ROOT>/ws/.codex/agents/kit-rev.toml
-[kit] agent created: <ROOT>/ws/.opencode/agent/kit-rev.md
-[kit] agent created: <ROOT>/ws/.claude/agents/kit-scout.md
-[kit] agent created: <ROOT>/ws/.codex/agents/kit-scout.toml
-[kit] agent created: <ROOT>/ws/.opencode/agent/kit-scout.md
+[kit] cloned to <ROOT>/workspace/kit
+[kit] skill created: <ROOT>/workspace/.claude/skills/kit-alpha
+[kit] skill created: <ROOT>/workspace/.codex/skills/kit-alpha
+[kit] skill created: <ROOT>/workspace/.opencode/skill/kit-alpha
+[kit] agent created: <ROOT>/workspace/.claude/agents/kit-rev.md
+[kit] agent created: <ROOT>/workspace/.codex/agents/kit-rev.toml
+[kit] agent created: <ROOT>/workspace/.opencode/agent/kit-rev.md
+[kit] agent created: <ROOT>/workspace/.claude/agents/kit-scout.md
+[kit] agent created: <ROOT>/workspace/.codex/agents/kit-scout.toml
+[kit] agent created: <ROOT>/workspace/.opencode/agent/kit-scout.md
 [winter-extensions] workspace excludes updated: kit
 [winter-extensions] exclude block kit created
 [winter-extensions] AGENTS.winter.md updated: kit

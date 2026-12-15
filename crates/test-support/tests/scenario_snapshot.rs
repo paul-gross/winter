@@ -36,12 +36,12 @@ start = "origin/main"
 
 /// The content of the fixture file that holds the root of its tree, as the scenario directory has it and
 /// as a snapshot stores it.
-const NOTE: &str = "root: <ROOT>/ws\n";
+const NOTE: &str = "root: <ROOT>/workspace\n";
 
 /// The paths of the three repositories, in the order of their sections.
 const BARE: &str = "remotes/alpha.git";
-const WORKTREE: &str = "ws/feature-one/alpha";
-const MAIN: &str = "ws/projects/alpha";
+const WORKTREE: &str = "workspace/feature-one/alpha";
+const MAIN: &str = "workspace/projects/alpha";
 
 /// A scenario directory in a tree of its own, outside every tree a fixture is built in.
 struct Written {
@@ -63,7 +63,8 @@ fn written() -> Written {
     std::fs::write(files.join("run.sh"), "#!/bin/sh\n").expect("a file is written");
     std::fs::set_permissions(files.join("run.sh"), std::fs::Permissions::from_mode(0o755))
         .expect("the file is made executable");
-    std::os::unix::fs::symlink("<ROOT>/ws/note.txt", files.join("link")).expect("a link is made");
+    std::os::unix::fs::symlink("<ROOT>/workspace/note.txt", files.join("link"))
+        .expect("a link is made");
     let scenario = Scenario::load(&dir).expect("the description parses");
     Written { host, scenario }
 }
@@ -167,8 +168,8 @@ fn the_same_workspace_in_two_trees_gives_the_same_snapshot() {
 
     let (before_first, before_second) = (snapshot(&first, None), snapshot(&second, None));
     for tree in [&first, &second] {
-        let content = format!("{}/ws\n", root_text(tree));
-        write(tree, "ws/where.txt", content.as_bytes());
+        let content = format!("{}/workspace\n", root_text(tree));
+        write(tree, "workspace/where.txt", content.as_bytes());
     }
     let after_first = snapshot(&first, Some(&before_first));
     let after_second = snapshot(&second, Some(&before_second));
@@ -179,11 +180,20 @@ fn the_same_workspace_in_two_trees_gives_the_same_snapshot() {
     assert_eq!(after_first, after_second);
 
     // Each file holds the root of its own tree, and hashes as the content with the token in its place.
-    let note = std::fs::read(first.root().join("ws/note.txt")).expect("the file is read");
+    let note = std::fs::read(first.root().join("workspace/note.txt")).expect("the file is read");
     assert_eq!(note, NOTE.replace("<ROOT>", root_text(&first)).as_bytes());
-    assert_eq!(hash(&before_first, "ws/note.txt"), sha1(NOTE.as_bytes()));
-    assert_eq!(hash(&after_first, "ws/where.txt"), sha1(b"<ROOT>/ws\n"));
-    assert_eq!(after_first.files["ws/where.txt"], b"<ROOT>/ws\n");
+    assert_eq!(
+        hash(&before_first, "workspace/note.txt"),
+        sha1(NOTE.as_bytes())
+    );
+    assert_eq!(
+        hash(&after_first, "workspace/where.txt"),
+        sha1(b"<ROOT>/workspace\n")
+    );
+    assert_eq!(
+        after_first.files["workspace/where.txt"],
+        b"<ROOT>/workspace\n"
+    );
     let gitconfig = std::fs::read(first.root().join("gitconfig")).expect("the file is read");
     assert_eq!(
         hash(&before_first, "gitconfig"),
@@ -199,7 +209,11 @@ fn the_same_workspace_in_two_trees_gives_the_same_snapshot() {
     ] {
         assert!(!text.contains(root_text(&first)), "{text}");
     }
-    assert!(before_first.git_text().contains("<ROOT>/ws/projects/alpha"));
+    assert!(
+        before_first
+            .git_text()
+            .contains("<ROOT>/workspace/projects/alpha")
+    );
 }
 
 #[test]
@@ -210,12 +224,12 @@ fn a_file_that_is_not_utf8_is_stored_and_hashed_as_its_bytes() {
     let mut raw = vec![0xff, b' '];
     raw.extend_from_slice(root_bytes(&tree));
     raw.push(b'\n');
-    write(&tree, "ws/raw.bin", &raw);
+    write(&tree, "workspace/raw.bin", &raw);
 
     let after = snapshot(&tree, Some(&before));
 
-    assert_eq!(after.files["ws/raw.bin"], raw);
-    assert_eq!(hash(&after, "ws/raw.bin"), sha1(&raw));
+    assert_eq!(after.files["workspace/raw.bin"], raw);
+    assert_eq!(hash(&after, "workspace/raw.bin"), sha1(&raw));
 }
 
 #[test]
@@ -225,9 +239,9 @@ fn the_tree_lists_every_entry_in_its_line_form_sorted_and_leaves_out_what_is_no_
     for excluded in ["bin", "calls", "cache", "tmp", "git-template"] {
         write(&tree, &format!("{excluded}/inside/file"), b"x");
     }
-    write(&tree, "ws/__pycache__/module.bin", b"x");
-    write(&tree, "ws/src/__pycache__/deeper/module.bin", b"x");
-    write(&tree, "ws/bin/tool", b"x");
+    write(&tree, "workspace/__pycache__/module.bin", b"x");
+    write(&tree, "workspace/src/__pycache__/deeper/module.bin", b"x");
+    write(&tree, "workspace/bin/tool", b"x");
 
     let text = snapshot(&tree, None).tree_text();
     let lines: Vec<&str> = text.lines().collect();
@@ -238,19 +252,19 @@ fn the_tree_lists_every_entry_in_its_line_form_sorted_and_leaves_out_what_is_no_
         "d home/.config".to_owned(),
         "d remotes".to_owned(),
         "d remotes/alpha.git".to_owned(),
-        "d ws".to_owned(),
-        "d ws/.winter".to_owned(),
-        format!("f - {} ws/.winter/config.toml", sha1(b"# empty\n")),
-        format!("f - {one_byte} ws/bin/tool"),
-        "l ws/link -> <ROOT>/ws/note.txt".to_owned(),
-        format!("f - {} ws/note.txt", sha1(NOTE.as_bytes())),
-        format!("f x {} ws/run.sh", sha1(b"#!/bin/sh\n")),
-        "d ws/src".to_owned(),
-        "d ws/projects/alpha/.git".to_owned(),
-        format!("f - {} ws/projects/alpha/README.md", sha1(b"one\n")),
+        "d workspace".to_owned(),
+        "d workspace/.winter".to_owned(),
+        format!("f - {} workspace/.winter/config.toml", sha1(b"# empty\n")),
+        format!("f - {one_byte} workspace/bin/tool"),
+        "l workspace/link -> <ROOT>/workspace/note.txt".to_owned(),
+        format!("f - {} workspace/note.txt", sha1(NOTE.as_bytes())),
+        format!("f x {} workspace/run.sh", sha1(b"#!/bin/sh\n")),
+        "d workspace/src".to_owned(),
+        "d workspace/projects/alpha/.git".to_owned(),
+        format!("f - {} workspace/projects/alpha/README.md", sha1(b"one\n")),
         format!(
-            "f - {} ws/feature-one/alpha/.git",
-            sha1(b"gitdir: <ROOT>/ws/projects/alpha/.git/worktrees/alpha\n")
+            "f - {} workspace/feature-one/alpha/.git",
+            sha1(b"gitdir: <ROOT>/workspace/projects/alpha/.git/worktrees/alpha\n")
         ),
     ] {
         assert!(lines.contains(&expected.as_str()), "{expected}\n{text}");
@@ -272,16 +286,19 @@ fn the_tree_lists_every_entry_in_its_line_form_sorted_and_leaves_out_what_is_no_
     sorted.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     assert_eq!(paths, sorted);
     // A path sorts by its bytes as a whole: `-` comes before `/`.
-    write(&tree, "ws/src-two", b"x");
-    write(&tree, "ws/src/inner", b"x");
+    write(&tree, "workspace/src-two", b"x");
+    write(&tree, "workspace/src/inner", b"x");
     let again = snapshot(&tree, None);
     let order: Vec<&str> = again
         .tree
         .iter()
         .map(|entry| entry.path.as_str())
-        .filter(|path| path.starts_with("ws/src"))
+        .filter(|path| path.starts_with("workspace/src"))
         .collect();
-    assert_eq!(order, ["ws/src", "ws/src-two", "ws/src/inner"]);
+    assert_eq!(
+        order,
+        ["workspace/src", "workspace/src-two", "workspace/src/inner"]
+    );
 
     for path in paths {
         let top = path.split('/').next().expect("a path has a segment");
@@ -302,10 +319,10 @@ fn the_files_of_a_snapshot_are_those_that_changed_since_the_one_before() {
     let before = snapshot(&tree, None);
     assert!(before.files.is_empty());
 
-    write(&tree, "ws/note.txt", b"changed\n");
-    write(&tree, "ws/new/file.txt", b"created\n");
+    write(&tree, "workspace/note.txt", b"changed\n");
+    write(&tree, "workspace/new/file.txt", b"created\n");
     std::fs::set_permissions(
-        tree.root().join("ws/run.sh"),
+        tree.root().join("workspace/run.sh"),
         std::fs::Permissions::from_mode(0o644),
     )
     .expect("the mode is changed");
@@ -319,12 +336,15 @@ fn the_files_of_a_snapshot_are_those_that_changed_since_the_one_before() {
     assert_eq!(
         changed,
         [
-            ("ws/new/file.txt", &b"created\n"[..]),
-            ("ws/note.txt", b"changed\n")
+            ("workspace/new/file.txt", &b"created\n"[..]),
+            ("workspace/note.txt", b"changed\n")
         ]
     );
     // The mode is part of the line, and no content.
-    assert_ne!(entry(&before, "ws/run.sh"), entry(&after, "ws/run.sh"));
+    assert_ne!(
+        entry(&before, "workspace/run.sh"),
+        entry(&after, "workspace/run.sh")
+    );
 
     let unchanged = snapshot(&tree, Some(&after));
     assert!(unchanged.files.is_empty());
@@ -406,7 +426,7 @@ fn every_repository_has_a_section_with_the_blocks_of_its_kind() {
     assert_eq!(block(main, "dot-git"), ["directory"]);
     assert_eq!(
         block(worktree, "dot-git"),
-        ["gitdir: <ROOT>/ws/projects/alpha/.git/worktrees/alpha"]
+        ["gitdir: <ROOT>/workspace/projects/alpha/.git/worktrees/alpha"]
     );
     assert_eq!(block(main, "head"), [id, "refs/heads/main"]);
     assert_eq!(block(worktree, "head"), [id, "refs/heads/feature-one"]);
@@ -423,11 +443,11 @@ fn every_repository_has_a_section_with_the_blocks_of_its_kind() {
     assert_eq!(
         block(main, "worktrees"),
         [
-            "worktree <ROOT>/ws/projects/alpha".to_owned(),
+            "worktree <ROOT>/workspace/projects/alpha".to_owned(),
             format!("HEAD {id}"),
             "branch refs/heads/main".to_owned(),
             String::new(),
-            "worktree <ROOT>/ws/feature-one/alpha".to_owned(),
+            "worktree <ROOT>/workspace/feature-one/alpha".to_owned(),
             format!("HEAD {id}"),
             "branch refs/heads/feature-one".to_owned(),
             String::new(),
@@ -476,12 +496,16 @@ fn what_git_keeps_beside_its_history_shows_in_the_blocks_that_read_it() {
     let tree = written.build();
     let git = Git::new(&tree).expect("git");
     let main = tree.root().join(MAIN);
-    write(&tree, "ws/projects/alpha/README.md", b"stashed\n");
+    write(&tree, "workspace/projects/alpha/README.md", b"stashed\n");
     git.run(&main, &["stash"]).expect("a stash");
-    write(&tree, "ws/projects/alpha/.git/info/exclude", b"*.log\n");
-    write(&tree, "ws/projects/alpha/.git/MERGE_HEAD", b"");
+    write(
+        &tree,
+        "workspace/projects/alpha/.git/info/exclude",
+        b"*.log\n",
+    );
+    write(&tree, "workspace/projects/alpha/.git/MERGE_HEAD", b"");
     std::fs::create_dir(main.join(".git/rebase-merge")).expect("a directory");
-    write(&tree, "ws/projects/alpha/untracked.txt", b"x");
+    write(&tree, "workspace/projects/alpha/untracked.txt", b"x");
 
     let taken = snapshot(&tree, None);
 
@@ -575,7 +599,7 @@ fn a_snapshot_leaves_the_index_of_a_repository_as_it_was() {
     let written = written();
     let tree = written.build();
     // The same content, written again: the index no longer matches the file, and git would refresh it.
-    write(&tree, "ws/projects/alpha/README.md", b"one\n");
+    write(&tree, "workspace/projects/alpha/README.md", b"one\n");
     let index = tree.root().join(MAIN).join(".git/index");
     let content = std::fs::read(&index).expect("the index is read");
     let modified = |path: &Path| {
@@ -625,7 +649,7 @@ fn a_repository_whose_git_directory_leaves_the_tree_fails_the_snapshot() {
     let outside = other.root().join(MAIN).join(".git");
     write(
         &tree,
-        "ws/elsewhere/.git",
+        "workspace/elsewhere/.git",
         format!("gitdir: {}\n", outside.display()).as_bytes(),
     );
 
@@ -646,7 +670,7 @@ fn a_repository_whose_work_tree_is_another_directory_fails_the_snapshot() {
         let other = TempTree::new().expect("a second tree, for a directory outside the first");
         let elsewhere = if inside { &tree } else { &other }
             .root()
-            .join("ws/elsewhere");
+            .join("workspace/elsewhere");
         std::fs::create_dir_all(&elsewhere).expect("the directory is created");
         std::fs::write(elsewhere.join("canary-of-another-place.txt"), "x").expect("a file");
         let main = tree.root().join(MAIN);
@@ -707,7 +731,7 @@ fn a_file_any_class_may_execute_is_listed_as_executable() {
         ("owner", 0o700),
         ("none", 0o666),
     ] {
-        let path = format!("ws/modes/{name}");
+        let path = format!("workspace/modes/{name}");
         write(&tree, &path, b"x");
         std::fs::set_permissions(
             tree.root().join(&path),
@@ -724,7 +748,7 @@ fn a_file_any_class_may_execute_is_listed_as_executable() {
         ("owner", true),
         ("none", false),
     ] {
-        let path = format!("ws/modes/{name}");
+        let path = format!("workspace/modes/{name}");
         match &entry(&taken, &path).kind {
             EntryKind::File { executable, .. } => assert_eq!(*executable, expected, "{path}"),
             other => panic!("{path} is {other:?}"),
@@ -739,19 +763,21 @@ fn a_link_is_listed_and_never_followed() {
     let outside = written.outside("outside");
     std::fs::create_dir_all(outside.join("sub")).expect("a directory outside the tree");
     std::fs::write(outside.join("sub/file"), "x").expect("a file outside the tree");
-    std::os::unix::fs::symlink(&outside, tree.root().join("ws/out")).expect("a link is made");
-    std::os::unix::fs::symlink("nowhere", tree.root().join("ws/dangling")).expect("a link is made");
+    std::os::unix::fs::symlink(&outside, tree.root().join("workspace/out"))
+        .expect("a link is made");
+    std::os::unix::fs::symlink("nowhere", tree.root().join("workspace/dangling"))
+        .expect("a link is made");
 
     let taken = snapshot(&tree, None);
 
     assert_eq!(
-        entry(&taken, "ws/out").kind,
+        entry(&taken, "workspace/out").kind,
         EntryKind::Link {
             target: outside.to_str().expect("UTF-8").to_owned()
         }
     );
     assert_eq!(
-        entry(&taken, "ws/dangling").kind,
+        entry(&taken, "workspace/dangling").kind,
         EntryKind::Link {
             target: "nowhere".to_owned()
         }
@@ -760,7 +786,7 @@ fn a_link_is_listed_and_never_followed() {
         taken
             .tree
             .iter()
-            .all(|entry| !entry.path.starts_with("ws/out/"))
+            .all(|entry| !entry.path.starts_with("workspace/out/"))
     );
 }
 
@@ -768,11 +794,11 @@ fn a_link_is_listed_and_never_followed() {
 fn a_buffer_that_holds_the_root_twice_holds_two_tokens_afterwards() {
     let tree = TempTree::new().expect("a tree");
     let root = root_text(&tree);
-    let buffer = format!("{root}/ws/a\n\"{root}\"{root}-suffix");
+    let buffer = format!("{root}/workspace/a\n\"{root}\"{root}-suffix");
 
     let normalized = normalize::root(buffer.as_bytes(), tree.root());
 
-    assert_eq!(normalized, b"<ROOT>/ws/a\n\"<ROOT>\"<ROOT>-suffix");
+    assert_eq!(normalized, b"<ROOT>/workspace/a\n\"<ROOT>\"<ROOT>-suffix");
     let buffer = format!("at {root} and {root}\n");
     let normalized = normalize::root(buffer.as_bytes(), tree.root());
     assert_eq!(normalized, b"at <ROOT> and <ROOT>\n");
@@ -826,12 +852,12 @@ fn a_line_of_json_lines_that_is_not_json_is_stored_as_text() {
 #[test]
 fn the_root_is_replaced_before_a_stream_is_parsed() {
     let tree = TempTree::new().expect("a tree");
-    let stream = format!("{{\"path\": \"{}/ws\"}}\n", root_text(&tree));
+    let stream = format!("{{\"path\": \"{}/workspace\"}}\n", root_text(&tree));
 
     let normalized = normalize::root(stream.as_bytes(), tree.root());
     let stored = normalize::stdout_json(&normalized, StdoutMode::Json).expect("a JSON stream");
 
-    assert_eq!(stored.as_deref(), Some("{\"path\":\"<ROOT>/ws\"}\n"));
+    assert_eq!(stored.as_deref(), Some("{\"path\":\"<ROOT>/workspace\"}\n"));
 }
 
 #[test]
@@ -841,12 +867,12 @@ fn a_snapshot_written_to_disk_reads_back_equal() {
     let before = snapshot(&tree, None);
     let mut raw = vec![0xff];
     raw.extend_from_slice(root_bytes(&tree));
-    write(&tree, "ws/raw.bin", &raw);
-    write(&tree, "ws/new/deep/file.txt", b"created\n");
-    write(&tree, "ws/empty", b"");
+    write(&tree, "workspace/raw.bin", &raw);
+    write(&tree, "workspace/new/deep/file.txt", b"created\n");
+    write(&tree, "workspace/empty", b"");
     write(
         &tree,
-        "ws/projects/alpha/.git/info/exclude",
+        "workspace/projects/alpha/.git/info/exclude",
         b"\n    indented\nhead\n",
     );
     let after = snapshot(&tree, Some(&before));
@@ -871,9 +897,12 @@ fn a_snapshot_written_to_disk_reads_back_equal() {
     let stored = |path: &str| std::fs::read(step.join(path)).expect("a stored file");
     assert_eq!(stored("after/tree.txt"), after.tree_text().as_bytes());
     assert_eq!(stored("after/git.txt"), after.git_text().as_bytes());
-    assert_eq!(stored("after/files/ws/raw.bin"), raw);
-    assert_eq!(stored("after/files/ws/new/deep/file.txt"), b"created\n");
-    assert_eq!(stored("after/files/ws/empty"), b"");
+    assert_eq!(stored("after/files/workspace/raw.bin"), raw);
+    assert_eq!(
+        stored("after/files/workspace/new/deep/file.txt"),
+        b"created\n"
+    );
+    assert_eq!(stored("after/files/workspace/empty"), b"");
     assert!(!step.join("before/files").exists());
 
     // A directory that holds something is not written into.
@@ -940,18 +969,18 @@ fn with_names_git_reads(written: &Written) -> (TempTree, Snapshot, Snapshot) {
         .expect("git")
         .add_worktree(
             &tree.root().join(MAIN),
-            &tree.root().join("ws/feature-two/alpha"),
+            &tree.root().join("workspace/feature-two/alpha"),
             "feature-two",
             "origin/main",
         )
         .expect("a worktree is added");
-    write(&tree, "ws/.gitignore", b"kept.txt\n");
-    write(&tree, "ws/kept.txt", b"kept\n");
-    write(&tree, "ws/docs/.gitattributes", b"* text\n");
-    write(&tree, "ws/50%.txt", b"half\n");
-    write(&tree, "ws/%2Egit", b"no entry of git\n");
-    write(&tree, "ws/.github/x", b"x\n");
-    write(&tree, "ws/a.git/x", b"x\n");
+    write(&tree, "workspace/.gitignore", b"kept.txt\n");
+    write(&tree, "workspace/kept.txt", b"kept\n");
+    write(&tree, "workspace/docs/.gitattributes", b"* text\n");
+    write(&tree, "workspace/50%.txt", b"half\n");
+    write(&tree, "workspace/%2Egit", b"no entry of git\n");
+    write(&tree, "workspace/.github/x", b"x\n");
+    write(&tree, "workspace/a.git/x", b"x\n");
     let after = snapshot(&tree, Some(&before));
     (tree, before, after)
 }
@@ -965,18 +994,24 @@ fn a_name_a_repository_reads_as_its_own_is_stored_in_another_form_and_read_back(
     after.write(&directory).expect("the snapshot is written");
 
     let expected = [
-        ("ws/%2Egit", "ws/%252Egit"),
-        ("ws/.github/x", "ws/%2Egithub/x"),
-        ("ws/.gitignore", "ws/%2Egitignore"),
-        ("ws/50%.txt", "ws/50%25.txt"),
-        ("ws/a.git/x", "ws/a.git/x"),
-        ("ws/docs/.gitattributes", "ws/docs/%2Egitattributes"),
-        ("ws/feature-two/alpha/.git", "ws/feature-two/alpha/%2Egit"),
+        ("workspace/%2Egit", "workspace/%252Egit"),
+        ("workspace/.github/x", "workspace/%2Egithub/x"),
+        ("workspace/.gitignore", "workspace/%2Egitignore"),
+        ("workspace/50%.txt", "workspace/50%25.txt"),
+        ("workspace/a.git/x", "workspace/a.git/x"),
         (
-            "ws/feature-two/alpha/README.md",
-            "ws/feature-two/alpha/README.md",
+            "workspace/docs/.gitattributes",
+            "workspace/docs/%2Egitattributes",
         ),
-        ("ws/kept.txt", "ws/kept.txt"),
+        (
+            "workspace/feature-two/alpha/.git",
+            "workspace/feature-two/alpha/%2Egit",
+        ),
+        (
+            "workspace/feature-two/alpha/README.md",
+            "workspace/feature-two/alpha/README.md",
+        ),
+        ("workspace/kept.txt", "workspace/kept.txt"),
     ];
     let in_tree: Vec<&str> = after.files.keys().map(String::as_str).collect();
     assert_eq!(in_tree, expected.map(|(path, _)| path));
@@ -1006,7 +1041,9 @@ fn a_name_a_repository_reads_as_its_own_is_stored_in_another_form_and_read_back(
     // The one stored name the listing holds is the name a file of the tree has.
     let escaped: Vec<&str> = listing.lines().filter(|line| line.contains('%')).collect();
     assert_eq!(escaped.len(), 2, "{escaped:?}");
-    assert!(escaped[0].ends_with(" ws/%2Egit") && escaped[1].ends_with(" ws/50%.txt"));
+    assert!(
+        escaped[0].ends_with(" workspace/%2Egit") && escaped[1].ends_with(" workspace/50%.txt")
+    );
     assert_eq!(
         Snapshot::read(&directory, Some(&before)).expect("it reads"),
         after
@@ -1018,7 +1055,7 @@ fn every_file_of_a_written_snapshot_is_tracked_once_its_directory_is_added_to_a_
     let written = written();
     let (_tree, _before, after) = with_names_git_reads(&written);
     let git = Git::new(&written.host).expect("git");
-    let repository = written.host.root().join("ws");
+    let repository = written.host.root().join("workspace");
     git.init(&repository, "main").expect("a repository");
     let directory = repository.join("record/steps/01/after");
 
@@ -1038,9 +1075,9 @@ fn every_file_of_a_written_snapshot_is_tracked_once_its_directory_is_added_to_a_
     assert_eq!(tracked, on_disk);
     assert_eq!(on_disk.len(), after.files.len() + 2);
     for stored in [
-        "files/ws/feature-two/alpha/%2Egit",
-        "files/ws/%2Egitignore",
-        "files/ws/kept.txt",
+        "files/workspace/feature-two/alpha/%2Egit",
+        "files/workspace/%2Egitignore",
+        "files/workspace/kept.txt",
     ] {
         let path = format!("record/steps/01/after/{stored}");
         assert!(tracked.contains(&path.as_str()), "{path}\n{tracked:?}");
@@ -1052,10 +1089,10 @@ fn a_stored_snapshot_that_lacks_a_file_its_listing_implies_does_not_read() {
     let written = written();
     let tree = written.build();
     let before = snapshot(&tree, None);
-    write(&tree, "ws/note.txt", b"changed\n");
-    write(&tree, "ws/.gitignore", b"created\n");
+    write(&tree, "workspace/note.txt", b"changed\n");
+    write(&tree, "workspace/.gitignore", b"created\n");
     std::fs::set_permissions(
-        tree.root().join("ws/run.sh"),
+        tree.root().join("workspace/run.sh"),
         std::fs::Permissions::from_mode(0o644),
     )
     .expect("the mode is changed");
@@ -1070,13 +1107,13 @@ fn a_stored_snapshot_that_lacks_a_file_its_listing_implies_does_not_read() {
     // A file that differs in its execute bit alone implies no content, and neither does anything of the
     // snapshot that has none before it, which reads without a directory of stored files.
     assert!(!step.join(BEFORE).join("files").exists());
-    assert!(!after.files.contains_key("ws/run.sh"));
+    assert!(!after.files.contains_key("workspace/run.sh"));
     Snapshot::read(&step.join(AFTER), Some(&before)).expect("it reads");
     Snapshot::read(&step.join(BEFORE), None).expect("it reads");
 
     for (path, stored) in [
-        ("ws/note.txt", "ws/note.txt"),
-        ("ws/.gitignore", "ws/%2Egitignore"),
+        ("workspace/note.txt", "workspace/note.txt"),
+        ("workspace/.gitignore", "workspace/%2Egitignore"),
     ] {
         let file = step.join(AFTER).join("files").join(stored);
         let content = std::fs::read(&file).expect("the stored file");
@@ -1102,7 +1139,7 @@ fn a_name_under_the_stored_files_that_is_not_in_the_stored_form_does_not_read() 
         Snapshot::default()
             .write(&directory)
             .expect("the snapshot is written");
-        let file = directory.join("files/ws").join(name);
+        let file = directory.join("files/workspace").join(name);
         std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
         std::fs::write(&file, "x").expect("a file");
 
@@ -1126,14 +1163,14 @@ fn a_repository_under_an_excluded_entry_of_the_root_has_no_section_and_nothing_s
     let before = snapshot(&tree, None);
     write(&tree, "cache/kept/repo/file.txt", b"x");
     write(&tree, "cache/loose.txt", b"x");
-    write(&tree, "ws/seen.txt", b"x");
+    write(&tree, "workspace/seen.txt", b"x");
 
     let after = snapshot(&tree, Some(&before));
 
     let sections: Vec<&str> = after.git.iter().map(|r| r.path.as_str()).collect();
     assert_eq!(sections, [BARE, WORKTREE, MAIN]);
     let stored: Vec<&str> = after.files.keys().map(String::as_str).collect();
-    assert_eq!(stored, ["ws/seen.txt"]);
+    assert_eq!(stored, ["workspace/seen.txt"]);
     assert!(
         after
             .tree
@@ -1162,10 +1199,10 @@ fn a_git_entry_that_is_no_repository_inside_one_fails_the_snapshot() {
 #[test]
 fn a_repository_git_cannot_read_fails_the_snapshot() {
     let tree = TempTree::new().expect("a tree");
-    let nowhere = tree.root().join("ws/nowhere");
+    let nowhere = tree.root().join("workspace/nowhere");
     write(
         &tree,
-        "ws/broken/.git",
+        "workspace/broken/.git",
         format!("gitdir: {}\n", nowhere.display()).as_bytes(),
     );
 
@@ -1234,15 +1271,15 @@ fn an_entry_that_has_no_line_form_fails_the_snapshot() {
 
     // A file may hold the arrow in its name: its line has the path last.
     let tree = TempTree::new().expect("a tree");
-    write(&tree, "ws/a -> b", b"x");
+    write(&tree, "workspace/a -> b", b"x");
     let taken = snapshot(&tree, None);
-    assert_eq!(hash(&taken, "ws/a -> b"), sha1(b"x"));
+    assert_eq!(hash(&taken, "workspace/a -> b"), sha1(b"x"));
 }
 
 #[test]
 fn a_link_whose_line_holds_more_than_one_arrow_reads_back_as_it_was_taken() {
     let written = written();
-    // The line `l ws/a -> -> x` is that of the link `ws/a` to `-> x` alone: the link `ws/a ->` to `x`
+    // The line `l workspace/a -> -> x` is that of the link `workspace/a` to `-> x` alone: the link `workspace/a ->` to `x`
     // would be written the same, and is refused.
     let links = [
         ("a", "-> x"),
@@ -1264,13 +1301,13 @@ fn a_link_whose_line_holds_more_than_one_arrow_reads_back_as_it_was_taken() {
 
     for (name, target) in links {
         assert_eq!(
-            entry_kind(&taken, &format!("ws/{name}")),
+            entry_kind(&taken, &format!("workspace/{name}")),
             &EntryKind::Link {
                 target: target.to_owned()
             }
         );
     }
-    assert!(taken.tree_text().contains("\nl ws/a -> -> x\n"));
+    assert!(taken.tree_text().contains("\nl workspace/a -> -> x\n"));
     let directory = written.outside("arrows/before");
     taken.write(&directory).expect("the snapshot is written");
     assert_eq!(Snapshot::read(&directory, None).expect("it reads"), taken);
@@ -1285,7 +1322,7 @@ fn a_listing_whose_lines_are_not_in_the_order_of_their_paths_does_not_read() {
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
         .iter()
-        .position(|line| line.ends_with(" ws/note.txt"))
+        .position(|line| line.ends_with(" workspace/note.txt"))
         .expect("the line of the file");
     let rewrite = |lines: &[&str]| {
         std::fs::write(&file, lines.join("\n") + "\n").expect("the listing is rewritten");
@@ -1326,7 +1363,7 @@ fn the_head_block_tells_an_unborn_branch_and_a_detached_head() {
     let written = written();
     let tree = written.build();
     let git = Git::new(&tree).expect("git");
-    git.init(&tree.root().join("ws/fresh"), "main")
+    git.init(&tree.root().join("workspace/fresh"), "main")
         .expect("a repository");
     let worktree = tree.root().join(WORKTREE);
     let id = git
@@ -1338,7 +1375,7 @@ fn the_head_block_tells_an_unborn_branch_and_a_detached_head() {
     let taken = snapshot(&tree, None);
 
     assert_eq!(
-        block(repository(&taken, "ws/fresh"), "head"),
+        block(repository(&taken, "workspace/fresh"), "head"),
         ["unborn", "refs/heads/main"]
     );
     assert_eq!(
@@ -1356,8 +1393,8 @@ fn the_head_block_tells_an_unborn_branch_and_a_detached_head() {
 fn step_written(written: &Written, name: &str) -> (PathBuf, Snapshot, Snapshot) {
     let tree = written.build();
     let before = snapshot(&tree, None);
-    write(&tree, "ws/note.txt", b"changed\nsecond line\n");
-    write(&tree, "ws/.gitignore", b"created\n");
+    write(&tree, "workspace/note.txt", b"changed\nsecond line\n");
+    write(&tree, "workspace/.gitignore", b"created\n");
     let after = snapshot(&tree, Some(&before));
     let step = written.outside(name);
     before
@@ -1377,11 +1414,11 @@ fn a_stored_file_whose_content_no_longer_hashes_to_its_line_does_not_read() {
     for (path, stored, content) in [
         // What a checkout that rewrites line ends leaves of the file.
         (
-            "ws/note.txt",
-            "ws/note.txt",
+            "workspace/note.txt",
+            "workspace/note.txt",
             &b"changed\r\nsecond line\r\n"[..],
         ),
-        ("ws/.gitignore", "ws/%2Egitignore", b""),
+        ("workspace/.gitignore", "workspace/%2Egitignore", b""),
     ] {
         let file = step.join(AFTER).join("files").join(stored);
         let original = std::fs::read(&file).expect("the stored file");
@@ -1434,9 +1471,9 @@ fn a_file_under_the_stored_files_that_nothing_implies_does_not_read() {
     // A path without a line of a file: one the listing does not hold, the same under a name that is stored
     // in another form, and one the listing holds as a directory.
     for (path, stored) in [
-        ("ws/stray.txt", "ws/stray.txt"),
-        ("ws/.gitkeep", "ws/%2Egitkeep"),
-        ("ws/projects", "ws/projects"),
+        ("workspace/stray.txt", "workspace/stray.txt"),
+        ("workspace/.gitkeep", "workspace/%2Egitkeep"),
+        ("workspace/projects", "workspace/projects"),
     ] {
         let file = step.join(AFTER).join("files").join(stored);
         std::fs::write(&file, "x").expect("a file is added");
@@ -1445,14 +1482,17 @@ fn a_file_under_the_stored_files_that_nothing_implies_does_not_read() {
     }
 
     // A file whose hash the snapshot before already lists, with the very content that hashes to it.
-    assert_eq!(hash(&after, "ws/run.sh"), hash(&before, "ws/run.sh"));
-    let file = step.join(AFTER).join("files/ws/run.sh");
+    assert_eq!(
+        hash(&after, "workspace/run.sh"),
+        hash(&before, "workspace/run.sh")
+    );
+    let file = step.join(AFTER).join("files/workspace/run.sh");
     std::fs::write(&file, "#!/bin/sh\n").expect("a file is added");
     unimplied(
         &step.join(AFTER),
         Some(&before),
-        "ws/run.sh",
-        "ws/run.sh",
+        "workspace/run.sh",
+        "workspace/run.sh",
         unchanged,
     );
     std::fs::remove_file(&file).expect("the file is removed");
@@ -1466,31 +1506,31 @@ fn a_file_under_the_stored_files_that_nothing_implies_does_not_read() {
     unimplied(
         &step.join(AFTER),
         None,
-        "ws/.gitignore",
-        "ws/%2Egitignore",
+        "workspace/.gitignore",
+        "workspace/%2Egitignore",
         first,
     );
-    let file = step.join(BEFORE).join("files/ws/note.txt");
+    let file = step.join(BEFORE).join("files/workspace/note.txt");
     std::fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
     std::fs::write(&file, NOTE).expect("a file is added");
-    assert_eq!(hash(&before, "ws/note.txt"), sha1(NOTE.as_bytes()));
+    assert_eq!(hash(&before, "workspace/note.txt"), sha1(NOTE.as_bytes()));
     unimplied(
         &step.join(BEFORE),
         None,
-        "ws/note.txt",
-        "ws/note.txt",
+        "workspace/note.txt",
+        "workspace/note.txt",
         first,
     );
     std::fs::remove_file(&file).expect("the file is removed");
 
     // A path without a line of a file is told as that, with and without a snapshot before.
-    let file = step.join(BEFORE).join("files/ws/stray.txt");
+    let file = step.join(BEFORE).join("files/workspace/stray.txt");
     std::fs::write(&file, "x").expect("a file is added");
     unimplied(
         &step.join(BEFORE),
         None,
-        "ws/stray.txt",
-        "ws/stray.txt",
+        "workspace/stray.txt",
+        "workspace/stray.txt",
         no_file,
     );
 }
@@ -1501,7 +1541,7 @@ fn a_snapshot_that_stores_no_file_reads_without_a_directory_of_stored_files() {
     let tree = written.build();
     let before = snapshot(&tree, None);
     std::fs::set_permissions(
-        tree.root().join("ws/run.sh"),
+        tree.root().join("workspace/run.sh"),
         std::fs::Permissions::from_mode(0o644),
     )
     .expect("the mode is changed");
@@ -1523,7 +1563,7 @@ fn a_snapshot_that_stores_no_file_reads_without_a_directory_of_stored_files() {
             taken
         );
         // A directory that holds no file reads the same.
-        std::fs::create_dir_all(step.join(name).join("files/ws")).expect("a directory");
+        std::fs::create_dir_all(step.join(name).join("files/workspace")).expect("a directory");
         assert_eq!(
             &Snapshot::read(&step.join(name), previous).expect("it reads"),
             taken
@@ -1545,8 +1585,8 @@ fn a_link_in_the_place_of_an_entry_of_a_stored_snapshot_is_not_followed_and_does
         "tree.txt",
         "git.txt",
         "files",
-        "files/ws",
-        "files/ws/note.txt",
+        "files/workspace",
+        "files/workspace/note.txt",
     ] {
         let entry = directory.join(name);
         let moved = aside.join("moved");
@@ -1610,18 +1650,18 @@ fn a_git_entry_that_is_a_link_shows_as_a_link_with_its_target() {
     assert_eq!(main.kind, RepositoryKind::Main);
     assert_eq!(
         block(main, "dot-git"),
-        ["link -> <ROOT>/ws/projects/alpha-git"]
+        ["link -> <ROOT>/workspace/projects/alpha-git"]
     );
     assert_eq!(
-        entry_kind(&taken, "ws/projects/alpha/.git"),
+        entry_kind(&taken, "workspace/projects/alpha/.git"),
         &EntryKind::Link {
-            target: "<ROOT>/ws/projects/alpha-git".to_owned()
+            target: "<ROOT>/workspace/projects/alpha-git".to_owned()
         }
     );
     assert!(
         taken
             .git_text()
-            .contains("\ndot-git\n    link -> <ROOT>/ws/projects/alpha-git\nhead\n"),
+            .contains("\ndot-git\n    link -> <ROOT>/workspace/projects/alpha-git\nhead\n"),
         "{}",
         taken.git_text()
     );
@@ -1652,7 +1692,7 @@ enum Named {
 }
 
 /// The directory the git directory of the main checkout is moved to.
-const MOVED: &str = "ws/projects/alpha-git";
+const MOVED: &str = "workspace/projects/alpha-git";
 
 /// The fixture in a new tree, with the git directory of its main checkout moved to [`MOVED`], named by the
 /// `.git` entry as `named` says, still the git directory its worktree names, and holding what an operation leaves behind.
@@ -1667,7 +1707,7 @@ fn with_git_directory_moved(written: &Written, named: Named) -> TempTree {
             std::fs::write(&entry, "gitdir: ../alpha-git\n").expect("a file is written");
             // The worktree named its git directory through the entry that is now a file.
             let line = format!("gitdir: {}/worktrees/alpha\n", moved.display());
-            write(&tree, "ws/feature-one/alpha/.git", line.as_bytes());
+            write(&tree, "workspace/feature-one/alpha/.git", line.as_bytes());
         }
     }
     let head = std::fs::read(moved.join("refs/heads/main")).expect("the branch is read");
@@ -1705,7 +1745,7 @@ fn what_a_git_directory_under_another_name_holds_is_neither_listed_nor_stored() 
         let (before_first, before_second) = (snapshot(&first, None), snapshot(&second, None));
         // Every file under the git directory is written again, so each would be stored were it listed.
         for tree in [&first, &second] {
-            write(tree, "ws/projects/alpha/README.md", b"two\n");
+            write(tree, "workspace/projects/alpha/README.md", b"two\n");
             Git::new(tree)
                 .expect("git")
                 .run(&tree.root().join(MAIN), &["add", "README.md"])
@@ -1738,7 +1778,7 @@ fn what_a_git_directory_under_another_name_holds_is_neither_listed_nor_stored() 
         }
         assert_eq!(
             after_first.files.keys().collect::<Vec<_>>(),
-            ["ws/projects/alpha/README.md"]
+            ["workspace/projects/alpha/README.md"]
         );
 
         // The checkout and its worktree are read as before, and the same in both trees.
@@ -1749,7 +1789,7 @@ fn what_a_git_directory_under_another_name_holds_is_neither_listed_nor_stored() 
             RepositoryKind::Worktree
         );
         let dot_git = match named {
-            Named::Link => "link -> <ROOT>/ws/projects/alpha-git",
+            Named::Link => "link -> <ROOT>/workspace/projects/alpha-git",
             Named::File => "gitdir: ../alpha-git",
         };
         assert_eq!(block(main, "dot-git"), [dot_git]);
@@ -1784,7 +1824,7 @@ fn what_a_git_directory_under_another_name_holds_is_neither_listed_nor_stored() 
         }
         assert_eq!(
             files_under(&step.join(AFTER).join("files")),
-            ["ws/projects/alpha/README.md"]
+            ["workspace/projects/alpha/README.md"]
         );
     }
 }
@@ -1819,11 +1859,11 @@ fn a_git_file_that_names_the_git_directory_of_another_work_tree_has_a_section() 
     let written = written();
     let tree = written.build();
     let named = std::fs::read(tree.root().join(WORKTREE).join(".git")).expect("the file is read");
-    write(&tree, "ws/second/.git", &named);
+    write(&tree, "workspace/second/.git", &named);
 
     let taken = snapshot(&tree, None);
 
-    let second = repository(&taken, "ws/second");
+    let second = repository(&taken, "workspace/second");
     assert_eq!(second.kind, RepositoryKind::Worktree);
     assert_eq!(
         block(second, "dot-git"),
@@ -1837,17 +1877,20 @@ fn the_git_directory_and_the_common_directory_a_work_tree_alone_names_are_not_en
     let tree = written.build();
     // The repository of the checkout moves to a directory no `.git` entry names, and the git directory of
     // its worktree to one beside it: git is led to either by the worktree alone.
-    let (store, own) = (tree.root().join("ws/store"), tree.root().join("ws/own"));
+    let (store, own) = (
+        tree.root().join("workspace/store"),
+        tree.root().join("workspace/own"),
+    );
     std::fs::rename(tree.root().join(MAIN).join(".git"), &store).expect("the repository is moved");
     std::fs::rename(store.join("worktrees/alpha"), &own).expect("the git directory is moved");
     std::fs::write(own.join("commondir"), "../store\n").expect("a file is written");
     let line = format!("gitdir: {}\n", own.display());
-    write(&tree, "ws/feature-one/alpha/.git", line.as_bytes());
+    write(&tree, "workspace/feature-one/alpha/.git", line.as_bytes());
 
     let taken = snapshot(&tree, None);
 
     assert_eq!(repository(&taken, WORKTREE).kind, RepositoryKind::Worktree);
-    for directory in ["ws/store", "ws/own"] {
+    for directory in ["workspace/store", "workspace/own"] {
         assert!(tree.root().join(directory).join("HEAD").is_file());
         assert_eq!(entry_kind(&taken, directory), &EntryKind::Directory);
         let beneath = format!("{directory}/");

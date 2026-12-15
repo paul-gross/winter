@@ -1,4 +1,4 @@
-error: cannot load <ROOT>/ws/.winter/state.toml: TOML parse error at line 3, column 3
+error: cannot load <ROOT>/workspace/.winter/state.toml: TOML parse error at line 3, column 3
   |
 3 | a.b = 2
   |   ^

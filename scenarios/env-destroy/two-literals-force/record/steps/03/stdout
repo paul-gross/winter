@@ -5,9 +5,9 @@
 [alpha] provision_subtarget_started
 [alpha] provision_no_handlers
 [alpha] provision_teardown_finished ok
-[api] worktree removed at <ROOT>/ws/alpha/api
-[web] worktree removed at <ROOT>/ws/alpha/web
-[alpha] env directory removed at <ROOT>/ws/alpha
+[api] worktree removed at <ROOT>/workspace/alpha/api
+[web] worktree removed at <ROOT>/workspace/alpha/web
+[alpha] env directory removed at <ROOT>/workspace/alpha
 [alpha] workspace excludes updated: removed /alpha/
 ✓ alpha done
 → beta
@@ -17,8 +17,8 @@
 [beta] provision_subtarget_started
 [beta] provision_no_handlers
 [beta] provision_teardown_finished ok
-[api] worktree removed at <ROOT>/ws/beta/api
-[web] worktree removed at <ROOT>/ws/beta/web
-[beta] env directory removed at <ROOT>/ws/beta
+[api] worktree removed at <ROOT>/workspace/beta/api
+[web] worktree removed at <ROOT>/workspace/beta/web
+[beta] env directory removed at <ROOT>/workspace/beta
 [beta] workspace excludes updated: removed /beta/
 ✓ beta done

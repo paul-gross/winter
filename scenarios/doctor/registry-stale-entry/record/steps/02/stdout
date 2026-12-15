@@ -2,14 +2,14 @@
 [core]
   ✓ git binary — git 2.56
   ✓ .winter/config.toml — parses
-  ✓ project repo: api — <ROOT>/ws/projects/api
-  ✓ standalone repo: kit — <ROOT>/ws/kit
+  ✓ project repo: api — <ROOT>/workspace/projects/api
+  ✓ standalone repo: kit — <ROOT>/workspace/kit
   ✓ env: alpha — 1 worktrees consistent
   ✓ AGENTS.md shim — CLAUDE.md is the @AGENTS.md shim
 
 [port]
   ✓ port config invariant — envs_per_workspace=48 >= len(env_aliases)+2=12
-  ! registry: ghost — registry entry (index=3) has no env directory (<ROOT>/ws/ghost) — stale entry
+  ! registry: ghost — registry entry (index=3) has no env directory (<ROOT>/workspace/ghost) — stale entry
 
 [services]
   ! providers — no service provider is active

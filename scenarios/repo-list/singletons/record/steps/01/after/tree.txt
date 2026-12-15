@@ -2,14 +2,14 @@ f - 89fbd3cff0c0ae16c92e2e63569c5c6f170cdfd2 gitconfig
 d home
 d home/.config
 d remotes
-d ws
-d ws/.winter
-f - a003c4da524c70053585f0d9999e9ad2abe215ef ws/.winter/config.toml
-d ws/context
-d ws/context/harness
-d ws/context/harness/.git
-d ws/product
-f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/product/.gitkeep
-d ws/projects
-d ws/projects/api
-f - da39a3ee5e6b4b0d3255bfef95601890afd80709 ws/projects/api/.gitkeep
+d workspace
+d workspace/.winter
+f - a003c4da524c70053585f0d9999e9ad2abe215ef workspace/.winter/config.toml
+d workspace/context
+d workspace/context/harness
+d workspace/context/harness/.git
+d workspace/product
+f - da39a3ee5e6b4b0d3255bfef95601890afd80709 workspace/product/.gitkeep
+d workspace/projects
+d workspace/projects/api
+f - da39a3ee5e6b4b0d3255bfef95601890afd80709 workspace/projects/api/.gitkeep

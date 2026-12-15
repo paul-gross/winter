@@ -1,1 +1,1 @@
-error: cannot load <ROOT>/ws/.winter/state.toml: invalid utf-8 sequence of 1 bytes from index 0
+error: cannot load <ROOT>/workspace/.winter/state.toml: invalid utf-8 sequence of 1 bytes from index 0

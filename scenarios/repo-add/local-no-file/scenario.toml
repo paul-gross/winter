@@ -8,6 +8,6 @@ args = ["repo", "add", "https://fixture.invalid/web.git", "--local", "--json"]
 stdout = "json"
 
 [[compare.file]]
-path = "ws/.winter/*.toml"
+path = "workspace/.winter/*.toml"
 mode = "toml"
 reason = "The formatting and key order of the written TOML are not pinned."

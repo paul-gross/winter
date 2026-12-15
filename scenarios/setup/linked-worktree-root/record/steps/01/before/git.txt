@@ -65,10 +65,10 @@ log
     78f276aea83f2d9182afd6810b0ab3f7eb9de0d8  Fixture Author author@fixture.invalid 946684920 Fixture Committer committer@fixture.invalid 946684920 Initial tools
 
 repository
-    ws/linked
+    workspace/linked
     kind: worktree
 dot-git
-    gitdir: <ROOT>/ws/main/.git/worktrees/linked
+    gitdir: <ROOT>/workspace/main/.git/worktrees/linked
 head
     cd88f619a751e7c7235ba57fa19a717320652313
     refs/heads/feature
@@ -99,7 +99,7 @@ log
     cd88f619a751e7c7235ba57fa19a717320652313  Fixture Author author@fixture.invalid 946684800 Fixture Committer committer@fixture.invalid 946684800 Initial workspace
 
 repository
-    ws/main
+    workspace/main
     kind: main
 dot-git
     directory
@@ -112,11 +112,11 @@ refs
     refs/remotes/origin/HEAD cd88f619a751e7c7235ba57fa19a717320652313  refs/remotes/origin/main
     refs/remotes/origin/main cd88f619a751e7c7235ba57fa19a717320652313  
 worktrees
-    worktree <ROOT>/ws/main
+    worktree <ROOT>/workspace/main
     HEAD cd88f619a751e7c7235ba57fa19a717320652313
     branch refs/heads/main
     
-    worktree <ROOT>/ws/linked
+    worktree <ROOT>/workspace/linked
     HEAD cd88f619a751e7c7235ba57fa19a717320652313
     branch refs/heads/feature
     

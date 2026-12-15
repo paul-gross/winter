@@ -60,7 +60,7 @@ fn fault(name: &str) -> Option<BranchFault> {
 fn git_accepts(tree: &TempTree, name: &str) -> bool {
     let git = Git::new(tree).expect("git");
     match git.run(
-        &tree.root().join("ws"),
+        &tree.root().join("workspace"),
         &["check-ref-format", "--branch", name],
     ) {
         Ok(_) => true,

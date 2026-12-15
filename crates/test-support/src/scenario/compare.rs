@@ -1690,35 +1690,42 @@ mod tests {
             matches_glob(&segments, &path.split('/').collect::<Vec<_>>())
         };
         for (pattern, path) in [
-            ("ws/a.toml", "ws/a.toml"),
-            ("ws/*.toml", "ws/a.toml"),
-            ("ws/*", "ws/.hidden"),
-            ("ws/a*c*e", "ws/abcde"),
-            ("ws/*a*", "ws/a"),
-            ("ws/**", "ws/a/b/c"),
-            ("ws/**", "ws"),
+            ("workspace/a.toml", "workspace/a.toml"),
+            ("workspace/*.toml", "workspace/a.toml"),
+            ("workspace/*", "workspace/.hidden"),
+            ("workspace/a*c*e", "workspace/abcde"),
+            ("workspace/*a*", "workspace/a"),
+            ("workspace/**", "workspace/a/b/c"),
+            ("workspace/**", "workspace"),
             ("**/c", "c"),
             ("**/c", "a/b/c"),
-            ("ws/**/c", "ws/c"),
-            ("ws/**/b/**/d", "ws/a/b/c/d"),
+            ("workspace/**/c", "workspace/c"),
+            ("workspace/**/b/**/d", "workspace/a/b/c/d"),
             ("**", "anything/at/all"),
         ] {
             assert!(matches(pattern, path), "{pattern} against {path}");
         }
         for (pattern, path) in [
-            ("ws/*.toml", "ws/a/b.toml"),
-            ("ws/*", "ws"),
-            ("ws/*", "ws/a/b"),
-            ("ws/a", "ws/ab"),
-            ("ws/a*c", "ws/abd"),
-            ("ws/**/c", "ws/a/b"),
-            ("a.toml", "ws/a.toml"),
-            ("ws/?.toml", "ws/a.toml"),
+            ("workspace/*.toml", "workspace/a/b.toml"),
+            ("workspace/*", "workspace"),
+            ("workspace/*", "workspace/a/b"),
+            ("workspace/a", "workspace/ab"),
+            ("workspace/a*c", "workspace/abd"),
+            ("workspace/**/c", "workspace/a/b"),
+            ("a.toml", "workspace/a.toml"),
+            ("workspace/?.toml", "workspace/a.toml"),
         ] {
             assert!(!matches(pattern, path), "{pattern} against {path}");
         }
         for refused in [
-            "", "/ws", "ws/", "ws//a", "ws/./a", "ws/../a", "ws/a**", "***",
+            "",
+            "/workspace",
+            "workspace/",
+            "workspace//a",
+            "workspace/./a",
+            "workspace/../a",
+            "workspace/a**",
+            "***",
         ] {
             assert!(glob(refused).is_err(), "{refused:?}");
         }

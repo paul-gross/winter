@@ -383,7 +383,7 @@ fn a_scenario_with_a_stub_is_recorded_with_its_calls() {
     let call = std::fs::read_to_string(stage.dir(ID).join("record/steps/01/calls/001.json"))
         .expect("the call is stored");
     assert!(call.contains("\"compose\""), "{call}");
-    assert!(call.contains("<ROOT>/ws"), "{call}");
+    assert!(call.contains("<ROOT>/workspace"), "{call}");
 }
 
 /// Asserts that the scenario of a stage described by `description` is refused as not confined at `key`,
@@ -449,7 +449,7 @@ fn both_trees_of_a_record_are_left_and_named_when_they_are_kept() {
     for tree in &trees {
         let line = format!("kept the isolated tree {tree}");
         assert!(stderr.lines().any(|written| written == line), "{stderr}");
-        assert!(Path::new(tree).join("ws").is_dir(), "{tree}");
+        assert!(Path::new(tree).join("workspace").is_dir(), "{tree}");
     }
 
     let stage = Stage::new("echo recorded-step");
@@ -584,7 +584,11 @@ fn a_comparison_rule_that_relaxes_nothing_is_reported_as_a_malformed_scenario() 
 /// under `.GIT` for the argument `odd` and prints for every other.
 fn stage_in_a_repository() -> Stage {
     let body = "if [ \"$1\" = \"odd\" ]; then mkdir -p .GIT; echo x > .GIT/config; fi\necho done";
-    Stage::with_root(body, "ws/repository/scenarios", Some("ws/repository"))
+    Stage::with_root(
+        body,
+        "workspace/repository/scenarios",
+        Some("workspace/repository"),
+    )
 }
 
 #[test]
@@ -608,7 +612,7 @@ fn a_record_the_repository_of_the_scenarios_would_not_take_is_removed_and_fails_
     let status = Git::new(&stage.host)
         .unwrap()
         .run(
-            &stage.host.root().join("ws/repository"),
+            &stage.host.root().join("workspace/repository"),
             &["status", "--porcelain"],
         )
         .unwrap();
@@ -619,7 +623,7 @@ fn a_record_the_repository_of_the_scenarios_would_not_take_is_removed_and_fails_
 fn a_record_an_ignore_rule_of_the_repository_matches_is_removed_and_fails_the_scenario() {
     let stage = stage_in_a_repository();
     write(
-        &stage.host.root().join("ws/repository/.gitignore"),
+        &stage.host.root().join("workspace/repository/.gitignore"),
         "stderr\n",
     );
 
@@ -650,7 +654,7 @@ fn a_record_that_was_there_is_back_as_it_was_when_the_one_that_replaces_it_is_no
     assert_eq!(outcome.code, 0, "{outcome:?}");
     let before = files(&stage.dir(ID));
     write(
-        &stage.host.root().join("ws/repository/.gitignore"),
+        &stage.host.root().join("workspace/repository/.gitignore"),
         "stderr\n",
     );
 
@@ -715,7 +719,11 @@ fn panic_while_a_record_is_aside(
     let body = format!(
         "if [ -e @HOST@/again ]; then mkdir -p locked/held; chmod 555 locked; {step}; fi\necho done"
     );
-    let stage = Stage::with_root(&body, "ws/repository/scenarios", Some("ws/repository"));
+    let stage = Stage::with_root(
+        &body,
+        "workspace/repository/scenarios",
+        Some("workspace/repository"),
+    );
     let outcome = stage.run(&[ID]);
     assert_eq!(outcome.code, 0, "{outcome:?}");
     let before = files(&stage.dir(ID).join("record"));
@@ -795,7 +803,7 @@ fn a_record_that_cannot_be_put_back_is_kept_beside_its_place_and_named() {
     let before = files(&stage.dir(ID).join("record"));
     assert!(before.contains_key("meta.toml"), "{before:?}");
     write(
-        &stage.host.root().join("ws/repository/.gitignore"),
+        &stage.host.root().join("workspace/repository/.gitignore"),
         "stderr\n",
     );
     // A `git` that takes the write permission from the record set aside when the new one is checked.

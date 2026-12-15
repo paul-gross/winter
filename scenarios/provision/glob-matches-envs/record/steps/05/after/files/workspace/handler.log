@@ -1,0 +1,4 @@
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=present
+resource apply env=alto pwd=<ROOT>/workspace/alto worktree=present
+resource apply env=alpha pwd=<ROOT>/workspace/alpha worktree=present
+resource apply env=alto pwd=<ROOT>/workspace/alto worktree=present

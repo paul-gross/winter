@@ -4,29 +4,29 @@ d home/.config
 d remotes
 d remotes/api.git
 d remotes/web.git
-d ws
-d ws/.git
-d ws/.winter
-f - bc8c0f8f9a499644fedfcd93e2af8acd1e0ef304 ws/.winter/config.toml
-f - b830c9f004a78fa7bee2ea8b3c4f24c3a80f4c98 ws/.winter/state.toml
-d ws/alpha
-d ws/alpha/api
-f - d85d51708ebd1761babf94b3d6ce7df436b32fc9 ws/alpha/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/alpha/api/README.md
-d ws/alpha/web
-f - 5778fd4c2860b4c68d9d76a3b8f7cd441c3f2662 ws/alpha/web/.git
-f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/alpha/web/README.md
-d ws/beta
-d ws/beta/api
-f - bd06f3244e1cf228b5ee62a77e093e903bd5dca0 ws/beta/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/beta/api/README.md
-d ws/beta/web
-f - e0b7234e89e0eb3621d5eb409ed5404ea77475d2 ws/beta/web/.git
-f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/beta/web/README.md
-d ws/projects
-d ws/projects/api
-d ws/projects/api/.git
-f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 ws/projects/api/README.md
-d ws/projects/web
-d ws/projects/web/.git
-f - f190251830ebb1021414f94b51e978da5df3c3c4 ws/projects/web/README.md
+d workspace
+d workspace/.git
+d workspace/.winter
+f - bc8c0f8f9a499644fedfcd93e2af8acd1e0ef304 workspace/.winter/config.toml
+f - b830c9f004a78fa7bee2ea8b3c4f24c3a80f4c98 workspace/.winter/state.toml
+d workspace/alpha
+d workspace/alpha/api
+f - b660f20679c5edbce74674c4efe4233ef60357f0 workspace/alpha/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/alpha/api/README.md
+d workspace/alpha/web
+f - bf5e1c4c9c31c99a5c827878c69d9679888e155d workspace/alpha/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 workspace/alpha/web/README.md
+d workspace/beta
+d workspace/beta/api
+f - d9040d47c669137f860aa511f61c12f9ed46d0bc workspace/beta/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/beta/api/README.md
+d workspace/beta/web
+f - 2c2dcb76b7137fc755fbbcdb7c95219707e6b7ad workspace/beta/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 workspace/beta/web/README.md
+d workspace/projects
+d workspace/projects/api
+d workspace/projects/api/.git
+f - c998aa1f9237caabbd4fac35daa3a48ce8ff4ba7 workspace/projects/api/README.md
+d workspace/projects/web
+d workspace/projects/web/.git
+f - f190251830ebb1021414f94b51e978da5df3c3c4 workspace/projects/web/README.md

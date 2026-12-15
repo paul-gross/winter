@@ -18,13 +18,13 @@ use winter_workspace_test_support::scenario::{
 };
 
 /// The file every state holds, unchanged by the step unless a test says otherwise.
-const CONFIG: &str = "ws/.winter/config.toml";
+const CONFIG: &str = "workspace/.winter/config.toml";
 
 /// A file a step writes.
-const STATE: &str = "ws/.winter/state.toml";
+const STATE: &str = "workspace/.winter/state.toml";
 
 /// The repository every state holds.
-const REPOSITORY: &str = "ws/projects/alpha";
+const REPOSITORY: &str = "workspace/projects/alpha";
 
 fn sha1(content: &[u8]) -> String {
     Sha1::digest(content)
@@ -102,8 +102,8 @@ fn block(label: &str, lines: &[&str]) -> Block {
 fn base() -> Snapshot {
     Snapshot {
         tree: vec![
-            directory("ws"),
-            directory("ws/.winter"),
+            directory("workspace"),
+            directory("workspace/.winter"),
             file(CONFIG, b"# empty\n"),
         ],
         git: vec![Repository {
@@ -530,22 +530,22 @@ fn a_stdout_json_that_is_not_the_form_of_its_stdout_is_read_as_it_is_written() {
 fn an_extra_entry_of_the_tree_is_one_difference_named_by_its_path() {
     let recorded = step_with(base());
     let mut after = base();
-    after.tree.push(directory("ws/feature-one"));
+    after.tree.push(directory("workspace/feature-one"));
     let observed = step_with(after);
 
     let found = compared(StdoutMode::Text, Compare::default(), &recorded, &observed);
     assert_eq!(
         named(&found),
-        [(Dimension::Tree, Some(1), "ws/feature-one")]
+        [(Dimension::Tree, Some(1), "workspace/feature-one")]
     );
     assert_eq!(
         (found[0].recorded.as_str(), found[0].observed.as_str()),
-        ("absent", "d ws/feature-one")
+        ("absent", "d workspace/feature-one")
     );
     let found = compared(StdoutMode::Text, Compare::default(), &observed, &recorded);
     assert_eq!(
         named(&found),
-        [(Dimension::Tree, Some(1), "ws/feature-one")]
+        [(Dimension::Tree, Some(1), "workspace/feature-one")]
     );
 }
 
@@ -554,7 +554,7 @@ fn an_entry_of_another_kind_flag_or_target_is_a_difference_of_the_tree() {
     let entry = |kind: EntryKind| {
         let mut after = base();
         after.tree.push(Entry {
-            path: "ws/run".to_owned(),
+            path: "workspace/run".to_owned(),
             kind,
         });
         step_with(after)
@@ -576,25 +576,25 @@ fn an_entry_of_another_kind_flag_or_target_is_a_difference_of_the_tree() {
     for (recorded, observed) in [
         (&plain, &executable),
         (&plain, &entry(EntryKind::Directory)),
-        (&plain, &link("<ROOT>/ws/a")),
-        (&link("<ROOT>/ws/a"), &link("<ROOT>/ws/b")),
+        (&plain, &link("<ROOT>/workspace/a")),
+        (&link("<ROOT>/workspace/a"), &link("<ROOT>/workspace/b")),
     ] {
         for rules in [
             Compare::default(),
-            file_rules(&[("ws/run", FileMode::Presence)]),
+            file_rules(&[("workspace/run", FileMode::Presence)]),
         ] {
             let found = compared(StdoutMode::Text, rules, recorded, observed);
-            assert_eq!(named(&found), [(Dimension::Tree, Some(1), "ws/run")]);
+            assert_eq!(named(&found), [(Dimension::Tree, Some(1), "workspace/run")]);
         }
     }
     let found = compared(StdoutMode::Text, Compare::default(), &plain, &executable);
-    assert_eq!(found[0].recorded, format!("f - {hash} ws/run"));
-    assert_eq!(found[0].observed, format!("f x {hash} ws/run"));
+    assert_eq!(found[0].recorded, format!("f - {hash} workspace/run"));
+    assert_eq!(found[0].observed, format!("f x {hash} workspace/run"));
 }
 
 #[test]
 fn one_byte_of_a_file_compared_by_its_bytes_is_one_difference_of_the_files() {
-    const STATE: &str = "ws/state.txt";
+    const STATE: &str = "workspace/state.txt";
     let recorded = step_with(with_file(base(), STATE, b"[env_index]\none = 1\n"));
     let observed = step_with(with_file(base(), STATE, b"[env_index]\none = 2\n"));
 
@@ -624,7 +624,7 @@ fn one_byte_of_a_file_compared_by_its_bytes_is_one_difference_of_the_files() {
 
 #[test]
 fn a_file_that_is_not_utf8_is_shown_byte_for_byte() {
-    const STATE: &str = "ws/state.bin";
+    const STATE: &str = "workspace/state.bin";
     let recorded = step_with(with_file(base(), STATE, &[0xff, 0x00]));
     let observed = step_with(with_file(base(), STATE, &[0xfe, 0x00]));
 
@@ -637,7 +637,7 @@ fn a_file_that_is_not_utf8_is_shown_byte_for_byte() {
 
 #[test]
 fn a_file_only_one_run_changed_is_compared_by_its_hash() {
-    const STATE: &str = "ws/state.txt";
+    const STATE: &str = "workspace/state.txt";
     // The record wrote the file in this step; the observation had the same content before it.
     let content = b"[env_index]\none = 1\n";
     let recorded = step_with(with_file(base(), STATE, content));
@@ -688,7 +688,7 @@ fn one_line_of_a_block_is_one_difference_named_by_repository_and_block() {
     let found = compared(StdoutMode::Text, Compare::default(), &recorded, &observed);
     assert_eq!(
         named(&found),
-        [(Dimension::Git, Some(1), "ws/projects/alpha refs")]
+        [(Dimension::Git, Some(1), "workspace/projects/alpha refs")]
     );
     assert!(
         found[0].recorded.contains("origin/main 1111"),
@@ -734,7 +734,11 @@ fn a_repository_or_block_that_one_side_lacks_is_a_difference_of_the_repositories
     let found = compared(StdoutMode::Text, Compare::default(), &recorded, &kind);
     assert_eq!(
         named(&found),
-        [(Dimension::Git, Some(1), "ws/projects/alpha repository")]
+        [(
+            Dimension::Git,
+            Some(1),
+            "workspace/projects/alpha repository"
+        )]
     );
 
     let fewer = with(&|after| {
@@ -754,7 +758,7 @@ fn a_repository_or_block_that_one_side_lacks_is_a_difference_of_the_repositories
         named(&found),
         [
             (Dimension::Git, Some(1), REPOSITORY),
-            (Dimension::Git, Some(1), "ws/projects/alpha config"),
+            (Dimension::Git, Some(1), "workspace/projects/alpha config"),
         ]
     );
 }
@@ -974,23 +978,31 @@ fn a_rule_that_does_not_read_is_malformed_and_nothing_else_is_compared() {
             "types",
             "progress",
         ),
-        (file_rules(&[("/ws/a", FileMode::Ignore)]), "path", "/ws/a"),
+        (
+            file_rules(&[("/workspace/a", FileMode::Ignore)]),
+            "path",
+            "/workspace/a",
+        ),
         (file_rules(&[("", FileMode::Ignore)]), "path", ""),
         (
-            file_rules(&[("../ws/a", FileMode::Ignore)]),
+            file_rules(&[("../workspace/a", FileMode::Ignore)]),
             "path",
-            "../ws/a",
+            "../workspace/a",
         ),
         (
-            file_rules(&[("ws/a/../b", FileMode::Ignore)]),
+            file_rules(&[("workspace/a/../b", FileMode::Ignore)]),
             "path",
-            "ws/a/../b",
+            "workspace/a/../b",
         ),
-        (file_rules(&[("ws//a", FileMode::Toml)]), "path", "ws//a"),
         (
-            file_rules(&[("ws/a**", FileMode::Presence)]),
+            file_rules(&[("workspace//a", FileMode::Toml)]),
             "path",
-            "ws/a**",
+            "workspace//a",
+        ),
+        (
+            file_rules(&[("workspace/a**", FileMode::Presence)]),
+            "path",
+            "workspace/a**",
         ),
         (
             Compare {
@@ -1037,7 +1049,7 @@ fn a_rule_that_relaxes_nothing_is_a_difference() {
     );
 
     assert_eq!(
-        found(file_rules(&[("ws/.winter/*.toml", FileMode::Toml)])),
+        found(file_rules(&[("workspace/.winter/*.toml", FileMode::Toml)])),
         []
     );
     assert_eq!(
@@ -1050,10 +1062,10 @@ fn a_rule_that_relaxes_nothing_is_a_difference() {
     // The first rule that matches decides, so a rule behind it that matches nothing else decides nothing.
     assert_eq!(
         named(&found(file_rules(&[
-            ("ws/**", FileMode::Presence),
+            ("workspace/**", FileMode::Presence),
             (CONFIG, FileMode::Toml)
         ]))),
-        [(Dimension::Files, None, "file ws/.winter/config.toml")]
+        [(Dimension::Files, None, "file workspace/.winter/config.toml")]
     );
 
     // A rule of the JSON output in a scenario whose steps print text relaxes nothing.
@@ -1073,10 +1085,10 @@ fn a_rule_that_relaxes_nothing_is_a_difference() {
 fn default_file_modes_depend_on_the_exact_extension() {
     for path in [
         STATE,
-        "ws/nested/settings.toml",
-        "ws/settings.TOML",
-        "ws/settings.toml.bak",
-        "ws/settings",
+        "workspace/nested/settings.toml",
+        "workspace/settings.TOML",
+        "workspace/settings.toml.bak",
+        "workspace/settings",
     ] {
         let recorded = step_with(with_file(base(), path, b"one = 1\ntwo = 2\n"));
         let observed = step_with(with_file(base(), path, b"# reordered\ntwo=2\none=1\n"));
@@ -1140,8 +1152,8 @@ fn toml_nan_values_compare_semantically_at_every_depth() {
     for (path, rules) in [
         (STATE, Compare::default()),
         (
-            "ws/settings",
-            file_rules(&[("ws/settings", FileMode::Toml)]),
+            "workspace/settings",
+            file_rules(&[("workspace/settings", FileMode::Toml)]),
         ),
     ] {
         for (before, after) in [
@@ -1181,8 +1193,8 @@ fn toml_nan_does_not_hide_other_differences_or_change_invalid_byte_fallback() {
     for (path, rules) in [
         (STATE, Compare::default()),
         (
-            "ws/settings",
-            file_rules(&[("ws/settings", FileMode::Toml)]),
+            "workspace/settings",
+            file_rules(&[("workspace/settings", FileMode::Toml)]),
         ),
     ] {
         for (before, after) in [
@@ -1341,18 +1353,18 @@ fn presence_accepts_any_content_and_fails_on_absence_and_ignore_accepts_absence(
     let found = compared(StdoutMode::Text, presence(), &recorded, &absent);
     assert_eq!(found[1].observed, "absent");
 
-    let ignore = || file_rules(&[("ws/.winter/state.*", FileMode::Ignore)]);
+    let ignore = || file_rules(&[("workspace/.winter/state.*", FileMode::Ignore)]);
     assert_eq!(compared(StdoutMode::Text, ignore(), &recorded, &other), []);
     assert_eq!(compared(StdoutMode::Text, ignore(), &recorded, &absent), []);
     assert_eq!(compared(StdoutMode::Text, ignore(), &absent, &recorded), []);
 
     // An entry beside the ignored path is compared as ever.
     let mut after = recorded.after.clone();
-    after.tree.push(directory("ws/feature-one"));
+    after.tree.push(directory("workspace/feature-one"));
     let found = compared(StdoutMode::Text, ignore(), &recorded, &step_with(after));
     assert_eq!(
         named(&found),
-        [(Dimension::Tree, Some(1), "ws/feature-one")]
+        [(Dimension::Tree, Some(1), "workspace/feature-one")]
     );
 }
 
@@ -1455,7 +1467,7 @@ fn a_fixture_that_is_not_the_recorded_one_is_one_difference_of_the_fixture() {
         (
             Dimension::Fixture,
             Some(1),
-            "tree.txt ws/.winter/config.toml"
+            "tree.txt workspace/.winter/config.toml"
         )
     );
 
@@ -1464,7 +1476,7 @@ fn a_fixture_that_is_not_the_recorded_one_is_one_difference_of_the_fixture() {
     let difference = found(repository);
     assert_eq!(
         (difference.dimension, difference.subject.as_str()),
-        (Dimension::Fixture, "git.txt ws/projects/alpha head")
+        (Dimension::Fixture, "git.txt workspace/projects/alpha head")
     );
 
     let mut stored = base();
@@ -1479,9 +1491,9 @@ fn a_fixture_that_is_not_the_recorded_one_is_one_difference_of_the_fixture() {
 
     // Only the first of several is answered: the listing before the repositories.
     let mut both = base();
-    both.tree.push(directory("ws/feature-one"));
+    both.tree.push(directory("workspace/feature-one"));
     both.git.clear();
-    assert_eq!(found(both).subject, "tree.txt ws/feature-one");
+    assert_eq!(found(both).subject, "tree.txt workspace/feature-one");
 }
 
 #[test]

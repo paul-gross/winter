@@ -14,7 +14,7 @@ use winter_workspace_test_support::TempTree;
 
 const STATUS_CALL: &str = "ws status --json";
 
-/// An outer workspace at `ws/` of a tree and the nested one at `ws/alpha/child`, with a stand-in `winter` that
+/// An outer workspace at `workspace/` of a tree and the nested one at `workspace/alpha/child`, with a stand-in `winter` that
 /// notes each start. A status read writes the document and ends as the test last set; any other call also notes
 /// each of its arguments apart and runs what the test last set for a command.
 struct Fixture {
@@ -593,7 +593,7 @@ fn the_child_is_given_the_chain_and_nothing_of_the_enclosing_workspace() {
     let env = fixture.env(&[
         (CHAIN, "/outer"),
         ("WINTER_ENV", "alpha"),
-        ("WINTER_WORKSPACE", "/ws"),
+        ("WINTER_WORKSPACE", "/workspace"),
         ("WINTER_LOG_LEVEL", "debug"),
         ("VIRTUAL_ENV", &venv),
         ("PATH", &path),

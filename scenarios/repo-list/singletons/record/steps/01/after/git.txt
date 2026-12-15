@@ -1,5 +1,5 @@
 repository
-    ws/context/harness
+    workspace/context/harness
     kind: main
 dot-git
     directory
@@ -8,7 +8,7 @@ head
     refs/heads/master
 refs
 worktrees
-    worktree <ROOT>/ws/context/harness
+    worktree <ROOT>/workspace/context/harness
     HEAD 0000000000000000000000000000000000000000
     branch refs/heads/master
     
