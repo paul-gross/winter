@@ -180,8 +180,7 @@ Pure modules stay pure: `env_index`, `ref_tokens`, `managed_block`, `init_events
 nothing. `topics.rs` and the `context` command read no file and no environment, which the architecture test enforces.
 
 A command file holds its arguments, one call into a domain entry, and the mapping of its outcome; the architecture test
-refuses the names of ports and lower modules in it. How to add one is in
-[add-a-command.md](../workflows/add-a-command.md).
+refuses the names of ports and lower modules in it.
 
 ## Services
 
