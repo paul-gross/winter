@@ -1,5 +1,5 @@
-//! What a nested workspace holds, read from the document its `ws status --json` writes, and the member
-//! `ws status` reports of it. The read is pure: it takes a parsed document and reads no file.
+//! What a nested workspace holds, read from the document its `status --json` writes, and the member
+//! `status` reports of it. The read is pure: it takes a parsed document and reads no file.
 //!
 //! The read takes schema version 1. Fields it does not name are ignored, so the document of a newer child
 //! that adds fields still reads. An absent count of local work reads as unknown, never as none.
@@ -52,7 +52,7 @@ impl NestedState {
     }
 }
 
-/// The `nested` member of a worktree row of `ws status`.
+/// The `nested` member of a worktree row of `status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestedMember {
     /// `None` when `error` is set.

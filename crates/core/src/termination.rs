@@ -1489,17 +1489,17 @@ pub enum RepoMessage {
         .root.display()
     )]
     NoNestedConfig { root: PathBuf },
-    #[error("`winter ws status --json` failed in the nested workspace at {}", .root.display())]
+    #[error("`winter status --json` failed in the nested workspace at {}", .root.display())]
     NestedStatusFailed { root: PathBuf },
     /// `cause` is the text of the error that kept the output from being read.
     #[error(
-        "`winter ws status --json` in the nested workspace at {} did not write JSON: {cause}",
+        "`winter status --json` in the nested workspace at {} did not write JSON: {cause}",
         .root.display()
     )]
     NestedStatusNotJson { root: PathBuf, cause: String },
     /// `detail` names the field and what it held.
     #[error(
-        "`winter ws status --json` in the nested workspace at {} wrote an unexpected document: {detail}",
+        "`winter status --json` in the nested workspace at {} wrote an unexpected document: {detail}",
         .root.display()
     )]
     NestedStatusShape { root: PathBuf, detail: String },
@@ -3293,18 +3293,18 @@ mod tests {
             ),
             (
                 RepoMessage::NestedNotStarted {
-                    command: "winter ws init".into(),
+                    command: "winter setup".into(),
                     root,
                     cause: "no such file".into(),
                 },
-                "`winter ws init` could not start in /ws/alpha/child",
+                "`winter setup` could not start in /ws/alpha/child",
             ),
             (
                 RepoMessage::NestedCommandFailed {
-                    command: "winter ws init".into(),
+                    command: "winter setup".into(),
                     returncode: 2,
                 },
-                "nested `winter ws init` exited with code 2",
+                "nested `winter setup` exited with code 2",
             ),
         ];
         for (message, text) in cases {
@@ -3318,21 +3318,21 @@ mod tests {
         let cases = [
             (
                 RepoMessage::NestedStatusFailed { root: root.clone() },
-                "`winter ws status --json` failed in the nested workspace at /ws/alpha/child",
+                "`winter status --json` failed in the nested workspace at /ws/alpha/child",
             ),
             (
                 RepoMessage::NestedStatusNotJson {
                     root: root.clone(),
                     cause: "expected value at line 1".into(),
                 },
-                "`winter ws status --json` in the nested workspace at /ws/alpha/child did not write JSON: expected value at line 1",
+                "`winter status --json` in the nested workspace at /ws/alpha/child did not write JSON: expected value at line 1",
             ),
             (
                 RepoMessage::NestedStatusShape {
                     root: root.clone(),
                     detail: "projects is {}; expected array".into(),
                 },
-                "`winter ws status --json` in the nested workspace at /ws/alpha/child wrote an unexpected document: projects is {}; expected array",
+                "`winter status --json` in the nested workspace at /ws/alpha/child wrote an unexpected document: projects is {}; expected array",
             ),
             (
                 RepoMessage::NestedConfigUnreadable {

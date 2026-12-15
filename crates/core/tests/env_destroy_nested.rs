@@ -77,7 +77,7 @@ fn fixture() -> Fixture {
         "#!/bin/sh\n\
          here=$(pwd -P)\n\
          printf '%s|%s\\n' \"$here\" \"$*\" >>'{calls}/winter'\n\
-         if test \"$*\" = 'ws status --json'; then exec cat '{documents}'/\"${{here##*/}}\"; fi\n\
+         if test \"$*\" = 'status --json'; then exec cat '{documents}'/\"${{here##*/}}\"; fi\n\
          echo \"ran $*\"\n\
          code='{exits}'/\"${{here##*/}} $1 $2 $3\"\n\
          if test -f \"$code\"; then exit \"$(cat \"$code\")\"; fi\n",
@@ -280,7 +280,7 @@ impl Fixture {
         let alpha = format!("{}/", self.root.join("alpha").display());
         self.starts()
             .iter()
-            .filter(|start| !start.ends_with("|ws status --json"))
+            .filter(|start| !start.ends_with("|status --json"))
             .map(|start| start.replacen(&alpha, "", 1))
             .collect()
     }
@@ -305,7 +305,7 @@ impl Fixture {
 
     fn status_start(&self, name: &str) -> String {
         format!(
-            "{}|ws status --json",
+            "{}|status --json",
             self.root.join("alpha").join(name).display()
         )
     }
@@ -333,7 +333,7 @@ impl Fixture {
             "{:?}",
             ran.calls
         );
-        assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
     }
 }
 
@@ -434,14 +434,14 @@ fn force_destroys_the_child_envs_that_hold_work_and_its_preview_destroys_none() 
 
         assert!(preview.success, "{changes}: {:?}", preview.events);
         assert_eq!(preview.errors(), []);
-        assert_eq!(preview.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(preview.winter_calls(), ["winter status --json"; 2]);
 
         let ran = f.destroy(true, false);
 
         assert!(ran.success, "{changes}: {:?}", ran.events);
         assert_eq!(ran.errors(), []);
         assert!(!f.root.join("alpha").exists(), "{changes}");
-        assert_eq!(f.retiring_starts(), ["child|ws destroy beta --force"]);
+        assert_eq!(f.retiring_starts(), ["child|env destroy beta --force"]);
     }
 }
 
@@ -481,7 +481,7 @@ fn a_child_that_reports_another_root_keeps_the_environment_even_under_force() {
             "{:?}",
             ran.calls
         );
-        assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
     }
 }
 
@@ -524,16 +524,16 @@ fn every_child_is_read_before_anything_is_destroyed_or_removed() {
     );
     assert_eq!(
         f.retiring_starts(),
-        ["child|ws destroy beta", "other|ws destroy beta"]
+        ["child|env destroy beta", "other|env destroy beta"]
     );
     let position = |wanted: &str| ran.calls.iter().position(|call| call.starts_with(wanted));
     let last_read = ran
         .calls
         .iter()
-        .rposition(|call| call == "winter ws status --json")
+        .rposition(|call| call == "winter status --json")
         .expect("a status read");
     let removal = position("worktree remove").expect("a removal");
-    let first_destroy = position("winter ws destroy").expect("a child destroy");
+    let first_destroy = position("winter env destroy").expect("a child destroy");
     assert!(last_read < first_destroy, "{:?}", ran.calls);
     assert!(first_destroy < removal, "{:?}", ran.calls);
 }
@@ -559,15 +559,15 @@ fn each_child_env_is_destroyed_and_the_services_stopped_before_anything_is_remov
     assert_eq!(
         f.retiring_starts(),
         [
-            "child|ws destroy a",
-            "child|ws destroy b",
+            "child|env destroy a",
+            "child|env destroy b",
             "child|service down workspace",
         ]
     );
     let root = f.root.join("alpha/child");
     let commands = [
-        ("winter ws destroy a", "ws destroy a"),
-        ("winter ws destroy b", "ws destroy b"),
+        ("winter env destroy a", "env destroy a"),
+        ("winter env destroy b", "env destroy b"),
         ("winter service down workspace", "service down workspace"),
     ];
     let mut expected = Vec::new();
@@ -586,7 +586,7 @@ fn each_child_env_is_destroyed_and_the_services_stopped_before_anything_is_remov
             command: command.to_owned(),
             returncode: 0,
         });
-        let (location, action, detail) = match args.strip_prefix("ws destroy ") {
+        let (location, action, detail) = match args.strip_prefix("env destroy ") {
             Some(env) => (root.join(env), Action::NestedEnvDestroyed, env),
             None => (root.clone(), Action::NestedServicesStopped, ""),
         };
@@ -636,7 +636,7 @@ fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force()
     let f = fixture();
     f.holds("child", clean_envs_a_and_b(), json!([]));
     f.binds_service("child");
-    f.fails("child", "ws destroy a");
+    f.fails("child", "env destroy a");
     let before = f.files();
 
     let ran = f.destroy(true, false);
@@ -646,7 +646,7 @@ fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force()
         &ran,
         &before,
         &[
-            ("child", "nested `winter ws destroy a` exited with code 1"),
+            ("child", "nested `winter env destroy a` exited with code 1"),
             (
                 "alpha",
                 "aborting destroy — a nested env could not be destroyed; keeping the env.",
@@ -655,7 +655,7 @@ fn a_child_env_that_cannot_be_destroyed_keeps_the_environment_even_under_force()
     );
     assert_eq!(
         f.retiring_starts(),
-        ["child|ws destroy a --force", "child|ws destroy b --force"]
+        ["child|env destroy a --force", "child|env destroy b --force"]
     );
 }
 
@@ -686,8 +686,8 @@ fn the_strict_and_the_provision_teardown_choices_are_forwarded_to_each_child_des
         assert_eq!(
             f.retiring_starts(),
             [
-                format!("child|ws destroy a{flags}"),
-                format!("child|ws destroy b{flags}"),
+                format!("child|env destroy a{flags}"),
+                format!("child|env destroy b{flags}"),
                 "child|service down workspace".to_owned(),
             ],
             "{flags:?}"
@@ -740,7 +740,7 @@ fn a_child_that_binds_no_service_has_none_stopped() {
     assert!(ran.success, "{:?}", ran.events);
     assert_eq!(
         f.retiring_starts(),
-        ["child|ws destroy a", "child|ws destroy b"]
+        ["child|env destroy a", "child|env destroy b"]
     );
     assert!(!f.root.join("alpha").exists());
 }
@@ -772,7 +772,7 @@ fn a_sink_that_fails_during_a_phase_stops_the_run_before_the_next_one() {
     assert_eq!(after, []);
     assert_eq!(
         f.retiring_starts(),
-        ["child|ws destroy a", "child|ws destroy b"]
+        ["child|env destroy a", "child|env destroy b"]
     );
     assert_eq!(f.files(), before);
     assert_eq!(f.exclude(), EXCLUDES);
@@ -865,7 +865,7 @@ fn a_dry_run_previews_each_child_env_then_the_service_stop_before_the_worktrees(
         f.starts(),
         [f.status_start("child"), f.status_start("other")]
     );
-    assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+    assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
     assert_eq!(f.files(), before);
 }
 
@@ -931,7 +931,7 @@ fn a_provider_configuration_that_cannot_be_looked_at_fails_the_preview_and_keeps
             errors[0].1.contains(&provider.display().to_string()),
             "{errors:?}"
         );
-        assert_eq!(ran.winter_calls(), ["winter ws status --json"; 2]);
+        assert_eq!(ran.winter_calls(), ["winter status --json"; 2]);
         assert_eq!(f.files(), before);
     }
 }

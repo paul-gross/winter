@@ -40,7 +40,7 @@ pub(crate) struct Forwarded {
 impl Forwarded {
     /// The arguments of the destroy of the child environment `env`, the subcommand first.
     fn destroy_args(self, env: &str) -> Vec<&str> {
-        let mut args = vec!["ws", "destroy", env];
+        let mut args = vec!["env", "destroy", env];
         if self.force {
             args.push("--force");
         }
@@ -170,7 +170,7 @@ pub(crate) fn preview(
     read
 }
 
-/// Destroys each environment of each of `children` with the child's own `ws destroy`, in order, every one
+/// Destroys each environment of each of `children` with the child's own `env destroy`, in order, every one
 /// attempted. What happens is handed to `sink` as it happens. Answers whether every one was destroyed.
 pub(crate) fn retire_envs(
     nesting: &Nesting<'_>,
@@ -186,7 +186,7 @@ pub(crate) fn retire_envs(
             let destroyed = call(
                 nesting,
                 child,
-                &format!("winter ws destroy {env}"),
+                &format!("winter env destroy {env}"),
                 &forwarded.destroy_args(env),
                 &format!("nested env {env}"),
                 sink,
@@ -375,7 +375,7 @@ mod tests {
         assert_eq!(
             all.destroy_args("a"),
             [
-                "ws",
+                "env",
                 "destroy",
                 "a",
                 "--force",
@@ -388,7 +388,7 @@ mod tests {
             strict: false,
             provision_teardown: true,
         };
-        assert_eq!(none.destroy_args("a"), ["ws", "destroy", "a"]);
+        assert_eq!(none.destroy_args("a"), ["env", "destroy", "a"]);
     }
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "web $ winter ws destroy a",
+                "web $ winter env destroy a",
                 "web error: nested env a",
                 "web $ winter service down workspace",
                 "web error: nested workspace services",
@@ -487,9 +487,9 @@ mod tests {
         assert!(stop_services(&nesting, &children, &mut |_| {}));
 
         let expected: Vec<String> = [
-            "/ws/alpha/web: ws destroy a",
-            "/ws/alpha/web: ws destroy b",
-            "/ws/alpha/api: ws destroy a",
+            "/ws/alpha/web: env destroy a",
+            "/ws/alpha/web: env destroy b",
+            "/ws/alpha/api: env destroy a",
             "/ws/alpha/web: service down workspace",
             "/ws/alpha/api: service down workspace",
         ]

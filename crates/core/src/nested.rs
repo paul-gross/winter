@@ -38,7 +38,7 @@ pub(crate) mod teardown;
 pub const CHAIN: &str = "WINTER_NESTED_CHAIN";
 
 /// The arguments of the status read, the subcommand first.
-const STATUS_ARGS: [&str; 3] = ["ws", "status", "--json"];
+const STATUS_ARGS: [&str; 2] = ["status", "--json"];
 
 /// How the environment of a child differs from that of the invocation: the names left out, and the values laid
 /// over it. The names are removed first.
@@ -248,7 +248,7 @@ impl<'p> Nesting<'p> {
         self.verified.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `winter ws status --json` in `root` and answers its document, once that has the shape of schema
+    /// Runs `winter status --json` in `root` and answers its document, once that has the shape of schema
     /// version 1 and reports `resolved` as its root; `resolved` is then verified. Exit 1 is how a status with
     /// something to report ends, so it is read as exit 0 is.
     fn read_status(&self, root: &Path, resolved: PathBuf) -> Result<Value, Box<RepoError>> {
@@ -538,7 +538,7 @@ mod tests {
             programs: &programs,
             tracer: &NoTrace,
         };
-        let args = ["ws", "init"].map(OsStr::new);
+        let args = ["setup"].map(OsStr::new);
 
         let code = Nesting::new(&ports, &snapshot, Path::new("/own")).run(
             Path::new("/child"),
@@ -557,7 +557,7 @@ mod tests {
         };
         assert_eq!(
             *programs.0.lock().expect("the calls"),
-            [started(&STATUS_ARGS), started(&["ws", "init"])]
+            [started(&STATUS_ARGS), started(&["setup"])]
         );
     }
 

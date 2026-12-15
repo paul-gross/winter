@@ -12,7 +12,7 @@ use winter_workspace_core::{
 };
 use winter_workspace_test_support::TempTree;
 
-const STATUS_CALL: &str = "ws status --json";
+const STATUS_CALL: &str = "status --json";
 
 /// An outer workspace at `workspace/` of a tree and the nested one at `workspace/alpha/child`, with a stand-in `winter` that
 /// notes each start. A status read writes the document and ends as the test last set; any other call also notes
@@ -185,8 +185,8 @@ fn a_status_that_ends_otherwise_fails_with_the_call_and_the_childs_stderr() {
                     root: fixture.child.clone()
                 },
                 program: Some("winter".to_owned()),
-                subcommand: Some("ws".to_owned()),
-                args: vec!["status".to_owned(), "--json".to_owned()],
+                subcommand: Some("status".to_owned()),
+                args: vec!["--json".to_owned()],
                 cwd: Some(fixture.child.clone()),
                 exit: Some(exit),
                 stderr: Some("the child says why".to_owned()),
@@ -284,7 +284,7 @@ fn no_winter_on_the_path_is_not_started() {
         matches!(
             &error.message,
             RepoMessage::NestedNotStarted { command, root, .. }
-                if command == "winter ws status --json" && *root == fixture.child
+                if command == "winter status --json" && *root == fixture.child
         ),
         "{error:?}"
     );
@@ -622,7 +622,7 @@ fn the_child_is_given_the_chain_and_nothing_of_the_enclosing_workspace() {
 fn a_run_verifies_then_starts_the_child_once_with_the_arguments_as_given() {
     let fixture = fixture();
     let env = fixture.env(&[(CHAIN, "/outer"), ("WINTER_ENV", "alpha")]);
-    let args = ["ws", "destroy", "a b;c", "$HOME"];
+    let args = ["env", "destroy", "a b;c", "$HOME"];
 
     fixture.nested(&env, |nesting| fixture.run(nesting, &args));
 
@@ -637,7 +637,7 @@ fn a_run_verifies_then_starts_the_child_once_with_the_arguments_as_given() {
         fs::read_to_string(fixture.tree.root().join("calls").join(file))
             .expect("what the stand-in noted")
     };
-    assert_eq!(read("winter-args"), "[ws]\n[destroy]\n[a b;c]\n[$HOME]\n");
+    assert_eq!(read("winter-args"), "[env]\n[destroy]\n[a b;c]\n[$HOME]\n");
     let seen = read("winter-env");
     let chain = format!("{CHAIN}=/outer:{}", fixture.own.display());
     assert!(seen.lines().any(|line| line == chain), "{seen}");
@@ -657,7 +657,7 @@ fn a_run_delivers_both_streams_in_order_and_answers_how_the_child_ended() {
     for (ending, expected) in [("exit 0", 0), ("exit 3", 3), ("kill -KILL $$", -9)] {
         fixture.commands(&format!("{output}{ending}"));
 
-        let (lines, code) = fixture.nested(&env, |nesting| fixture.run(nesting, &["ws", "init"]));
+        let (lines, code) = fixture.nested(&env, |nesting| fixture.run(nesting, &["setup"]));
 
         assert_eq!(
             lines,
@@ -675,7 +675,7 @@ fn a_run_of_a_verified_root_starts_no_second_status_read() {
 
     fixture.nested(&env, |nesting| {
         nesting.ensure_verified(&fixture.child).expect("verified");
-        fixture.run(nesting, &["ws", "init"]);
+        fixture.run(nesting, &["setup"]);
         fixture.run(nesting, &["service", "down", "workspace"]);
     });
 
@@ -684,7 +684,7 @@ fn a_run_of_a_verified_root_starts_no_second_status_read() {
         fixture.starts(),
         [
             fixture.status_start(),
-            format!("{child}|ws init"),
+            format!("{child}|setup"),
             format!("{child}|service down workspace"),
         ]
     );
@@ -697,7 +697,7 @@ fn a_run_of_a_root_that_does_not_verify_starts_the_status_read_alone() {
 
     let error = fixture
         .nested(&fixture.env(&[]), |nesting| {
-            nesting.run(&fixture.child, &[OsStr::new("ws")], &mut |line| {
+            nesting.run(&fixture.child, &[OsStr::new("setup")], &mut |line| {
                 panic!("no line: {line}")
             })
         })
@@ -728,7 +728,7 @@ fn a_run_whose_child_cannot_be_started_names_the_command() {
                 .tree
                 .executable(&fixture.tree.root().join("bin/winter"), &broken)
                 .expect("a stand-in that cannot start");
-            let args = ["ws", "init"].map(OsStr::new);
+            let args = ["setup"].map(OsStr::new);
             nesting.run(&fixture.child, &args, &mut |line| panic!("no line: {line}"))
         })
         .expect_err("a failure");
@@ -737,7 +737,7 @@ fn a_run_whose_child_cannot_be_started_names_the_command() {
         matches!(
             &error.message,
             RepoMessage::NestedNotStarted { command, root, .. }
-                if command == "winter ws init" && *root == fixture.child
+                if command == "winter setup" && *root == fixture.child
         ),
         "{error:?}"
     );

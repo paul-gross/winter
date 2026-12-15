@@ -110,20 +110,13 @@ fn one_level(settings: &str) -> TempTree {
     outer(&[("child", child)], &[], &["api"])
 }
 
-/// Records the installed CLI's arguments before translating them for the built binary.
+/// Records the arguments of each child call before running the built binary as `winter`.
 fn install_winter(tree: &TempTree) {
     let script = format!(
         "#!/bin/sh\n\
          here=$(pwd -P)\n\
          echo \"start $here $*\" >>'{journal}'\n\
-         (\n\
-           case $1:$2 in\n\
-             ws:status) shift 2; set -- status \"$@\" ;;\n\
-             ws:init) shift 2; set -- setup \"$@\" ;;\n\
-             ws:destroy) shift 2; set -- env destroy \"$@\" ;;\n\
-           esac\n\
-           exec '{BINARY}' \"$@\"\n\
-         )\n\
+         '{BINARY}' \"$@\"\n\
          code=$?\n\
          echo \"end $here $* -> $code\" >>'{journal}'\n\
          exit $code\n",
@@ -278,10 +271,10 @@ fn init_delegates_to_the_child_which_reports_its_delegated_ports_and_prefix() {
         runs(&tree),
         [
             // The child has no source checkout yet, which its status reports with exit 1.
-            "start alpha/child ws status --json",
-            "end alpha/child ws status --json -> 1",
-            "start alpha/child ws init",
-            "end alpha/child ws init -> 0",
+            "start alpha/child status --json",
+            "end alpha/child status --json -> 1",
+            "start alpha/child setup",
+            "end alpha/child setup -> 0",
         ]
     );
 
@@ -334,8 +327,8 @@ fn assert_unpushed_work_refuses_the_teardown(leave: impl FnOnce(&TempTree), name
     assert_eq!(
         runs(&tree),
         [
-            "start alpha/child ws status --json",
-            "end alpha/child ws status --json -> 0",
+            "start alpha/child status --json",
+            "end alpha/child status --json -> 0",
         ]
     );
     assert_alpha_kept(&tree);
@@ -404,10 +397,10 @@ fn two_levels_are_read_through_and_destroyed_innermost_first() {
     assert_eq!(
         runs(&tree),
         [
-            "start alpha/child ws status --json",
-            "start alpha/child/one/inner ws status --json",
-            "end alpha/child/one/inner ws status --json -> 0",
-            "end alpha/child ws status --json -> 0",
+            "start alpha/child status --json",
+            "start alpha/child/one/inner status --json",
+            "end alpha/child/one/inner status --json -> 0",
+            "end alpha/child status --json -> 0",
         ]
     );
     forget_runs(&tree);
@@ -416,15 +409,15 @@ fn two_levels_are_read_through_and_destroyed_innermost_first() {
 
     let destroys: Vec<String> = runs(&tree)
         .into_iter()
-        .filter(|run| run.contains(" ws destroy "))
+        .filter(|run| run.contains(" env destroy "))
         .collect();
     assert_eq!(
         destroys,
         [
-            "start alpha/child ws destroy one --force",
-            "start alpha/child/one/inner ws destroy one --force",
-            "end alpha/child/one/inner ws destroy one --force -> 0",
-            "end alpha/child ws destroy one --force -> 0",
+            "start alpha/child env destroy one --force",
+            "start alpha/child/one/inner env destroy one --force",
+            "end alpha/child/one/inner env destroy one --force -> 0",
+            "end alpha/child env destroy one --force -> 0",
         ]
     );
     assert!(
@@ -446,7 +439,7 @@ fn a_child_env_that_cannot_be_torn_down_keeps_the_outer_env_until_it_can() {
 
     assert_eq!(
         errors(&kept, "child"),
-        ["nested `winter ws destroy one` exited with code 1"]
+        ["nested `winter env destroy one` exited with code 1"]
     );
     assert_eq!(
         errors(&kept, "alpha"),

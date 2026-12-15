@@ -81,13 +81,13 @@ fn one_child() -> TempTree {
 }
 
 /// A `winter` that notes each start, answers a status read with the root it runs in, or the one in the file
-/// `reported`, and ends a `ws init` with the code in the file `ending`.
+/// `reported`, and ends a `setup` with the code in the file `ending`.
 fn stand_in_winter(tree: &TempTree) {
     let root = tree.root().display();
     let script = format!(
         "#!/bin/sh\n\
          printf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >>'{root}/calls/winter'\n\
-         if [ \"$*\" = 'ws status --json' ]; then\n\
+         if [ \"$*\" = 'status --json' ]; then\n\
          reported=$(cat '{root}/reported' 2>/dev/null || pwd -P)\n\
          printf '{{\"schema_version\":1,\"workspace\":{{\"root_path\":\"%s\"}},\"environments\":[],\
          \"projects\":[],\"standalones\":[]}}\\n' \"$reported\"\n\
@@ -210,7 +210,7 @@ fn a_nested_project_is_delegated_to_and_then_reconciled() {
     );
     let rows = of(&events, "child");
     assert_eq!(rows[1]["location"], json!(path(&tree, "alpha/child")));
-    assert_eq!(rows[2]["command"], "winter ws init");
+    assert_eq!(rows[2]["command"], "winter setup");
     assert_eq!(rows[3]["line"], "child-init");
     assert_eq!(rows[4]["returncode"], 0);
     let mut expected = table(PARENT_GIT);
@@ -220,8 +220,8 @@ fn a_nested_project_is_delegated_to_and_then_reconciled() {
     assert_eq!(
         calls(&tree),
         [
-            call(&tree, "alpha/child", "ws status --json"),
-            call(&tree, "alpha/child", "ws init"),
+            call(&tree, "alpha/child", "status --json"),
+            call(&tree, "alpha/child", "setup"),
         ]
     );
 }
@@ -242,7 +242,7 @@ fn a_repeat_reports_no_write_and_reconciles_the_child_again() {
     assert!(
         ended
             .stdout
-            .contains("[child] $ winter ws init\n[child] child-init\n"),
+            .contains("[child] $ winter setup\n[child] child-init\n"),
         "{}",
         ended.stdout
     );
@@ -278,7 +278,7 @@ fn every_environment_of_all_takes_the_step() {
             Some(format!("probe-{env}-child").as_str())
         );
         assert!(
-            calls(&tree).contains(&call(&tree, &format!("{env}/child"), "ws init")),
+            calls(&tree).contains(&call(&tree, &format!("{env}/child"), "setup")),
             "{env}"
         );
     }
@@ -330,10 +330,7 @@ fn a_footprint_above_the_slice_is_refused_before_anything_is_written() {
          `envs = 3` or fewer on its [[project_repository]] entry. (failed at nested)"
     );
     assert!(!path(&tree, OVERLAY).exists());
-    assert_eq!(
-        calls(&tree),
-        [call(&tree, "alpha/child", "ws status --json")]
-    );
+    assert_eq!(calls(&tree), [call(&tree, "alpha/child", "status --json")]);
 }
 
 #[test]
@@ -353,10 +350,7 @@ fn what_the_overlay_holds_counts_towards_the_footprint() {
         "{text}"
     );
     assert_eq!(read(&tree, OVERLAY), "ports_per_env = 50\n");
-    assert_eq!(
-        calls(&tree),
-        [call(&tree, "alpha/child", "ws status --json")]
-    );
+    assert_eq!(calls(&tree), [call(&tree, "alpha/child", "status --json")]);
 }
 
 #[test]
@@ -377,10 +371,7 @@ fn a_slice_of_no_ports_refuses_the_child() {
         "{text}"
     );
     assert!(!path(&tree, OVERLAY).exists());
-    assert_eq!(
-        calls(&tree),
-        [call(&tree, "alpha/child", "ws status --json")]
-    );
+    assert_eq!(calls(&tree), [call(&tree, "alpha/child", "status --json")]);
 }
 
 #[test]
@@ -397,10 +388,7 @@ fn an_overlay_that_is_not_toml_is_refused_and_left_as_it_is() {
     );
     assert!(text.starts_with(&named), "{text}");
     assert_eq!(read(&tree, OVERLAY), "base_port = \n");
-    assert_eq!(
-        calls(&tree),
-        [call(&tree, "alpha/child", "ws status --json")]
-    );
+    assert_eq!(calls(&tree), [call(&tree, "alpha/child", "status --json")]);
 }
 
 #[test]
@@ -429,7 +417,7 @@ fn a_value_outside_the_range_of_integers_is_refused_before_anything_is_written()
         );
         assert!(!path(&tree, OVERLAY).exists(), "{cause}");
         assert!(
-            !calls(&tree).contains(&call(&tree, "alpha/child", "ws init")),
+            !calls(&tree).contains(&call(&tree, "alpha/child", "setup")),
             "{cause}"
         );
     }
@@ -448,10 +436,7 @@ fn a_child_that_resolves_another_root_is_not_written_to_or_run() {
         "{text}"
     );
     assert!(!path(&tree, OVERLAY).exists());
-    assert_eq!(
-        calls(&tree),
-        [call(&tree, "alpha/child", "ws status --json")]
-    );
+    assert_eq!(calls(&tree), [call(&tree, "alpha/child", "status --json")]);
 }
 
 #[test]
@@ -651,7 +636,7 @@ fn a_child_init_that_fails_fails_its_repository_and_the_others_go_on() {
 
     assert_eq!(
         message(&tree, &events, "child"),
-        "nested `winter ws init` exited with code 1 (failed at nested)"
+        "nested `winter setup` exited with code 1 (failed at nested)"
     );
     assert_eq!(
         kinds(&events, "web"),
