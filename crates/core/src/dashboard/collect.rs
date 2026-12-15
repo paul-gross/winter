@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::detail::TableTarget;
 use super::history::Cause;
 use super::work::WorkerPorts;
 use crate::config_load;
@@ -53,6 +54,8 @@ pub(crate) enum Read<T> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TableRow {
     pub name: String,
+    /// Which kind of row it is, recorded when the table is built so that no row number stands for it.
+    pub kind: TableTarget,
     pub state: Read<CheckoutRead>,
 }
 
@@ -118,7 +121,7 @@ pub(crate) struct RefreshFailure {
 /// What one task of the refresh answers.
 enum Answer {
     Table(Read<CheckoutRead>, Option<Cause>),
-    Probe(Read<Probed>, Option<Cause>),
+    Probe(Box<Read<Probed>>, Option<Cause>),
     /// The refresh was cancelled before the task started anything.
     Cancelled,
 }
@@ -168,9 +171,9 @@ pub(crate) fn overview(
 
     let mut tasks: Vec<Task> = table
         .iter()
-        .map(|(name, path, _)| Task::Table {
-            name: name.clone(),
-            path: path.clone(),
+        .map(|location| Task::Table {
+            name: location.name.clone(),
+            path: location.path.clone(),
         })
         .collect();
     tasks.extend(config.project_repositories.iter().map(|entry| {
@@ -204,7 +207,7 @@ pub(crate) fn overview(
     let mut failures = Vec::new();
     let table: Vec<TableRow> = table
         .into_iter()
-        .map(|(name, _, _)| {
+        .map(|TableLocation { name, kind, .. }| {
             let (state, cause) = match answers.next() {
                 Some(Answer::Table(state, cause)) => (state, cause),
                 _ => (Read::Absent, None),
@@ -214,7 +217,7 @@ pub(crate) fn overview(
                 repository: Some(name.clone()),
                 cause,
             }));
-            TableRow { name, state }
+            TableRow { name, kind, state }
         })
         .collect();
     let projects: Vec<Project> = config
@@ -291,34 +294,50 @@ pub(crate) fn environment(
     (read.state, failures)
 }
 
-/// The targets of the workspace table, in table order, with nothing probed: the name, the location, and the
-/// main branch of each, empty for the root and the implicit repositories.
-pub(crate) fn table_targets(
-    files: &dyn ReadFiles,
-    workspace: &Workspace,
-) -> Vec<(String, PathBuf, String)> {
+/// One location of the workspace table, with nothing probed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableLocation {
+    pub name: String,
+    pub path: PathBuf,
+    /// Empty for the root and the implicit repositories.
+    pub main_branch: String,
+    pub kind: TableTarget,
+}
+
+/// The locations of the workspace table, in table order: the root, the implicit repositories, then the
+/// standalones, each with its kind.
+pub(crate) fn table_targets(files: &dyn ReadFiles, workspace: &Workspace) -> Vec<TableLocation> {
     let root = workspace.root.as_path();
     let own = root.file_name().map_or_else(
         || root.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let mut table = vec![(own, root.to_path_buf(), String::new())];
+    let mut table = vec![TableLocation {
+        name: own,
+        path: root.to_path_buf(),
+        main_branch: String::new(),
+        kind: TableTarget::Root,
+    }];
     table.extend(
         repository_catalog::implicit(files, root)
             .into_iter()
-            .map(|(name, path)| (name.to_owned(), path, String::new())),
+            .map(|(name, path)| TableLocation {
+                name: name.to_owned(),
+                path,
+                main_branch: String::new(),
+                kind: TableTarget::Implicit,
+            }),
     );
     table.extend(
         workspace
             .config
             .standalone_repositories
             .iter()
-            .map(|entry| {
-                (
-                    entry.common.name.clone(),
-                    standalone_location(root, &entry.common.name, &entry.path),
-                    entry.common.main_branch.clone(),
-                )
+            .map(|entry| TableLocation {
+                name: entry.common.name.clone(),
+                path: standalone_location(root, &entry.common.name, &entry.path),
+                main_branch: entry.common.main_branch.clone(),
+                kind: TableTarget::Standalone,
             }),
     );
     table
@@ -393,7 +412,7 @@ fn build_environment(
 
 fn probed_answer(answer: Option<Answer>) -> (Read<Probed>, Option<Cause>) {
     match answer {
-        Some(Answer::Probe(read, cause)) => (read, cause),
+        Some(Answer::Probe(read, cause)) => (*read, cause),
         _ => (Read::Absent, None),
     }
 }
@@ -435,7 +454,7 @@ fn answer(ports: &WorkerPorts<'_>, task: &Task, include_subjects: bool) -> Answe
         }
         Task::Probe(target) => {
             if targets::absence(ports.files, &target.path).is_some() {
-                return Answer::Probe(Read::Absent, None);
+                return Answer::Probe(Box::new(Read::Absent), None);
             }
             match status::probe_with(
                 ports.programs,
@@ -453,12 +472,14 @@ fn answer(ports: &WorkerPorts<'_>, task: &Task, include_subjects: bool) -> Answe
                         }
                         match git::head_subject(ports.programs, &target.path) {
                             Ok(subject) => read.row.last_commit_subject = subject,
-                            Err(error) => return Answer::Probe(Read::Ok(read), Some(cause(error))),
+                            Err(error) => {
+                                return Answer::Probe(Box::new(Read::Ok(read)), Some(cause(error)));
+                            }
                         }
                     }
-                    Answer::Probe(Read::Ok(read), None)
+                    Answer::Probe(Box::new(Read::Ok(read)), None)
                 }
-                Err(failure) => Answer::Probe(Read::Unreadable, Some(cause(failure))),
+                Err(failure) => Answer::Probe(Box::new(Read::Unreadable), Some(cause(failure))),
             }
         }
     }
@@ -1039,25 +1060,35 @@ mod tests {
         let loaded = config_load::load(&files, Path::new("/ws")).expect("a workspace");
         let rows = table_targets(&files, &loaded);
 
+        let shown: Vec<(&str, &Path, &str, TableTarget)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.name.as_str(),
+                    row.path.as_path(),
+                    row.main_branch.as_str(),
+                    row.kind,
+                )
+            })
+            .collect();
+
         assert_eq!(
-            rows,
+            shown,
             [
-                ("ws".to_owned(), PathBuf::from("/ws"), String::new()),
+                ("ws", Path::new("/ws"), "", TableTarget::Root),
                 (
-                    "product".to_owned(),
-                    PathBuf::from("/ws/product"),
-                    String::new()
+                    "product",
+                    Path::new("/ws/product"),
+                    "",
+                    TableTarget::Implicit
                 ),
                 (
-                    "harness".to_owned(),
-                    PathBuf::from("/ws/context/harness"),
-                    String::new()
+                    "harness",
+                    Path::new("/ws/context/harness"),
+                    "",
+                    TableTarget::Implicit
                 ),
-                (
-                    "lib".to_owned(),
-                    PathBuf::from("/ws/lib"),
-                    "main".to_owned()
-                ),
+                ("lib", Path::new("/ws/lib"), "main", TableTarget::Standalone),
             ]
         );
     }

@@ -476,6 +476,8 @@ pub(crate) struct Status {
     pub unborn: bool,
     /// The upstream the branch is configured to track, fetched or not.
     pub upstream: Option<String>,
+    /// The branch, upstream, and head object id exactly as git wrote them, for an identity that is never lossy.
+    pub raw: RawHead,
     /// The commits ahead of and behind the upstream, in that order: `None` when git did not count them, for
     /// no upstream or one whose ref is not present.
     pub tracking: Option<(u64, u64)>,
@@ -490,6 +492,15 @@ pub(crate) struct Status {
     /// The paths of the staged entries in output order, then those of the unstaged ones not already listed, then
     /// the untracked files; a renamed or copied entry by its new path; each lossy UTF-8.
     pub paths: Vec<String>,
+}
+
+/// The identity headers of a status as the bytes git wrote: `None` for a detached branch, an unset upstream, and a
+/// head with no commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RawHead {
+    pub branch: Option<Vec<u8>>,
+    pub upstream: Option<Vec<u8>>,
+    pub oid: Option<Vec<u8>>,
 }
 
 /// What `output` holds, or `None` when a record of it does not read. A renamed or copied entry counts by its
@@ -559,9 +570,18 @@ fn read_header(record: &[u8], status: &mut Status) -> Option<()> {
     };
     let text = || String::from_utf8_lossy(value).into_owned();
     match key {
-        b"branch.oid" => status.unborn = value == b"(initial)",
-        b"branch.head" => status.branch = (value != b"(detached)").then(text),
-        b"branch.upstream" => status.upstream = Some(text()),
+        b"branch.oid" => {
+            status.unborn = value == b"(initial)";
+            status.raw.oid = (!status.unborn).then(|| value.to_vec());
+        }
+        b"branch.head" => {
+            status.branch = (value != b"(detached)").then(text);
+            status.raw.branch = (value != b"(detached)").then(|| value.to_vec());
+        }
+        b"branch.upstream" => {
+            status.upstream = Some(text());
+            status.raw.upstream = Some(value.to_vec());
+        }
         b"branch.ab" => {
             let (ahead, behind) = std::str::from_utf8(value).ok()?.split_once(' ')?;
             let ahead = ahead.strip_prefix('+')?.parse().ok()?;
@@ -832,6 +852,11 @@ mod tests {
             Some(Status {
                 branch: Some("topic/one".to_owned()),
                 upstream: Some("origin/topic/one".to_owned()),
+                raw: RawHead {
+                    branch: Some(b"topic/one".to_vec()),
+                    upstream: Some(b"origin/topic/one".to_vec()),
+                    oid: Some(b"1234".to_vec()),
+                },
                 tracking: Some((2, 3)),
                 ..Status::default()
             })
@@ -843,6 +868,29 @@ mod tests {
                 ..Status::default()
             })
         );
+    }
+
+    #[test]
+    fn a_detached_head_has_no_branch_and_keeps_its_object_id() {
+        let status =
+            read_status(b"# branch.oid abc123\0# branch.head (detached)\0").expect("a status");
+
+        assert_eq!(
+            status.raw,
+            RawHead {
+                oid: Some(b"abc123".to_vec()),
+                ..RawHead::default()
+            }
+        );
+        assert!(!status.unborn);
+    }
+
+    #[test]
+    fn a_header_that_is_not_utf8_is_kept_as_written() {
+        let status = read_status(b"# branch.oid abc\0# branch.head caf\xe9\0").expect("a status");
+
+        assert_eq!(status.raw.branch.as_deref(), Some(&b"caf\xe9"[..]));
+        assert_eq!(status.branch.as_deref(), Some("caf\u{fffd}"));
     }
 
     #[test]

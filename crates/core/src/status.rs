@@ -104,6 +104,17 @@ pub struct Probed {
     pub row: WorktreeRow,
     /// Whether the branch has no commit yet, which no field of the row tells.
     pub unborn: bool,
+    /// The branch, upstream, and head as git wrote them, which the lossy strings of the row cannot give back.
+    pub identity: HeadIdentity,
+}
+
+/// The bytes of the branch, upstream, and head object id a status header wrote; `None` is a valid null: a detached
+/// head, no upstream, or a branch with no commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HeadIdentity {
+    pub branch: Option<Vec<u8>>,
+    pub upstream: Option<Vec<u8>>,
+    pub head: Option<Vec<u8>>,
 }
 
 /// The state of the worktree at `path`, of the repository `repo`, against the branch `main_branch` of its remote
@@ -176,6 +187,11 @@ fn read(
     let (tracking_ahead, tracking_behind) = status.tracking.unwrap_or_default();
     Ok(Probed {
         unborn: status.unborn,
+        identity: HeadIdentity {
+            branch: status.raw.branch,
+            upstream: status.raw.upstream,
+            head: status.raw.oid,
+        },
         row: WorktreeRow {
             repo: repo.to_owned(),
             branch: status.branch,
@@ -1209,6 +1225,7 @@ mod tests {
 
     fn worktree(repo: &str, upstream: Option<&str>, pinned: bool) -> Probed {
         Probed {
+            identity: HeadIdentity::default(),
             unborn: false,
             row: WorktreeRow {
                 repo: repo.to_owned(),
@@ -1458,6 +1475,7 @@ mod tests {
                 port_base: 4060,
                 feature_branch: Some("topic".to_owned()),
                 worktrees: vec![Probed {
+                    identity: HeadIdentity::default(),
                     unborn: false,
                     row: WorktreeRow {
                         repo: "api".to_owned(),

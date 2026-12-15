@@ -16,6 +16,7 @@ use ratatui_widgets::table::TableState;
 use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
 use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
+use super::selection::FocusIdentity;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
 use super::widgets::{draw_scrollbar, reserve_scrollbar};
@@ -48,8 +49,8 @@ pub(crate) struct StandaloneDetail {
     poll: Poll,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum TableTarget {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableTarget {
     Root,
     Implicit,
     Standalone,
@@ -79,20 +80,17 @@ impl StandaloneDetail {
             WorkKind::Refresh,
             roots::REFRESH_STANDALONE,
             move |ports, _| {
-                let targets = collect::table_targets(ports.files, &launch);
-                let standalone_start = targets
-                    .len()
-                    .saturating_sub(launch.config.standalone_repositories.len());
-                let target = targets.into_iter().enumerate().find_map(|(index, target)| {
-                    let matches_kind = match kind {
-                        TableTarget::Root => index == 0,
-                        TableTarget::Implicit => index > 0 && index < standalone_start,
-                        TableTarget::Standalone => index >= standalone_start,
-                    };
-                    (matches_kind && target.0 == name).then_some(target)
-                });
-                Outcome::Standalone(target.map(|(_, path, main)| {
-                    read_detail(ports, &name, &path, &main, GraphFrom::Head)
+                let target = collect::table_targets(ports.files, &launch)
+                    .into_iter()
+                    .find(|location| location.kind == kind && location.name == name);
+                Outcome::Standalone(target.map(|location| {
+                    read_detail(
+                        ports,
+                        &name,
+                        &location.path,
+                        &location.main_branch,
+                        GraphFrom::Head,
+                    )
                 }))
             },
         );
@@ -135,6 +133,17 @@ impl Screen for StandaloneDetail {
     }
     fn kind(&self) -> ScreenKind {
         ScreenKind::Standalone
+    }
+
+    fn focus_identity(&self) -> FocusIdentity {
+        // The detail names a table row once it has read one.
+        if self.detail.is_none() {
+            return FocusIdentity::None;
+        }
+        FocusIdentity::Table {
+            name: self.name.clone(),
+            kind: self.target,
+        }
     }
 
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
@@ -867,6 +876,22 @@ impl Screen for WorktreeDetail {
 
     fn kind(&self) -> ScreenKind {
         ScreenKind::Worktree
+    }
+
+    fn focus_identity(&self) -> FocusIdentity {
+        // Before the first accepted refresh the screen shows no snapshot, so it names nothing.
+        if self.header.is_none() {
+            return FocusIdentity::None;
+        }
+        match &self.focused {
+            Some(repository) => FocusIdentity::Worktree {
+                environment: self.env.clone(),
+                repository: repository.clone(),
+            },
+            None => FocusIdentity::Environment {
+                environment: self.env.clone(),
+            },
+        }
     }
 
     fn badges_changed(

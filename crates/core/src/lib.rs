@@ -129,11 +129,20 @@ pub use config_model::{
     Nested, Ports, ProjectRepository, RawTable, RepositoryCommon, Space, StandaloneRepository,
     Vendor, VendorModel, Workspace, WorkspaceConfig, space_dir,
 };
-pub use dashboard::plugin_manifest::{Failure as PluginFailure, FileFailure as PluginFileFailure};
+pub use dashboard::detail::TableTarget;
+pub use dashboard::plugin_manifest::{
+    Failure as PluginFailure, FileFailure as PluginFileFailure, Scope as PluginScope,
+};
 pub use dashboard::plugins::{
     AdoptionRefusal, GrantFault, GrantStatus, MIGRATION_GUIDE, PluginAction, PluginLegacy,
     PluginRegistry, PluginSource, Recheck, RecordProblem, RestartReason, SourceKind, SourceState,
     Unusable, resolve_plugins,
+};
+pub use dashboard::selection::{
+    Captured as CapturedSelection, Context as SelectionContext, EnvironmentInfo, FocusIdentity,
+    Refusal as SelectionRefusal, Repository as SelectionRepository, Selection as SelectedScope,
+    WorkspaceInfo, Worktree as SelectionWorktree, capture as capture_selection,
+    confirm as confirm_selection, resolve_scope as resolve_action_scope,
 };
 pub use dashboard::terminal::{
     Key, KeyCode, Modifiers, OpenError, OpenTerminal, Terminal, TerminalEvent,
@@ -337,8 +346,8 @@ pub use services::{
 pub use space::SpaceError;
 pub use state_registry::{AllocateError, allocate as allocate_env, release};
 pub use status::{
-    CheckoutRow, EnvRow, Probed, ProjectRow, Snapshot, StatusError, Unseen, WorkspaceLevel,
-    WorktreeRow, collect, exit_code, probe,
+    CheckoutRow, EnvRow, HeadIdentity, Probed, ProjectRow, Snapshot, StatusError, Unseen,
+    WorkspaceLevel, WorktreeRow, collect, exit_code, probe,
 };
 pub use targets::{
     Missing, Pattern, SelectError, Selected, Selection, Standalones, matches, missing_entries,

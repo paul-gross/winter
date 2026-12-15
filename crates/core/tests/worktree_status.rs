@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use winter_workspace_core::REPO_ATTRIBUTE;
 
 use winter_workspace_core::{
-    CommandTracer, GitFailure, GitOperation, OsFiles, OsPrograms, PinPorts, Probed, RepoMessage,
-    WorktreeRow, probe,
+    CommandTracer, GitFailure, GitOperation, HeadIdentity, OsFiles, OsPrograms, PinPorts, Probed,
+    RepoMessage, WorktreeRow, probe,
 };
 use winter_workspace_test_support::{CommitSpec, Git, TempTree};
 
@@ -119,11 +119,17 @@ fn a_clean_worktree_at_its_main_branch_has_zeros_and_no_subject() {
     let f = fixture();
 
     let probed = f.probed();
+    let head = f.git(&["rev-parse", "HEAD"]).trim().as_bytes().to_vec();
 
     assert_eq!(
         probed,
         Probed {
             unborn: false,
+            identity: HeadIdentity {
+                branch: Some(b"main".to_vec()),
+                upstream: Some(b"origin/main".to_vec()),
+                head: Some(head),
+            },
             row: WorktreeRow {
                 repo: "api".to_owned(),
                 branch: Some("main".to_owned()),

@@ -478,3 +478,95 @@ fn table_end_scrolls_only_when_columns_do_not_fit() {
         assert!(header.contains("Latest Commit"), "{header}");
     });
 }
+
+fn focus_grid(run: &mut Run<'_, '_>) {
+    run.open();
+    assert!(matches!(
+        dispatch(run, ctrl(KeyCode::Char('j'))),
+        Some(Transition::Stay)
+    ));
+}
+
+#[test]
+fn the_same_worktree_has_one_identity_in_every_layout() {
+    use crate::dashboard::selection::FocusIdentity;
+    let beta_web = FocusIdentity::Worktree {
+        environment: "beta".into(),
+        repository: "web".into(),
+    };
+    for (layout, downs, rights) in [
+        ("repos-as-rows", 1, 2),
+        ("repos-as-columns", 1, 2),
+        ("list", 4, 0),
+    ] {
+        let rig = Rig::new(layout);
+        run(&rig, |run| {
+            focus_grid(run);
+            for _ in 0..downs {
+                run.key(key(KeyCode::Down));
+            }
+            for _ in 0..rights {
+                run.key(key(KeyCode::Right));
+            }
+            assert_eq!(run.screen.focus_identity(), beta_web, "{layout}");
+        });
+    }
+}
+
+#[test]
+fn labels_and_the_table_name_what_they_are() {
+    use crate::dashboard::detail::TableTarget;
+    use crate::dashboard::selection::FocusIdentity;
+    let rig = Rig::new("repos-as-rows");
+    run(&rig, |run| {
+        assert_eq!(run.screen.focus_identity(), FocusIdentity::None, "loading");
+        run.open();
+        assert_eq!(
+            run.screen.focus_identity(),
+            FocusIdentity::Table {
+                name: "ws".into(),
+                kind: TableTarget::Root
+            }
+        );
+        dispatch(run, ctrl(KeyCode::Char('j')));
+        run.key(key(KeyCode::Down));
+        assert_eq!(
+            run.screen.focus_identity(),
+            FocusIdentity::Workspace,
+            "a repository-only label"
+        );
+    });
+    let rig = Rig::new("repos-as-columns");
+    run(&rig, |run| {
+        focus_grid(run);
+        run.key(key(KeyCode::Down));
+        assert_eq!(
+            run.screen.focus_identity(),
+            FocusIdentity::Environment {
+                environment: "beta".into()
+            },
+            "an environment label"
+        );
+    });
+}
+
+#[test]
+fn enter_on_each_focus_opens_what_its_identity_names() {
+    let rig = Rig::new("repos-as-columns");
+    run(&rig, |run| {
+        focus_grid(run);
+        run.key(key(KeyCode::Down));
+        assert!(matches!(
+            run.key(key(KeyCode::Enter)),
+            Some(Transition::Push(_))
+        ));
+    });
+    let rig = Rig::new("repos-as-rows");
+    run(&rig, |run| {
+        focus_grid(run);
+        assert!(matches!(
+            run.key(key(KeyCode::Enter)),
+            Some(Transition::Stay)
+        ));
+    });
+}
