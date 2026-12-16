@@ -6,7 +6,7 @@ use ratatui_core::text::{Line, Span};
 use super::PALETTE;
 use super::observation::Tone;
 use super::observers::State;
-use super::text::safe;
+use super::text::one_line;
 
 const WAITING: &str = "~";
 const FAILED: &str = "!";
@@ -49,8 +49,7 @@ pub(super) fn segment(owner: &str, state: &State) -> Option<Vec<Span<'static>>> 
         State::Unavailable => vec![Span::styled(UNAVAILABLE, muted())],
         State::Empty => return None,
     };
-    let owner = safe(owner).replace('\n', "^J");
-    let mut segment = vec![Span::styled(format!("{owner}:"), muted())];
+    let mut segment = vec![Span::styled(format!("{}:", one_line(owner)), muted())];
     segment.extend::<Vec<_>>(content);
     Some(segment)
 }

@@ -8,7 +8,6 @@ use ratatui_widgets::paragraph::Paragraph;
 
 use super::super::PALETTE;
 use super::super::widgets::{content_rail, heading};
-use super::contributions;
 use super::{Pane, RepoDetail, UPSTREAM_PENDING, one_line, plain, styled};
 
 const SIDE_BY_SIDE: u16 = 76;
@@ -286,11 +285,30 @@ pub(super) fn draw(
     scroll: &mut usize,
     pane: Option<Pane>,
     partial: Option<Partial>,
-    observed: &[Line<'static>],
 ) -> usize {
-    let area = area.inner(Margin::new(1, 0));
-    let history = summary(frame, area, detail, partial);
-    let history = contributions::draw(frame, history, observed);
+    let below = upper(frame, area, detail, partial);
+    history(frame, below, detail, scroll, pane, partial)
+}
+
+/// Draws the summary panels at the top of `area` and answers the rows left below them for Commit History.
+pub(super) fn upper(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    detail: &RepoDetail,
+    partial: Option<Partial>,
+) -> Rect {
+    summary(frame, area.inner(Margin::new(1, 0)), detail, partial)
+}
+
+/// Draws Commit History over `history`, and answers the height of its graph.
+pub(super) fn history(
+    frame: &mut Frame<'_>,
+    history: Rect,
+    detail: &RepoDetail,
+    scroll: &mut usize,
+    pane: Option<Pane>,
+    partial: Option<Partial>,
+) -> usize {
     let viewport = inset(section(
         frame,
         history,

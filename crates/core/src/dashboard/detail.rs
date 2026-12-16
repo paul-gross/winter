@@ -21,7 +21,7 @@ use super::observers::Observers;
 use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
-use super::text::safe;
+use super::text::one_line;
 use super::widgets::{clip, draw_scrollbar, reserve_scrollbar};
 use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
 use super::workspace::{
@@ -183,7 +183,7 @@ impl Screen for StandaloneDetail {
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
         let body = session.content(frame, self.kind());
         if let Some(detail) = &self.detail {
-            self.page = panels::draw(frame, body, detail, &mut self.scroll, None, None, &[]);
+            self.page = panels::draw(frame, body, detail, &mut self.scroll, None, None);
         } else {
             let preview = RepoDetail::empty(&self.name, "");
             let partial = panels::Partial {
@@ -193,15 +193,7 @@ impl Screen for StandaloneDetail {
                     .running_since
                     .map(|start| spinner_frame(start, session.clock.monotonic())),
             };
-            self.page = panels::draw(
-                frame,
-                body,
-                &preview,
-                &mut self.scroll,
-                None,
-                Some(partial),
-                &[],
-            );
+            self.page = panels::draw(frame, body, &preview, &mut self.scroll, None, Some(partial));
         }
     }
 
@@ -437,11 +429,6 @@ fn plain(text: &str) -> Span<'static> {
 
 fn styled(text: &str, style: Style) -> Span<'static> {
     Span::styled(one_line(text), style)
-}
-
-/// `text` as one drawn line: through `safe`, with the line feed it keeps escaped too.
-fn one_line(text: &str) -> String {
-    safe(text).replace('\n', "^J")
 }
 
 /// One graph line, each run of 7 to 40 characters of `[0-9a-f]` between word boundaries yellow.
@@ -898,11 +885,8 @@ impl WorktreeDetail {
         let (widget, max) = if self.observers.declared() {
             let rows = rows
                 .zip(&self.rows)
-                .map(|(native, (repo, read))| {
-                    let marks = match read {
-                        Read::Absent => Line::default(),
-                        _ => contributions::cell(&self.observers, &self.env, repo),
-                    };
+                .map(|(native, row)| {
+                    let marks = contributions::cell(&self.observers, &self.env, row);
                     (native, marks)
                 })
                 .collect();
@@ -1026,58 +1010,45 @@ impl Screen for WorktreeDetail {
         let [table, area] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
         self.draw_table(frame, table, session.badges.get(&self.env).span());
-        let selected = self.rows.get(self.cursor);
-        let observed = contributions::paragraphs(
-            &self.observers,
-            &self.env,
-            selected
-                .filter(|(_, read)| *read != Read::Absent)
-                .map(|(repo, _)| repo.as_str()),
+        let observed =
+            contributions::paragraphs(&self.observers, &self.env, self.rows.get(self.cursor));
+        let name = self.focused.as_deref().unwrap_or_default();
+        let mut preview = RepoDetail::empty(name, "");
+        let (detail, partial) = match &self.detail {
+            Some(detail) if Some(&detail.name) == self.focused.as_ref() => (detail, None),
+            _ => {
+                let dirty = match self.rows.get(self.cursor) {
+                    Some((repo, Read::Ok(probed))) if repo == name => {
+                        let row = &probed.row;
+                        preview.branch.clone_from(&row.branch);
+                        preview.upstream.clone_from(&row.upstream);
+                        preview.tracking = row
+                            .tracking_ref_present
+                            .then_some((row.tracking_ahead, row.tracking_behind));
+                        preview.main_branch.clone_from(&row.main_branch);
+                        preview.ahead = row.ahead;
+                        preview.behind = row.behind;
+                        Some(usize::try_from(row.dirty).unwrap_or(usize::MAX))
+                    }
+                    _ => None,
+                };
+                let partial = panels::Partial {
+                    dirty,
+                    spinner: self.waiting().then(|| spinner_frame(Duration::ZERO, now)),
+                };
+                (&preview, Some(partial))
+            }
+        };
+        let below = panels::upper(frame, area, detail, partial);
+        let below = contributions::draw(frame, below, &observed);
+        self.graph_page = panels::history(
+            frame,
+            below,
+            detail,
+            &mut self.scroll,
+            Some(self.pane),
+            partial,
         );
-        if let Some(detail) = &self.detail
-            && Some(&detail.name) == self.focused.as_ref()
-        {
-            self.graph_page = panels::draw(
-                frame,
-                area,
-                detail,
-                &mut self.scroll,
-                Some(self.pane),
-                None,
-                &observed,
-            );
-        } else {
-            let name = self.focused.as_deref().unwrap_or_default();
-            let mut preview = RepoDetail::empty(name, "");
-            let dirty = match self.rows.get(self.cursor) {
-                Some((repo, Read::Ok(probed))) if repo == name => {
-                    let row = &probed.row;
-                    preview.branch.clone_from(&row.branch);
-                    preview.upstream.clone_from(&row.upstream);
-                    preview.tracking = row
-                        .tracking_ref_present
-                        .then_some((row.tracking_ahead, row.tracking_behind));
-                    preview.main_branch.clone_from(&row.main_branch);
-                    preview.ahead = row.ahead;
-                    preview.behind = row.behind;
-                    Some(usize::try_from(row.dirty).unwrap_or(usize::MAX))
-                }
-                _ => None,
-            };
-            let partial = panels::Partial {
-                dirty,
-                spinner: self.waiting().then(|| spinner_frame(Duration::ZERO, now)),
-            };
-            self.graph_page = panels::draw(
-                frame,
-                area,
-                &preview,
-                &mut self.scroll,
-                Some(self.pane),
-                Some(partial),
-                &observed,
-            );
-        }
     }
 
     fn on_action(
@@ -2370,7 +2341,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
         terminal
             .draw(|frame| {
-                panels::draw(frame, frame.area(), detail, &mut 0, None, None, &[]);
+                panels::draw(frame, frame.area(), detail, &mut 0, None, None);
             })
             .unwrap();
         terminal.backend().buffer().clone()
@@ -2521,7 +2492,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, 32)).expect("a terminal");
         terminal
             .draw(|frame| {
-                panels::draw(frame, frame.area(), &graphed, &mut 0, None, None, &[]);
+                panels::draw(frame, frame.area(), &graphed, &mut 0, None, None);
             })
             .expect("a draw");
         let buffer = terminal.backend().buffer();
