@@ -142,6 +142,9 @@ at launch, and lists them in the plugin inventory (`p` in Diagnostics). A key bo
 program; a key bound to a `terminal` action hands the terminal to its program. See
 [Plugin action keys](#plugin-action-keys).
 
+A personal plugin is active at the next launch in any workspace, with no edit to that workspace. A workspace or
+extension plugin is active only once it is granted and the dashboard is started again; see [Freshness](#freshness).
+
 Sources, each a directory holding `winter-plugin.toml`:
 
 | Source | Location | Enabled by |
@@ -178,6 +181,49 @@ Inventory labels:
 - `duplicate`: two or more trusted sources claim one id. Every claimant is disabled and each names the others' paths.
   An ungranted source never disables an enabled one.
 - `not adopted`: an extension whose dashboard contribution adoption does not take.
+
+### A personal plugin
+
+This declaration in `~/.config/winter/plugins/nvim/winter-plugin.toml` adds two shortcuts. `nvim.py` stands for your
+own program in the same directory.
+
+```toml
+version = 1
+id = "nvim"
+
+[[actions]]
+id = "open"
+title = "Open in Neovim"
+key = "o"
+scopes = ["worktree", "standalone"]
+command = ["python3", "nvim.py", "open"]
+mode = "background"
+
+[[actions]]
+id = "diff-env"
+title = "Diff environment"
+key = "D"
+scopes = ["worktree"]
+command = ["python3", "nvim.py", "diff-env"]
+mode = "background"
+```
+
+`o` works on a worktree and on a standalone repository. `D` works on a worktree, and its program reads the paths of
+that environment's worktrees from `selection.environment.worktrees`. Pressing `o` on the standalone repository `docs`
+sends the program this [request](#the-request):
+
+```json
+{
+  "version": 1,
+  "kind": "action",
+  "id": "open",
+  "workspace": { "root": "/home/me/work/winter", "main_branch": "main" },
+  "selection": {
+    "scope": "standalone",
+    "repository": { "name": "docs", "path": "/home/me/work/winter/docs", "main_branch": "main" }
+  }
+}
+```
 
 ### Older Python plugins
 
@@ -295,7 +341,8 @@ A `leader` that does not parse ends the command before the dashboard opens, with
 
 A plugin action's binding id is `plugin.<plugin id>.<action id>`. Its key is the declared `key`, unless
 `[keybindings.bindings]` sets one under the full quoted id, such as `"plugin.nvim.open" = "<leader>o"`. Overrides use
-the same leader, modifiers, sequences, and `timeoutlen` as native bindings.
+the same leader, modifiers, sequences, and `timeoutlen` as native bindings. A sequence such as
+`"plugin.<plugin id>.<action id>" = "yp"` under `[keybindings.bindings]` puts a copy action behind `y`, then `p`.
 
 A key works where the focus is: the action runs at the most specific of its declared scopes that the focus offers.
 
@@ -317,6 +364,27 @@ enabled action is reported and ignored.
 While a plugin sequence is pending, the footer shows its continuations. A key that completes one binding and starts a
 longer one waits `timeoutlen` before it runs. Moving the cursor, switching screens, or a refresh that changes what the
 screen shows drops a pending sequence; it never runs against a new selection.
+
+### The request
+
+An action's program reads one JSON object. `version` is 1, `kind` is `"action"`, `id` is the action's id within its
+plugin, `workspace` holds `root` and `main_branch`, and `selection` depends on the scope the action ran at:
+
+| `selection.scope` | Other keys of `selection` |
+| ----------------- | ------------------------- |
+| `workspace` | none |
+| `environment` | `environment` |
+| `worktree` | `environment`, and `repository`: the selected worktree |
+| `standalone` | `repository` |
+
+- A repository has `name`, `path`, and `main_branch`, which is null when the configuration gives none.
+- A worktree is a repository with `branch`, null when the head is detached; `upstream`, the remote-tracking branch's
+  short name such as `origin/feature/x`, or null when none is set; and `head`, the full commit id, or null on a branch
+  with no commit.
+- An environment has `name`, `path`, and `worktrees`: every present worktree in configuration order, the selected one
+  included. Absent worktrees are omitted. If one cannot be read, the action is refused.
+
+Paths are absolute.
 
 ### Running an action
 

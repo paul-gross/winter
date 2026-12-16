@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, OsString};
 use std::sync::mpsc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::history::{self, Cause, Failure};
 use super::plugin_manifest::{Mode, Scope};
@@ -178,9 +178,7 @@ pub(super) fn start(
     else {
         return;
     };
-    let mut request = context.to_json();
-    request["kind"] = json!("action");
-    request["id"] = json!(entry.action);
+    let request = request_json(&context, &entry.action);
     let job = Job {
         plugin: entry.plugin.clone(),
         action: entry.action.clone(),
@@ -284,6 +282,14 @@ fn dispatch(
     }
 }
 
+/// The request an action's program reads: the captured context, marked as a call of the action `action`.
+fn request_json(context: &selection::Context, action: &str) -> Value {
+    let mut request = context.to_json();
+    request["kind"] = json!("action");
+    request["id"] = json!(action);
+    request
+}
+
 /// Reports a finished action at session scope: a notice naming the plugin and action, and for a failure a history
 /// entry with the typed reason. Focus is never moved.
 pub(super) fn finish(report: Report, session: &mut Session<'_>) {
@@ -341,6 +347,61 @@ pub(super) fn is_action(ticket: &super::work::Ticket) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dashboard::plugin_manifest;
+
+    /// The first fenced block of `language` under the topic's personal plugin heading.
+    fn example(language: &str) -> &'static str {
+        let topic = crate::topics::find("dashboard").unwrap().text;
+        let (_, section) = topic.split_once("\n### A personal plugin\n").unwrap();
+        let (_, block) = section.split_once(&format!("\n```{language}\n")).unwrap();
+        block.split_once("\n```\n").unwrap().0
+    }
+
+    #[test]
+    fn the_dashboard_topic_example_declares_the_actions_it_describes() {
+        let decoded = plugin_manifest::decode(example("toml"), Some("nvim")).unwrap();
+        assert!(decoded.rejections.is_empty(), "{:?}", decoded.rejections);
+        let actions: Vec<_> = decoded
+            .manifest
+            .actions
+            .iter()
+            .map(|action| {
+                (
+                    action.id.as_str(),
+                    action.key.as_str(),
+                    action.scopes.as_slice(),
+                    action.mode,
+                )
+            })
+            .collect();
+        let background = Mode::Background;
+        let open = [Scope::Worktree, Scope::Standalone];
+        let diff = [Scope::Worktree];
+        assert_eq!(
+            actions,
+            [
+                ("open", "o", open.as_slice(), background),
+                ("diff-env", "D", diff.as_slice(), background),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_dashboard_topic_example_request_is_the_one_a_standalone_action_is_sent() {
+        let context = selection::Context {
+            workspace: selection::WorkspaceInfo {
+                root: "/home/me/work/winter".into(),
+                main_branch: "main".into(),
+            },
+            selection: selection::Selection::Standalone(selection::Repository {
+                name: "docs".into(),
+                path: "/home/me/work/winter/docs".into(),
+                main_branch: Some("main".into()),
+            }),
+        };
+        let documented: Value = serde_json::from_str(example("json")).unwrap();
+        assert_eq!(documented, request_json(&context, "open"));
+    }
 
     fn endings() -> Vec<Ended> {
         vec![
