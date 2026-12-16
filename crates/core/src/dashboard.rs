@@ -63,6 +63,8 @@ pub(crate) mod work;
 pub(crate) mod workspace;
 
 #[cfg(test)]
+mod observation_fixtures;
+#[cfg(test)]
 mod session_tests;
 #[cfg(test)]
 mod workspace_identity_tests;
@@ -603,7 +605,9 @@ impl Dashboard<'_, '_, '_> {
                     matches!(screen.kind(), ScreenKind::Standalone | ScreenKind::Worktree)
                 }) =>
             {
-                self.stack.remove(self.active);
+                // A closed screen cancels its reads as a hidden one does.
+                let now = self.session.clock.monotonic();
+                self.stack.remove(self.active).hidden(now, &mut self.work);
                 self.select(Tab::Dashboard);
             }
             Transition::Pop | Transition::Quit => self.quit = true,

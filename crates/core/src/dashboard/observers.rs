@@ -1,8 +1,8 @@
 //! The observer lifecycle of one screen instance: what each enabled observer said of each subject of the snapshot
 //! the screen accepted, and which batch of its run is next.
 //!
-//! The lifecycle here is pure data: it starts nothing and draws nothing. [`chunk`] is the read worker that runs an
-//! observer's program for one batch. Each observer has one run at a time, numbered by a
+//! The lifecycle here is pure data: it starts nothing and draws nothing. [`series`] drives it through the scheduler,
+//! and [`chunk`] is the read worker that runs an observer's program for one batch. Each observer has one run at a time, numbered by a
 //! generation; a result of another generation changes nothing. A result is kept by the logical identity of its
 //! subject, so it survives whatever moves the subject on screen and is dropped once the subject reads differently.
 
@@ -19,6 +19,7 @@ use super::text::safe;
 use super::work::ReadKey;
 
 pub(super) mod chunk;
+mod series;
 
 #[cfg(test)]
 mod tests;

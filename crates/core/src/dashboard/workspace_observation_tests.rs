@@ -1,10 +1,9 @@
 //! The overview's observations through the screen and the real scheduler, over a scripted program port.
 
-use std::collections::VecDeque;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -16,14 +15,17 @@ use time::UtcOffset;
 use super::*;
 use crate::config_load;
 use crate::dashboard::history::History;
+use crate::dashboard::observation_fixtures::{
+    FIRST, Observer, OnStack, SECOND, Script, declare, homes, locked,
+};
 use crate::dashboard::observers::State;
 use crate::dashboard::plugins::resolve_plugins;
 use crate::dashboard::work::{Done, NO_HOMES, SharedPorts, Work, WorkKind};
 use crate::dashboard::{Clock, Notices};
 use crate::files::{MemoryFiles, SessionFiles, WriteFiles};
 use crate::logging::{Level, Log};
-use crate::process::{Homes, ProcessEnv};
-use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, Outcome as Answer, RunPrograms};
+use crate::process::ProcessEnv;
+use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, RunPrograms};
 use crate::services::host::MemoryHost;
 use crate::trace::NoTrace;
 
@@ -37,34 +39,9 @@ const REPOSITORIES: [&str; 3] = ["api", "web", "docs"];
 #[path = "workspace_mark_tests.rs"]
 mod mark_tests;
 
-/// The first letter of a name in a request, or nothing where it holds none.
-fn initial(value: &Value) -> &str {
-    value
-        .as_str()
-        .and_then(|name| name.get(..1))
-        .unwrap_or_default()
-}
-
-/// What a scripted observer replies of a subject, named by the initials of its environment and repository.
-type Script = fn(&str) -> Value;
-/// The observer whose exchanges a test scripts, and one beside it.
-const FIRST: &str = "alpha-p";
-const SECOND: &str = "zeta-p";
-
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 #[derive(Default)]
 struct Programs {
-    /// The plugin and repositories of each exchange, in the order they started.
-    calls: Mutex<VecDeque<(String, Vec<String>)>>,
-    /// The repository whose batch of [`FIRST`] exits 3.
-    fail: Mutex<Option<&'static str>>,
-    /// Holds the next exchange of [`FIRST`] until its sender sends or drops.
-    hold: Mutex<Option<mpsc::Receiver<()>>>,
-    /// What a plugin replies of each subject, in place of numbering its exchanges.
-    scripts: Mutex<Vec<(&'static str, Script)>>,
+    observer: Observer,
     /// Whether branches are short, so that one batch holds every subject.
     short: AtomicBool,
     /// The checkout with one uncommitted file.
@@ -73,13 +50,10 @@ struct Programs {
     broken: Mutex<Option<&'static str>>,
 }
 
-impl Programs {
-    fn calls_of(&self, plugin: &str) -> Vec<Vec<String>> {
-        locked(&self.calls)
-            .iter()
-            .filter(|(owner, _)| owner == plugin)
-            .map(|(_, repositories)| repositories.clone())
-            .collect()
+impl std::ops::Deref for Programs {
+    type Target = Observer;
+    fn deref(&self) -> &Observer {
+        &self.observer
     }
 }
 
@@ -122,70 +96,7 @@ impl RunPrograms for Programs {
     }
 
     fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
-        let plugin = exchange
-            .cwd
-            .file_name()
-            .expect("a plugin directory")
-            .to_string_lossy()
-            .into_owned();
-        let request: Value = serde_json::from_slice(exchange.request).expect("a request");
-        let items = request["items"].as_array().expect("items");
-        let repositories: Vec<String> = items
-            .iter()
-            .map(|item| {
-                item["selection"]["repository"]["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect();
-        let call = {
-            let mut calls = locked(&self.calls);
-            calls.push_back((plugin.clone(), repositories.clone()));
-            calls.iter().filter(|(owner, _)| *owner == plugin).count()
-        };
-        if plugin == FIRST {
-            let held = locked(&self.hold).take();
-            if let Some(held) = held {
-                let _ = held.recv_timeout(Duration::from_secs(10));
-            }
-        }
-        let failed = plugin == FIRST
-            && locked(&self.fail).is_some_and(|repo| repositories.iter().any(|held| held == repo));
-        let script = locked(&self.scripts)
-            .iter()
-            .find(|(owner, _)| *owner == plugin)
-            .map(|(_, script)| *script);
-        let replies: Vec<Value> = items
-            .iter()
-            .map(|item| {
-                if let Some(script) = script {
-                    let selection = &item["selection"];
-                    let mut reply = script(&format!(
-                        "{}{}",
-                        initial(&selection["environment"]["name"]),
-                        initial(&selection["repository"]["name"])
-                    ));
-                    reply["ref"] = item["ref"].clone();
-                    return reply;
-                }
-                json!({
-                    "ref": item["ref"],
-                    "spans": [{"text": format!("#{call}"), "tone": "normal"}],
-                    "target": {"private": "t"},
-                })
-            })
-            .collect();
-        Exchanged {
-            outcome: if failed {
-                Answer::Exit(Exit::Code(3))
-            } else {
-                Answer::Success
-            },
-            reply: json!({ "items": replies }).to_string().into_bytes(),
-            stdout_bytes: 0,
-            stderr_bytes: 0,
-        }
+        self.observer.exchange(exchange)
     }
 }
 
@@ -220,16 +131,7 @@ impl Rig {
                 }
             }
         }
-        for plugin in [FIRST, SECOND] {
-            files = files.with(
-                &format!("/home/me/.config/winter/plugins/{plugin}/winter-plugin.toml"),
-                format!(
-                    "version = 1\nid = \"{plugin}\"\n[[observations]]\nid = \"mr\"\n\
-                     scopes = [{scopes}]\ncommand = [\"./observe\"]\n"
-                )
-                .as_bytes(),
-            );
-        }
+        files = declare(files, scopes);
         Self {
             files: SessionFiles::over(files),
             programs: Programs::default(),
@@ -241,15 +143,11 @@ impl Rig {
 
     fn session(&self) -> Session<'_> {
         let launch = config_load::load(&self.files, Path::new("/ws")).expect("workspace");
-        let homes = Homes {
-            own: Some(PathBuf::from("/home/me")),
-            user: |_| None,
-        };
         Session {
             badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".into(),
-            plugins: resolve_plugins(&self.files, &homes, &launch),
+            plugins: resolve_plugins(&self.files, &homes(), &launch),
             launch,
             history: History::default(),
             notices: Notices::default(),
@@ -266,40 +164,6 @@ struct Run<'s, 'e> {
     work: Work<'s, 'e>,
     done: mpsc::Receiver<Done>,
     stack: Vec<Box<dyn Screen>>,
-}
-
-/// Stands for the screen on the stack, so that its results are accepted.
-struct OnStack(u64);
-
-impl Screen for OnStack {
-    fn id(&self) -> u64 {
-        self.0
-    }
-    fn kind(&self) -> ScreenKind {
-        ScreenKind::Workspace
-    }
-    fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
-    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn on_key(&mut self, _: Key, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Option<Transition> {
-        None
-    }
-    fn takes(&self, _: Key) -> bool {
-        false
-    }
-    fn handles(&self, _: ActionId) -> bool {
-        false
-    }
-    fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        Vec::new()
-    }
 }
 
 impl Run<'_, '_> {

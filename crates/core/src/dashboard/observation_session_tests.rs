@@ -63,7 +63,7 @@ fn into_detail<'r>() -> Vec<Step<'r>> {
 }
 
 #[test]
-fn opening_detail_drops_the_running_reply_and_returning_observes_once() {
+fn opening_detail_drops_the_running_reply_and_each_screen_observes_once() {
     let mut rig = observed_rig();
     rig.hold_exchange = true;
     let mut script = vec![
@@ -73,10 +73,11 @@ fn opening_detail_drops_the_running_reply_and_returning_observes_once() {
     script.extend(into_detail());
     script.extend([
         Step::Do(Box::new(|| rig.gate.open())),
-        chunks(1),
+        // The overview's cancelled reply and detail's own.
+        chunks(2),
         press('q'),
         Step::Wait(GRID),
-        chunks(2),
+        chunks(3),
         Step::Pass(Duration::from_secs(1)),
         press('4'),
         Step::Wait("Plugin probe"),
@@ -85,7 +86,7 @@ fn opening_detail_drops_the_running_reply_and_returning_observes_once() {
     ]);
     let ran = rig.run(script);
     ran.success();
-    assert_eq!(exchanged(&rig), 2);
+    assert_eq!(exchanged(&rig), 3);
     let cancelled = ran
         .events
         .iter()
@@ -96,8 +97,40 @@ fn opening_detail_drops_the_running_reply_and_returning_observes_once() {
     assert_eq!(
         // The source column clips the location.
         history.matches("Plugin probe: observe").count(),
-        1,
-        "only the second reply was judged: {history}"
+        2,
+        "detail's reply and the returned overview's were judged, not the cancelled one: {history}"
+    );
+}
+
+#[test]
+fn closing_detail_cancels_its_running_read() {
+    let mut rig = observed_rig();
+    rig.hold_exchange = true;
+    let mut script = vec![
+        Step::Wait(WORKSPACE),
+        Step::Hold(Box::new(|| exchanged(&rig) == 1)),
+    ];
+    script.extend(into_detail());
+    script.extend([
+        Step::Hold(Box::new(|| exchanged(&rig) == 2)),
+        press('q'),
+        Step::Wait(GRID),
+        Step::Do(Box::new(|| rig.gate.open())),
+        chunks(3),
+        Step::Key(ctrl('q')),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    assert_eq!(exchanged(&rig), 3);
+    let cancelled = ran
+        .events
+        .iter()
+        .filter(|event| *event == "exchange cancelled")
+        .count();
+    assert_eq!(
+        cancelled, 2,
+        "the overview's and detail's: {:?}",
+        ran.events
     );
 }
 
@@ -107,6 +140,7 @@ fn returning_while_a_native_refresh_runs_observes_only_when_it_is_accepted() {
     let mut script = vec![Step::Wait(WORKSPACE), chunks(1)];
     script.extend(into_detail());
     script.extend([
+        chunks(2),
         Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
         Step::Pass(Duration::from_secs(31)),
         Step::Do(Box::new(|| rig.gate.wait_reached())),
@@ -114,16 +148,16 @@ fn returning_while_a_native_refresh_runs_observes_only_when_it_is_accepted() {
         Step::Wait(GRID),
         Step::Pass(Duration::from_secs(1)),
         Step::Do(Box::new(|| {
-            assert_eq!(exchanged(&rig), 1);
+            assert_eq!(exchanged(&rig), 2, "the overview waits for its refresh");
             rig.hold_runs.store(false, Ordering::SeqCst);
             rig.gate.open();
         })),
-        chunks(2),
+        chunks(3),
         Step::Pass(Duration::from_secs(1)),
         Step::Key(ctrl('q')),
     ]);
     rig.run(script).success();
-    assert_eq!(exchanged(&rig), 2);
+    assert_eq!(exchanged(&rig), 3);
 }
 
 #[test]
@@ -134,7 +168,8 @@ fn a_result_arriving_the_turn_after_another_screen_opens_observes_nothing() {
             modifiers: Modifiers::default(),
         })
     };
-    for (before, open) in [(vec![tab()], enter()), (vec![], press('4'))] {
+    // Detail observes its own snapshot once; the Diagnostics tab observes nothing.
+    for (before, open, expected) in [(vec![tab()], enter(), 2), (vec![], press('4'), 1)] {
         let rig = observed_rig();
         let ended = Mutex::new(None);
         let mut script = vec![
@@ -162,7 +197,7 @@ fn a_result_arriving_the_turn_after_another_screen_opens_observes_nothing() {
         ]);
         rig.run(script).success();
         assert_eq!(overviews(), 2, "the second overview was handled");
-        assert_eq!(exchanged(&rig), 1);
+        assert_eq!(exchanged(&rig), expected);
     }
 }
 
@@ -175,6 +210,8 @@ fn returning_after_a_failed_native_refresh_observes_nothing() {
         Step::Do(Box::new(|| rig.files.put(STATE, b"[[broken"))),
         Step::Pass(Duration::from_secs(31)),
         Step::Hold(Box::new(|| overviews() >= 2)),
+        // The overview's first batch, then detail's on each of its two refreshes.
+        chunks(3),
         press('q'),
         // The failure's notice covers the stale mark until it expires, before the next poll.
         Step::Pass(Duration::from_secs(20)),
@@ -182,7 +219,7 @@ fn returning_after_a_failed_native_refresh_observes_nothing() {
         Step::Key(ctrl('q')),
     ]);
     rig.run(script).success();
-    assert_eq!(exchanged(&rig), 1);
+    assert_eq!(exchanged(&rig), 3);
 }
 
 #[test]
