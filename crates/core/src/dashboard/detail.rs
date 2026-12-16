@@ -16,6 +16,8 @@ use ratatui_widgets::table::TableState;
 use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
 use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
+use super::observers::Observers;
+use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
@@ -538,6 +540,10 @@ pub(crate) struct WorktreeDetail {
     /// The visible detail may belong to the previous snapshot while it refreshes.
     fresh: bool,
     pending: Option<String>,
+    /// What this screen's own snapshot is observed to say.
+    observers: Observers,
+    /// Whether another screen is the active one, so that nothing is observed.
+    hidden: bool,
     /// The first graph line shown, kept across loads and clamped to the graph.
     scroll: usize,
     poll: Poll,
@@ -594,9 +600,17 @@ fn taken(pane: Pane, key: Key) -> bool {
 }
 
 impl WorktreeDetail {
-    pub(crate) fn new(id: u64, env: &str, repo: &str, launch: Arc<Workspace>) -> Self {
+    pub(crate) fn new(
+        id: u64,
+        env: &str,
+        repo: &str,
+        launch: Arc<Workspace>,
+        plugins: &PluginRegistry,
+    ) -> Self {
         Self {
             id,
+            observers: Observers::new(id, plugins),
+            hidden: false,
             env: env.to_owned(),
             launch,
             rows: Vec::new(),
@@ -621,6 +635,7 @@ impl WorktreeDetail {
 
     /// Starts a refresh, superseding one that runs.
     fn start_refresh(&mut self, work: &mut Work<'_, '_>, now: Duration) {
+        self.observers.withdraw(work);
         let launch = Arc::clone(&self.launch);
         work.request_service_refresh();
         let env = self.env.clone();
@@ -634,6 +649,19 @@ impl WorktreeDetail {
             },
         );
         self.poll.started(now);
+    }
+
+    /// Takes the environment snapshot shown as the one observed, and observes it unless the screen is hidden.
+    fn observe(&mut self, work: &mut Work<'_, '_>) {
+        let Some(header) = &self.header else {
+            return;
+        };
+        let snapshot = Snapshot {
+            workspace: &self.launch,
+            environments: std::slice::from_ref(header),
+        };
+        self.observers
+            .observe_snapshot(&snapshot, !self.hidden, work);
     }
 
     /// Starts the detail load of the focused repository, superseding one that runs.
@@ -706,6 +734,7 @@ impl WorktreeDetail {
         }
         self.header = Some(header);
         self.poll.finished(session.clock.monotonic());
+        self.observe(work);
         if load {
             self.load_detail(work);
         }
@@ -1110,6 +1139,9 @@ impl Screen for WorktreeDetail {
             Outcome::Environment(state, failures) => {
                 self.refreshed((state, failures), session, work);
             }
+            Outcome::Observed(observed) => {
+                self.observers.apply_result(*observed, session, work);
+            }
             Outcome::RepoDetail { repo, read } if self.pending.as_ref() == Some(&repo) => {
                 self.pending = None;
                 match read {
@@ -1138,6 +1170,19 @@ impl Screen for WorktreeDetail {
             other => other.dropped(session),
         }
         Transition::Stay
+    }
+
+    fn hidden(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        if !std::mem::replace(&mut self.hidden, true) {
+            self.observers.withdraw(work);
+        }
+    }
+
+    fn shown(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        // A running refresh observes when it is accepted.
+        if std::mem::replace(&mut self.hidden, false) && self.poll.running_since.is_none() {
+            self.observe(work);
+        }
     }
 
     fn on_tick(

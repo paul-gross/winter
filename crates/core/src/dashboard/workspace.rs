@@ -20,10 +20,11 @@ use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
 use super::detail::{StandaloneDetail, WorktreeDetail};
-use super::history::{Cause, Failure, capture, record};
+use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
-use super::observers::{Observers, State, chunk};
+use super::observers::{Observers, State};
 use super::plugin_manifest::Scope;
+use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
@@ -344,13 +345,6 @@ impl WorkspaceScreen {
         }
     }
 
-    /// Cancels what is being observed and leaves every observation waiting, with no target.
-    fn revoke_observations(&mut self, work: &mut Work<'_, '_>) {
-        for key in self.observers.revoke() {
-            work.revoke_series(key);
-        }
-    }
-
     /// Takes the snapshot shown as the one observed, and observes it unless the screen is hidden.
     fn observe(&mut self, work: &mut Work<'_, '_>) {
         let View::Shown { overview, .. } = &self.view else {
@@ -360,13 +354,12 @@ impl WorkspaceScreen {
             workspace: &overview.workspace,
             environments: &overview.environments,
         };
-        for chunk in self.observers.accept(&snapshot, !self.hidden) {
-            work.replace_series(chunk.key, roots::PLUGIN_OBSERVATION, chunk::task(chunk));
-        }
+        self.observers
+            .observe_snapshot(&snapshot, !self.hidden, work);
     }
 
     fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
-        self.revoke_observations(work);
+        self.observers.withdraw(work);
         work.request_service_refresh();
         let last_good = Arc::clone(&self.last_good);
         work.start(
@@ -531,7 +524,7 @@ impl WorkspaceScreen {
         }
     }
 
-    fn open(&self) -> Transition {
+    fn open(&self, plugins: &PluginRegistry) -> Transition {
         match self.focused() {
             FocusIdentity::Table { name, kind } => Transition::Push(Box::new(
                 StandaloneDetail::for_target(name, Arc::clone(&self.launch), kind),
@@ -544,10 +537,17 @@ impl WorkspaceScreen {
                 &environment,
                 &repository,
                 Arc::clone(&self.launch),
+                plugins,
             ))),
-            FocusIdentity::Environment { environment } => Transition::Push(Box::new(
-                WorktreeDetail::new(next_screen_id(), &environment, "", Arc::clone(&self.launch)),
-            )),
+            FocusIdentity::Environment { environment } => {
+                Transition::Push(Box::new(WorktreeDetail::new(
+                    next_screen_id(),
+                    &environment,
+                    "",
+                    Arc::clone(&self.launch),
+                    plugins,
+                )))
+            }
             FocusIdentity::Workspace | FocusIdentity::None => Transition::Stay,
         }
     }
@@ -1242,7 +1242,7 @@ impl Screen for WorkspaceScreen {
             "workspace.open_log" => return Transition::Select(super::Tab::Diagnostics),
             "workspace.open_agent_matrix" => return Transition::Select(super::Tab::Agents),
             "app.quit" => return Transition::Quit,
-            "worktree.open_detail" => return self.open(),
+            "worktree.open_detail" => return self.open(&session.plugins),
             _ => {}
         }
         Transition::Stay
@@ -1277,7 +1277,7 @@ impl Screen for WorkspaceScreen {
     fn on_key(
         &mut self,
         key: Key,
-        _session: &mut Session<'_>,
+        session: &mut Session<'_>,
         _work: &mut Work<'_, '_>,
     ) -> Option<Transition> {
         if !self.takes(key) {
@@ -1295,7 +1295,7 @@ impl Screen for WorkspaceScreen {
             return Some(Transition::Stay);
         }
         if key.code == KeyCode::Enter {
-            return Some(self.open());
+            return Some(self.open(&session.plugins));
         }
         let o = self.overview()?;
         let table_last = o.table.len().saturating_sub(1);
@@ -1393,18 +1393,7 @@ impl Screen for WorkspaceScreen {
                 return Transition::Stay;
             }
             Outcome::Observed(observed) => {
-                if let Some(applied) = self.observers.complete(*observed) {
-                    if let Some(failure) = applied.failure {
-                        record(session, failure);
-                    }
-                    if let Some(chunk) = applied.next {
-                        work.continue_series(
-                            chunk.key,
-                            roots::PLUGIN_OBSERVATION,
-                            chunk::task(chunk),
-                        );
-                    }
-                }
+                self.observers.apply_result(*observed, session, work);
                 return Transition::Stay;
             }
             other => {
@@ -1484,7 +1473,7 @@ impl Screen for WorkspaceScreen {
     }
     fn hidden(&mut self, _: Duration, work: &mut Work<'_, '_>) {
         if !std::mem::replace(&mut self.hidden, true) {
-            self.revoke_observations(work);
+            self.observers.withdraw(work);
         }
     }
 
