@@ -707,3 +707,43 @@ command = ["other"]
         assert_eq!(sent[0]["target"]["token"], "private42");
     }
 }
+
+#[test]
+fn clipping_only_trailing_spaces_still_refuses_the_action() {
+    let mut rig = linked();
+    rig.reply = br#"{"items":[{"ref":"r0","spans":[{"text":"MR42                                                            ","tone":"accent"}],"target":{"token":"private42"}}]}"#;
+    let ran = rig.run(vec![
+        Step::Wait("MR42"),
+        grid(),
+        Step::Snap,
+        press('o'),
+        Step::Wait("fully visible"),
+        press('q'),
+    ]);
+    ran.success();
+    assert!(
+        ran.seen.snaps[0]
+            .lines()
+            .any(|line| line.contains("MR42") && line.contains('…'))
+    );
+    assert!(actions(&rig).is_empty());
+}
+
+#[test]
+fn a_separator_used_to_wrap_detail_is_not_clipping() {
+    let mut rig = linked();
+    rig.reply = br#"{"items":[{"ref":"r0","spans":[{"text":"MR42 abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz END","tone":"accent"}],"target":{"token":"private42"}}]}"#;
+    rig.run(vec![
+        Step::Wait("MR42"),
+        grid(),
+        enter(),
+        Step::Wait("END"),
+        press('o'),
+        Step::Wait("Open succeeded"),
+        Step::Key(ctrl('q')),
+    ])
+    .success();
+    let sent = actions(&rig);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["target"]["token"], "private42");
+}
