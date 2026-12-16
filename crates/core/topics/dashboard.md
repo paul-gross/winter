@@ -226,6 +226,21 @@ sends the program this [request](#the-request):
 }
 ```
 
+### Observations
+
+An enabled plugin's observers run on the workspace overview: on each accepted refresh, and again when you return to it
+from another screen. Changing the layout or moving the cursor runs nothing. What an observer says follows the native
+status of each worktree cell and environment header, in every layout, labelled with the plugin's id. A long line is cut
+short at the column's width limit; the native status never is.
+
+- `~`: the observer has not answered yet. Dimmed text is its previous answer, while a new one is awaited.
+- `!`: the observer failed here, or what it would be asked about is too large to send.
+- `?`: the observer was not asked, because what it would be asked about cannot be read.
+- `…`: the line is clipped.
+
+A failure changes only that plugin's marks. A run that fails as a whole is also recorded in Diagnostics. Observers are
+not yet shown in worktree or repository detail, and an action that `requires` an observation is not yet bound.
+
 ### Older Python plugins
 
 A `plugin.py` is never read, imported, or run. It is reported with its path in the inventory: in a personal or workspace
@@ -244,8 +259,8 @@ Replace each older registration with a declaration:
 | Click command | A separate command-line program, optionally bound to an action. The dashboard does not import the command. |
 | Textual screen | A separate terminal program started by a `mode = "terminal"` action. |
 
-An action is a shortcut inside the dashboard; a Click command is a program you run yourself. Observations are not yet
-run, so a decorator or detail panel has no working replacement until they are.
+An action is a shortcut inside the dashboard; a Click command is a program you run yourself. Observations run on the
+workspace overview only, so a detail panel has no working replacement yet.
 
 ## Keybindings
 

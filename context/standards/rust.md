@@ -120,10 +120,9 @@ has the step.
 
 Code is not written until something uses it, so nothing carries a dead-code allowance except the command contracts:
 `Context`, `Invoked`, and `RootOptions` in `context.rs`, `Registration` and `Entry` in `registry.rs`, and the `log`
-field of `Diagnostics`; and the `plugin_manifest` readiness items that observer requirements have yet to read; and, until overview observers
-call them, the one-shot scheduler's read-series paths in `dashboard/work.rs` (`replace_series`, `continue_series`,
-`WorkKind::Read`) and the policy entries they use in `dashboard/work/oneshot.rs`, and the
-`dashboard/observation.rs` module whose batches they send. Command files are discovered at build time, so a tree with
-few commands reads only part of these contracts and must still pass a gate that denies warnings. They carry
+field of `Diagnostics`; and the `plugin_manifest` readiness items that observer requirements have yet to read; and, in
+`dashboard/observation.rs`, a target's object, which action dispatch has yet to read, and an item's reported reason,
+which worktree detail has yet to show. Command files are discovered at build time, so a tree with few commands reads
+only part of these contracts and must still pass a gate that denies warnings. They carry
 `#[allow(dead_code, reason = "…")]`, never `#[expect(dead_code)]`, which the first command to read the field would turn
 into a failure.
