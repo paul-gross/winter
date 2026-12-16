@@ -367,7 +367,7 @@ impl Dashboard<'_, '_, '_> {
         Ok(())
     }
 
-    /// Authorizes linked actions at the live viewport and releases background workers.
+    /// Consumes linked permissions at the live viewport and releases workers for the final native check.
     /// Runs each terminal-mode program a worker has handed over, on the terminal lent to it. The terminal is taken
     /// back, a held key sequence dropped and the next frame drawn in full before anything else is read; a program
     /// handed over after the loop is quitting is dropped, and its worker told nothing. An error is the terminal's
@@ -378,31 +378,26 @@ impl Dashboard<'_, '_, '_> {
         interrupts: &Interrupts,
     ) -> io::Result<bool> {
         let mut handed = false;
-        while let Some(mut handoff) = self.work.take_handoff() {
+        while let Some(handoff) = self.work.take_handoff() {
             if self.quit {
                 continue;
             }
-            if let Some(permission) = handoff.permission.take() {
-                // Handoffs drain before events. A resize may already have changed
-                // the live terminal without its event reaching the loop yet.
-                if ui.size()? != ui.get_frame().area().as_size()
-                    || !ui.backend_mut().viewport_current()?
-                {
-                    if let Some(observers) = self.stack[self.active].observers() {
-                        observers.presented(&Default::default());
+            let (launch, reply) = match handoff {
+                work::Handoff::Authorize { permission, reply } => {
+                    // Handoffs drain before events. A resize may already have changed
+                    // the live terminal without its event reaching the loop yet.
+                    let current = ui.size()? == ui.get_frame().area().as_size()
+                        && ui.backend_mut().viewport_current()?;
+                    if !current {
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            observers.presented(&Default::default());
+                        }
+                        handed = true;
                     }
-                    handed = true;
-                    handoff.answer(work::Decision::Revoked);
+                    let _ = reply.send(current && permission.consume());
                     continue;
                 }
-                if !permission.consume() {
-                    handoff.answer(work::Decision::Revoked);
-                    continue;
-                }
-            }
-            let Some(launch) = &handoff.terminal else {
-                handoff.answer(work::Decision::Background);
-                continue;
+                work::Handoff::Terminal { launch, reply } => (launch, reply),
             };
             handed = true;
             let outcome = match ui.backend_mut().lend(&launch.request) {
@@ -426,7 +421,7 @@ impl Dashboard<'_, '_, '_> {
                     drop(loan);
                     let back = ui.backend_mut().reclaim();
                     if let Err(error) = back {
-                        handoff.answer(work::Decision::Terminal(outcome));
+                        let _ = reply.send(outcome);
                         return Err(error);
                     }
                     outcome
@@ -436,7 +431,7 @@ impl Dashboard<'_, '_, '_> {
             // Resizing to the size the terminal has now clears it and forgets the frame ratatui last drew.
             let size = ui.size()?;
             ui.resize(size.into())?;
-            handoff.answer(work::Decision::Terminal(outcome));
+            let _ = reply.send(outcome);
             if interrupts.pending() {
                 self.quit = true;
             }

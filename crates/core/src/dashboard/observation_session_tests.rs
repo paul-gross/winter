@@ -802,3 +802,34 @@ fn unread_resize_round_trip_revokes_both_modes_even_behind_a_key() {
         assert!(locked(&rig.events.lent).is_empty());
     }
 }
+
+#[test]
+fn checkout_during_viewport_authorization_refuses_both_modes_before_request_delivery() {
+    for mode in ["background", "terminal"] {
+        let rig = linked();
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+            DECLARATION.replace("background", mode).as_bytes(),
+        );
+        let ran = rig.run(vec![
+            Step::Wait("MR42"),
+            grid(),
+            Step::Do(Box::new(|| {
+                rig.events
+                    .checkout_at_viewport_check
+                    .store(true, Ordering::SeqCst)
+            })),
+            press('o'),
+            Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
+            Step::Snap,
+            press('q'),
+        ]);
+        ran.success();
+        assert!(rig.events.branch_changed.load(Ordering::SeqCst));
+        assert!(actions(&rig).is_empty(), "{mode} delivered a request");
+        assert!(locked(&rig.events.lent).is_empty());
+        assert!(locked(&rig.events.launched).is_empty());
+        assert_eq!(exchanged(&rig), 1, "only the original observer ran");
+        assert!(ran.seen.snaps[0].contains("selection is stale"));
+    }
+}

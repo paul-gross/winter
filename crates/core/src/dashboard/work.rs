@@ -90,41 +90,27 @@ pub(crate) struct Launch {
     pub request: Vec<u8>,
 }
 
-/// Linked background workers send only the permission. The input loop owns the
-/// live viewport check; the request and the program stay on the worker.
-pub(crate) struct Handoff {
-    pub permission: Option<super::observers::Permission>,
-    pub terminal: Option<Launch>,
-    reply: mpsc::Sender<Decision>,
+/// Linked actions of either mode first surrender the one-use permission. A
+/// terminal request is handed over separately, only after native revalidation.
+pub(crate) enum Handoff {
+    Authorize {
+        permission: super::observers::Permission,
+        reply: mpsc::Sender<bool>,
+    },
+    Terminal {
+        launch: Launch,
+        reply: mpsc::Sender<crate::programs::Outcome>,
+    },
 }
 
-pub(crate) enum Decision {
-    Revoked,
-    Background,
-    Terminal(crate::programs::Outcome),
-}
-
-impl Handoff {
-    pub(crate) fn answer(self, decision: Decision) {
-        let _ = self.reply.send(decision);
-    }
-}
-
-/// Wait for dispatch or terminal completion, stopping on cancellation or a dropped handoff.
-pub(crate) fn hand_over(
+/// Wait for authorization or terminal completion, stopping on cancellation or a dropped handoff.
+pub(crate) fn hand_over<T>(
     ready: &mpsc::Sender<Handoff>,
-    permission: Option<super::observers::Permission>,
-    terminal: Option<Launch>,
+    request: impl FnOnce(mpsc::Sender<T>) -> Handoff,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<Decision> {
+) -> Option<T> {
     let (reply, answer) = mpsc::channel();
-    ready
-        .send(Handoff {
-            permission,
-            terminal,
-            reply,
-        })
-        .ok()?;
+    ready.send(request(reply)).ok()?;
     loop {
         match answer.recv_timeout(HANDOFF_POLL) {
             Ok(outcome) => return Some(outcome),
