@@ -310,10 +310,14 @@ impl Observers {
         })
     }
 
+    /// Whether some enabled plugin declares an observer.
+    pub(crate) fn declared(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
     /// What each observer says at a place of the overview, as (owner id, state) in drawing order: the header of
     /// `environment` without a repository, otherwise the worktree of `repository` in it. An observer with no
     /// subject there is left out.
-    #[cfg_attr(not(test), allow(dead_code, reason = "the overview draws these marks"))]
     pub(crate) fn marks<'a>(
         &'a self,
         environment: &'a str,

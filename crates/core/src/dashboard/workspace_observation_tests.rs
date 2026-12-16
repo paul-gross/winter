@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -33,6 +33,20 @@ const CONFIG: &str = "main_branch = \"main\"\n\
     [[project_repository]]\nname = \"docs\"\n";
 const STATE: &str = "/ws/.winter/state.toml";
 const REPOSITORIES: [&str; 3] = ["api", "web", "docs"];
+
+#[path = "workspace_mark_tests.rs"]
+mod mark_tests;
+
+/// The first letter of a name in a request, or nothing where it holds none.
+fn initial(value: &Value) -> &str {
+    value
+        .as_str()
+        .and_then(|name| name.get(..1))
+        .unwrap_or_default()
+}
+
+/// What a scripted observer replies of a subject, named by the initials of its environment and repository.
+type Script = fn(&str) -> Value;
 /// The observer whose exchanges a test scripts, and one beside it.
 const FIRST: &str = "alpha-p";
 const SECOND: &str = "zeta-p";
@@ -49,6 +63,14 @@ struct Programs {
     fail: Mutex<Option<&'static str>>,
     /// Holds the next exchange of [`FIRST`] until its sender sends or drops.
     hold: Mutex<Option<mpsc::Receiver<()>>>,
+    /// What a plugin replies of each subject, in place of numbering its exchanges.
+    scripts: Mutex<Vec<(&'static str, Script)>>,
+    /// Whether branches are short, so that one batch holds every subject.
+    short: AtomicBool,
+    /// The checkout with one uncommitted file.
+    changed: Mutex<Option<&'static str>>,
+    /// The checkout whose status cannot be read.
+    broken: Mutex<Option<&'static str>>,
 }
 
 impl Programs {
@@ -62,13 +84,26 @@ impl Programs {
 }
 
 impl RunPrograms for Programs {
-    /// A clean checkout on a branch so long that each worktree subject needs a batch of its own.
+    /// A clean checkout, unless set otherwise, on a branch so long that each worktree subject needs a batch of its
+    /// own.
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
         let args: Vec<_> = call.args.iter().map(|arg| arg.to_string_lossy()).collect();
-        let status = format!(
+        let length = if self.short.load(Ordering::SeqCst) {
+            5
+        } else {
+            600_000
+        };
+        let mut status = format!(
             "# branch.oid abc\0# branch.head {}\0# branch.upstream origin/topic\0# branch.ab +0 -0\0",
-            "b".repeat(600_000)
+            "b".repeat(length)
         );
+        let at = |held: &Mutex<Option<&str>>| {
+            locked(held).is_some_and(|path| call.cwd == Path::new(path))
+        };
+        if at(&self.changed) {
+            status.push_str("1 .M N... 100644 100644 100644 abc abc file\0");
+        }
+        let code = i32::from(at(&self.broken) && args.first().is_some_and(|arg| arg == "status"));
         let stdout = match args.first().map(|arg| arg.as_ref()) {
             Some("status") => status.as_str(),
             Some("rev-list") if args.iter().any(|arg| arg == "--left-right") => "0\t0\n",
@@ -80,7 +115,7 @@ impl RunPrograms for Programs {
             _ => "",
         };
         Ok(Finished {
-            exit: Exit::Code(0),
+            exit: Exit::Code(code),
             stdout: stdout.as_bytes().to_vec(),
             stderr: Vec::new(),
         })
@@ -100,7 +135,7 @@ impl RunPrograms for Programs {
             .map(|item| {
                 item["selection"]["repository"]["name"]
                     .as_str()
-                    .expect("a repository")
+                    .unwrap_or_default()
                     .to_owned()
             })
             .collect();
@@ -117,9 +152,23 @@ impl RunPrograms for Programs {
         }
         let failed = plugin == FIRST
             && locked(&self.fail).is_some_and(|repo| repositories.iter().any(|held| held == repo));
+        let script = locked(&self.scripts)
+            .iter()
+            .find(|(owner, _)| *owner == plugin)
+            .map(|(_, script)| *script);
         let replies: Vec<Value> = items
             .iter()
             .map(|item| {
+                if let Some(script) = script {
+                    let selection = &item["selection"];
+                    let mut reply = script(&format!(
+                        "{}{}",
+                        initial(&selection["environment"]["name"]),
+                        initial(&selection["repository"]["name"])
+                    ));
+                    reply["ref"] = item["ref"].clone();
+                    return reply;
+                }
                 json!({
                     "ref": item["ref"],
                     "spans": [{"text": format!("#{call}"), "tone": "normal"}],
@@ -150,13 +199,25 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::build(&["alpha"], "\"worktree\"", &[])
+    }
+
+    /// A workspace of `environments` without the worktrees at `absent`, with both plugins observing `scopes`.
+    fn build(environments: &[&str], scopes: &str, absent: &[&str]) -> Self {
+        let state: String = (1..)
+            .zip(environments)
+            .map(|(index, name)| format!("{name} = {index}\n"))
+            .collect();
         let mut files = MemoryFiles::default()
             .with("/ws/.winter/config.toml", CONFIG.as_bytes())
-            .with(STATE, b"[env_index]\nalpha = 1\n");
+            .with(STATE, format!("[env_index]\n{state}").as_bytes());
         files = files.with("/ws/.git", b"gitdir: /elsewhere\n");
-        for root in ["/ws/projects", "/ws/alpha"] {
+        for root in std::iter::once(&"projects").chain(environments) {
             for repository in REPOSITORIES {
-                files = files.with(&format!("{root}/{repository}/.git"), b"gitdir: /x\n");
+                let checkout = format!("/ws/{root}/{repository}");
+                if !absent.contains(&checkout.as_str()) {
+                    files = files.with(&format!("{checkout}/.git"), b"gitdir: /x\n");
+                }
             }
         }
         for plugin in [FIRST, SECOND] {
@@ -164,7 +225,7 @@ impl Rig {
                 &format!("/home/me/.config/winter/plugins/{plugin}/winter-plugin.toml"),
                 format!(
                     "version = 1\nid = \"{plugin}\"\n[[observations]]\nid = \"mr\"\n\
-                     scopes = [\"worktree\"]\ncommand = [\"./observe\"]\n"
+                     scopes = [{scopes}]\ncommand = [\"./observe\"]\n"
                 )
                 .as_bytes(),
             );

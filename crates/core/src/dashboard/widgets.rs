@@ -93,6 +93,27 @@ pub(super) fn draw_scrollbar(
     }
 }
 
+/// Cuts a line wider than `width` columns, ending it in `…`. No glyph is drawn in part.
+pub(super) fn clip(line: &mut Line<'_>, width: usize) {
+    if line.width() <= width {
+        return;
+    }
+    let mut remaining = width.saturating_sub(1);
+    let mut spans = Vec::new();
+    for grapheme in line.styled_graphemes(Style::new()) {
+        let size = Span::raw(grapheme.symbol).width();
+        if size > remaining {
+            break;
+        }
+        remaining -= size;
+        spans.push(Span::styled(grapheme.symbol.to_owned(), grapheme.style));
+    }
+    if width > 0 {
+        spans.push(Span::styled("…", Style::new().add_modifier(Modifier::DIM)));
+    }
+    line.spans = spans;
+}
+
 /// Measure using the same word wrapping and cell widths as the paragraph that will be drawn.
 pub(super) fn wrapped_height(line: &Line<'_>, width: u16, limit: u16) -> u16 {
     if width == 0 || limit == 0 {
@@ -130,5 +151,27 @@ pub(super) fn paint_columns(frame: &mut Frame<'_>, area: Rect, source: &Buffer, 
             }
             frame.buffer_mut()[(area.x + x, area.y + y)] = cell;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clipped(text: &str, width: usize) -> String {
+        let mut line = Line::from(text.to_owned());
+        clip(&mut line, width);
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn a_wide_line_ends_in_an_ellipsis_within_its_width_and_draws_no_half_glyph() {
+        assert_eq!(clipped("abcd", 4), "abcd");
+        assert_eq!(clipped("abcde", 4), "abc…");
+        assert_eq!(clipped("ab漢d", 4), "ab…");
+        assert_eq!(clipped("ab", 0), "");
     }
 }
