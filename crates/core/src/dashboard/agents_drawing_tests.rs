@@ -28,6 +28,7 @@ fn draw(tables: Tables, width: u16) -> Buffer {
         history: History::default(),
         notices: Notices::default(),
         plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+        plugin_bindings: Default::default(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let mut view = AgentView {

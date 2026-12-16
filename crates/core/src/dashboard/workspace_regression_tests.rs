@@ -54,6 +54,7 @@ fn long_project_and_mark_render_in_all_layouts() {
         history: History::default(),
         notices: Notices::default(),
         plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+        plugin_bindings: Default::default(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let name = "a-project-name-longer-than-forty-terminal-cells";
@@ -111,6 +112,7 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
         history: History::default(),
         notices: Notices::default(),
         plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+        plugin_bindings: Default::default(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let mut screen = WorkspaceScreen::new(&session);

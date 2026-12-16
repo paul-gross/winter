@@ -15,7 +15,7 @@ use super::text::safe;
 pub(crate) const SUPPORTED_VERSION: i64 = 1;
 
 /// Where an action or observation applies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     Workspace,
     Environment,
@@ -24,6 +24,16 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// The name a declaration writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Environment => "environment",
+            Self::Worktree => "worktree",
+            Self::Standalone => "standalone",
+        }
+    }
+
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "workspace" => Self::Workspace,

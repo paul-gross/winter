@@ -8,13 +8,18 @@ use ratatui_core::text::Line;
 
 use super::PALETTE;
 use super::detail::wrap;
+use crate::dashboard::keymap::plugin_keys::{PluginBindings, keys_text};
 use crate::dashboard::plugins::{
     GrantStatus, MIGRATION_GUIDE, PluginLegacy, PluginRegistry, PluginSource, SourceKind,
     SourceState, Unusable,
 };
 
 /// The inventory's rows at `width` cells.
-pub(super) fn lines(registry: &PluginRegistry, width: usize) -> Vec<Line<'static>> {
+pub(super) fn lines(
+    registry: &PluginRegistry,
+    bindings: &PluginBindings,
+    width: usize,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let dim = Style::new().add_modifier(Modifier::DIM);
@@ -57,7 +62,7 @@ pub(super) fn lines(registry: &PluginRegistry, width: usize) -> Vec<Line<'static
             row(
                 &mut lines,
                 format!(
-                    "  Action  {}.{}  key {}  {}  (listed, not yet bound)",
+                    "  Action  {}.{}  key {}  {}",
                     source.id.as_deref().unwrap_or("?"),
                     action.id,
                     action.key,
@@ -67,6 +72,35 @@ pub(super) fn lines(registry: &PluginRegistry, width: usize) -> Vec<Line<'static
             );
         }
         row(&mut lines, format!("  Read    {MIGRATION_GUIDE}"), dim);
+    }
+
+    lines.push(Line::default());
+    lines.push(Line::styled("Plugin keys", PALETTE.section()));
+    if bindings.effective.is_empty() {
+        row(&mut lines, "No plugin key takes effect.".to_owned(), dim);
+    }
+    for effective in &bindings.effective {
+        let Some(entry) = bindings.actions.get(effective.handle) else {
+            continue;
+        };
+        row(
+            &mut lines,
+            format!(
+                "  {}  {}  {}  {}",
+                effective.area.label(),
+                keys_text(&effective.keys),
+                entry.binding_id(),
+                entry.title
+            ),
+            Style::new(),
+        );
+    }
+    if !bindings.reports.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::styled("Key conflicts", PALETTE.section()));
+    }
+    for report in &bindings.reports {
+        row(&mut lines, format!("  {report}"), Style::new());
     }
 
     if !registry.legacy().is_empty() {

@@ -627,7 +627,7 @@ impl Screen for HistoryScreen {
         let body = content_rail(frame, body, true);
         if let Some(view) = &mut self.inventory {
             view.draw_with(frame, body, |width| {
-                inventory::lines(&session.plugins, width)
+                inventory::lines(&session.plugins, &session.plugin_bindings, width)
             });
         } else if let Some(item) = &mut self.item {
             item.draw(frame, body, &self.rows[self.cursor]);
@@ -757,6 +757,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(host, offset),
         }
     }

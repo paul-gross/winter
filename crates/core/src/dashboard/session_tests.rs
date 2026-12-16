@@ -1987,7 +1987,7 @@ fn a_workers_diagnostics_are_written_to_stderr_after_the_terminal_drops_in_the_o
 struct Sequences {
     opened: Vec<ScreenKind>,
     held: Option<Duration>,
-    due: Vec<ActionId>,
+    due: Vec<Fed>,
 }
 
 impl KeyDispatch for Sequences {
@@ -2010,7 +2010,7 @@ impl KeyDispatch for Sequences {
             ],
             KeyCode::Char('d') => {
                 self.held = Some(now + Duration::from_millis(30));
-                self.due = vec![ActionId("workspace.open_log")];
+                self.due = vec![Fed::Action(ActionId("workspace.open_log"))];
                 Vec::new()
             }
             _ => default_test_keymap().feed(screen, pressed, now),
@@ -2025,7 +2025,7 @@ impl KeyDispatch for Sequences {
         self.held
     }
 
-    fn fire_due(&mut self, _: ScreenKind, now: Duration) -> Vec<ActionId> {
+    fn fire_due(&mut self, _: ScreenKind, now: Duration) -> Vec<Fed> {
         if self.held.is_some_and(|due| now >= due) {
             self.held = None;
             return std::mem::take(&mut self.due);
@@ -2170,7 +2170,7 @@ impl KeyDispatch for Claiming {
     fn deadline(&self) -> Option<Duration> {
         None
     }
-    fn fire_due(&mut self, _: ScreenKind, _: Duration) -> Vec<ActionId> {
+    fn fire_due(&mut self, _: ScreenKind, _: Duration) -> Vec<Fed> {
         Vec::new()
     }
     fn natives(&self, _: ScreenKind) -> Vec<Native> {
@@ -2317,10 +2317,15 @@ fn p_opens_the_plugin_inventory_and_escape_returns_to_the_same_history() {
         "{top}"
     );
     assert!(top.contains("winter-workspace context dashboard"), "{top}");
-    assert!(top.contains("not yet bound"), "{top}");
+    assert!(top.contains("Action  nvim.open  key o"), "{top}");
     assert!(last_row(top).contains("Esc"), "{top}");
     assert!(!last_row(top).contains("Plugins"), "{top}");
     assert!(bottom.contains("unresolved binding"), "{bottom}");
+    assert!(
+        bottom.contains("workspace focus on the overview  n  plugin.nvim.open"),
+        "{bottom}"
+    );
+    assert!(bottom.contains("Key conflicts"), "{bottom}");
     assert!(bottom.contains("plugin.codediff = \"x\""), "{bottom}");
     assert!(!bottom.contains("Binding plugin.nvim.open"), "{bottom}");
     assert!(bottom.contains("legacy plugin.py"), "{bottom}");
