@@ -315,11 +315,10 @@ fn sentence_count(paragraph: &str) -> usize {
         let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
         unfinished |= word.contains(char::is_alphanumeric);
         if let Some(stem) = word.strip_suffix('.') {
-            // Use English abbreviation and sentence-starter data rather than a
-            // local list of titles. Single letters can be arguments ("accepts A.").
+            // Single letters can be arguments ("accepts A.").
             let initials = dotted_initials(word);
             if (initials || (stem.len() > 1 && ENGLISH.is_abbreviation_for(stem, ".")))
-                && continues_abbreviation(words.clone(), initials)
+                && continues_abbreviation(words.clone(), stem)
             {
                 continue;
             }
@@ -332,14 +331,39 @@ fn sentence_count(paragraph: &str) -> usize {
     sentences + usize::from(unfinished)
 }
 
-// After dotted initials, ordinary capitalized words start a sentence, regardless
-// of the verb that follows. Allow title-case names and locale qualifiers within
-// a sentence ("U.S. Virgin Islands", "U.S. English locale names").
-fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: bool) -> bool {
+// A title introduces a name, but other abbreviations can end sentences.
+// Allow title-case names and locale qualifiers after dotted initials.
+fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, stem: &str) -> bool {
     let Some(next) = rest.next() else {
         return false;
     };
     let next = next.trim_start_matches(['"', '\'', '“', '‘', '(']);
+    if next.starts_with(char::is_lowercase) {
+        return true;
+    }
+    if !stem.contains('.') {
+        return next.starts_with(char::is_numeric)
+            || matches!(
+                stem.to_ascii_lowercase().as_str(),
+                "mr" | "mrs"
+                    | "ms"
+                    | "dr"
+                    | "prof"
+                    | "rev"
+                    | "hon"
+                    | "gen"
+                    | "col"
+                    | "sgt"
+                    | "capt"
+                    | "lt"
+                    | "gov"
+                    | "sen"
+                    | "rep"
+                    | "pres"
+                    | "st"
+                    | "vs"
+            );
+    }
     if ENGLISH.next_word_is_sentence_starter(next) || next.starts_with('\u{fffc}') {
         return false;
     }
@@ -363,12 +387,10 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: boo
                         )
                     }))
         });
-    !initials
-        || next.starts_with(char::is_lowercase)
-        || (next.starts_with(char::is_uppercase)
-            && (next.ends_with(['.', ',', ';', ':', '!', '?'])
-                || qualifier
-                || following.is_some_and(|word| word.starts_with(char::is_uppercase))))
+    next.starts_with(char::is_uppercase)
+        && (next.ends_with(['.', ',', ';', ':', '!', '?'])
+            || qualifier
+            || following.is_some_and(|word| word.starts_with(char::is_uppercase)))
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -566,10 +588,30 @@ fn has_instructions(text: &str) -> bool {
         "a an the your their this these those it to from into for of on in with by
         at and or as instead now please not only";
     let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
-    // An introductory condition can precede an imperative. Keep its
-    // arguments separate so they cannot supply a missing migration target.
-    text.to_ascii_lowercase()
-        .split(['.', '!', '?', ';', ',', ':', '—', '\n'])
+    // Split only at the ends of words: a period inside a filename or
+    // version is part of the target. Check for unresolved placeholders
+    // before a parenthetical colon can separate them from the action.
+    let lower = text.to_ascii_lowercase();
+    let mut sentences = String::with_capacity(lower.len());
+    for line in lower.lines() {
+        for word in line.split_whitespace() {
+            sentences.push_str(word);
+            sentences.push(if word.ends_with(['.', '!', '?']) {
+                '\n'
+            } else {
+                ' '
+            });
+        }
+        sentences.push('\n');
+    }
+    sentences
+        .lines()
+        .filter(|sentence| {
+            !sentence
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| matches!(word, "todo" | "tbd" | "fixme" | "placeholder"))
+        })
+        .flat_map(|sentence| sentence.split([';', ',', ':', '—']))
         .any(|clause| {
             let words: Vec<_> = clause
                 .split_whitespace()
@@ -585,10 +627,9 @@ fn has_instructions(text: &str) -> bool {
                     );
                 directive
                     && contains(ACTIONS, verb)
-                    && words[index + 1..].iter().any(|word| {
-                        !contains(FUNCTION_WORDS, word)
-                            && !matches!(*word, "todo" | "tbd" | "placeholder")
-                    })
+                    && words[index + 1..]
+                        .iter()
+                        .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
 }
@@ -651,14 +692,17 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             {
                 match event {
                     Event::Text(text) => section.prose.push_str(&text),
-                    Event::Code(code)
-                        if code.contains(char::is_alphanumeric)
-                            && !matches!(
+                    Event::Code(code) if code.contains(char::is_alphanumeric) => {
+                        section.prose.push_str(
+                            if matches!(
                                 code.trim().to_ascii_lowercase().as_str(),
-                                "todo" | "tbd" | "placeholder"
-                            ) =>
-                    {
-                        section.prose.push_str(" argument ");
+                                "todo" | "tbd" | "fixme" | "placeholder"
+                            ) {
+                                " TODO "
+                            } else {
+                                " argument "
+                            },
+                        );
                     }
                     Event::End(TagEnd::Paragraph) => section.prose.push('\n'),
                     _ => section.prose.push(' '),
@@ -879,6 +923,22 @@ mod tests {
     }
 
     #[test]
+    fn abbreviations_can_end_a_sentence_or_continue_inside_it() {
+        for body in [
+            "`winter` accepts CSV, JSON, etc. Custom formats are also supported. Errors include a path.",
+            "`winter` accepts CSV, JSON, etc. as inputs. Custom formats are also supported. Errors include a path.",
+        ] {
+            let note = format!("---\nkind: added\n---\n{body}");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+            let four = format!("{note} Exit codes are unchanged.");
+            assert_eq!(
+                run(&[(PENDING, &four)], 1),
+                format!("notes: {PENDING}: description must be one to three sentences\n")
+            );
+        }
+    }
+
+    #[test]
     fn dotted_initials_can_continue_a_name_or_end_a_sentence() {
         for body in [
             "`winter` supports the U.S. Logs remain available. Existing profiles still work.",
@@ -966,6 +1026,31 @@ mod tests {
             "When upgrading, TODO.",
         ] {
             let note = format!("{prefix}{instructions}");
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: empty `## Upgrade` section\n")
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_targets_preserve_paths_and_reject_unresolved_replacements() {
+        let prefix = "---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\n";
+        for instruction in [
+            "Delete the .winter/state.toml file.",
+            "Delete the `.winter/state.toml` file.",
+            "Remove ../config/settings.json.",
+            "Use the new flag `--new`.",
+        ] {
+            let note = format!("{prefix}{instruction}");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+        }
+        for instruction in [
+            "Use the new flag (TODO: identify it).",
+            "Use the new flag (**TBD**).",
+            "Use the new flag (`TODO`: identify it).",
+        ] {
+            let note = format!("{prefix}{instruction}");
             assert_eq!(
                 run(&[(PENDING, &note)], 1),
                 format!("notes: {PENDING}: empty `## Upgrade` section\n")
