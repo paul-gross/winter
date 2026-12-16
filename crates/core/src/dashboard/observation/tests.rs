@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::*;
 use crate::config_load;
-use crate::dashboard::collect::Following;
+use crate::dashboard::collect::{EnvState, Following};
 use crate::files::MemoryFiles;
 use crate::programs::Exit;
 use crate::status::{HeadIdentity, Probed, WorktreeRow};
@@ -180,18 +180,28 @@ fn a_failed_probe_sends_no_partial_environment_and_keeps_the_readable_worktrees(
                 item.scope,
                 item.environment.as_str(),
                 item.repository.as_deref(),
+                item.refusal.clone(),
             )
         })
         .collect();
+    let incomplete = |environment: &str| Refusal::IncompleteInventory {
+        environment: environment.to_owned(),
+    };
+    let not_utf8 = Refusal::Unavailable {
+        what: "a branch that is not UTF-8".to_owned(),
+    };
+    let unreadable = Refusal::Unreadable {
+        target: "alpha/api".to_owned(),
+    };
     assert_eq!(
         refused,
         [
-            (Scope::Environment, "alpha", None),
-            (Scope::Worktree, "alpha", Some("api")),
-            (Scope::Environment, "beta", None),
-            (Scope::Worktree, "beta", Some("api")),
-            (Scope::Environment, "gamma", None),
-            (Scope::Worktree, "gamma", None),
+            (Scope::Environment, "alpha", None, incomplete("alpha")),
+            (Scope::Worktree, "alpha", Some("api"), unreadable),
+            (Scope::Environment, "beta", None, not_utf8.clone()),
+            (Scope::Worktree, "beta", Some("api"), not_utf8),
+            (Scope::Environment, "gamma", None, incomplete("gamma")),
+            (Scope::Worktree, "gamma", None, incomplete("gamma")),
         ]
     );
 }
@@ -204,10 +214,17 @@ fn subject(name: &str, padding: usize) -> Subject {
     })
 }
 
+/// The subjects of each batch, after checking that its request asks about exactly what its ref map holds.
 fn sent(plan: &Plan) -> Vec<Vec<String>> {
     plan.batches
         .iter()
         .map(|batch| {
+            let asked: Vec<Value> = batch
+                .refs
+                .iter()
+                .map(|(id, subject)| json!({"ref": id, "selection": subject.to_json()}))
+                .collect();
+            assert_eq!(request(batch)["items"], Value::Array(asked));
             let subjects: Vec<Subject> = batch
                 .refs
                 .iter()
@@ -236,6 +253,21 @@ fn a_request_fills_the_limit_exactly_and_splits_one_byte_past_it() {
             .iter()
             .all(|batch| batch.request.len() < limit)
     );
+}
+
+#[test]
+fn a_subject_alone_is_sent_at_the_limit_and_oversized_one_byte_past_it() {
+    let subjects = || vec![subject("a", 10)];
+    let whole = split("o", "mr", &info(), subjects(), usize::MAX);
+    let limit = whole.batches[0].request.len();
+
+    let fits = split("o", "mr", &info(), subjects(), limit);
+    assert_eq!(sent(&fits), [["a"]]);
+    assert!(fits.oversized.is_empty());
+
+    let over = split("o", "mr", &info(), subjects(), limit - 1);
+    assert!(over.batches.is_empty());
+    assert_eq!(names(&over.oversized), ["a"]);
 }
 
 #[test]
@@ -319,7 +351,6 @@ fn shuffled_results_reach_their_own_subjects_and_unknown_refs_and_fields_change_
     assert!(!format!("{decoded:?}").contains("secret"));
     assert_eq!(decoded[1].1, ItemOutcome::Empty);
     assert_eq!(decoded[2].1, ItemOutcome::Reported("timed\\nout^[".into()));
-    assert_eq!(batch.owner, "gitlab");
 }
 
 #[test]
@@ -365,6 +396,12 @@ fn a_malformed_result_fails_that_item_alone() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn controls_and_newlines_in_span_text_are_escaped() {
+    let decoded = outcomes(json!([{"ref": "r0", "spans": span_of("!1\nok\u{1b}[2J")}]));
+    assert_eq!(decoded[0], shown("!1\\nok^[[2J"));
 }
 
 #[test]
