@@ -2,6 +2,7 @@
 //!
 //! The library never touches the process's terminal; the binary implements [`OpenTerminal`].
 
+use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
 
@@ -92,16 +93,39 @@ pub struct Modifiers {
 /// none of them while it draws.
 pub(crate) struct PortBackend<'t> {
     terminal: &'t mut dyn Terminal,
+    pending_keys: VecDeque<Key>,
 }
 
 impl<'t> PortBackend<'t> {
     pub(crate) fn new(terminal: &'t mut dyn Terminal) -> Self {
-        Self { terminal }
+        Self {
+            terminal,
+            pending_keys: VecDeque::new(),
+        }
     }
 
     /// The port's [`Terminal::next_event`], for a caller whose ratatui terminal holds the port.
     pub(crate) fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
+        if let Some(key) = self.pending_keys.pop_front() {
+            return Ok(Some(TerminalEvent::Key(key)));
+        }
         self.terminal.next_event(timeout)
+    }
+
+    /// A shrink and restore can leave the size unchanged but invalidate the
+    /// presented frame. Look past queued keys without executing or losing them.
+    /// Under continuous input, refuse dispatch rather than starve the loop or
+    /// authorize without reaching the end of the queue.
+    pub(crate) fn viewport_current(&mut self) -> io::Result<bool> {
+        let mut current = true;
+        for _ in self.pending_keys.len()..256 {
+            match self.terminal.next_event(Duration::ZERO)? {
+                Some(TerminalEvent::Key(key)) => self.pending_keys.push_back(key),
+                Some(TerminalEvent::Resize) => current = false,
+                None => return Ok(current),
+            }
+        }
+        Ok(false)
     }
 
     /// The port's [`Terminal::lend`].
@@ -111,6 +135,7 @@ impl<'t> PortBackend<'t> {
 
     /// The port's [`Terminal::reclaim`].
     pub(crate) fn reclaim(&mut self) -> io::Result<()> {
+        self.pending_keys.clear();
         self.terminal.reclaim()
     }
 }
@@ -446,6 +471,33 @@ mod tests {
 
         assert!(backend.show_cursor().is_ok());
         assert!(backend.hide_cursor().is_err());
+    }
+
+    #[test]
+    fn viewport_check_coalesces_resizes_and_replays_keys_in_order_without_waiting() {
+        let host = MemoryHost::default();
+        let start = host.monotonic();
+        let mut port = ScriptedTerminal::new(
+            &host,
+            SIZE,
+            [
+                (Scripted::Key(key('a')), Duration::ZERO),
+                (Scripted::Resize, Duration::ZERO),
+                (Scripted::Key(key('b')), Duration::ZERO),
+                (Scripted::Resize, Duration::ZERO),
+                (Scripted::Key(key('c')), Duration::from_secs(1)),
+            ],
+        );
+        let mut backend = PortBackend::new(&mut port);
+        assert!(!backend.viewport_current().unwrap());
+        for c in ['a', 'b'] {
+            assert_eq!(
+                backend.next_event(Duration::ZERO).unwrap(),
+                Some(TerminalEvent::Key(key(c)))
+            );
+        }
+        assert!(backend.viewport_current().unwrap());
+        assert_eq!(host.monotonic(), start);
     }
 
     #[test]

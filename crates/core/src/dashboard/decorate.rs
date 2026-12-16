@@ -50,7 +50,17 @@ pub(super) fn segment(owner: &str, state: &State) -> Option<Vec<Span<'static>>> 
         State::Empty => return None,
     };
     let mut segment = vec![Span::styled(format!("{}:", one_line(owner)), muted())];
-    segment.extend::<Vec<_>>(content);
+    // Form style runs before measuring or wrapping. A plugin may split a
+    // single grapheme (for example a joined emoji) across adjacent spans.
+    for span in content {
+        if let Some(previous) = segment.last_mut()
+            && previous.style == span.style
+        {
+            previous.content.to_mut().push_str(&span.content);
+        } else {
+            segment.push(span);
+        }
+    }
     Some(segment)
 }
 

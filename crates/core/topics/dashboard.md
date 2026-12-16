@@ -413,7 +413,8 @@ plugin, `workspace` holds `root` and `main_branch`, and `selection` depends on t
 - An environment has `name`, `path`, and `worktrees`: every present worktree in configuration order, the selected one
   included. Absent worktrees are omitted. If one cannot be read, the action is refused.
 
-Paths are absolute.
+Paths are absolute. For an action linked by `requires`, the request also includes a top-level `target` object
+copied from the selected observation. Actions that omit `requires` receive no `target`.
 
 ### Running an action
 
@@ -425,8 +426,9 @@ terminal, with the dashboard's environment and, when tracing is on, the action's
 none). Its output is never read into a notice, Diagnostics, or a trace. It has 10 seconds; quitting the dashboard stops
 it.
 
-Moving the cursor, switching screens, or closing the screen after the key never changes what the action receives, and
-a key never runs an action twice.
+Moving the cursor never retargets a captured request. Before dispatch, switching or closing screens, refreshing,
+resizing, or losing sight of the full observation revokes a linked action. Once dispatched, the action receives the
+captured request exactly once, even if the selection or observation changes.
 
 One workspace operation, agent setup, service action, or plugin action runs at a time. A plugin key pressed meanwhile
 posts a notice, `Wait for the current workspace operation to finish`, and starts nothing; it is not queued. The action
@@ -443,8 +445,11 @@ request on descriptor 3 (read-only, from its start), the plugin directory as its
 environment and trace variables. It has no time limit. Ctrl+C reaches the program, not the dashboard. When the program
 ends, the dashboard comes back at the same selection, with whatever was typed meanwhile dropped, and posts the same
 notice as for a background action; a program that stops is ended and reported as failed. An interrupt sent to the
-dashboard itself ends the program and then the session, with exit 130. A missing or incompatible `requires` leaves the action unbound. Reports appear as notices when a screen opens, and Diagnostics' plugin
-inventory lists the effective keys by area and every key conflict.
+dashboard itself ends the program and then the session, with exit 130.
+
+`requires` is optional. If declared, it must name an observer in the same plugin that covers every action scope;
+otherwise the action remains unbound. Reports appear as notices when a screen opens, and the plugin inventory in
+Diagnostics lists the effective keys by area and every key conflict.
 
 ## Layouts
 
