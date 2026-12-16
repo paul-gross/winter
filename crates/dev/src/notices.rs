@@ -314,15 +314,15 @@ fn write_fixture(root: &Path, fixture: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scratch::Scratch;
-    use std::os::unix::fs::PermissionsExt;
+    use winter_workspace_test_support::TempTree;
 
     const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
-    /// A checkout under `scratch` with the pins, the configuration, and a stand-in renderer recorded as
+    /// An isolated checkout with the pins, the configuration, and a stand-in renderer recorded as
     /// bootstrapped. The stand-in runs `script` with the renderer's arguments; `$out` is its output file.
-    fn checkout(scratch: &Scratch, script: &str) -> PathBuf {
-        let root = scratch.path().to_path_buf();
+    fn checkout(script: &str) -> (TempTree, PathBuf) {
+        let tree = TempTree::new().unwrap();
+        let root = tree.workspace_dir();
         fs::write(
             root.join(PINS),
             format!("CARGO_ABOUT_VERSION=0.8.4\nCARGO_ABOUT_SHA256_X={DIGEST}\n"),
@@ -330,19 +330,18 @@ mod tests {
         .unwrap();
         fs::write(root.join(CONFIG), "").unwrap();
         fs::write(root.join(TEMPLATE), "").unwrap();
-        fs::create_dir_all(root.join(".tools/bin")).unwrap();
-        let tool = root.join(TOOL);
-        fs::write(
-            &tool,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/calls\"\n\
+        // Only the helper's copy process opens the executable for writing. A concurrent
+        // fork in another test cannot inherit a writer and cause ETXTBSY at launch.
+        tree.executable(
+            &root.join(TOOL),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"${{0%/*}}/calls\"\n\
                  while [ \"$1\" != --output-file ]; do shift; done; out=\"$2\"\n{script}\n"
             ),
         )
         .unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(root.join(TOOL_DIGEST), format!("{DIGEST}\n")).unwrap();
-        root
+        (tree, root)
     }
 
     const DEADLINE: Duration = Duration::from_secs(60);
@@ -376,13 +375,12 @@ mod tests {
 
     #[test]
     fn writing_replaces_the_file_with_the_rendering_and_repeats_unchanged() {
-        let scratch = Scratch::new("notices-write");
-        let root = checkout(&scratch, "printf 'rendered\\n' > \"$out\"");
+        let (_tree, root) = checkout("printf 'rendered\\n' > \"$out\"");
         fs::write(root.join(FILE), "old\n").unwrap();
 
-        write(&root, DEADLINE, &mut Vec::new()).unwrap();
+        write(&root, DEADLINE, &mut std::io::stderr()).unwrap();
         assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "rendered\n");
-        write(&root, DEADLINE, &mut Vec::new()).unwrap();
+        write(&root, DEADLINE, &mut std::io::stderr()).unwrap();
         assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "rendered\n");
         let calls = fs::read_to_string(root.join(".tools/bin/calls")).unwrap();
         assert!(
@@ -393,43 +391,40 @@ mod tests {
 
     #[test]
     fn a_failed_render_fails_and_leaves_the_file_as_it_was() {
-        let scratch = Scratch::new("notices-render-fails");
-        let root = checkout(&scratch, "printf 'partial\\n' > \"$out\"; exit 1");
+        let (_tree, root) = checkout("printf 'partial\\n' > \"$out\"; exit 1");
         fs::write(root.join(FILE), "old\n").unwrap();
 
-        let e = write(&root, DEADLINE, &mut Vec::new()).unwrap_err();
+        let e = write(&root, DEADLINE, &mut std::io::stderr()).unwrap_err();
         assert!(e.contains("cargo-about failed"), "{e}");
         assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "old\n");
-        let e = fresh(&root.join(TOOL), &root, DEADLINE, &mut Vec::new()).unwrap_err();
+        let e = fresh(&root.join(TOOL), &root, DEADLINE, &mut std::io::stderr()).unwrap_err();
         assert!(e.contains("cargo-about failed"), "{e}");
     }
 
     #[test]
     fn the_freshness_check_rejects_stale_and_missing_output_and_writes_nothing() {
-        let scratch = Scratch::new("notices-fresh");
-        let root = checkout(&scratch, "printf 'rendered\\n' > \"$out\"");
+        let (_tree, root) = checkout("printf 'rendered\\n' > \"$out\"");
         let tool = root.join(TOOL);
 
-        let e = fresh(&tool, &root, DEADLINE, &mut Vec::new()).unwrap_err();
+        let e = fresh(&tool, &root, DEADLINE, &mut std::io::stderr()).unwrap_err();
         assert_eq!(e, format!("{FILE} is missing; {RERUN}"));
         assert!(!root.join(FILE).exists());
 
         fs::write(root.join(FILE), "stale\n").unwrap();
-        let e = fresh(&tool, &root, DEADLINE, &mut Vec::new()).unwrap_err();
+        let e = fresh(&tool, &root, DEADLINE, &mut std::io::stderr()).unwrap_err();
         assert_eq!(e, format!("{FILE} is out of date; {RERUN}"));
         assert_eq!(fs::read_to_string(root.join(FILE)).unwrap(), "stale\n");
 
         fs::write(root.join(FILE), "rendered\n").unwrap();
-        fresh(&tool, &root, DEADLINE, &mut Vec::new()).unwrap();
+        fresh(&tool, &root, DEADLINE, &mut std::io::stderr()).unwrap();
     }
 
     #[test]
     fn a_missing_or_unpinned_renderer_is_refused_before_it_runs() {
-        let scratch = Scratch::new("notices-unpinned");
-        let root = checkout(&scratch, "printf 'rendered\\n' > \"$out\"");
+        let (_tree, root) = checkout("printf 'rendered\\n' > \"$out\"");
         fs::write(root.join(TOOL_DIGEST), "f".repeat(64)).unwrap();
 
-        let e = write(&root, DEADLINE, &mut Vec::new()).unwrap_err();
+        let e = write(&root, DEADLINE, &mut std::io::stderr()).unwrap_err();
         assert!(
             e.contains("not the version") && e.contains(BOOTSTRAP),
             "{e}"
@@ -437,7 +432,12 @@ mod tests {
         assert!(!root.join(".tools/bin/calls").exists());
 
         fs::remove_file(root.join(TOOL)).unwrap();
-        let errors = check(Path::new("/bin/true"), &root, DEADLINE, &mut Vec::new());
+        let errors = check(
+            Path::new("/bin/true"),
+            &root,
+            DEADLINE,
+            &mut std::io::stderr(),
+        );
         assert_eq!(errors, [format!("{TOOL} is not installed; {BOOTSTRAP}")]);
     }
 
@@ -455,16 +455,15 @@ mod tests {
                 Some("lists the test-only dependency"),
             ),
         ];
-        for (index, (listing, expected)) in cases.into_iter().enumerate() {
-            let scratch = Scratch::new(&format!("notices-fixture-{index}"));
-            let root = checkout(&scratch, &format!("printf -- '{listing}\\n' > \"$out\""));
+        for (listing, expected) in cases {
+            let (_tree, root) = checkout(&format!("printf -- '{listing}\\n' > \"$out\""));
 
             let result = fixture(
                 &root.join(TOOL),
                 Path::new("/bin/true"),
                 &root,
                 DEADLINE,
-                &mut Vec::new(),
+                &mut std::io::stderr(),
             );
 
             match expected {
@@ -484,18 +483,16 @@ mod tests {
 
     #[test]
     fn the_fixture_check_rejects_renders_that_differ() {
-        let scratch = Scratch::new("notices-fixture-unstable");
-        let root = checkout(
-            &scratch,
-            &format!("printf -- '- {TARGET_ONLY} 1.0.0\\n%s\\n' $$ > \"$out\""),
-        );
+        let (_tree, root) = checkout(&format!(
+            "printf -- '- {TARGET_ONLY} 1.0.0\\n%s\\n' $$ > \"$out\""
+        ));
 
         let e = fixture(
             &root.join(TOOL),
             Path::new("/bin/true"),
             &root,
             DEADLINE,
-            &mut Vec::new(),
+            &mut std::io::stderr(),
         )
         .unwrap_err();
 
@@ -504,26 +501,24 @@ mod tests {
 
     #[test]
     fn a_failed_fixture_lock_or_render_fails_the_fixture_check() {
-        let scratch = Scratch::new("notices-fixture-lock");
-        let root = checkout(&scratch, "printf 'x\\n' > \"$out\"");
+        let (_tree, root) = checkout("printf 'x\\n' > \"$out\"");
         let e = fixture(
             &root.join(TOOL),
             Path::new("/bin/false"),
             &root,
             DEADLINE,
-            &mut Vec::new(),
+            &mut std::io::stderr(),
         )
         .unwrap_err();
         assert!(e.contains("cargo generate-lockfile failed"), "{e}");
 
-        let scratch = Scratch::new("notices-fixture-render");
-        let root = checkout(&scratch, "exit 1");
+        let (_tree, root) = checkout("exit 1");
         let e = fixture(
             &root.join(TOOL),
             Path::new("/bin/true"),
             &root,
             DEADLINE,
-            &mut Vec::new(),
+            &mut std::io::stderr(),
         )
         .unwrap_err();
         assert!(
@@ -534,11 +529,15 @@ mod tests {
 
     #[test]
     fn the_check_reports_a_bad_fixture_even_when_the_file_is_fresh() {
-        let scratch = Scratch::new("notices-check-both");
-        let root = checkout(&scratch, "printf 'rendered\\n' > \"$out\"");
+        let (_tree, root) = checkout("printf 'rendered\\n' > \"$out\"");
         fs::write(root.join(FILE), "rendered\n").unwrap();
 
-        let errors = check(Path::new("/bin/true"), &root, DEADLINE, &mut Vec::new());
+        let errors = check(
+            Path::new("/bin/true"),
+            &root,
+            DEADLINE,
+            &mut std::io::stderr(),
+        );
 
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(
