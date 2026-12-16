@@ -34,15 +34,14 @@ fn processed_of(kind: WorkKind) -> usize {
     PROCESSED.with_borrow(|tickets| tickets.iter().filter(|ticket| ticket.kind == kind).count())
 }
 
-/// How many refreshes of the overview, the first screen to refresh, have been handled.
+/// How many refreshes of the overview, the screen that observes, have been handled.
 fn overviews() -> usize {
     PROCESSED.with_borrow(|tickets| {
-        let mut refreshes = tickets
-            .iter()
-            .filter(|ticket| ticket.kind == WorkKind::Refresh);
-        refreshes.next().map_or(0, |first| {
-            1 + refreshes
-                .filter(|ticket| ticket.screen == first.screen)
+        let observing = tickets.iter().find(|ticket| ticket.kind == WorkKind::Read);
+        observing.map_or(0, |read| {
+            tickets
+                .iter()
+                .filter(|ticket| ticket.kind == WorkKind::Refresh && ticket.screen == read.screen)
                 .count()
         })
     })
@@ -125,6 +124,46 @@ fn returning_while_a_native_refresh_runs_observes_only_when_it_is_accepted() {
     ]);
     rig.run(script).success();
     assert_eq!(exchanged(&rig), 2);
+}
+
+#[test]
+fn a_result_arriving_the_turn_after_another_screen_opens_observes_nothing() {
+    let tab = || {
+        Step::Key(Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers::default(),
+        })
+    };
+    for (before, open) in [(vec![tab()], enter()), (vec![], press('4'))] {
+        let rig = observed_rig();
+        let ended = Mutex::new(None);
+        let mut script = vec![
+            Step::Wait(WORKSPACE),
+            chunks(1),
+            Step::Do(Box::new(|| {
+                *locked(&ended) = Some(rig.roots.watch(roots::REFRESH_WORKSPACE));
+                rig.hold_runs.store(true, Ordering::SeqCst);
+            })),
+            Step::Pass(Duration::from_secs(31)),
+            Step::Do(Box::new(|| rig.gate.wait_reached())),
+        ];
+        script.extend(before);
+        script.extend([
+            // The refresh's result is waiting when the key that opens the screen is handled.
+            Step::Do(Box::new(|| {
+                rig.hold_runs.store(false, Ordering::SeqCst);
+                rig.gate.open();
+                let ended = locked(&ended).take().expect("a watched refresh");
+                ended.recv_timeout(GATE_DEADLINE).expect("the refresh ends");
+            })),
+            open,
+            Step::Pass(Duration::from_secs(1)),
+            Step::Key(ctrl('q')),
+        ]);
+        rig.run(script).success();
+        assert_eq!(overviews(), 2, "the second overview was handled");
+        assert_eq!(exchanged(&rig), 1);
+    }
 }
 
 #[test]

@@ -950,10 +950,36 @@ struct Roots {
     outside: Mutex<Vec<&'static str>>,
     /// The trace context every operation of a root answers as its `child_context`.
     context: Option<(String, Option<String>)>,
+    /// The next root of this name reports when the thread that opened it has ended.
+    watched: Mutex<Option<(&'static str, mpsc::Sender<()>)>>,
+}
+
+/// Reports, as its thread ends, that everything the thread did is done, its `Done` sent.
+struct ThreadEnd(mpsc::Sender<()>);
+
+impl Drop for ThreadEnd {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+thread_local! {
+    static THREAD_END: RefCell<Option<ThreadEnd>> = const { RefCell::new(None) };
 }
 
 impl Roots {
+    /// Answers a receiver told when the thread of the next root named `name` has ended.
+    fn watch(&self, name: &'static str) -> mpsc::Receiver<()> {
+        let (sender, ended) = mpsc::channel();
+        *locked(&self.watched) = Some((name, sender));
+        ended
+    }
+
     fn open(&self, name: &'static str) -> RecordedRoot<'_> {
+        let watched = locked(&self.watched).take_if(|(wanted, _)| *wanted == name);
+        if let Some((_, sender)) = watched {
+            THREAD_END.set(Some(ThreadEnd(sender)));
+        }
         let mut held = locked(&self.opened);
         held.push(RootRecord {
             name,
