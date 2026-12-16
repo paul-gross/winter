@@ -515,17 +515,7 @@ fn names_interface(prose: &str) -> bool {
     prose.split_whitespace().any(|word| {
         let path_context = matches!(
             previous.to_ascii_lowercase().as_str(),
-            "to" | "from"
-                | "at"
-                | "in"
-                | "under"
-                | "file"
-                | "path"
-                | "open"
-                | "delete"
-                | "run"
-                | "writes"
-                | "reads"
+            "file" | "path" | "filename"
         );
         previous = word;
         user_name(word, path_context)
@@ -670,11 +660,15 @@ fn has_instructions(text: &str) -> bool {
                 return false;
             }
             words.iter().enumerate().any(|(index, &verb)| {
-                let directive = index == 0
-                    || matches!(
-                        words[index - 1],
-                        "please" | "must" | "should" | "to" | "not" | "then"
-                    );
+                // An infinitive alone expresses neither obligation nor advice.
+                let directive = match &words[..index] {
+                    [] | ["please" | "then"] | ["do", "not"] => true,
+                    [.., "must" | "should"] | [.., "must" | "should", "not"] => true,
+                    [subject @ .., "need" | "needs" | "have" | "has", "to"] => !subject
+                        .iter()
+                        .any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")),
+                    _ => false,
+                };
                 directive
                     && imperative(verb)
                     && words[index + 1..]
@@ -1097,6 +1091,8 @@ mod tests {
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
             "You should replace `--old` with `--new`.",
+            "Migrate existing profiles with `--new`.",
+            "You need to migrate existing profiles with `--new`.",
             "Bump the minimum version to `2.0.0`.",
             "Reconfigure your environment.",
             "When upgrading from version 1,\nuse `--new` instead.",
@@ -1158,6 +1154,9 @@ mod tests {
             "`TODO`",
             "You can still use `--old`.",
             "Users can use `--old`.",
+            "There is no way to migrate existing profiles.",
+            "It is impossible to migrate existing profiles.",
+            "You do not need to migrate existing profiles.",
             "N/A",
             "Instructions forthcoming.",
             "Coming soon.",
@@ -1205,6 +1204,8 @@ mod tests {
             "The winter season is shorter.",
             "winter now feels warmer.",
             "Read yes/no answers more quickly.",
+            "The tool reports errors in read/write operations.",
+            "The tool reports errors from pass/fail checks.",
             "Accept pass/fail results.",
             "Read and/or write operations are faster.",
             "The service at example.com/status is faster.",
@@ -1243,6 +1244,7 @@ mod tests {
             "`env export` prints secrets only when requested.",
             "Run ./tools/check before committing.",
             "The default output is written to build/report.",
+            "The file reports/latest now includes timings.",
             "build/report now includes timings.",
             "The log is written to `var/log/workspace`.",
             "`Dockerfile` uses a new base image.",
