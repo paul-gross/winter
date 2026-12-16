@@ -532,3 +532,31 @@ fn a_personal_source_survives_a_workspace_root_that_moved() {
     );
     assert_eq!(found.recheck(&moved, source), Recheck::Current);
 }
+
+#[test]
+fn an_enabled_source_keeps_its_observers_and_a_duplicate_one_keeps_none() {
+    let observer = "[[observations]]\nid = \"mr\"\nscopes = [\"worktree\", \"environment\"]\n\
+        command = [\"program\"]\n[[observations]]\nid = \"all\"\nscopes = [\"workspace\"]\n\
+        command = [\"program\"]\n";
+    let file = format!("{HOME}/.config/winter/plugins/nvim/winter-plugin.toml");
+    let text = declaration("nvim", &[]) + observer;
+    let files = base("").with(&file, text.as_bytes());
+    let enabled = registry(&files, Some(HOME));
+    let observations = &only(&enabled).observations;
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].id, "mr");
+    assert_eq!(
+        observations[0].scopes,
+        [Scope::Worktree, Scope::Environment]
+    );
+
+    let files = workspace_plugin(files, "nvim").with(
+        GRANTS,
+        grant("/ws", "/ws/.winter/plugins/nvim", "nvim").as_bytes(),
+    );
+    let duplicated = registry(&files, Some(HOME));
+    assert_eq!(duplicated.sources().len(), 2);
+    for source in duplicated.sources() {
+        assert!(source.observations.is_empty());
+    }
+}

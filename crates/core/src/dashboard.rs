@@ -47,6 +47,11 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "overview observers plan and decode batches")
+)]
+mod observation;
 pub(crate) mod plugin_manifest;
 pub(crate) mod plugins;
 mod programs;
