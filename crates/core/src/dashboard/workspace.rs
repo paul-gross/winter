@@ -19,6 +19,7 @@ use super::widgets::{
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
+use super::decorate;
 use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
@@ -35,7 +36,6 @@ use crate::status::Probed;
 use crate::trace::roots;
 use time::OffsetDateTime;
 
-mod decorate;
 pub(super) mod operations;
 mod snow;
 pub(super) use snow::Snow;
@@ -689,36 +689,58 @@ pub(super) fn repo_table(
     focused: bool,
     rows: impl Iterator<Item = [Line<'static>; 4]>,
 ) -> (Table<'static>, usize) {
-    let mut widths = [42u16, 22, 22, 32];
+    columns_table(
+        area,
+        start,
+        focused,
+        &["Repositories", "Branch", "Status", "Latest Commit"],
+        vec![42, 22, 22, 32],
+        None,
+        rows.map(Vec::from),
+    )
+}
+
+/// The table of [`repo_table`] with the columns given. A line of the `clipped` column too wide for it ends in `…`.
+pub(super) fn columns_table(
+    area: Rect,
+    start: &mut usize,
+    focused: bool,
+    labels: &[&'static str],
+    mut widths: Vec<u16>,
+    clipped: Option<usize>,
+    rows: impl Iterator<Item = Vec<Line<'static>>>,
+) -> (Table<'static>, usize) {
+    let last = widths.len() - 1;
     let max = (0..widths.len())
         .find(|&i| widths[i..].iter().sum::<u16>() <= area.width)
-        .unwrap_or(widths.len() - 1);
+        .unwrap_or(last);
     *start = (*start).min(max);
     let first = *start;
     let mut remaining = area.width;
-    for width in &mut widths[first..3] {
+    for width in &mut widths[first..last] {
         *width = (*width).min(remaining);
         remaining -= *width;
     }
-    widths[3] = remaining;
-    let row = |lines: [Line<'static>; 4]| {
-        Row::new(
-            lines
-                .into_iter()
-                .zip(widths)
-                .skip(first)
-                .map(|(line, width)| padded(line, width)),
-        )
+    widths[last] = remaining;
+    let row = |lines: Vec<Line<'static>>| {
+        Row::new(lines.into_iter().zip(&widths).enumerate().skip(first).map(
+            |(column, (mut line, &width))| {
+                if Some(column) == clipped {
+                    clip(&mut line, usize::from(width.saturating_sub(2)));
+                }
+                padded(line, width)
+            },
+        ))
     };
     let mut table = Table::new(
         rows.map(row),
-        widths.into_iter().skip(first).map(Constraint::Length),
+        widths.iter().skip(first).copied().map(Constraint::Length),
     )
     .column_spacing(0)
     .row_highlight_style(super::PALETTE.selection_style(focused));
     if area.height > 1 {
-        let labels = ["Repositories", "Branch", "Status", "Latest Commit"];
-        table = table.header(row(labels.map(Line::from)).style(super::PALETTE.columns()));
+        let labels = labels.iter().map(|&label| Line::from(label)).collect();
+        table = table.header(row(labels).style(super::PALETTE.columns()));
     }
     (table, max)
 }

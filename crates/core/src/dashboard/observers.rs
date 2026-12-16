@@ -35,8 +35,9 @@ pub(crate) enum State {
     },
     /// Nothing to show, and nothing wrong.
     Empty,
-    /// The observation failed, or its subject is too large to send.
-    Failed,
+    /// The observation failed, or its subject is too large to send. Holds the reason the observer gave, if it
+    /// gave one.
+    Failed(Option<String>),
     /// The subject could not be read, so it was not asked about.
     Unavailable,
 }
@@ -46,7 +47,7 @@ impl State {
         let prior = match std::mem::replace(self, Self::Waiting { prior: None }) {
             Self::Spans { spans, .. } => Some(spans),
             Self::Waiting { prior } => prior,
-            Self::Empty | Self::Failed | Self::Unavailable => None,
+            Self::Empty | Self::Failed(_) | Self::Unavailable => None,
         };
         *self = Self::Waiting { prior };
     }
@@ -234,7 +235,7 @@ impl Observers {
             for subject in subjects.present {
                 let state = match &plan {
                     None => State::Unavailable,
-                    Some(plan) if plan.oversized.contains(&subject) => State::Failed,
+                    Some(plan) if plan.oversized.contains(&subject) => State::Failed(None),
                     Some(_) => before
                         .iter()
                         .position(|entry| entry.subject.as_ref() == Some(&subject))
@@ -279,10 +280,12 @@ impl Observers {
                     let state = match outcome {
                         ItemOutcome::Spans { spans, target } => State::Spans { spans, target },
                         ItemOutcome::Empty => State::Empty,
-                        ItemOutcome::Reported(_)
-                        | ItemOutcome::Missing
-                        | ItemOutcome::Duplicate
-                        | ItemOutcome::Malformed => State::Failed,
+                        ItemOutcome::Reported(reason) => {
+                            State::Failed(Some(reason).filter(|reason| !reason.is_empty()))
+                        }
+                        ItemOutcome::Missing | ItemOutcome::Duplicate | ItemOutcome::Malformed => {
+                            State::Failed(None)
+                        }
                     };
                     run.set(&subject, state);
                 }
@@ -290,7 +293,7 @@ impl Observers {
             }
             Err(error) => {
                 for subject in &observed.subjects {
-                    run.set(subject, State::Failed);
+                    run.set(subject, State::Failed(None));
                 }
                 Some(Failure {
                     location: format!(
@@ -315,7 +318,7 @@ impl Observers {
         !self.runs.is_empty()
     }
 
-    /// What each observer says at a place of the overview, as (owner id, state) in drawing order: the header of
+    /// What each observer says at a place of the snapshot, as (owner id, state) in drawing order: the header of
     /// `environment` without a repository, otherwise the worktree of `repository` in it. An observer with no
     /// subject there is left out.
     pub(crate) fn marks<'a>(

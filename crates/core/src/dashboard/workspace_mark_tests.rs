@@ -318,3 +318,127 @@ fn the_legend_explains_the_marks_while_an_observer_is_declared() {
         }
     });
 }
+
+/// A long answer only its own subject gets, so that a row showing another's is caught.
+fn owned(subject: &str) -> Value {
+    let filler = "x".repeat(100);
+    let text = match subject.len() {
+        1 => format!("#{subject}-ENV"),
+        _ => format!("#{subject}-BEGIN-{filler}-{subject}-END"),
+    };
+    json!({"spans": [{"text": text, "tone": "normal"}]})
+}
+
+/// Delivers every result to a screen the overview opened, until nothing runs.
+fn settle_on(run: &mut Run<'_, '_>, detail: &mut Box<dyn Screen>) {
+    let stack: Vec<Box<dyn Screen>> = vec![Box::new(OnStack(detail.id()))];
+    for _ in 0..2000 {
+        assert!(run.work.join().is_empty(), "worker panicked");
+        match run.done.recv_timeout(Duration::from_millis(5)) {
+            Ok(done) if run.work.accepts(&done.ticket, &stack) => {
+                detail.on_done(done, &mut run.session, &mut run.work);
+            }
+            Ok(done) => done.outcome.dropped(&mut run.session),
+            Err(_) if run.work.idle() => return,
+            Err(_) => {}
+        }
+    }
+    panic!("the work never settled");
+}
+
+fn draw_on(run: &Run<'_, '_>, detail: &mut Box<dyn Screen>, width: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, 40)).expect("terminal");
+    terminal
+        .draw(|frame| detail.render(frame, &run.session))
+        .expect("draw");
+    terminal.backend().buffer().clone()
+}
+
+/// The text of the Contributions section, its wrapped rows joined.
+fn section_text(buffer: &Buffer) -> String {
+    let lines = lines(buffer);
+    let from = lines
+        .iter()
+        .position(|line| line.trim() == "Contributions")
+        .expect("the section");
+    let to = usize::from(locate(buffer, "Commit History").1);
+    lines[from + 1..to]
+        .iter()
+        .map(|line| line.trim_start_matches([' ', '│', '┃']).trim_end())
+        .collect()
+}
+
+#[test]
+fn drilling_down_from_a_clipped_overview_shows_the_right_owners_full_text() {
+    let rig = Rig::build(&["alpha"], BOTH, &[]);
+    scripted(&rig, owned, named);
+    *locked(&rig.programs.changed) = Some("/ws/alpha/web");
+    run(&rig, |run| {
+        // The overview follows the order on disk; detail keeps the order of the launch.
+        let reordered = "main_branch = \"main\"\n\
+            [[project_repository]]\nname = \"docs\"\n\
+            [[project_repository]]\nname = \"web\"\n\
+            [[project_repository]]\nname = \"api\"\n";
+        run.rig
+            .files
+            .put("/ws/.winter/config.toml", reordered.as_bytes());
+        run.open();
+        run.settle();
+        run.screen.chosen = DashboardLayout::List;
+        run.screen.focus = Focus::Grid;
+        run.screen.grid_cursor = (1, 0);
+        let overview = draw(run, 160, 45);
+        holds(&line(&overview, "#aw-BEGIN"), &["web", "…"]);
+        assert!(!lines(&overview).join("\n").contains("-END"));
+
+        let Transition::Push(mut detail) = run.screen.on_action(
+            ActionId("worktree.open_detail"),
+            &mut run.session,
+            &mut run.work,
+        ) else {
+            panic!("detail opens");
+        };
+        run.screen.hidden(Duration::ZERO, &mut run.work);
+        detail.on_tick(Duration::ZERO, &mut run.session, &mut run.work);
+        settle_on(run, &mut detail);
+        let asked = run.rig.programs.calls_of(FIRST).len();
+
+        let b = draw_on(run, &mut detail, 100);
+        holds(
+            &line(&b, "Repositories  Alpha"),
+            &["Alpha", "alpha-p:#a-ENV"],
+        );
+        holds(&line(&b, "Status"), &["Status", "Contributions", "Latest"]);
+        for (repository, native, subject) in [
+            ("api", "·", "aa"),
+            ("web", "1 file", "aw"),
+            ("docs", "·", "ad"),
+        ] {
+            let row = line(&b, &format!("alpha-p:#{subject}-BEGIN"));
+            holds(&row, &[repository, native, "alpha-p:#", "…"]);
+        }
+        let text = section_text(&b);
+        holds(
+            &text,
+            &[
+                "alpha-p:#aw-BEGIN",
+                "-aw-END",
+                "zeta-p:#aw",
+                "environment alpha-p:#a-ENV",
+            ],
+        );
+        assert!(!text.contains("#aa") && !text.contains("#ad"), "{text}");
+
+        for (code, subject) in [(KeyCode::Up, "aa"), (KeyCode::PageDown, "ad")] {
+            let key = Key {
+                code,
+                modifiers: Modifiers::default(),
+            };
+            detail.on_key(key, &mut run.session, &mut run.work);
+            settle_on(run, &mut detail);
+            let text = section_text(&draw_on(run, &mut detail, 100));
+            holds(&text, &[&format!("-{subject}-END")]);
+        }
+        assert_eq!(run.rig.programs.calls_of(FIRST).len(), asked);
+    });
+}

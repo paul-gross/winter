@@ -8,6 +8,7 @@ use ratatui_widgets::paragraph::Paragraph;
 
 use super::super::PALETTE;
 use super::super::widgets::{content_rail, heading};
+use super::contributions;
 use super::{Pane, RepoDetail, UPSTREAM_PENDING, one_line, plain, styled};
 
 const SIDE_BY_SIDE: u16 = 76;
@@ -63,11 +64,11 @@ pub(super) fn fit(text: &str, width: usize) -> String {
     result
 }
 
-pub(super) fn section(
+pub(super) fn section<'a>(
     frame: &mut Frame<'_>,
     area: Rect,
-    title: &str,
-    suffix: Option<Span<'static>>,
+    title: &'a str,
+    suffix: impl IntoIterator<Item = Span<'a>>,
     focused: bool,
     header: u16,
 ) -> Rect {
@@ -81,7 +82,7 @@ pub(super) fn section(
 }
 
 // Table cells supply their own padding; plain text needs one space after the rail.
-fn inset(area: Rect) -> Rect {
+pub(super) fn inset(area: Rect) -> Rect {
     Rect {
         x: area.x.saturating_add(1),
         width: area.width.saturating_sub(1),
@@ -285,9 +286,11 @@ pub(super) fn draw(
     scroll: &mut usize,
     pane: Option<Pane>,
     partial: Option<Partial>,
+    observed: &[Line<'static>],
 ) -> usize {
     let area = area.inner(Margin::new(1, 0));
     let history = summary(frame, area, detail, partial);
+    let history = contributions::draw(frame, history, observed);
     let viewport = inset(section(
         frame,
         history,

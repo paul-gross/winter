@@ -237,6 +237,7 @@ impl Run<'_, '_> {
                         target: Some(_),
                     } => spans[0].text.clone(),
                     State::Waiting { prior: Some(prior) } => format!("waiting {}", prior[0].text),
+                    State::Failed(_) => "Failed".to_owned(),
                     other => format!("{other:?}"),
                 }
             })

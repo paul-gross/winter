@@ -24,16 +24,22 @@ pub(super) fn content_rail(frame: &mut Frame<'_>, area: Rect, focused: bool) -> 
     inner
 }
 
-pub(super) fn heading<'a>(title: &'a str, suffix: Option<Span<'a>>, focused: bool) -> Line<'a> {
+pub(super) fn heading<'a>(
+    title: &'a str,
+    suffix: impl IntoIterator<Item = Span<'a>>,
+    focused: bool,
+) -> Line<'a> {
     let (marker, style) = if focused {
         ("› ", super::PALETTE.accent())
     } else {
         ("  ", super::PALETTE.section())
     };
     let mut line = Line::from(vec![Span::raw(marker), Span::raw(title)]).style(style);
-    if let Some(suffix) = suffix {
-        line.push_span("  ");
-        line.push_span(suffix);
+    for (index, span) in suffix.into_iter().enumerate() {
+        if index == 0 {
+            line.push_span("  ");
+        }
+        line.push_span(span);
     }
     line.push_span("  ");
     line.centered()
