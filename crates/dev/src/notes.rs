@@ -347,20 +347,22 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: boo
     // A language can also be the subject of a new clause ("English is
     // the default"), rather than a modifier in "English locale names".
     let qualifier = isolang::Language::from_name(next).is_some()
-        && !matches!(
-            following,
-            Some(
-                "is" | "was"
-                    | "has"
-                    | "will"
-                    | "can"
-                    | "must"
-                    | "should"
-                    | "now"
-                    | "remains"
-                    | "becomes"
-            )
-        );
+        && !following.is_some_and(|word| {
+            // A language is singular. Distinguish a present-tense verb
+            // ("defaults to") from a plural noun ("locales." or "locales are").
+            let auxiliary = matches!(
+                word,
+                "is" | "was" | "has" | "will" | "can" | "must" | "should" | "now"
+            );
+            auxiliary
+                || (word.ends_with('s')
+                    && rest.next().is_some_and(|after| {
+                        !matches!(
+                            after,
+                            "are" | "were" | "have" | "and" | "or" | "in" | "for" | "from" | "with"
+                        )
+                    }))
+        });
     !initials
         || next.starts_with(char::is_lowercase)
         || (next.starts_with(char::is_uppercase)
@@ -399,14 +401,35 @@ const WORKSPACE_COMMANDS: &[&str] = &[
     "ws",
 ];
 
-// Bare command names are unambiguous in code. In prose require invocation
-// syntax or explicit executable context: "the winter release" is not a command.
+// Code formatting alone cannot distinguish a noun like "status" from a
+// command. Recognize invocations and let surrounding prose qualify bare names.
 fn inline_interface(code: &str) -> bool {
-    code.trim() == "winter"
-        || code.split_whitespace().next().is_some_and(|first| {
-            matches!(first, "cargo" | "git") || WORKSPACE_COMMANDS.contains(&first)
-        })
-        || names_interface(code)
+    let mut words = code.split_whitespace();
+    let invocation = matches!(
+        (words.next(), words.next()),
+        (Some("winter" | "winter-workspace"), None)
+            | (
+                Some("env"),
+                Some("clean" | "create" | "destroy" | "export" | "list" | "reset" | "show"),
+            )
+            | (Some("repo"), Some("add" | "list" | "remove"))
+            | (
+                Some("service"),
+                Some("down" | "logs" | "restart" | "status" | "up")
+            )
+            | (Some("standalone"), Some("freeze" | "update"))
+            | (
+                Some("inspect"),
+                Some("agents" | "dependencies" | "fingerprint" | "path" | "worktrees"),
+            )
+            | (Some("provision"), Some("clean"))
+            | (Some("cargo"), Some("build" | "dev" | "check" | "test"))
+            | (
+                Some("git"),
+                Some("clone" | "fetch" | "status" | "pull" | "push")
+            )
+    );
+    invocation || names_interface(code)
 }
 
 // Also accept the program as the subject of a CLI action ("winter now
@@ -441,16 +464,16 @@ fn names_interface(prose: &str) -> bool {
         .peekable();
     let mut previous = None;
     while let Some(word) = words.next() {
-        if word == "winter"
+        if (word == "winter" || WORKSPACE_COMMANDS.contains(&word))
             && (previous.is_some_and(|prev: &str| {
                 matches!(
                     prev.to_ascii_lowercase().as_str(),
                     "run" | "running" | "invoke" | "invoking" | "executable" | "command" | "binary"
                 )
             }) || words.peek().is_some_and(|next| {
-                WORKSPACE_COMMANDS.contains(next)
+                (word == "winter" && WORKSPACE_COMMANDS.contains(next))
                     || matches!(*next, "command" | "executable" | "binary" | "CLI")
-            }) || cli_action(words.clone()))
+            }) || (word == "winter" && cli_action(words.clone())))
         {
             return true;
         }
@@ -529,37 +552,43 @@ fn file_name(name: &str) -> bool {
         || !psl::suffix(lower.as_bytes()).is_some_and(|suffix| suffix.is_known())
 }
 
-// Judge the complete prose, not separate Markdown events: a negation or
-// deferral may be separated from its object by emphasis or a line break.
+// Require a direction and its target, rather than accepting arbitrary prose
+// that happens not to include a known placeholder. Inline examples supply
+// targets but never supply the instruction itself.
 fn has_instructions(text: &str) -> bool {
-    text.split(['.', '!', '?', ';', '\n']).any(|sentence| {
-        let words = sentence.to_ascii_lowercase();
-        let mut words = words
-            .split_whitespace()
-            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
-            .filter(|word| word.contains(char::is_alphabetic));
-        let Some(first) = words.next() else {
-            return false;
-        };
-        if matches!(
-            first,
-            "todo" | "tbd" | "fixme" | "xxx" | "placeholder" | "none" | "n/a"
-        ) {
-            return false;
-        }
-        // A sentence composed entirely of words about absent or future
-        // instructions supplies no action. A real instruction can still
-        // contain those words ("Do not run the migration again").
-        const META: &str = "a an the are is will be been has have to for of this that in as yet still
-            currently at time please more instructions guidance steps details documentation information
-            directions migration upgrade action actions changes required needed necessary no not nothing
-            none missing unavailable forthcoming pending later soon follow coming provided available
-            added published tbd todo";
-        if matches!(first, "upgrade" | "follow") && words.clone().next().is_some_and(|word| matches!(word, "to" | "the" | "these")) {
-            return true;
-        }
-        std::iter::once(first).chain(words).any(|word| !META.split_whitespace().any(|meta| meta == word))
-    })
+    const ACTIONS: &str = "accept adapt add adjust allow apply back build call change check choose clean clear
+        configure connect convert copy create delete disable disconnect download drop edit enable ensure enter
+        export follow generate handle import include install invoke keep launch load make migrate modify move open
+        pass pin point provide read rebuild reconfigure recreate regenerate reinstall reload remove rename replace rerun
+        reset restart restore review rewrite rotate run save select set specify start stop store substitute switch
+        take turn uninstall update upgrade use verify write";
+    const FUNCTION_WORDS: &str =
+        "a an the your their this these those it to from into for of on in with by
+        at and or as instead now please not only";
+    let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
+    text.to_ascii_lowercase()
+        .split(['.', '!', '?', ';', '\n'])
+        .any(|sentence| {
+            let words: Vec<_> = sentence
+                .split_whitespace()
+                .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+                .filter(|word| !word.is_empty())
+                .collect();
+            words.iter().enumerate().any(|(index, &verb)| {
+                let prefix = &words[..index];
+                let directive = prefix.is_empty()
+                    || matches!(
+                        prefix.last(),
+                        Some(&"please" | &"must" | &"should" | &"to" | &"not" | &"can" | &"then")
+                    );
+                directive
+                    && contains(ACTIONS, verb)
+                    && words[index + 1..].iter().any(|word| {
+                        !contains(FUNCTION_WORDS, word)
+                            && !matches!(*word, "todo" | "tbd" | "placeholder")
+                    })
+            })
+        })
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
@@ -602,9 +631,14 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             Event::Code(name) if sections.is_empty() => {
                 // Preserve the boundary without counting an example alone as a sentence.
                 preamble.inline_name |= inline_interface(&name);
-                preamble.prose.push('\u{fffc}');
+                if WORKSPACE_COMMANDS.contains(&name.as_ref()) {
+                    preamble.prose.push_str(&name);
+                } else {
+                    preamble.prose.push('\u{fffc}');
+                }
             }
             Event::Text(_)
+            | Event::Code(_)
             | Event::SoftBreak
             | Event::HardBreak
             | Event::End(TagEnd::Paragraph)
@@ -615,6 +649,15 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             {
                 match event {
                     Event::Text(text) => section.prose.push_str(&text),
+                    Event::Code(code)
+                        if code.contains(char::is_alphanumeric)
+                            && !matches!(
+                                code.trim().to_ascii_lowercase().as_str(),
+                                "todo" | "tbd" | "placeholder"
+                            ) =>
+                    {
+                        section.prose.push_str(" argument ");
+                    }
                     Event::End(TagEnd::Paragraph) => section.prose.push('\n'),
                     _ => section.prose.push(' '),
                 }
@@ -817,6 +860,8 @@ mod tests {
             ("\n\n", "configuration is validated."),
             (" ", "Validation runs automatically."),
             (" ", "English is the default."),
+            (" ", "English defaults to UTF-8."),
+            (" ", "Spanish falls back to English."),
             (" ", "Spanish remains available."),
         ] {
             let three = format!(
@@ -917,6 +962,11 @@ mod tests {
             "No instructions provided.",
             "No **instructions**\nprovided.",
             "Migration steps will follow.",
+            "This section intentionally left blank.",
+            "Upgrade to.",
+            "Upgrade to `TODO`.",
+            "Switch to `...`.",
+            "Use.",
         ] {
             let note =
                 format!("---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\n{example}");
@@ -932,6 +982,11 @@ mod tests {
         assert_eq!(run(&[(PENDING, switch)], 0), "");
         let version = switch.replace("Switch to `--new`", "Upgrade to `2.0.0`");
         assert_eq!(run(&[(PENDING, &version)], 0), "");
+        let modal = switch.replace(
+            "Switch to `--new`",
+            "Scripts that compare the version string to `X.Y.Z` must accept a prerelease suffix",
+        );
+        assert_eq!(run(&[(PENDING, &modal)], 0), "");
     }
 
     #[test]
@@ -949,6 +1004,8 @@ mod tests {
             "Read and/or write operations are faster.",
             "The service at example.com/status is faster.",
             "Things are `better`.",
+            "We improved the `status` of the project.",
+            "The `service` is faster.",
             "The U.S. and Canada have improved results.",
             "Things changed. <!-- `winter` -->\n\n## Upgrade\nRun `winter`.",
             "Things changed.\n\n```\nwinter --help\n```",
@@ -970,6 +1027,8 @@ mod tests {
             "Run winter to see the new defaults.",
             "The winter env command shows the active workspace.",
             "winter env prints the current environment.",
+            "`winter status` shows the current workspace.",
+            "Run `status` to check the current workspace.",
             "Use --verbose to see details.",
             "The format of config.toml changed.",
             "The Makefile now checks that the toolchain is installed.",
@@ -1009,7 +1068,7 @@ mod tests {
             ),
             (
                 "kind: added\nbreaking: true",
-                "`winter` changed.\n## Upgrade\nAct.",
+                "`winter` changed.\n## Upgrade\nUse `--new`.",
                 "only allowed on changed or removed",
             ),
             ("kind: security", "<!-- TODO -->", "empty body"),
@@ -1020,7 +1079,7 @@ mod tests {
             ),
             (
                 "kind: fixed",
-                "`winter` changed.\n## Upgrade\nDo.\n## Upgrade\nAgain.",
+                "`winter` changed.\n## Upgrade\nUse `--new`.\n## Upgrade\nRun it again.",
                 "heading `## Upgrade`",
             ),
             (
@@ -1034,7 +1093,7 @@ mod tests {
                 "`winter` changed.\n## Upgrade\n<!-- TODO -->",
                 "empty `## Upgrade`",
             ),
-            ("kind: removed", "## Upgrade\nAct.", "empty body"),
+            ("kind: removed", "## Upgrade\nUse `--new`.", "empty body"),
         ] {
             let note = format!("---\n{fields}\n---\n{body}");
             let report = run(&[(PENDING, &note)], 1);

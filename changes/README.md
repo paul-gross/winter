@@ -26,12 +26,14 @@ interface. Mark breaking changes explicitly.
 Describe what users can now do in one to three sentences, naming the command, flag or file they know.
 Use a full command such as `winter env`, a flag such as `--verbose`, or a filename such as `config.toml`
 or `Makefile`. For the executable alone, use backticks around `winter` or call it the winter executable.
+Give the full invocation for a subcommand, or identify it explicitly, as in “Run `status`”.
 For an unusual extensionless filename, give its path, such as
 `./tools/check`. Use a path also when a filename looks like a hostname, for example `./example.com`.
 Examples in fenced blocks and text under `## Upgrade` do not count toward the description.
 
-For any breaking change or removal, add `## Upgrade` and tell users what to do in prose. Images, placeholders
-and code examples alone do not supply instructions. No other heading is allowed.
+For any breaking change or removal, add `## Upgrade` and give a concrete action and its target, such as
+“Switch to `--new`.” Images, placeholders and code examples alone do not supply instructions.
+No other heading is allowed.
 
 Released notes live in `changes/X.Y.Z/` with a matching `## X.Y.Z` section in the [changelog](../CHANGELOG.md).
 Correct their prose when necessary, but keep their ids, directories and frontmatter and never delete them.
