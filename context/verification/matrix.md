@@ -63,7 +63,7 @@ run's process group survives. Started with SIGINT ignored, the binary does not r
 ### `workspace:manual-dashboard`
 
 Use `dashboard` on a real terminal. Use it when changing the dashboard's session loop, screens, keys, footer, keymap,
-plugin sources, grants, the plugin inventory or plugin keys, the terminal handoff of a `terminal` plugin action
+plugin sources, grants, the plugin inventory or plugin keys, plugin observers, the terminal handoff of a `terminal` plugin action
 (`crates/core/src/dashboard/action.rs`, the program adapter's terminal launch), `crates/cli/src/terminal.rs`, or the
 dashboard topic. Its unit tests drive the loop over a scripted terminal; only a real one shows rendering, raw mode, the
 foreground group, and the terminal being restored.
