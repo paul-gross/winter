@@ -608,6 +608,20 @@ impl Dashboard<'_, '_, '_> {
             }
             Transition::Pop | Transition::Quit => self.quit = true,
         }
+        self.sync_visibility();
+    }
+
+    /// Tells every screen whether it is the active one, so that a screen just hidden has cancelled its work before
+    /// any result of it is handled.
+    fn sync_visibility(&mut self) {
+        let now = self.session.clock.monotonic();
+        for (index, screen) in self.stack.iter_mut().enumerate() {
+            if index == self.active {
+                screen.shown(now, &mut self.work);
+            } else {
+                screen.hidden(now, &mut self.work);
+            }
+        }
     }
 
     fn select(&mut self, tab: Tab) {
@@ -923,10 +937,10 @@ pub(crate) trait Screen {
         work: &mut Work<'_, '_>,
     ) -> Transition;
 
-    /// Called each loop turn before `on_tick` while another screen is the active one.
+    /// Called while another screen is the active one: after each transition, and each loop turn before `on_tick`.
     fn hidden(&mut self, _now: Duration, _work: &mut Work<'_, '_>) {}
 
-    /// Called each loop turn before `on_tick` while this screen is the active one.
+    /// Called while this screen is the active one: after each transition, and each loop turn before `on_tick`.
     fn shown(&mut self, _now: Duration, _work: &mut Work<'_, '_>) {}
 
     /// Called once per loop turn with the session clock, for polls, countdowns, and spinners.
