@@ -71,10 +71,13 @@ something to show. Run the dashboard in a pane of a private tmux server: set `TM
 unset `TMUX`, and start the server with `-L <name> -f /dev/null`. Drive it with `send-keys`, `resize-window`, and
 `paste-buffer -p`; observe it with `capture-pane -p`, `#{alternate_on}`, `#{mouse_any_flag}`, and `stty -g` in the pane
 before and after. A person can `attach` to that server to click and look. Set `HOME` inside the scratch directory, so
-personal plugins and grants come from it.
+personal plugins and grants come from it. To check a background child, install a personal plugin under that `HOME`
+whose `/bin/sh` stand-in appends its session id (`ps -o sid=` of its own pid) and whether `/dev/tty` opens to an evidence
+file in the scratch directory, and record the dashboard's own session id (pane pid → `ps -o sid=`) first.
 
 **Success.** Each screen and key does what the footer and `context dashboard` say, quitting or Ctrl-C leaves the pane's
-terminal modes as they were, and no process of the run remains once the servers are killed.
+terminal modes as they were, and no process of the run remains once the servers are killed. A background child's
+evidence shows a session id different from the dashboard's and a failed `/dev/tty` open.
 
 ### `workspace:manual-tmux`
 
