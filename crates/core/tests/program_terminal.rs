@@ -69,6 +69,27 @@ fn marks() -> io::Result<()> {
     .map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
 }
 
+/// Lists the stand-in shell's descriptors into `listing`. A child shell does the listing and its redirection, since
+/// a shell may park the stream it redirects on a further descriptor of its own.
+const LIST_DESCRIPTORS: &str = "/bin/sh -c 'ls -l /proc/$1/fd > listing' list $$; :";
+
+/// The descriptors the stand-in listed in `listing`, less the one its shell reads the script through: which number
+/// that takes is the shell's choice, so it is known by what it links to.
+fn childs_descriptors(cwd: &Path) -> Vec<u32> {
+    let listing = std::fs::read_to_string(cwd.join("listing")).expect("listing");
+    let mut descriptors: Vec<u32> = listing
+        .lines()
+        .filter_map(|line| line.split_once(" -> "))
+        .filter(|(_, target)| !target.ends_with("/tmp/plugin"))
+        .map(|(entry, _)| {
+            let number = entry.split_whitespace().next_back().expect("descriptor");
+            number.parse().expect("descriptor number")
+        })
+        .collect();
+    descriptors.sort_unstable();
+    descriptors
+}
+
 /// The files a launch is given: what the child reads on stdin, and where its stdout and stderr go.
 struct Stdio {
     cwd: PathBuf,
@@ -177,8 +198,9 @@ case!(
             &tree,
             &programs,
             &cwd,
-            "read line; echo \"got $line\"; echo to-stderr >&2; cat <&3 > request-copy; \
-             ls /proc/$$/fd | grep -v '^255$' > fds",
+            &format!(
+                "read line; echo \"got $line\"; echo to-stderr >&2; cat <&3 > request-copy; {LIST_DESCRIPTORS}"
+            ),
             claims_nothing,
         );
 
@@ -187,7 +209,7 @@ case!(
         assert_eq!(read("stdout"), "got typed\n");
         assert_eq!(read("stderr"), "to-stderr\n");
         assert_eq!(read("request-copy"), "{\"kind\":\"action\"}\n");
-        assert_eq!(read("fds"), "0\n1\n2\n3\n");
+        assert_eq!(childs_descriptors(&cwd), [0, 1, 2, 3]);
     }
 );
 
@@ -200,19 +222,10 @@ case!(
         let held = rustix::io::fcntl_dupfd_cloexec(std::io::stdout(), 10).expect("duplicate");
         rustix::io::fcntl_setfd(&held, rustix::io::FdFlags::empty()).expect("clear close-on-exec");
         assert!(held.as_raw_fd() > 3, "the held descriptor sits above 3");
-        let outcome = run(
-            &tree,
-            &programs,
-            &cwd,
-            "ls /proc/$$/fd | grep -v '^255$' > fds",
-            claims_nothing,
-        );
+        let outcome = run(&tree, &programs, &cwd, LIST_DESCRIPTORS, claims_nothing);
 
         assert_eq!(outcome, ExchangeOutcome::Success);
-        assert_eq!(
-            std::fs::read_to_string(cwd.join("fds")).expect("fds"),
-            "0\n1\n2\n3\n"
-        );
+        assert_eq!(childs_descriptors(&cwd), [0, 1, 2, 3]);
         drop(held);
     }
 );
