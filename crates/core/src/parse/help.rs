@@ -22,7 +22,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
     ),
 ];
 
-const TRACING_NOTICE: &str = "WINTER_OTEL_EXPORTER_OTLP_ENDPOINT makes a command send a trace span; README.md says what is sent.";
+const TRACING_NOTICE: &str = "WINTER_OTEL_EXPORTER_OTLP_ENDPOINT makes a command send a trace span; 'context tracing' says what.";
 
 /// Replaces clap's one root command list with the categorized list of commands actually discovered.
 /// Commands without a category remain visible under `Commands`.

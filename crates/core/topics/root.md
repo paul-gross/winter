@@ -35,3 +35,6 @@ guidance or `winter-workspace context context` for how to read and cite topics.
 - Read `winter-workspace context doctor` to check the workspace and report each result.
 - Read `winter-workspace context dashboard` for the terminal overview and its shortcuts.
 - Read `winter-workspace context lint` to run checks over projects, environments, or changed files.
+- Read `winter-workspace context exit-codes` for what each exit code and an interrupt mean.
+- Read `winter-workspace context logging` for log records and the `-v` and `WINTER_LOG_LEVEL` switches.
+- Read `winter-workspace context tracing` for what a command sends when tracing is on.

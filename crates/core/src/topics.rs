@@ -54,6 +54,17 @@ pub(crate) fn dashboard_plugin_example(language: &str) -> &'static str {
     block.split_once("\n```\n").unwrap().0
 }
 
+/// The first fenced block of `language` in the dashboard topic's linked observer example.
+#[cfg(test)]
+pub(crate) fn dashboard_gitlab_example(language: &str) -> &'static str {
+    let topic = find("dashboard").unwrap().text;
+    let (_, section) = topic
+        .split_once("\n### A GitLab-style observer and action\n")
+        .unwrap();
+    let (_, block) = section.split_once(&format!("\n```{language}\n")).unwrap();
+    block.split_once("\n```\n").unwrap().0
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

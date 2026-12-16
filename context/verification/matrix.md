@@ -158,6 +158,24 @@ It succeeds when:
   workspace's plugins are absent.
 - `q` ends the dashboard with exit 0, the pane's modes are as before, and no process of the run remains.
 
+**Linked observation exercise.** Run this for changes to observers, linked actions, or their topic. In the scratch
+workspace create one environment with two present project worktrees. Install a personal `gitlab` plugin as in the
+dashboard topic, with both environment and worktree observer scopes and a worktree `m` action requiring `mr`. Its local
+observer reads the request and returns one result for each ref: a header span, and styled `!482` and `!517` worktree
+spans with distinct synthetic identifier targets. Give one span a long suffix for clipping. A second personal plugin
+observer exits nonzero. Neither stand-in contacts a network; the action appends only the target identifier to an evidence
+file, never opens a URL. Keep the evidence file outside the worktrees, in the scratch directory.
+
+Capture the overview header and both styled cells, including the failing peer's mark, then open environment detail and
+capture its header, Contributions column and full selected text. Capture a narrow frame showing the ellipsis. Press `m`
+on a fully visible observation and check that the matching identifier alone is appended; on a clipped observation it
+must not append until its full text is visible in detail. Return to the overview, select an unclipped worktree cell,
+and press `m` to confirm its identifier is appended. Temporarily make the scratch `.winter/state.toml` invalid, press
+`r` on the overview, and wait for its failed-refresh notice or stale indication. Press `m` and check the old target
+is not appended. Restore the state, press `r`, wait for the fresh observation to appear in full, and check `m` appends
+its identifier again. Navigate while observers run, quit, and compare terminal modes and
+alternate-screen state with the pre-launch values. Capture styled frames with `capture-pane -e` as well as plain text.
+
 ### `workspace:manual-tmux`
 
 Run services under a real tmux server. Use it when changing the tmux provider, the capture writer (`log_writer.rs`), or

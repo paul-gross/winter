@@ -279,7 +279,7 @@ fn note_rules(text: &str) -> Vec<String> {
 struct Section<'a> {
     heading: &'a str,
     nested: bool,
-    content: bool,
+    prose: String,
 }
 
 #[derive(Default)]
@@ -343,14 +343,30 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: boo
     if ENGLISH.next_word_is_sentence_starter(next) || next.starts_with('\u{fffc}') {
         return false;
     }
+    let following = rest.next();
+    // A language can also be the subject of a new clause ("English is
+    // the default"), rather than a modifier in "English locale names".
+    let qualifier = isolang::Language::from_name(next).is_some()
+        && !matches!(
+            following,
+            Some(
+                "is" | "was"
+                    | "has"
+                    | "will"
+                    | "can"
+                    | "must"
+                    | "should"
+                    | "now"
+                    | "remains"
+                    | "becomes"
+            )
+        );
     !initials
         || next.starts_with(char::is_lowercase)
         || (next.starts_with(char::is_uppercase)
             && (next.ends_with(['.', ',', ';', ':', '!', '?'])
-                || isolang::Language::from_name(next).is_some()
-                || rest
-                    .next()
-                    .is_some_and(|word| word.starts_with(char::is_uppercase))))
+                || qualifier
+                || following.is_some_and(|word| word.starts_with(char::is_uppercase))))
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -463,13 +479,9 @@ fn user_name(word: &str) -> bool {
         return false;
     }
     let name = word.trim_end_matches('.');
-    let path = ["./", "../", "/"].iter().any(|prefix| {
-        name.strip_prefix(prefix)
-            .is_some_and(|rest| !rest.is_empty())
-    });
     name == "winter-workspace"
         || FILES.contains(&name)
-        || path
+        || file_path(name)
         || name
             .strip_prefix("--")
             .is_some_and(|flag| flag.starts_with(char::is_alphanumeric))
@@ -479,18 +491,37 @@ fn user_name(word: &str) -> bool {
         || file_name(name)
 }
 
+fn file_path(name: &str) -> bool {
+    let Some((first, rest)) = name.split_once('/') else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.ends_with('/') {
+        return false;
+    }
+    if matches!(first, "" | "." | ".." | "~") {
+        return true;
+    }
+    // A relative path needs no ./ prefix. Exclude bare hosts with a URL
+    // path and common slash-separated prose.
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "and/or" | "n/a" | "i/o" | "a/b"
+    ) && first.contains(char::is_alphanumeric)
+        && rest.contains(char::is_alphabetic)
+        && (!first.contains('.') || file_name(first))
+}
+
 // Bare DNS names and filenames overlap. Prefer a known public suffix as a
 // hostname, except for common source extensions that also happen to be TLDs.
 fn file_name(name: &str) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    if !ext.starts_with(char::is_alphabetic) || name.contains('@') {
+    if !ext.starts_with(char::is_alphabetic) || name.contains(['@', '/']) {
         return false;
     }
     let lower = name.to_ascii_lowercase();
     stem.is_empty()
-        || name.contains('/')
         || matches!(
             ext.to_ascii_lowercase().as_str(),
             "md" | "rs" | "sh" | "py" | "js" | "ts" | "go" | "java" | "zip"
@@ -498,15 +529,36 @@ fn file_name(name: &str) -> bool {
         || !psl::suffix(lower.as_bytes()).is_some_and(|suffix| suffix.is_known())
 }
 
-// Examples and markup can accompany migration prose, but cannot replace it.
+// Judge the complete prose, not separate Markdown events: a negation or
+// deferral may be separated from its object by emphasis or a line break.
 fn has_instructions(text: &str) -> bool {
-    text.split_whitespace().any(|word| {
-        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-        word.contains(char::is_alphabetic)
-            && !matches!(
-                word.to_ascii_lowercase().as_str(),
-                "todo" | "tbd" | "fixme" | "xxx" | "placeholder" | "none" | "n/a"
-            )
+    text.split(['.', '!', '?', ';', '\n']).any(|sentence| {
+        let words = sentence.to_ascii_lowercase();
+        let mut words = words
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+            .filter(|word| word.contains(char::is_alphabetic));
+        let Some(first) = words.next() else {
+            return false;
+        };
+        if matches!(
+            first,
+            "todo" | "tbd" | "fixme" | "xxx" | "placeholder" | "none" | "n/a"
+        ) {
+            return false;
+        }
+        // A sentence composed entirely of words about absent or future
+        // instructions supplies no action. A real instruction can still
+        // contain those words ("Do not run the migration again").
+        const META: &str = "a an the are is will be been has have to for of this that in as yet still
+            currently at time please more instructions guidance steps details documentation information
+            directions migration upgrade action actions changes required needed necessary no not nothing
+            none missing unavailable forthcoming pending later soon follow coming provided available
+            added published tbd todo";
+        if matches!(first, "upgrade" | "follow") && words.clone().next().is_some_and(|word| matches!(word, "to" | "the" | "these")) {
+            return true;
+        }
+        std::iter::once(first).chain(words).any(|word| !META.split_whitespace().any(|meta| meta == word))
     })
 }
 
@@ -534,7 +586,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                 sections.push(Section {
                     heading: markdown[range].trim(),
                     nested: containers != 0,
-                    content: false,
+                    prose: String::new(),
                 });
             }
             Event::End(TagEnd::Heading(_)) => open = false,
@@ -552,9 +604,19 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                 preamble.inline_name |= inline_interface(&name);
                 preamble.prose.push('\u{fffc}');
             }
-            Event::Text(text) if !open && !code_block && has_instructions(&text) => {
-                if let Some(section) = sections.last_mut() {
-                    section.content = true;
+            Event::Text(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(TagEnd::Paragraph)
+                if !open
+                    && !code_block
+                    && let Some(section) = sections.last_mut()
+                    && section.heading == "## Upgrade" =>
+            {
+                match event {
+                    Event::Text(text) => section.prose.push_str(&text),
+                    Event::End(TagEnd::Paragraph) => section.prose.push('\n'),
+                    _ => section.prose.push(' '),
                 }
             }
             _ => (),
@@ -606,7 +668,7 @@ impl Body {
         for section in sections {
             let is_upgrade = !section.nested && section.heading == "## Upgrade";
             if is_upgrade && body.upgrade.is_none() {
-                body.upgrade = Some(section.content);
+                body.upgrade = Some(has_instructions(&section.prose));
             } else {
                 body.other_headings.push(section.heading.to_owned());
             }
@@ -754,6 +816,8 @@ mod tests {
             ("\n\n", "Configuration is validated."),
             ("\n\n", "configuration is validated."),
             (" ", "Validation runs automatically."),
+            (" ", "English is the default."),
+            (" ", "Spanish remains available."),
         ] {
             let three = format!(
                 "---\nkind: added\n---\n\n`winter` now accepts profile names for the U.S.{separator}{second} Existing profiles still work."
@@ -779,6 +843,7 @@ mod tests {
             "`winter` now recognizes U.S. English locale names. It preserves existing overrides. It reports unsupported locales.",
             "`winter` reads U.K. English configuration files. It validates entries. It reports errors.",
             "`winter` supports U.S. English locales. It validates entries. It reports errors.",
+            "`winter` accepts U.S. English locale names. It validates entries. It reports errors.",
             "`winter` now accepts profile names for the U.S. Virgin Islands. It also validates their configuration. It keeps the same exit code.",
             "`winter` now accepts profile names for the U.S. It also validates their configuration. It keeps the same exit code.",
             "`winter` recognizes U.K. English. It selects the locale. It preserves overrides.",
@@ -846,6 +911,12 @@ mod tests {
             "**TBD**",
             "`TODO`",
             "N/A",
+            "Instructions forthcoming.",
+            "Coming soon.",
+            "No action required.",
+            "No instructions provided.",
+            "No **instructions**\nprovided.",
+            "Migration steps will follow.",
         ] {
             let note =
                 format!("---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\n{example}");
@@ -856,6 +927,11 @@ mod tests {
         }
         let written = "---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\nUse `--new` instead:\n\n```sh\nwinter env --new\n```";
         assert_eq!(run(&[(PENDING, written)], 0), "");
+        let switch =
+            "---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\nSwitch to `--new`.";
+        assert_eq!(run(&[(PENDING, switch)], 0), "");
+        let version = switch.replace("Switch to `--new`", "Upgrade to `2.0.0`");
+        assert_eq!(run(&[(PENDING, &version)], 0), "");
     }
 
     #[test]
@@ -870,6 +946,8 @@ mod tests {
             "The winter release is faster.",
             "The winter season is shorter.",
             "winter now feels warmer.",
+            "Read and/or write operations are faster.",
+            "The service at example.com/status is faster.",
             "Things are `better`.",
             "The U.S. and Canada have improved results.",
             "Things changed. <!-- `winter` -->\n\n## Upgrade\nRun `winter`.",
@@ -897,6 +975,8 @@ mod tests {
             "The Makefile now checks that the toolchain is installed.",
             "`env export` prints secrets only when requested.",
             "Run ./tools/check before committing.",
+            "The default output is written to build/report.",
+            "The log is written to `var/log/workspace`.",
             "`Dockerfile` uses a new base image.",
             "`winter` now shows results for the U.S. and Canada. It also prints totals. It keeps the same exit code.",
             "Use `--all` in the U.K. and Ireland. It prints totals. It includes taxes.",

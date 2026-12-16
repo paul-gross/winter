@@ -1,3 +1,3 @@
 # Changelog
 
-See the [Workspace README](README.md#building) for instructions on building the binary from source.
+See the [Workspace installation instructions](README.md#-installation).

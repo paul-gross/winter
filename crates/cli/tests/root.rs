@@ -207,9 +207,9 @@ fn help_is_the_same_bytes_at_every_terminal_width_and_no_line_is_longer_than_100
 }
 
 #[test]
-fn the_root_help_alone_ends_with_the_line_that_names_the_tracing_variable_and_the_readme() {
+fn the_root_help_alone_ends_with_the_line_that_names_the_tracing_variable_and_its_topic() {
     let names_both = |line: &str| {
-        line.contains("WINTER_OTEL_EXPORTER_OTLP_ENDPOINT") && line.contains("README.md")
+        line.contains("WINTER_OTEL_EXPORTER_OTLP_ENDPOINT") && line.contains("context tracing")
     };
 
     let (help, _, _) = run(&["--help"]);
@@ -235,7 +235,7 @@ fn the_root_help_alone_ends_with_the_line_that_names_the_tracing_variable_and_th
         assert_eq!(exit, Exit::Code(0), "{args:?}");
         assert_eq!(stderr, "", "{args:?}");
         assert!(stdout.contains("env"), "{args:?}: {stdout}");
-        for word in ["WINTER_OTEL_EXPORTER_OTLP_ENDPOINT", "README.md"] {
+        for word in ["WINTER_OTEL_EXPORTER_OTLP_ENDPOINT", "context tracing"] {
             assert!(!stdout.contains(word), "{args:?}: {word}: {stdout}");
         }
     }

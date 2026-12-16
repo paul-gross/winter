@@ -16,8 +16,9 @@ environment that does not exist is refused before anything is written. Quote a g
 
 For the branch each worktree has checked out: `branch.<name>.remote=origin` and
 `branch.<name>.merge=refs/heads/FEATURE_BRANCH`, then `push.default=upstream` in the repository, so that a plain `git
-push` reaches the branch. A detached worktree gets the settings of the branch named as its environment, stays detached,
-and is warned about.
+push` reaches the branch. That setting goes to the repository's shared configuration, which the source checkout and the
+worktrees of every environment read. A detached worktree gets the settings of the branch named as its environment, stays
+detached, and is warned about; a plain `git push` from it fails until that branch is checked out.
 
 A pinned worktree is never connected; it is listed as skipped. A matched worktree that is missing on disk, or is no git
 repository, is warned about and left out.
