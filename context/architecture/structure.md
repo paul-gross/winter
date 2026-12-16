@@ -173,7 +173,8 @@ policy is pure data in `dashboard/work/oneshot.rs`; `Work` owns the threads.
 
 A terminal action's worker holds the action slot but never lends the terminal: it validates under the action's root,
 hands the ready launch to the event loop, and waits for the loop's report. The loop alone lends the terminal, runs the
-child on its own thread through the program port with the session's interrupts, takes the terminal back, clears the
+child through the program port with the session's interrupts, on the loop's own thread, so the loop is suspended
+for the child's life while the worker holds the action slot; it takes the terminal back, clears the
 held keys and the drawn frame, and replies. The worker's wait ends on that reply, on the loop dropping the launch, or
 on the dashboard's stop, so it never blocks the join; the loop launches nothing once it is quitting. A terminal that
 cannot be taken back ends the session with the terminal's error.

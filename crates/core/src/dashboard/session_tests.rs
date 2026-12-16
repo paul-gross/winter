@@ -690,6 +690,8 @@ enum Fault {
     DrawFails,
     /// Every reclaim of the terminal fails.
     ReclaimFails,
+    /// Every lend of the terminal fails.
+    LendFails,
 }
 
 /// What the terminal of a session recorded.
@@ -724,7 +726,7 @@ impl OpenTerminal for Opener<'_> {
         match self.fault {
             Fault::NoTerminal => return Err(OpenError::NoTerminal),
             Fault::OpenFails => return Err(OpenError::Io(io::Error::other("no raw mode"))),
-            Fault::None | Fault::DrawFails | Fault::ReclaimFails => {}
+            Fault::None | Fault::DrawFails | Fault::ReclaimFails | Fault::LendFails => {}
         }
         locked(&self.seen).opened = true;
         self.events.note("open");
@@ -854,6 +856,7 @@ impl Terminal for Scripted<'_, '_> {
     fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
         self.opener.events.note("lend");
         locked(&self.opener.events.lent).push(request.to_vec());
+        self.inner.lend_fails = self.opener.fault == Fault::LendFails;
         self.inner.lend(request)
     }
 

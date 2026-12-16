@@ -522,6 +522,33 @@ fn a_failed_terminal_program_is_an_error_notice_and_a_history_record() {
 }
 
 #[test]
+fn a_terminal_that_cannot_be_lent_is_an_error_notice_and_a_history_record_and_launches_nothing() {
+    let mut rig = probe_rig();
+    rig.fault = Fault::LendFails;
+    let mut script = on_the_worktree();
+    script.extend([
+        press('T'),
+        Step::Wait("could not be started"),
+        press('4'),
+        Step::Wait("Plugin probe"),
+        Step::Snap,
+        press('q'),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    let [history] = ran.seen.snaps.as_slice() else {
+        panic!("one snapshot was taken");
+    };
+    assert!(history.contains("could not be started"), "{history}");
+    assert!(
+        !ran.events.contains(&"reclaim".to_owned()),
+        "{:?}",
+        ran.events
+    );
+    assert!(launched(&rig).is_empty());
+}
+
+#[test]
 fn a_terminal_that_cannot_be_reclaimed_ends_the_session_and_reads_nothing_more() {
     let mut rig = probe_rig();
     rig.fault = Fault::ReclaimFails;
