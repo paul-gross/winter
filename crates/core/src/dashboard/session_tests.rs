@@ -428,6 +428,9 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What happened outside the dashboard, in order.
 #[derive(Default)]
 struct Events {
+    branch_changed: AtomicBool,
+    reply_for: Option<fn(&Exchange<'_>) -> Vec<u8>>,
+    hold_action: bool,
     noted: Mutex<Vec<String>>,
     started: Mutex<Vec<Program>>,
     /// Every exchange a plugin program was handed, in order.
@@ -558,7 +561,9 @@ impl RunPrograms for Git<'_> {
             remove: exchange.remove.iter().map(|name| text(name)).collect(),
         });
         let mut outcome = self.answer;
-        if self.hold_exchange {
+        if self.hold_exchange
+            || (self.events.hold_action && exchange.args.iter().any(|arg| *arg == "open.sh"))
+        {
             self.gate.pass();
             if (exchange.cancel)() {
                 self.events.note("exchange cancelled");
@@ -568,7 +573,9 @@ impl RunPrograms for Git<'_> {
         Exchanged {
             outcome,
             reply: if outcome == crate::programs::Outcome::Success {
-                self.reply.to_vec()
+                self.events
+                    .reply_for
+                    .map_or_else(|| self.reply.to_vec(), |reply| reply(exchange))
             } else {
                 Vec::new()
             },
@@ -650,6 +657,9 @@ impl RunPrograms for Git<'_> {
             && call.cwd == Path::new("/ws/alpha/api")
             && args.first().is_some_and(|arg| arg == "status");
         let output = match args.first().map(String::as_str) {
+            Some("status") if self.events.branch_changed.load(Ordering::SeqCst) => {
+                "# branch.oid def\0# branch.head other\0"
+            }
             Some("status") => {
                 "# branch.oid abc\0# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +0 -0\0"
             }
@@ -671,6 +681,7 @@ impl RunPrograms for Git<'_> {
 
 /// One step of a terminal's script.
 enum Step<'r> {
+    Resize,
     Key(Key),
     /// Waits, without time passing, until the screen holds the text.
     Wait(&'static str),
@@ -819,6 +830,7 @@ impl Terminal for Scripted<'_, '_> {
                 return Err(io::Error::other("the script ran out"));
             };
             match step {
+                Step::Resize => return Ok(Some(TerminalEvent::Resize)),
                 Step::Key(key) => return Ok(Some(TerminalEvent::Key(key))),
                 Step::Wait(wanted) => {
                     if !locked(&self.opener.seen).screen.contains(wanted) {

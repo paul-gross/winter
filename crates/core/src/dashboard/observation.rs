@@ -253,7 +253,6 @@ pub(crate) struct Span {
 pub(crate) struct Target(Map<String, Value>);
 
 impl Target {
-    #[allow(dead_code, reason = "action dispatch reads the target")]
     pub(crate) fn object(&self) -> &Map<String, Value> {
         &self.0
     }

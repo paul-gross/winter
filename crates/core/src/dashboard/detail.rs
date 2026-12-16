@@ -858,7 +858,7 @@ impl WorktreeDetail {
         let available = usize::from(area.width).saturating_sub(6 + badge.width() + position.len());
         // The environment's marks take what the title can spare, up to half.
         let mut marks = Line::default();
-        decorate::append(&mut marks, self.observers.marks(&self.env, None));
+        decorate::append(&mut marks, self.observers.segments(&self.env, None));
         clip(&mut marks, available / 2);
         let available = available.saturating_sub(marks.width());
         let title = format!("{}{position}", self.title(available));
@@ -945,6 +945,10 @@ impl WorktreeDetail {
 impl Screen for WorktreeDetail {
     fn id(&self) -> u64 {
         self.id
+    }
+
+    fn observers(&mut self) -> Option<&mut super::observers::Observers> {
+        Some(&mut self.observers)
     }
 
     fn kind(&self) -> ScreenKind {

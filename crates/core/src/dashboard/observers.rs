@@ -19,7 +19,9 @@ use super::text::safe;
 use super::work::ReadKey;
 
 pub(super) mod chunk;
+mod presentation;
 mod series;
+pub(crate) use presentation::Permission;
 
 #[cfg(test)]
 mod tests;
@@ -130,6 +132,7 @@ struct Entry {
     /// `None` when the snapshot could not name the subject.
     subject: Option<Subject>,
     state: State,
+    shown: presentation::Shown,
 }
 
 /// One observer's run over the accepted snapshot.
@@ -149,6 +152,7 @@ impl Run {
         self.generation += 1;
         self.remaining.clear();
         for entry in &mut self.entries {
+            entry.shown.clear();
             entry.state.wait();
         }
     }
@@ -168,6 +172,7 @@ impl Run {
             .iter_mut()
             .find(|entry| entry.subject.as_ref() == Some(subject))
         {
+            entry.shown.clear();
             entry.state = state;
         }
     }
@@ -177,6 +182,7 @@ impl Run {
 pub(crate) struct Observers {
     registry: Arc<PluginRegistry>,
     runs: Vec<Run>,
+    frame: presentation::Presentation,
 }
 
 impl Observers {
@@ -206,6 +212,7 @@ impl Observers {
         Self {
             registry: Arc::new(registry.clone()),
             runs,
+            frame: Default::default(),
         }
     }
 
@@ -244,6 +251,7 @@ impl Observers {
                         }),
                 };
                 run.entries.push(Entry {
+                    shown: Default::default(),
                     place: Place::of(&subject),
                     subject: Some(subject),
                     state,
@@ -251,6 +259,7 @@ impl Observers {
             }
             run.entries
                 .extend(subjects.unavailable.into_iter().map(|refused| Entry {
+                    shown: Default::default(),
                     place: Place {
                         scope: refused.scope,
                         environment: refused.environment,
@@ -321,25 +330,36 @@ impl Observers {
     /// What each observer says at a place of the snapshot, as (owner id, state) in drawing order: the header of
     /// `environment` without a repository, otherwise the worktree of `repository` in it. An observer with no
     /// subject there is left out.
+    #[cfg(test)]
     pub(crate) fn marks<'a>(
         &'a self,
         environment: &'a str,
         repository: Option<&'a str>,
     ) -> impl Iterator<Item = (&'a str, &'a State)> {
+        self.at(environment, repository)
+            .map(|(_, owner, entry)| (owner, &entry.state))
+    }
+
+    fn at<'a>(
+        &'a self,
+        environment: &'a str,
+        repository: Option<&'a str>,
+    ) -> impl Iterator<Item = ((usize, usize), &'a str, &'a Entry)> {
         let scope = match repository {
             Some(_) => Scope::Worktree,
             None => Scope::Environment,
         };
-        self.runs.iter().filter_map(move |run| {
+        self.runs.iter().enumerate().filter_map(move |(r, run)| {
             run.entries
                 .iter()
-                .find(|entry| {
+                .enumerate()
+                .find(|(_, entry)| {
                     let place = &entry.place;
                     place.scope == scope
                         && place.environment == environment
                         && (place.repository.is_none() || place.repository.as_deref() == repository)
                 })
-                .map(|entry| (run.owner.as_str(), &entry.state))
+                .map(move |(e, entry)| ((r, e), run.owner.as_str(), entry))
         })
     }
 }

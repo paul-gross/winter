@@ -37,6 +37,7 @@ fn entry(id: &str, key: &str, scopes: &[Scope]) -> PluginEntry {
         title: format!("Title of {id}"),
         key: key.into(),
         scopes: scopes.to_vec(),
+        dependency_valid: false,
         requires: None,
         mode: Mode::Background,
         command: Command::of(&["true"]),

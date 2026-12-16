@@ -57,10 +57,10 @@ pub(super) fn segment(owner: &str, state: &State) -> Option<Vec<Span<'static>>> 
 /// Appends each mark that shows something to `line`, in the order given. Answers whether any did.
 pub(super) fn append<'a>(
     line: &mut Line<'static>,
-    marks: impl Iterator<Item = (&'a str, &'a State)>,
+    marks: impl Iterator<Item = (Vec<Span<'static>>, Option<&'a str>)>,
 ) -> bool {
     let mut appended = false;
-    for segment in marks.filter_map(|(owner, state)| segment(owner, state)) {
+    for (segment, _) in marks {
         line.spans.push(Span::raw(" "));
         line.spans.extend(segment);
         appended = true;

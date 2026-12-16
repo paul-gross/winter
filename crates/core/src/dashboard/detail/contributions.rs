@@ -11,7 +11,7 @@ use ratatui_widgets::table::Table;
 use super::panels;
 use crate::dashboard::collect::Read;
 use crate::dashboard::decorate;
-use crate::dashboard::observers::{Observers, State};
+use crate::dashboard::observers::Observers;
 use crate::dashboard::widgets::{clip, columns_table};
 use crate::status::Probed;
 
@@ -76,7 +76,7 @@ pub(super) fn cell(observers: &Observers, environment: &str, row: &Row) -> Line<
     let Some(repository) = observed(row) else {
         return line;
     };
-    if decorate::append(&mut line, observers.marks(environment, Some(repository))) {
+    if decorate::append(&mut line, observers.segments(environment, Some(repository))) {
         // The separator from the native text a mark usually follows.
         line.spans.remove(0);
     }
@@ -93,23 +93,23 @@ pub(super) fn paragraphs(
     let worktree = selected
         .and_then(observed)
         .into_iter()
-        .flat_map(|repository| observers.marks(environment, Some(repository)))
+        .flat_map(|repository| observers.segments(environment, Some(repository)))
         .map(|mark| (None, mark));
     let header = observers
-        .marks(environment, None)
+        .segments(environment, None)
         .map(|mark| (Some("environment "), mark));
     worktree
         .chain(header)
-        .filter_map(|(label, (owner, state))| {
+        .map(|(label, (segment, reason))| {
             let mut spans: Vec<Span<'static>> = label
                 .map(|label| Span::styled(label, decorate::muted()))
                 .into_iter()
                 .collect();
-            spans.extend(decorate::segment(owner, state)?);
-            if let State::Failed(Some(reason)) = state {
+            spans.extend(segment);
+            if let Some(reason) = reason {
                 spans.push(Span::raw(format!(" {reason}")));
             }
-            Some(Line::from(spans))
+            Line::from(spans)
         })
         .collect()
 }

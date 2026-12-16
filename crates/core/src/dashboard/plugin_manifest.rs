@@ -73,15 +73,6 @@ impl fmt::Debug for Command {
     }
 }
 
-/// What lets an action run.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "observer requirements read it")]
-pub(crate) enum Readiness {
-    Ready,
-    /// The action requires an observer this host cannot resolve; it stays inert.
-    AwaitsObserver(String),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Action {
     pub id: String,
@@ -91,17 +82,6 @@ pub(crate) struct Action {
     pub command: Command,
     pub mode: Mode,
     pub requires: Option<String>,
-}
-
-impl Action {
-    /// Observers are not supported yet, so any prerequisite leaves the action inert.
-    #[allow(dead_code, reason = "observer requirements read it")]
-    pub(crate) fn readiness(&self) -> Readiness {
-        match &self.requires {
-            None => Readiness::Ready,
-            Some(observer) => Readiness::AwaitsObserver(observer.clone()),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -660,7 +640,7 @@ mode = "background"
         assert_eq!(open.scopes, [Scope::Worktree, Scope::Standalone]);
         assert_eq!(open.mode, Mode::Background);
         assert_eq!(open.command.argv(), ["python3", "nvim.py", "open"]);
-        assert_eq!(open.readiness(), Readiness::Ready);
+        assert_eq!(open.requires, None);
     }
 
     #[test]
@@ -820,15 +800,9 @@ mode = "background"
             .manifest
             .actions
             .iter()
-            .map(|a| (a.id.as_str(), a.readiness()))
+            .map(|a| (a.id.as_str(), a.requires.as_deref()))
             .collect();
-        assert_eq!(
-            readiness,
-            [
-                ("a", Readiness::Ready),
-                ("dep", Readiness::AwaitsObserver("mr".into()))
-            ]
-        );
+        assert_eq!(readiness, [("a", None), ("dep", Some("mr"))]);
         let problems: Vec<_> = decoded
             .rejections
             .iter()
