@@ -20,8 +20,9 @@ use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
 use super::detail::{StandaloneDetail, WorktreeDetail};
-use super::history::{Cause, Failure, capture};
+use super::history::{Cause, Failure, capture, record};
 use super::keys::ActionId;
+use super::observers::{Observers, chunk};
 use super::plugin_manifest::Scope;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
@@ -50,6 +51,9 @@ pub(crate) const PIN: &str = "\u{1F4CC}\u{FE0E} ";
 /// The dark orange of an upstream not pushed yet.
 const ORANGE: Color = Color::Indexed(208);
 
+#[cfg(test)]
+#[path = "workspace_observation_tests.rs"]
+mod observation_tests;
 #[cfg(test)]
 #[path = "workspace_regression_tests.rs"]
 mod regression_tests;
@@ -292,6 +296,9 @@ pub(crate) struct WorkspaceScreen {
     operation: Option<operations::Running>,
     /// Counts the snapshots shown.
     generation: u64,
+    observers: Observers,
+    /// Whether another screen is the active one, so that nothing is observed.
+    hidden: bool,
 }
 
 enum View {
@@ -311,8 +318,11 @@ enum Focus {
 impl WorkspaceScreen {
     pub(crate) fn new(session: &Session<'_>) -> Self {
         let launch = Arc::new(session.launch.clone());
+        let id = next_screen_id();
         Self {
-            id: next_screen_id(),
+            id,
+            observers: Observers::new(id, &session.plugins),
+            hidden: false,
             chosen: launch.config.dashboard_layout,
             last_good: Arc::clone(&launch),
             launch,
@@ -333,7 +343,29 @@ impl WorkspaceScreen {
         }
     }
 
+    /// Cancels what is being observed and leaves every observation waiting, with no target.
+    fn revoke_observations(&mut self, work: &mut Work<'_, '_>) {
+        for key in self.observers.revoke() {
+            work.revoke_series(key);
+        }
+    }
+
+    /// Takes the snapshot shown as the one observed, and observes it unless the screen is hidden.
+    fn observe(&mut self, work: &mut Work<'_, '_>) {
+        let View::Shown { overview, .. } = &self.view else {
+            return;
+        };
+        let snapshot = Snapshot {
+            workspace: &overview.workspace,
+            environments: &overview.environments,
+        };
+        for chunk in self.observers.accept(&snapshot, !self.hidden) {
+            work.replace_series(chunk.key, roots::PLUGIN_OBSERVATION, chunk::task(chunk));
+        }
+    }
+
     fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
+        self.revoke_observations(work);
         work.request_service_refresh();
         let last_good = Arc::clone(&self.last_good);
         work.start(
@@ -1249,6 +1281,21 @@ impl Screen for WorkspaceScreen {
                 self.finish_operation(report, session, work);
                 return Transition::Stay;
             }
+            Outcome::Observed(observed) => {
+                if let Some(applied) = self.observers.complete(*observed) {
+                    if let Some(failure) = applied.failure {
+                        record(session, failure);
+                    }
+                    if let Some(chunk) = applied.next {
+                        work.continue_series(
+                            chunk.key,
+                            roots::PLUGIN_OBSERVATION,
+                            chunk::task(chunk),
+                        );
+                    }
+                }
+                return Transition::Stay;
+            }
             other => {
                 other.dropped(session);
                 return Transition::Stay;
@@ -1287,6 +1334,7 @@ impl Screen for WorkspaceScreen {
                     self.focus = Focus::Table;
                 }
                 self.show(o);
+                self.observe(work);
             }
             Err(cause) => {
                 capture(
@@ -1323,6 +1371,23 @@ impl Screen for WorkspaceScreen {
         self.poll.finished(session.clock.monotonic());
         Transition::Stay
     }
+    fn hidden(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        if !std::mem::replace(&mut self.hidden, true) {
+            self.revoke_observations(work);
+        }
+    }
+
+    fn shown(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        if !std::mem::replace(&mut self.hidden, false) {
+            return;
+        }
+        // A running refresh observes when it is accepted, and a stale snapshot is not observed again.
+        let fresh = matches!(self.view, View::Shown { stale: None, .. });
+        if fresh && self.poll.running_since.is_none() {
+            self.observe(work);
+        }
+    }
+
     fn on_tick(
         &mut self,
         now: Duration,

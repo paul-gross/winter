@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 use super::history::{self, Cause, Failure};
 use super::plugin_manifest::{Mode, Scope};
 use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
-use super::programs::{self, NonInteractive};
+use super::programs::{self, NonInteractive, exchange_reason};
 use super::selection::{self, Captured, Refusal, Snapshot};
 use super::text::safe;
 use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
 use super::{Focus, Notice, PluginHandle, Session, Severity, Work};
-use crate::programs::{Exit, Outcome as Exchange, Refusal as Declined};
+use crate::programs::Outcome as Exchange;
 use crate::trace::{
     self, PLUGIN_ACTION_ATTRIBUTE, PLUGIN_ATTRIBUTE, PLUGIN_OUTCOME_ATTRIBUTE,
     PLUGIN_SCOPE_ATTRIBUTE, roots,
@@ -79,24 +79,6 @@ fn refused(refusal: &Refusal) -> &'static str {
         Refusal::Changed { .. } => "it changed since it was selected",
         Refusal::IncompleteInventory { .. } => "its worktrees could not all be read",
         Refusal::Unavailable { .. } => "a value of it cannot be given without loss",
-    }
-}
-
-fn exchange_reason(outcome: Exchange) -> String {
-    match outcome {
-        Exchange::Success => "succeeded".to_owned(),
-        Exchange::Refused(Declined::Command) => "its command is not runnable".to_owned(),
-        Exchange::Refused(Declined::Request) => "its request is too large".to_owned(),
-        Exchange::Refused(Declined::Unsupported) => {
-            "this host cannot run plugin programs".to_owned()
-        }
-        Exchange::LaunchError(kind) => format!("its program could not be started ({kind})"),
-        Exchange::Deadline => "its program did not end in time".to_owned(),
-        Exchange::Cancelled => "was cancelled before it ended".to_owned(),
-        Exchange::Limit => "its program wrote more output than allowed".to_owned(),
-        Exchange::IncompleteInput => "its program ended before it read the request".to_owned(),
-        Exchange::Exit(Exit::Code(code)) => format!("its program exited with status {code}"),
-        Exchange::Exit(Exit::Signal(signal)) => format!("its program was ended by signal {signal}"),
     }
 }
 
@@ -347,6 +329,7 @@ pub(super) fn is_action(ticket: &super::work::Ticket) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::programs::{Exit, Refusal as Declined};
     use crate::topics::dashboard_plugin_example;
 
     #[test]

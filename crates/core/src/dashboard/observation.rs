@@ -253,6 +253,7 @@ pub(crate) struct Span {
 pub(crate) struct Target(Map<String, Value>);
 
 impl Target {
+    #[allow(dead_code, reason = "action dispatch reads the target")]
     pub(crate) fn object(&self) -> &Map<String, Value> {
         &self.0
     }
@@ -275,7 +276,7 @@ pub(crate) enum ItemOutcome {
     /// Nothing to show, and nothing wrong.
     Empty,
     /// The observer said it could not observe this subject.
-    Reported(String),
+    Reported(#[allow(dead_code, reason = "worktree detail shows the reason")] String),
     /// The reply has no result for this ref.
     Missing,
     /// The reply has more than one result for this ref.
@@ -294,6 +295,14 @@ pub(crate) enum BatchError {
 }
 
 impl Batch {
+    /// The subjects this batch asks about, in request order.
+    pub(crate) fn subjects(&self) -> Vec<Subject> {
+        self.refs
+            .iter()
+            .map(|(_, subject)| subject.clone())
+            .collect()
+    }
+
     /// The outcome of each subject of this batch, in request order, whatever order the reply answers in. A result
     /// for a ref this batch did not send is discarded, as is every field the protocol does not name.
     pub(crate) fn decode(

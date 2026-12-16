@@ -25,7 +25,8 @@ use crate::programs::RunPrograms;
 use crate::services::host::ProviderHost;
 use crate::termination::panic_text;
 use crate::trace::{CommandTracer, open_root};
-use oneshot::{JobId, Policy, ReadKey, Step};
+pub(super) use oneshot::ReadKey;
+use oneshot::{JobId, Policy, Step};
 
 #[cfg(test)]
 pub(crate) static NO_HOMES: Homes = Homes {
@@ -63,10 +64,6 @@ pub(crate) enum WorkKind {
     /// A deliberate plugin action's one-shot child, held to its own slot.
     PluginAction,
     /// One chunk of an observer's read series, among the shared read slots.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     Read,
 }
 
@@ -150,6 +147,8 @@ pub(crate) enum Outcome {
     Services(super::services::Update),
     /// How a background plugin action ended.
     PluginAction(Box<super::action::Report>),
+    /// What one chunk of an observer's read series said.
+    Observed(Box<super::observers::Observed>),
     #[cfg(test)]
     Test(u32),
 }
@@ -161,7 +160,10 @@ impl Outcome {
             Outcome::Matrix(Some(Err(error))) => {
                 super::history::record(session, super::agents::failure(error))
             }
-            Outcome::Matrix(_) | Outcome::Services(_) | Outcome::PluginAction(_) => {}
+            Outcome::Matrix(_)
+            | Outcome::Services(_)
+            | Outcome::PluginAction(_)
+            | Outcome::Observed(_) => {}
             Outcome::Init(_)
             | Outcome::Repository(_)
             | Outcome::Overview(_)
@@ -489,10 +491,6 @@ impl<'scope, 'env> Work<'scope, 'env> {
 
     /// Replace series: submits `key`'s next read chunk, dropping the series' pending chunks and cancelling its
     /// in-flight one; no other key is touched.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     pub(crate) fn replace_series(
         &mut self,
         key: ReadKey,
@@ -506,10 +504,6 @@ impl<'scope, 'env> Work<'scope, 'env> {
 
     /// Continue series: submits `key`'s next read chunk at the back, after its slot is released; it supersedes
     /// nothing.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     pub(crate) fn continue_series(
         &mut self,
         key: ReadKey,
@@ -521,11 +515,20 @@ impl<'scope, 'env> Work<'scope, 'env> {
         self.apply(step);
     }
 
+    /// Revoke series: cancels `key`'s in-flight chunk and drops its waiting ones, submitting nothing.
+    pub(crate) fn revoke_series(&mut self, key: ReadKey) {
+        let step = self.oneshot.revoke(key);
+        self.apply(step);
+    }
+
+    /// Forgets the read `ticket` once its `Done` has been judged.
+    pub(crate) fn consumed(&mut self, ticket: &Ticket) {
+        if ticket.kind == WorkKind::Read {
+            self.oneshot.consume(ticket.generation);
+        }
+    }
+
     /// A read chunk's job id, with its cancel flag recorded, and the start the policy holds until it admits it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     fn read_chunk(
         &mut self,
         key: ReadKey,
@@ -792,6 +795,7 @@ mod tests {
             | Outcome::Matrix(_)
             | Outcome::Repository(_)
             | Outcome::PluginAction(_)
+            | Outcome::Observed(_)
             | Outcome::Services(_) => 0,
         }
     }
@@ -818,6 +822,41 @@ mod tests {
             kind,
             generation,
         }
+    }
+
+    /// Submits a first chunk of `key` and reaps its worker before its `Done` is received.
+    fn reaped_chunk(work: &mut Work<'_, '_>, done: &mpsc::Receiver<Done>, key: ReadKey) -> Done {
+        work.replace_series(key, roots::PLUGIN_OBSERVATION, |_, _| Outcome::Test(1));
+        assert!(join_all(work).is_empty());
+        done.recv().expect("the done")
+    }
+
+    #[test]
+    fn a_reaped_chunk_is_accepted_and_continues_unless_its_series_was_revoked() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
+            let stack = stack_of(&[7]);
+            let key = ReadKey {
+                screen: 7,
+                owner: 0,
+                observer: 0,
+            };
+
+            let first = reaped_chunk(&mut work, &done, key);
+            assert!(work.accepts(&first.ticket, &stack));
+            work.consumed(&first.ticket);
+            work.continue_series(key, roots::PLUGIN_OBSERVATION, |_, _| Outcome::Test(2));
+            assert_eq!(value(&done.recv().expect("the continuation")), 2);
+            assert!(join_all(&mut work).is_empty());
+
+            let revoked = reaped_chunk(&mut work, &done, key);
+            work.revoke_series(key);
+            assert!(!work.accepts(&revoked.ticket, &stack));
+        });
     }
 
     #[test]

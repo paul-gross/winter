@@ -5,7 +5,8 @@
 //! At most [`MAX_CHILDREN`] children run at once. One slot is held for a deliberate action, so reads share the
 //! remaining [`READ_SLOTS`] and saturating them never keeps an action from starting. A read belongs to a
 //! [`ReadKey`] and has at most one chunk in flight; the chunks waiting for a slot run first come, first served, and
-//! a key's chunks run in the order they were submitted. A slot is free again only once its worker is reaped.
+//! a key's chunks run in the order they were submitted. A slot is free again only once its worker is reaped, while
+//! a read stays judged by its key's series until the loop has consumed its result.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -47,7 +48,6 @@ impl<T> Default for Step<T> {
 struct Flying {
     job: JobId,
     key: ReadKey,
-    epoch: u64,
 }
 
 struct Waiting<T> {
@@ -64,6 +64,8 @@ pub(super) struct Policy<T> {
     epochs: HashMap<ReadKey, u64>,
     action: Option<JobId>,
     flying: Vec<Flying>,
+    /// The key and series of each started read whose result has not been consumed, reaped or not.
+    started: HashMap<JobId, (ReadKey, u64)>,
     waiting: VecDeque<Waiting<T>>,
 }
 
@@ -74,6 +76,7 @@ impl<T> Policy<T> {
             epochs: HashMap::new(),
             action: None,
             flying: Vec::new(),
+            started: HashMap::new(),
             waiting: VecDeque::new(),
         }
     }
@@ -97,24 +100,9 @@ impl<T> Policy<T> {
     /// Replace series: the chunk `payload` starts `key`'s next series. Its pending chunks are dropped and its
     /// in-flight chunk is cancelled, and nothing of another key is touched. The chunk starts once the in-flight one
     /// is released.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     pub(super) fn replace_series(&mut self, key: ReadKey, job: JobId, payload: T) -> Step<T> {
-        let epoch = self.epochs.entry(key).or_insert(0);
-        *epoch += 1;
-        let epoch = *epoch;
-        let mut step = Step::default();
-        step.cancel
-            .extend(self.flying.iter().filter(|f| f.key == key).map(|f| f.job));
-        self.waiting.retain(|waiting| {
-            let keep = waiting.key != key;
-            if !keep {
-                step.dropped.push(waiting.job);
-            }
-            keep
-        });
+        let mut step = self.revoke(key);
+        let epoch = self.epochs[&key];
         self.waiting.push_back(Waiting {
             job,
             key,
@@ -125,12 +113,25 @@ impl<T> Policy<T> {
         step
     }
 
+    /// Revoke series: `key` moves to a new series with nothing in it. Its pending chunks are dropped and its
+    /// in-flight chunk is cancelled, and nothing of another key is touched.
+    pub(super) fn revoke(&mut self, key: ReadKey) -> Step<T> {
+        *self.epochs.entry(key).or_insert(0) += 1;
+        let mut step = Step::default();
+        step.cancel
+            .extend(self.flying.iter().filter(|f| f.key == key).map(|f| f.job));
+        self.waiting.retain(|waiting| {
+            let keep = waiting.key != key;
+            if !keep {
+                step.dropped.push(waiting.job);
+            }
+            keep
+        });
+        step
+    }
+
     /// Continue series: the chunk `payload` is `key`'s next, appended at the back. It supersedes nothing: the
     /// series' pending and in-flight chunks stand.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "overview observers submit read series")
-    )]
     pub(super) fn continue_series(&mut self, key: ReadKey, job: JobId, payload: T) -> Step<T> {
         let epoch = *self.epochs.entry(key).or_insert(0);
         self.waiting.push_back(Waiting {
@@ -155,12 +156,19 @@ impl<T> Policy<T> {
         step
     }
 
-    /// Whether `job` is the action, or a read still of its key's current series.
+    /// Whether `job` is the action, or a started read still of its key's current series, whether or not it has been
+    /// released.
     pub(super) fn current(&self, job: JobId) -> bool {
         self.action == Some(job)
-            || self.flying.iter().any(|flying| {
-                flying.job == job && self.epochs.get(&flying.key) == Some(&flying.epoch)
-            })
+            || self
+                .started
+                .get(&job)
+                .is_some_and(|(key, epoch)| self.epochs.get(key) == Some(epoch))
+    }
+
+    /// Forgets the read `job`, whose result the loop has taken.
+    pub(super) fn consume(&mut self, job: JobId) {
+        self.started.remove(&job);
     }
 
     /// Everything not yet reaped, for a shutdown to cancel: the waiting jobs are dropped, never started.
@@ -190,8 +198,8 @@ impl<T> Policy<T> {
             self.flying.push(Flying {
                 job: waiting.job,
                 key,
-                epoch: waiting.epoch,
             });
+            self.started.insert(waiting.job, (key, waiting.epoch));
             step.start.push((waiting.job, waiting.payload));
         }
     }
@@ -300,6 +308,41 @@ mod tests {
         assert!(policy.current(theirs));
         assert_eq!(started(&policy.release(mine)), ["mine, newer"]);
         assert!(policy.current(theirs));
+    }
+
+    #[test]
+    fn a_revoke_cancels_and_drops_only_its_own_keys_work() {
+        let mut policy = Policy::new();
+        let (mine, _) = submit(&mut policy, key(1), "mine");
+        let (theirs, _) = submit(&mut policy, key(2), "theirs");
+        let pending = policy.reserve();
+        policy.continue_series(key(1), pending, "my pending");
+        let their_pending = policy.reserve();
+        policy.continue_series(key(2), their_pending, "their pending");
+
+        let step = policy.revoke(key(1));
+
+        assert_eq!(step.cancel, [mine]);
+        assert_eq!(step.dropped, [pending]);
+        assert!(step.start.is_empty());
+        assert!(!policy.current(mine));
+        assert!(policy.current(theirs));
+        assert!(policy.release(mine).start.is_empty(), "nothing replaced it");
+        assert_eq!(started(&policy.release(theirs)), ["their pending"]);
+    }
+
+    #[test]
+    fn a_released_read_stays_current_until_consumed_unless_revoked() {
+        let mut policy = Policy::new();
+        let (kept, _) = submit(&mut policy, key(1), "kept");
+        let (revoked, _) = submit(&mut policy, key(2), "revoked");
+        policy.release(kept);
+        policy.release(revoked);
+        policy.revoke(key(2));
+        assert!(policy.current(kept));
+        assert!(!policy.current(revoked));
+        policy.consume(kept);
+        assert!(!policy.current(kept));
     }
 
     #[test]

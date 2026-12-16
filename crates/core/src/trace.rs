@@ -36,10 +36,11 @@ pub const REPO_ATTRIBUTE: &str = "winter.workspace.repo";
 pub const HANDLER_ATTRIBUTE: &str = "winter.workspace.handler";
 /// The span attribute that holds the exit code of an operation's process.
 pub const EXIT_CODE_ATTRIBUTE: &str = "winter.workspace.exit_code";
-/// The span attributes of a plugin action: the plugin and action ids the host assigned, the scope it ran at, and
-/// the kind of its outcome. Nothing a plugin chose or produced is ever an attribute.
+/// The span attributes of plugin work: the plugin id and the action or observer id the host assigned, the scope an
+/// action ran at, and the kind of the outcome. Nothing a plugin chose or produced is ever an attribute.
 pub(crate) const PLUGIN_ATTRIBUTE: &str = "winter.workspace.plugin";
 pub(crate) const PLUGIN_ACTION_ATTRIBUTE: &str = "winter.workspace.plugin.action";
+pub(crate) const PLUGIN_OBSERVER_ATTRIBUTE: &str = "winter.workspace.plugin.observer";
 pub(crate) const PLUGIN_SCOPE_ATTRIBUTE: &str = "winter.workspace.plugin.scope";
 pub(crate) const PLUGIN_OUTCOME_ATTRIBUTE: &str = "winter.workspace.plugin.outcome";
 const LAUNCH_TIME: &str = "WINTER_LAUNCH_TIME";
@@ -266,6 +267,7 @@ pub(crate) mod roots {
     pub const LOAD_AGENT_MATRIX: &str = "dashboard load agent matrix";
     pub const SETUP: &str = "dashboard setup";
     pub const PLUGIN_ACTION: &str = "dashboard plugin action";
+    pub const PLUGIN_OBSERVATION: &str = "dashboard plugin observation";
 }
 
 /// The operation span of a tracer that records nothing.
