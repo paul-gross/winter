@@ -259,9 +259,7 @@ fn note_rules(text: &str) -> Vec<String> {
         ));
     }
     let body = Body::parse(body);
-    if !body.description {
-        rules.push("empty body".into());
-    }
+    body.description.validate(&mut rules);
     for heading in &body.other_headings {
         rules.push(format!(
             "heading `{heading}` is not allowed; the only heading is one `## {UPGRADE}`"
@@ -283,11 +281,63 @@ struct Section<'a> {
     content: bool,
 }
 
-/// The headings of a Markdown document, and which of the text between them is not blank.
-fn outline(markdown: &str) -> (bool, Vec<Section<'_>>) {
-    let mut preamble = false;
+#[derive(Default)]
+struct Description {
+    prose: String,
+    inline_name: bool,
+}
+
+impl Description {
+    fn validate(&self, rules: &mut Vec<String>) {
+        if self.prose.trim().is_empty() {
+            rules.push("empty body".into());
+            return;
+        }
+        if !self.inline_name && !self.prose.split_whitespace().any(user_name) {
+            rules.push("description must name a command, flag or file".into());
+        }
+        // Count punctuation at word boundaries, not dots inside versions, filenames or inline code.
+        let mut sentences = 0;
+        let mut unfinished = false;
+        for word in self.prose.split_whitespace() {
+            let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
+            unfinished |= word.contains(char::is_alphanumeric);
+            if unfinished && word.ends_with(['.', '!', '?']) && !matches!(word, "e.g." | "i.e.") {
+                sentences += 1;
+                unfinished = false;
+            }
+        }
+        if !(1..=3).contains(&(sentences + usize::from(unfinished))) {
+            rules.push("description must be one to three sentences".into());
+        }
+    }
+}
+
+// Unformatted names that can be recognised without a dictionary of every command.
+fn user_name(word: &str) -> bool {
+    let name = word
+        .trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?'])
+        .trim_end_matches('.');
+    matches!(name, "winter" | "winter-workspace" | "README" | "LICENSE")
+        || name
+            .strip_prefix("--")
+            .is_some_and(|flag| flag.starts_with(char::is_alphanumeric))
+        || name
+            .strip_prefix('-')
+            .is_some_and(|flag| flag.len() == 1 && flag.starts_with(char::is_alphabetic))
+        || name.rsplit_once('.').is_some_and(|(_, ext)| {
+            ext.starts_with(char::is_alphabetic)
+                && !matches!(name, "e.g" | "i.e")
+                && !name.contains("://")
+        })
+}
+
+/// Collect visible description prose before the first heading and track content under each heading.
+fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
+    let mut preamble = Description::default();
     let mut sections = Vec::new();
     let mut open = false;
+    let mut code_block = false;
     let mut containers = 0usize;
     for (event, range) in Parser::new(markdown).into_offset_iter() {
         match event {
@@ -304,10 +354,24 @@ fn outline(markdown: &str) -> (bool, Vec<Section<'_>>) {
                 });
             }
             Event::End(TagEnd::Heading(_)) => open = false,
+            Event::Start(Tag::CodeBlock(_)) => code_block = true,
+            Event::End(TagEnd::CodeBlock) => code_block = false,
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph)
+                if sections.is_empty() =>
+            {
+                preamble.prose.push(' ');
+            }
+            Event::Text(text) if sections.is_empty() && !code_block => {
+                preamble.prose.push_str(&text)
+            }
+            Event::Code(name) if sections.is_empty() => {
+                // Preserve the boundary without counting an example alone as a sentence.
+                preamble.inline_name |= name.contains(char::is_alphabetic);
+                preamble.prose.push('\u{fffc}');
+            }
             Event::Text(text) | Event::Code(text) if !open && !text.trim().is_empty() => {
-                match sections.last_mut() {
-                    Some(section) => section.content = true,
-                    None => preamble = true,
+                if let Some(section) = sections.last_mut() {
+                    section.content = true;
                 }
             }
             _ => (),
@@ -343,7 +407,7 @@ fn html_headings(markdown: &str) -> Vec<String> {
 }
 
 struct Body {
-    description: bool,
+    description: Description,
     /// Whether the `## Upgrade` section is present, and then whether it says anything.
     upgrade: Option<bool>,
     other_headings: Vec<String>,
@@ -500,46 +564,84 @@ mod tests {
     }
 
     #[test]
+    fn only_the_description_counts_towards_the_sentence_and_name_rules() {
+        let example = "---\nkind: added\n---\n`winter --help`";
+        assert_eq!(
+            run(&[(PENDING, example)], 1),
+            format!("notes: {PENDING}: description must be one to three sentences\n")
+        );
+        for body in [
+            "Things changed.",
+            "Things changed. <!-- `winter` -->\n\n## Upgrade\nRun `winter`.",
+            "Things changed.\n\n```\nwinter --help\n```",
+        ] {
+            let note = format!("---\nkind: added\n---\n{body}");
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: description must name a command, flag or file\n")
+            );
+        }
+        let four = "---\nkind: added\n---\n`winter` accepts A. `winter` accepts B.\n`winter` accepts C. `winter` accepts D.";
+        assert_eq!(
+            run(&[(PENDING, four)], 1),
+            format!("notes: {PENDING}: description must be one to three sentences\n")
+        );
+        for body in [
+            "winter now reads a new setting.",
+            "Use --verbose to see details.",
+            "The format of config.toml changed.",
+            "`winter env` accepts 1.2.3. It reads `config.toml`.\nIt also accepts `a. b.`!\n\n## Upgrade\nRun it again.",
+        ] {
+            let note = format!("---\nkind: changed\n---\n{body}");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+        }
+    }
+
+    #[test]
     fn metadata_description_and_upgrade_are_checked_independently() {
         for (fields, body, rule) in [
-            ("breaking: false", "Text.", "missing `kind`"),
-            ("kind: other", "Text.", "`kind` must be"),
+            ("breaking: false", "`winter` changed.", "missing `kind`"),
+            ("kind: other", "`winter` changed.", "`kind` must be"),
             (
                 "kind: added\nextra: x",
-                "Text.",
+                "`winter` changed.",
                 "unknown frontmatter field `extra`",
             ),
             (
                 "kind: fixed\nkind: fixed",
-                "Text.",
+                "`winter` changed.",
                 "repeated frontmatter field `kind`",
             ),
             (
                 "kind: fixed\nbreaking: yes",
-                "Text.",
+                "`winter` changed.",
                 "`breaking` must be true or false",
             ),
             (
                 "kind: added\nbreaking: true",
-                "Text.\n## Upgrade\nAct.",
+                "`winter` changed.\n## Upgrade\nAct.",
                 "only allowed on changed or removed",
             ),
             ("kind: security", "<!-- TODO -->", "empty body"),
-            ("kind: deprecated", "Text.\n## Other", "heading `## Other`"),
+            (
+                "kind: deprecated",
+                "`winter` changed.\n## Other",
+                "heading `## Other`",
+            ),
             (
                 "kind: fixed",
-                "Text.\n## Upgrade\nDo.\n## Upgrade\nAgain.",
+                "`winter` changed.\n## Upgrade\nDo.\n## Upgrade\nAgain.",
                 "heading `## Upgrade`",
             ),
             (
                 "kind: changed\nbreaking: true",
-                "Text.",
+                "`winter` changed.",
                 "missing `## Upgrade`",
             ),
-            ("kind: removed", "Text.", "missing `## Upgrade`"),
+            ("kind: removed", "`winter` changed.", "missing `## Upgrade`"),
             (
                 "kind: removed",
-                "Text.\n## Upgrade\n<!-- TODO -->",
+                "`winter` changed.\n## Upgrade\n<!-- TODO -->",
                 "empty `## Upgrade`",
             ),
             ("kind: removed", "## Upgrade\nAct.", "empty body"),

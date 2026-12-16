@@ -23,7 +23,8 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 [testing.md](../standards/testing.md) says which tier a claim belongs to and how one test file runs alone.
 
 `workspace:architecture` drives the dispatcher on scratch trees. Valid pending and released notes pass unchanged.
-Duplicate ids, misplaced files, invalid fields or bodies, missing upgrade text and absent stable sections each give
+Duplicate ids, misplaced files, invalid fields, descriptions missing a command, flag or file or exceeding three
+sentences, missing upgrade text and absent stable sections each give
 the path and rule. The workflow check requires both the full gate and note validation on pushes and pull requests
 with read-only permissions and no publishing credentials.
 
