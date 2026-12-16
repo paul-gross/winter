@@ -15,6 +15,50 @@ fn observed_rig(scopes: &str) -> Rig {
     Rig::over(declare(workspace_files(), scopes), Script::healthy())
 }
 
+/// Holds every git call while closed, so that a refresh stays running.
+struct Gate {
+    closed: Arc<AtomicBool>,
+    latch: Arc<Latch>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            closed: Arc::default(),
+            latch: Latch::closed(),
+        }
+    }
+}
+
+impl Gate {
+    fn rig(&self) -> Rig {
+        let (closed, latch) = (Arc::clone(&self.closed), Arc::clone(&self.latch));
+        let script = Script::with(move |_, _| {
+            if closed.load(Ordering::SeqCst) {
+                latch.wait();
+            }
+            None
+        });
+        Rig::over(declare(workspace_files(), BOTH), script)
+    }
+
+    /// Closes the gate until the answer is dropped. A failed assertion drops it too, so the held workers can be
+    /// joined.
+    #[must_use]
+    fn close(&self) -> Closed<'_> {
+        self.closed.store(true, Ordering::SeqCst);
+        Closed(&self.latch)
+    }
+}
+
+struct Closed<'a>(&'a Latch);
+
+impl Drop for Closed<'_> {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 /// Turns until nothing runs or waits, delivering every result as the loop does.
 fn settle_all(run: &mut Run<'_, '_, '_>) {
     for _ in 0..WAIT_TURNS {
@@ -150,16 +194,20 @@ fn hiding_during_a_pending_read_cancels_it_and_returning_observes_again() {
 
 #[test]
 fn returning_while_a_refresh_runs_observes_only_when_it_is_accepted() {
-    let rig = observed_rig(BOTH);
+    let gate = Gate::default();
+    let rig = gate.rig();
     run(&rig, "api", |run| {
         run.tick(0);
         settle_all(run);
         hide(run);
+        let closed = gate.close();
         run.action("worktree.refresh");
 
         show(run);
-        assert_eq!(marks(&run.screen), ["waiting #1"; 4]);
-        assert!(!run.work.running(run.screen.id, WorkKind::Read));
+        // A read started by the return would answer while the refresh is held.
+        assert!(run.done.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(rig.programs.observer.calls_of(FIRST).len(), 1);
+        drop(closed);
         settle_all(run);
 
         assert_eq!(rig.programs.observer.calls_of(FIRST).len(), 2);
@@ -204,8 +252,9 @@ fn a_popped_instances_late_reply_decorates_nothing_in_the_next_one() {
 }
 
 #[test]
-fn a_late_reply_after_a_refresh_restores_no_target() {
-    let rig = observed_rig(BOTH);
+fn a_refresh_cancels_the_pending_read_before_it_is_accepted() {
+    let gate = Gate::default();
+    let rig = gate.rig();
     run(&rig, "api", |run| {
         run.tick(0);
         settle_all(run);
@@ -213,15 +262,25 @@ fn a_late_reply_after_a_refresh_restores_no_target() {
         *locked(&rig.programs.observer.hold) = Some(held);
         run.tick(30);
         until_asked(run, &rig, 2);
-        *locked(&rig.programs.observer.fail) = Some("api");
 
+        let closed = gate.close();
         run.action("worktree.refresh");
-        until_asked(run, &rig, 2);
         release.send(()).expect("the exchange is held");
-        settle_all(run);
+        for _ in 0..WAIT_TURNS {
+            if rig.programs.observer.cancelled.load(Ordering::SeqCst) == 1
+                || marks(&run.screen)[0] == "#2"
+            {
+                break;
+            }
+            let _ = run.next();
+        }
 
-        assert_eq!(rig.programs.observer.calls_of(FIRST).len(), 3);
-        assert_eq!(marks(&run.screen), ["Failed"; 4]);
+        // The late reply restores neither spans nor a target.
+        assert_eq!(marks(&run.screen), ["waiting #1"; 4]);
+        assert_eq!(rig.programs.observer.cancelled.load(Ordering::SeqCst), 1);
+        drop(closed);
+        settle_all(run);
+        assert_eq!(marks(&run.screen), ["#3"; 4]);
     });
 }
 
@@ -239,6 +298,10 @@ fn row(lines: &[String], needle: &str) -> usize {
         .iter()
         .position(|line| line.contains(needle))
         .unwrap_or_else(|| panic!("missing {needle:?}\n{}", lines.join("\n")))
+}
+
+fn long(_: &str) -> Value {
+    json!({"spans": [{"text": "m".repeat(200), "tone": "normal"}]})
 }
 
 /// The row of the section's heading, which the table's column of the same name is not.
@@ -308,6 +371,27 @@ fn text_that_does_not_fit_takes_rows_from_history_alone_and_ends_clipped() {
             full[history + 1..]
                 .iter()
                 .any(|line| line.contains("* abc"))
+        );
+    });
+}
+
+#[test]
+fn a_long_environment_mark_is_clipped_to_half_of_the_header() {
+    let rig = observed_rig("\"environment\"");
+    *locked(&rig.programs.observer.scripts) = vec![(FIRST, long), (SECOND, long)];
+    run(&rig, "api", |run| {
+        run.tick(0);
+        settle_all(run);
+
+        let (lines, _) = run.drawn(80, 30);
+
+        let header = &lines[row(&lines, "Repositories  Alpha")];
+        assert!(header.contains("topic"), "{header}");
+        let (_, marks) = header.split_once("alpha-p:").expect("the mark");
+        assert!(marks.trim_end().ends_with('…'), "{header}");
+        assert!(
+            marks.trim_end().chars().count() <= 40 - "alpha-p:".len(),
+            "{header}"
         );
     });
 }
