@@ -2420,3 +2420,37 @@ fn a_plugin_added_after_launch_is_absent_after_refreshes_and_no_program_is_start
     assert!(!ran.programs.is_empty());
     assert!(ran.programs.iter().all(|program| *program == Program::Git));
 }
+
+#[test]
+fn a_plugin_key_posts_a_notice_starts_no_program_and_leaves_navigation_and_quit_working() {
+    let mut rig = Rig::new();
+    rig.home = Some(PathBuf::from(HOME));
+    rig.files.put(
+        "/home/me/.config/winter/plugins/nvim/winter-plugin.toml",
+        declaration("nvim", "touch").as_bytes(),
+    );
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        Step::Snap,
+        press('o'),
+        Step::Wait("cannot run"),
+        Step::Snap,
+        press('j'),
+        Step::Snap,
+        press('q'),
+    ]);
+    ran.success();
+    let [before, notice, moved] = ran.seen.snaps.as_slice() else {
+        panic!("{:?}", ran.seen.snaps);
+    };
+    assert!(last_row(before).contains("o nvim: Open nvim"), "{before}");
+    assert!(notice.contains("Open nvim (workspace scope)"), "{notice}");
+    assert_ne!(notice, moved, "j still moves the cursor");
+    assert!(ran.programs.iter().all(|program| *program == Program::Git));
+    for screen in &ran.seen.screens {
+        assert!(
+            !screen.contains("touch") && !screen.contains("/marker"),
+            "{screen}"
+        );
+    }
+}
