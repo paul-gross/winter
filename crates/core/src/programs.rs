@@ -974,10 +974,14 @@ fn seal_above_request() {
         .current
         .map_or(1 << 20, |limit| limit.min(1 << 20));
     for fd in FIRST as u64..limit {
-        // SAFETY: the borrow lasts one call and closes nothing; a descriptor that is not open just fails the call.
-        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd as RawFd) };
-        if let Ok(flags) = rustix::io::fcntl_getfd(fd) {
-            let _ = rustix::io::fcntl_setfd(fd, flags | rustix::io::FdFlags::CLOEXEC);
+        let fd = fd as libc::c_int;
+        // SAFETY: fcntl(2) with these commands takes plain integers and touches no memory; on a number that is
+        // not open it fails and changes nothing.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
         }
     }
 }
