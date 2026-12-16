@@ -7,14 +7,14 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span, Text};
+use ratatui_core::text::{Line, Span};
 use ratatui_core::widgets::StatefulWidget;
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use ratatui_widgets::scrollbar::{ScrollbarOrientation, ScrollbarState};
 
 use super::widgets::{
-    clip, content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
-    wrapped_height,
+    clip, columns_table, content_rail, draw_scrollbar, heading, padded, paint_columns,
+    reserve_scrollbar, scrollbar, wrapped_height,
 };
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
@@ -28,7 +28,7 @@ use super::plugin_manifest::Scope;
 use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
-use super::text::safe;
+use super::text::one_line;
 use super::work::{Done, Outcome, Work, WorkKind};
 use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
 use crate::config_model::{DashboardLayout, Workspace};
@@ -562,10 +562,6 @@ fn layout_name(layout: DashboardLayout) -> &'static str {
     }
 }
 
-fn one_line(value: &str) -> String {
-    safe(value).replace('\n', "^J")
-}
-
 fn workspace_refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
     if poll.running_since.is_some() {
         return Line::default();
@@ -607,29 +603,6 @@ fn table_status(read: &collect::CheckoutRead) -> Line<'static> {
     } else {
         Line::from(spans)
     }
-}
-
-// Reserve the final space even when the text would otherwise fill the cell.
-fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
-    let mut text = content.into();
-    let limit = usize::from(width.saturating_sub(2));
-    for line in &mut text.lines {
-        if line.width() > limit {
-            let mut remaining = limit;
-            let mut spans = Vec::new();
-            for grapheme in line.styled_graphemes(Style::new()) {
-                let size = Span::raw(grapheme.symbol).width();
-                if size > remaining {
-                    break;
-                }
-                remaining -= size;
-                spans.push(Span::styled(grapheme.symbol.to_owned(), grapheme.style));
-            }
-            line.spans = spans;
-        }
-        line.spans.insert(0, Span::raw(" "));
-    }
-    Cell::from(text)
 }
 
 /// The width observation marks may widen a column to.
@@ -698,51 +671,6 @@ pub(super) fn repo_table(
         None,
         rows.map(Vec::from),
     )
-}
-
-/// The table of [`repo_table`] with the columns given. A line of the `clipped` column too wide for it ends in `…`.
-pub(super) fn columns_table(
-    area: Rect,
-    start: &mut usize,
-    focused: bool,
-    labels: &[&'static str],
-    mut widths: Vec<u16>,
-    clipped: Option<usize>,
-    rows: impl Iterator<Item = Vec<Line<'static>>>,
-) -> (Table<'static>, usize) {
-    let last = widths.len() - 1;
-    let max = (0..widths.len())
-        .find(|&i| widths[i..].iter().sum::<u16>() <= area.width)
-        .unwrap_or(last);
-    *start = (*start).min(max);
-    let first = *start;
-    let mut remaining = area.width;
-    for width in &mut widths[first..last] {
-        *width = (*width).min(remaining);
-        remaining -= *width;
-    }
-    widths[last] = remaining;
-    let row = |lines: Vec<Line<'static>>| {
-        Row::new(lines.into_iter().zip(&widths).enumerate().skip(first).map(
-            |(column, (mut line, &width))| {
-                if Some(column) == clipped {
-                    clip(&mut line, usize::from(width.saturating_sub(2)));
-                }
-                padded(line, width)
-            },
-        ))
-    };
-    let mut table = Table::new(
-        rows.map(row),
-        widths.iter().skip(first).copied().map(Constraint::Length),
-    )
-    .column_spacing(0)
-    .row_highlight_style(super::PALETTE.selection_style(focused));
-    if area.height > 1 {
-        let labels = labels.iter().map(|&label| Line::from(label)).collect();
-        table = table.header(row(labels).style(super::PALETTE.columns()));
-    }
-    (table, max)
 }
 
 fn section_title(frame: &mut Frame<'_>, area: Rect, title: &str, focused: bool) {

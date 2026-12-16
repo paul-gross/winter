@@ -9,10 +9,11 @@ use ratatui_widgets::paragraph::Paragraph;
 use ratatui_widgets::table::Table;
 
 use super::panels;
+use crate::dashboard::collect::Read;
 use crate::dashboard::decorate;
 use crate::dashboard::observers::{Observers, State};
-use crate::dashboard::widgets::clip;
-use crate::dashboard::workspace::columns_table;
+use crate::dashboard::widgets::{clip, columns_table};
+use crate::status::Probed;
 
 const TITLE: &str = "Contributions";
 /// The widths a column is narrowed or widened between.
@@ -61,9 +62,20 @@ pub(super) fn table(
     )
 }
 
-/// The cell of the worktree of `repository`: each observer's mark, or nothing.
-pub(super) fn cell(observers: &Observers, environment: &str, repository: &str) -> Line<'static> {
+/// One row of the worktree table: a repository and what was read of its worktree.
+type Row = (String, Read<Probed>);
+
+/// The repository of `row` whose worktree's observations are shown: an absent worktree has none.
+fn observed((repository, read): &Row) -> Option<&str> {
+    (*read != Read::Absent).then_some(repository.as_str())
+}
+
+/// The cell of `row`: each observer's mark of its worktree, or nothing.
+pub(super) fn cell(observers: &Observers, environment: &str, row: &Row) -> Line<'static> {
     let mut line = Line::default();
+    let Some(repository) = observed(row) else {
+        return line;
+    };
     if decorate::append(&mut line, observers.marks(environment, Some(repository))) {
         // The separator from the native text a mark usually follows.
         line.spans.remove(0);
@@ -71,14 +83,15 @@ pub(super) fn cell(observers: &Observers, environment: &str, repository: &str) -
     line
 }
 
-/// One paragraph per observation that shows something: those of the worktree of `repository`, then the
+/// One paragraph per observation that shows something: those of the worktree of the `selected` row, then the
 /// environment's own. A failure carries the reason its observer gave.
 pub(super) fn paragraphs(
     observers: &Observers,
     environment: &str,
-    repository: Option<&str>,
+    selected: Option<&Row>,
 ) -> Vec<Line<'static>> {
-    let worktree = repository
+    let worktree = selected
+        .and_then(observed)
         .into_iter()
         .flat_map(|repository| observers.marks(environment, Some(repository)))
         .map(|mark| (None, mark));
@@ -169,4 +182,49 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, paragraphs: &[Line<'static
     let inner = panels::inset(panels::section(frame, top, TITLE, None, false, header));
     frame.render_widget(Paragraph::new(rows), inner);
     rest
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui_core::style::Color;
+
+    use super::*;
+
+    fn wrapped(text: &str, width: usize) -> Vec<String> {
+        wrap(&Line::from(text.to_owned()), width)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_line_breaks_at_the_last_space_in_reach_which_is_dropped() {
+        assert_eq!(wrapped("aaa bbb ccc", 9), ["aaa bbb", "ccc"]);
+        assert_eq!(wrapped("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
+        assert_eq!(wrapped("aaa bbb", 6), ["aaa", "bbb"]);
+    }
+
+    #[test]
+    fn a_word_longer_than_the_width_is_cut_and_a_wide_glyph_is_never_split() {
+        assert_eq!(wrapped("abcdefgh", 3), ["abc", "def", "gh"]);
+        assert_eq!(wrapped("ab cdefgh", 4), ["ab", "cdef", "gh"]);
+        assert_eq!(wrapped("漢字漢字", 5), ["漢字", "漢字"]);
+        assert_eq!(wrapped("漢字", 1), ["漢", "字"]);
+    }
+
+    #[test]
+    fn each_row_keeps_the_styles_of_its_text() {
+        let red = Style::new().fg(Color::Red);
+        let line = Line::from(vec![Span::raw("ab "), Span::styled("cd ef", red)]);
+
+        let rows = wrap(&line, 5);
+
+        assert_eq!(
+            rows,
+            [
+                Line::from(vec![Span::raw("ab "), Span::styled("cd", red)]),
+                Line::from(Span::styled("ef", red)),
+            ]
+        );
+    }
 }
