@@ -900,4 +900,37 @@ mode = "background"
         let [rejection] = rejected(&text).try_into().unwrap();
         assert!(!rejection.to_string().contains('\u{1b}'));
     }
+
+    #[test]
+    fn the_dashboard_topic_example_declares_the_actions_it_describes() {
+        let decoded = decode(
+            crate::topics::dashboard_plugin_example("toml"),
+            Some("nvim"),
+        )
+        .unwrap();
+        assert!(decoded.rejections.is_empty(), "{:?}", decoded.rejections);
+        let actions: Vec<_> = decoded
+            .manifest
+            .actions
+            .iter()
+            .map(|action| {
+                (
+                    action.id.as_str(),
+                    action.key.as_str(),
+                    action.scopes.as_slice(),
+                    action.mode,
+                )
+            })
+            .collect();
+        let background = Mode::Background;
+        let open = [Scope::Worktree, Scope::Standalone];
+        let diff = [Scope::Worktree];
+        assert_eq!(
+            actions,
+            [
+                ("open", "o", open.as_slice(), background),
+                ("diff-env", "D", diff.as_slice(), background),
+            ]
+        );
+    }
 }

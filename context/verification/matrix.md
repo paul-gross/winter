@@ -108,28 +108,29 @@ of the dashboard alone leaves no program, ends the dashboard with exit 130, and 
 `#{alternate_on}`, and cursor as they were before it started.
 
 **Shortcut and migration exercise.** Run it for a change to plugin sources, grants, the inventory, plugin keys or the
-topic's plugin text. The stand-ins above gain these, all `/bin/sh`, each recording the request it was sent to the
-evidence directory and doing nothing else. The run's `PATH` reaches no real editor, terminal emulator, browser or
-clipboard program.
+topic's plugin text. The stand-ins above gain these, all `/bin/sh`. Each records the request it was sent (on stdin, or
+fd 3 for a `terminal` action) and its `TRACEPARENT` to the evidence directory, prints a sentinel string of its own to
+stdout and another to stderr, takes a third as an argument, and exits 0 unless said otherwise. It does nothing else. The
+run's `PATH` reaches no real editor, terminal emulator, browser or clipboard program.
 
 - Personal plugins under the scratch `HOME`: `o` (worktree and standalone) and `D` (worktree) as `background` actions,
-  `T` (worktree) as a `terminal` one, and two copy actions whose keys share the prefix `y`, one of them rebound to `yp`
-  in `[keybindings.bindings]`.
+  `T` (worktree) as a `terminal` one, and two `background` copy actions (worktree) declared as `yy` and `yb`, the first
+  rebound to `yp` in `[keybindings.bindings]`. One more `background` action exits nonzero.
+- One environment with a project's worktree removed (`git worktree remove`), so it is absent there.
 - Disabled sources: an ungranted workspace plugin, and a personal and a granted workspace plugin with the same id, each
   with a key of its own.
 - Older plugins: a plugin directory holding both `winter-plugin.toml` and a `plugin.py` that would write a marker file
   if imported, a `plugin.py` in a standalone repository, and a `plugin.` binding that names no action.
 - A granted workspace plugin in the first workspace, and a second scratch workspace under the same `HOME`.
 - Tracing on: unset `OTEL_SDK_DISABLED` and set `WINTER_OTEL_EXPORTER_OTLP_ENDPOINT` to a loopback listener that saves
-  every request body in the scratch directory. A stand-in's arguments, stdout and stderr carry unique sentinel strings,
-  and one background stand-in exits nonzero.
+  every request body in the scratch directory.
 
 It succeeds when:
 
-- `o` on a worktree and on a standalone row, `D` on a worktree and `T` on a worktree each record the focused
-  identity's path, `D` with every present worktree of the environment. `o` on an absent worktree starts nothing.
-- `y` shows its continuations in the footer, and `yp` records the focused path. The notice names the action as
-  succeeded without the path, and the focus does not move.
+- `o` on a worktree and on a standalone row, `D` on a worktree and `T` on a worktree each record the focused worktree's
+  or repository's path, `D` with every present worktree of the environment. `o` on an absent worktree starts nothing.
+- `y` shows its continuations in the footer, and `yp` records the focused worktree's path. The notice names the action
+  as succeeded without the path, and the focus does not move.
 - The inventory lists each disabled source with its path and reason, and its key starts nothing. It lists each older
   `plugin.py` and the unresolved binding with `winter-workspace context dashboard` as the guide. The marker file never
   appears, and the mixed directory's declared actions still run.
