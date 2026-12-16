@@ -533,7 +533,7 @@ pub fn release_declaration(root: &str, manifests: &[(&str, &str)], component: &s
     if workspace
         .and_then(|v| v.get("repository"))
         .and_then(toml::Value::as_str)
-        != Some("https://github.com/c5xlabs/winter-workspace")
+        .is_none_or(str::is_empty)
         || workspace
             .and_then(|v| v.get("publish"))
             .and_then(toml::Value::as_bool)
@@ -1104,6 +1104,53 @@ inherits = "release"
             release_declaration(root, &manifests, component),
             Vec::<String>::new()
         );
+        let fork = root.replace(
+            "https://github.com/c5xlabs/winter-workspace",
+            "https://github.com/example/fork",
+        );
+        assert_eq!(
+            release_declaration(&fork, &manifests, component),
+            Vec::<String>::new()
+        );
+        for field in ["version", "repository", "publish"] {
+            let changed = cli.replace(
+                &format!("{field}.workspace = true"),
+                &format!("{field}.workspace = false"),
+            );
+            assert_eq!(
+                release_declaration(root, &[(CLI, &changed)], component),
+                [format!("{CLI}: {field} must inherit from workspace")]
+            );
+        }
+        assert_eq!(
+            release_declaration(root, &[(CLI, &core)], component),
+            [format!("{CLI}: incorrect distribution eligibility")]
+        );
+        assert_eq!(
+            release_declaration(root, &[(CORE, cli)], component),
+            [format!("{CORE}: incorrect distribution eligibility")]
+        );
+        assert_eq!(
+            release_declaration(
+                &root.replace("inherits = \"release\"", "inherits = \"dev\""),
+                &manifests,
+                component
+            ),
+            ["dist profile must inherit release"]
+        );
+        for changed in [
+            root.replace("version = \"1.2.3-rc.1\"", ""),
+            root.replace(
+                "repository = \"https://github.com/c5xlabs/winter-workspace\"",
+                "",
+            ),
+            root.replace("publish = false", "publish = true"),
+        ] {
+            assert_eq!(
+                release_declaration(&changed, &manifests, component),
+                ["workspace package metadata is invalid"]
+            );
+        }
         for field in [
             "role = \"workspace\"",
             "version = \"1\"",
