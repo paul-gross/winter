@@ -43,6 +43,7 @@ use workspace::WorkspaceScreen;
 mod action;
 pub(crate) mod agents;
 pub(crate) mod collect;
+mod decorate;
 pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;

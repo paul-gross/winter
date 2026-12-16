@@ -276,7 +276,7 @@ pub(crate) enum ItemOutcome {
     /// Nothing to show, and nothing wrong.
     Empty,
     /// The observer said it could not observe this subject.
-    Reported(#[allow(dead_code, reason = "worktree detail shows the reason")] String),
+    Reported(String),
     /// The reply has no result for this ref.
     Missing,
     /// The reply has more than one result for this ref.

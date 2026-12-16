@@ -14,6 +14,7 @@ use ratatui_widgets::paragraph::Paragraph;
 use ratatui_widgets::table::TableState;
 
 use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
+use super::decorate;
 use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
 use super::observers::Observers;
@@ -21,7 +22,7 @@ use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
-use super::widgets::{draw_scrollbar, reserve_scrollbar};
+use super::widgets::{clip, draw_scrollbar, reserve_scrollbar};
 use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
 use super::workspace::{
     Poll, branch_label, cell, env_title, refresh_status, repo_table, spinner_frame,
@@ -34,6 +35,7 @@ use crate::status::{Probed, against_main};
 use crate::targets;
 use crate::trace::roots;
 
+mod contributions;
 mod panels;
 
 /// The commits of the graph drawn from `HEAD`.
@@ -181,7 +183,7 @@ impl Screen for StandaloneDetail {
     fn render(&mut self, frame: &mut Frame<'_>, session: &Session<'_>) {
         let body = session.content(frame, self.kind());
         if let Some(detail) = &self.detail {
-            self.page = panels::draw(frame, body, detail, &mut self.scroll, None, None);
+            self.page = panels::draw(frame, body, detail, &mut self.scroll, None, None, &[]);
         } else {
             let preview = RepoDetail::empty(&self.name, "");
             let partial = panels::Partial {
@@ -191,7 +193,15 @@ impl Screen for StandaloneDetail {
                     .running_since
                     .map(|start| spinner_frame(start, session.clock.monotonic())),
             };
-            self.page = panels::draw(frame, body, &preview, &mut self.scroll, None, Some(partial));
+            self.page = panels::draw(
+                frame,
+                body,
+                &preview,
+                &mut self.scroll,
+                None,
+                Some(partial),
+                &[],
+            );
         }
     }
 
@@ -859,12 +869,17 @@ impl WorktreeDetail {
             String::new()
         };
         let available = usize::from(area.width).saturating_sub(6 + badge.width() + position.len());
+        // The environment's marks take what the title can spare, up to half.
+        let mut marks = Line::default();
+        decorate::append(&mut marks, self.observers.marks(&self.env, None));
+        clip(&mut marks, available / 2);
+        let available = available.saturating_sub(marks.width());
         let title = format!("{}{position}", self.title(available));
         let mut area = panels::section(
             frame,
             area,
             &title,
-            Some(badge),
+            std::iter::once(badge).chain(marks.spans),
             self.pane == Pane::Table,
             header,
         );
@@ -878,9 +893,23 @@ impl WorktreeDetail {
         } else if self.cursor >= self.table_offset + self.table_page {
             self.table_offset = self.cursor + 1 - self.table_page;
         }
+        let focused = self.pane == Pane::Table;
         let rows = self.rows.iter().map(|(repo, read)| Self::texts(repo, read));
-        let (widget, max) =
-            repo_table(area, &mut self.table_scroll, self.pane == Pane::Table, rows);
+        let (widget, max) = if self.observers.declared() {
+            let rows = rows
+                .zip(&self.rows)
+                .map(|(native, (repo, read))| {
+                    let marks = match read {
+                        Read::Absent => Line::default(),
+                        _ => contributions::cell(&self.observers, &self.env, repo),
+                    };
+                    (native, marks)
+                })
+                .collect();
+            contributions::table(area, &mut self.table_scroll, focused, rows)
+        } else {
+            repo_table(area, &mut self.table_scroll, focused, rows)
+        };
         self.table_scroll_max = max;
         let mut state = TableState::default().with_offset(self.table_offset);
         if !self.rows.is_empty() {
@@ -997,11 +1026,26 @@ impl Screen for WorktreeDetail {
         let [table, area] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
         self.draw_table(frame, table, session.badges.get(&self.env).span());
+        let selected = self.rows.get(self.cursor);
+        let observed = contributions::paragraphs(
+            &self.observers,
+            &self.env,
+            selected
+                .filter(|(_, read)| *read != Read::Absent)
+                .map(|(repo, _)| repo.as_str()),
+        );
         if let Some(detail) = &self.detail
             && Some(&detail.name) == self.focused.as_ref()
         {
-            self.graph_page =
-                panels::draw(frame, area, detail, &mut self.scroll, Some(self.pane), None);
+            self.graph_page = panels::draw(
+                frame,
+                area,
+                detail,
+                &mut self.scroll,
+                Some(self.pane),
+                None,
+                &observed,
+            );
         } else {
             let name = self.focused.as_deref().unwrap_or_default();
             let mut preview = RepoDetail::empty(name, "");
@@ -1031,6 +1075,7 @@ impl Screen for WorktreeDetail {
                 &mut self.scroll,
                 Some(self.pane),
                 Some(partial),
+                &observed,
             );
         }
     }
@@ -2325,7 +2370,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
         terminal
             .draw(|frame| {
-                panels::draw(frame, frame.area(), detail, &mut 0, None, None);
+                panels::draw(frame, frame.area(), detail, &mut 0, None, None, &[]);
             })
             .unwrap();
         terminal.backend().buffer().clone()
@@ -2476,7 +2521,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, 32)).expect("a terminal");
         terminal
             .draw(|frame| {
-                panels::draw(frame, frame.area(), &graphed, &mut 0, None, None);
+                panels::draw(frame, frame.area(), &graphed, &mut 0, None, None, &[]);
             })
             .expect("a draw");
         let buffer = terminal.backend().buffer();

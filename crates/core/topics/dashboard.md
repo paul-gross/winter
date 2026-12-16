@@ -239,8 +239,14 @@ with the plugin's id. A long line is cut short at the column's width limit; the 
 - `?`: the observer was not asked, because what it would be asked about cannot be read.
 - `…`: the line is clipped.
 
-A failure changes only that plugin's marks. A run that fails as a whole is also recorded in Diagnostics. Observers are
-not yet shown in worktree or repository detail, and an action that `requires` an observation is not yet bound.
+A failure changes only that plugin's marks. A run that fails as a whole is also recorded in Diagnostics.
+
+Environment detail observes its own environment, apart from the overview: on each refresh it accepts, and again when you
+return to it. Leaving or closing it cancels what it was asking. Its header carries the environment's marks, and a
+Contributions column beside the native status carries each worktree's. Below, a Contributions section shows the selected
+worktree's observations and then the environment's in full, wrapped, with the reason an observer gave for a failure.
+Text that does not fit ends in `…`. Moving the cursor or changing pane runs nothing. Observers are not yet shown in
+repository detail, and an action that `requires` an observation is not yet bound.
 
 ### Older Python plugins
 
@@ -261,7 +267,7 @@ Replace each older registration with a declaration:
 | Textual screen | A separate terminal program started by a `mode = "terminal"` action. |
 
 An action is a shortcut inside the dashboard; a Click command is a program you run yourself. Observations run on the
-workspace overview only, so a detail panel has no working replacement yet.
+workspace overview and in environment detail; repository detail shows none yet.
 
 ## Keybindings
 
