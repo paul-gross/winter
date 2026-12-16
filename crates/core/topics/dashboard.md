@@ -142,7 +142,8 @@ at launch, and lists them in the plugin inventory (`p` in Diagnostics). A key bo
 program; a key bound to a `terminal` action hands the terminal to its program. See
 [Plugin action keys](#plugin-action-keys).
 
-A personal plugin is active at the next launch in any workspace, with no edit to that workspace. A workspace or
+A personal plugin is active at the next launch in any workspace, with no edit to that workspace, unless another enabled
+source claims its id, such as a granted workspace plugin: then both are disabled as `duplicate`. A workspace or
 extension plugin is active only once it is granted and the dashboard is started again; see [Freshness](#freshness).
 
 Sources, each a directory holding `winter-plugin.toml`:
@@ -341,8 +342,8 @@ A `leader` that does not parse ends the command before the dashboard opens, with
 
 A plugin action's binding id is `plugin.<plugin id>.<action id>`. Its key is the declared `key`, unless
 `[keybindings.bindings]` sets one under the full quoted id, such as `"plugin.nvim.open" = "<leader>o"`. Overrides use
-the same leader, modifiers, sequences, and `timeoutlen` as native bindings. A sequence such as
-`"plugin.<plugin id>.<action id>" = "yp"` under `[keybindings.bindings]` puts a copy action behind `y`, then `p`.
+the same leader, modifiers, sequences, and `timeoutlen` as native bindings. With `"plugin.nvim.open" = "yp"`, `open`
+runs on `y`, then `p`.
 
 A key works where the focus is: the action runs at the most specific of its declared scopes that the focus offers.
 
@@ -377,7 +378,7 @@ plugin, `workspace` holds `root` and `main_branch`, and `selection` depends on t
 | `worktree` | `environment`, and `repository`: the selected worktree |
 | `standalone` | `repository` |
 
-- A repository has `name`, `path`, and `main_branch`, which is null when the configuration gives none.
+- A repository has `name`, `path`, and `main_branch`: its entry's own, or the workspace's when the entry sets none.
 - A worktree is a repository with `branch`, null when the head is detached; `upstream`, the remote-tracking branch's
   short name such as `origin/feature/x`, or null when none is set; and `head`, the full commit id, or null on a branch
   with no commit.
@@ -389,12 +390,12 @@ Paths are absolute.
 ### Running an action
 
 A `background` action runs when its key completes. The dashboard captures the selection the screen showed, as a JSON
-request: the workspace and the selection of the action's scope, plus `"kind": "action"` and the action's `id`. It
-checks that the plugin directory and the selected checkouts are still what they were, then runs the declared `command`
-once, literally and without a shell, with the plugin directory as its working directory. The request is its only
-input, on stdin, then end of input. The program runs in a session of its own with no controlling terminal, with the
-dashboard's environment and, when tracing is on, the action's own `TRACEPARENT` (and `TRACESTATE`, or none). Its
-output is never read into a notice, Diagnostics, or a trace. It has 10 seconds; quitting the dashboard stops it.
+[request](#the-request). It checks that the plugin directory and the selected checkouts are still what they were, then
+runs the declared `command` once, literally and without a shell, with the plugin directory as its working directory. The
+request is its only input, on stdin, then end of input. The program runs in a session of its own with no controlling
+terminal, with the dashboard's environment and, when tracing is on, the action's own `TRACEPARENT` (and `TRACESTATE`, or
+none). Its output is never read into a notice, Diagnostics, or a trace. It has 10 seconds; quitting the dashboard stops
+it.
 
 Moving the cursor, switching screens, or closing the screen after the key never changes what the action receives, and
 a key never runs an action twice.

@@ -45,6 +45,15 @@ pub fn eager_text() -> &'static str {
     SAFETY.text
 }
 
+/// The first fenced block of `language` under the dashboard topic's personal plugin heading.
+#[cfg(test)]
+pub(crate) fn dashboard_plugin_example(language: &str) -> &'static str {
+    let topic = find("dashboard").unwrap().text;
+    let (_, section) = topic.split_once("\n### A personal plugin\n").unwrap();
+    let (_, block) = section.split_once(&format!("\n```{language}\n")).unwrap();
+    block.split_once("\n```\n").unwrap().0
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
