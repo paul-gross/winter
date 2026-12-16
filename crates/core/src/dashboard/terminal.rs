@@ -227,6 +227,8 @@ mod scripted {
         pub(crate) reclaims: usize,
         /// Whether a reclaim answers an error.
         pub(crate) reclaim_fails: bool,
+        /// Whether a lend answers an error.
+        pub(crate) lend_fails: bool,
     }
 
     impl<'h> ScriptedTerminal<'h> {
@@ -255,6 +257,7 @@ mod scripted {
                 lends: Vec::new(),
                 reclaims: 0,
                 reclaim_fails: false,
+                lend_fails: false,
             }
         }
     }
@@ -308,6 +311,9 @@ mod scripted {
 
         fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
             self.lends.push(request.to_vec());
+            if self.lend_fails {
+                return Err(io::Error::other("the terminal could not be lent"));
+            }
             Ok(TerminalLoan::empty())
         }
 
