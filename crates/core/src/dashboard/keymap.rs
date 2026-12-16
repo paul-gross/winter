@@ -252,6 +252,7 @@ pub(crate) fn y_and_yp_keymap() -> Keymap {
             Scope::Worktree,
             Scope::Standalone,
         ],
+        dependency_valid: false,
         requires: None,
         mode: plugin_manifest::Mode::Background,
         command: plugin_manifest::Command::of(&["true"]),

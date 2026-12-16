@@ -30,7 +30,8 @@ pub(crate) struct PluginEntry {
     /// The key as declared.
     pub key: String,
     pub scopes: Vec<Scope>,
-    /// The observation it requires; such an action cannot be dispatched and is never bound.
+    /// The owner declares the required observer for every action scope.
+    pub dependency_valid: bool,
     pub requires: Option<String>,
     pub mode: Mode,
     pub command: Command,
@@ -63,6 +64,15 @@ impl PluginActions {
                     title: action.title.clone(),
                     key: action.key.clone(),
                     scopes: action.scopes.clone(),
+                    dependency_valid: action.requires.as_ref().is_none_or(|id| {
+                        source.observations.iter().any(|observer| {
+                            observer.id == *id
+                                && action
+                                    .scopes
+                                    .iter()
+                                    .all(|scope| observer.scopes.contains(scope))
+                        })
+                    }),
                     requires: action.requires.clone(),
                     mode: action.mode,
                     command: action.command.clone(),
@@ -228,11 +238,11 @@ pub(crate) fn compile(
     let mut candidates: HashMap<Area, Vec<(Vec<Key>, PluginHandle)>> = HashMap::new();
     for (handle, entry) in actions.handles() {
         let id = entry.binding_id();
-        if let Some(observation) = &entry.requires {
+        if let Some(observation) = entry.requires.as_ref().filter(|_| !entry.dependency_valid) {
             compiled.report(
                 general,
                 format!(
-                    "keybindings: {id} requires observation {}, which this dashboard cannot provide; left unbound",
+                    "keybindings: {id} requires observation {}, which is missing or does not cover every scope; left unbound",
                     repr(observation)
                 ),
             );

@@ -246,8 +246,13 @@ return to it. Leaving or closing it cancels what it was asking. Its header carri
 Contributions column beside the native status carries each worktree's. Below, a Contributions section shows the selected
 worktree's observations and then the environment's in full, wrapped, with the reason an observer gave for a failure.
 Text that does not fit ends in `…`; on a terminal too short to leave Commit History its heading and a line, the section
-is left out. Moving the cursor or changing pane runs nothing. Observers are not yet shown in repository detail, and an
-action that `requires` an observation is not yet bound.
+is left out. Moving the cursor or changing pane runs nothing. Observers are not shown in repository detail.
+
+To link an action to an observation, set `requires = "mr"` on the action, where `mr` is an observer in the same
+plugin that covers every scope of the action. The observer may return a private `target` object alongside its spans.
+The dashboard copies it into the action request as `target` only when the selected subject's current observation
+has been shown in full. If the grid clips it, open environment detail to see the full text. A refresh, resize or
+loss of visibility before dispatch cancels permission; wait for the full observation and press the key again.
 
 ### Older Python plugins
 
@@ -438,8 +443,7 @@ request on descriptor 3 (read-only, from its start), the plugin directory as its
 environment and trace variables. It has no time limit. Ctrl+C reaches the program, not the dashboard. When the program
 ends, the dashboard comes back at the same selection, with whatever was typed meanwhile dropped, and posts the same
 notice as for a background action; a program that stops is ended and reported as failed. An interrupt sent to the
-dashboard itself ends the program and then the session, with exit 130. An action that
-`requires` an observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin
+dashboard itself ends the program and then the session, with exit 130. A missing or incompatible `requires` leaves the action unbound. Reports appear as notices when a screen opens, and Diagnostics' plugin
 inventory lists the effective keys by area and every key conflict.
 
 ## Layouts

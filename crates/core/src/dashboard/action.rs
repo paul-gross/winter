@@ -16,7 +16,7 @@ use super::history::{self, Cause, Failure};
 use super::plugin_manifest::{Mode, Scope};
 use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
 use super::programs::{self, NonInteractive, exchange_reason, restart_reason};
-use super::selection::{self, Captured, Refusal, Snapshot};
+use super::selection::{self, Captured, Refusal};
 use super::text::safe;
 use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
 use super::{Focus, Notice, PluginHandle, Session, Severity, Work};
@@ -92,6 +92,7 @@ pub(crate) struct Report {
 
 /// Everything a worker is handed, captured at the keypress.
 struct Job {
+    permission: Option<super::observers::Permission>,
     plugin: String,
     action: String,
     title: String,
@@ -109,11 +110,14 @@ pub(super) fn start(
     work: &mut Work<'_, '_>,
     handle: PluginHandle,
     focus: &Focus,
-    snapshot: Option<Snapshot<'_>>,
+    screen: &mut dyn super::Screen,
 ) {
     let Some(entry) = session.plugin_bindings.actions.get(handle).cloned() else {
         return;
     };
+    if entry.requires.is_some() && !entry.dependency_valid {
+        return;
+    }
     let Some(scope) = selection::resolve_scope(&entry.scopes, &focus.scopes) else {
         return;
     };
@@ -126,7 +130,7 @@ pub(super) fn start(
         title: entry.title.clone(),
         ended,
     };
-    let Some(snapshot) = snapshot else {
+    let Some(snapshot) = screen.snapshot() else {
         finish(
             report(Ended::Refused(Refusal::Unavailable {
                 what: "the selection".into(),
@@ -160,8 +164,26 @@ pub(super) fn start(
     else {
         return;
     };
-    let request = request_json(&context, &entry.action);
-    let job = Job {
+    let mut request = request_json(&context, &entry.action);
+    let permission = if let Some(observer) = &entry.requires {
+        let Some((permission, target)) = screen.observers().and_then(|observations| {
+            observations.permission(&entry.plugin, observer, &context.selection)
+        }) else {
+            notify(
+                session,
+                Severity::Warning,
+                &entry.plugin,
+                "Action needs a current, fully visible observation with a target".into(),
+            );
+            return;
+        };
+        request["target"] = Value::Object(target.object().clone());
+        Some(permission)
+    } else {
+        None
+    };
+    let mut job = Job {
+        permission,
         plugin: entry.plugin.clone(),
         action: entry.action.clone(),
         title: entry.title.clone(),
@@ -178,7 +200,7 @@ pub(super) fn start(
     };
     let terminal = (entry.mode == Mode::Terminal).then(|| work.ready());
     let started = work.start_action(roots::PLUGIN_ACTION, move |ports, _| {
-        Outcome::PluginAction(Box::new(run(ports, &job, terminal.as_ref())))
+        Outcome::PluginAction(Box::new(run(ports, &mut job, terminal.as_ref())))
     });
     if !started {
         notify(session, Severity::Warning, &entry.plugin, BUSY.to_owned());
@@ -186,7 +208,7 @@ pub(super) fn start(
 }
 
 /// The worker's body: validate against disk, launch once, and say how it ended.
-fn run(ports: &WorkerPorts<'_>, job: &Job, terminal: Option<&mpsc::Sender<Handoff>>) -> Report {
+fn run(ports: &WorkerPorts<'_>, job: &mut Job, terminal: Option<&mpsc::Sender<Handoff>>) -> Report {
     let mut span = ports.tracer.operation(
         OPERATION,
         &[
@@ -209,7 +231,7 @@ fn run(ports: &WorkerPorts<'_>, job: &Job, terminal: Option<&mpsc::Sender<Handof
 
 fn dispatch(
     ports: &WorkerPorts<'_>,
-    job: &Job,
+    job: &mut Job,
     terminal: Option<&mpsc::Sender<Handoff>>,
     context: Option<(String, Option<String>)>,
 ) -> Ended {
@@ -231,6 +253,7 @@ fn dispatch(
         let mut remove: Vec<OsString> = Vec::new();
         trace::lay_context(context, &mut env, &mut remove);
         let launch = Launch {
+            permission: job.permission.take(),
             args: job.argv.iter().map(OsString::from).collect(),
             cwd: job.source.directory.clone(),
             env,
@@ -242,6 +265,15 @@ fn dispatch(
             Some(Exchange::Cancelled) | None => Ended::Cancelled,
             Some(other) => Ended::Failed(other),
         };
+    }
+    if job
+        .permission
+        .take()
+        .is_some_and(|permission| !permission.consume())
+    {
+        return Ended::Refused(Refusal::Changed {
+            what: "observation".into(),
+        });
     }
     let exchanged = programs::background(
         &programs,

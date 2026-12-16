@@ -310,7 +310,19 @@ impl Dashboard<'_, '_, '_> {
                 dirty |= top.needs_redraw(last_draw, start);
                 let refresh = self.refresh(start);
                 if dirty || refresh != last_refresh {
-                    ui.draw(|frame| self.draw(frame, refresh.clone()))?;
+                    let mut visible = Default::default();
+                    ui.draw(|frame| {
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            observers.begin_frame();
+                        }
+                        self.draw(frame, refresh.clone());
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            visible = observers.finish_frame(frame.buffer_mut());
+                        }
+                    })?;
+                    if let Some(observers) = self.stack[self.active].observers() {
+                        observers.presented(&visible);
+                    }
                     last_refresh = refresh;
                     last_draw = start;
                 }
@@ -335,7 +347,12 @@ impl Dashboard<'_, '_, '_> {
                     self.press(key);
                     dirty = true;
                 }
-                Some(TerminalEvent::Resize) => dirty = true,
+                Some(TerminalEvent::Resize) => {
+                    if let Some(observers) = self.stack[self.active].observers() {
+                        observers.presented(&Default::default());
+                    }
+                    dirty = true;
+                }
                 None => {}
             }
             if interrupts.pending() {
@@ -355,8 +372,17 @@ impl Dashboard<'_, '_, '_> {
         interrupts: &Interrupts,
     ) -> io::Result<bool> {
         let mut handed = false;
-        while let Some(handoff) = self.work.take_handoff() {
+        while let Some(mut handoff) = self.work.take_handoff() {
             if self.quit {
+                continue;
+            }
+            if handoff
+                .launch
+                .permission
+                .take()
+                .is_some_and(|permission| !permission.consume())
+            {
+                handoff.answer(Exchange::Cancelled);
                 continue;
             }
             handed = true;
@@ -493,7 +519,7 @@ impl Dashboard<'_, '_, '_> {
                         &mut self.work,
                         handle,
                         &focus,
-                        top.snapshot(),
+                        top.as_mut(),
                     );
                     Transition::Stay
                 }
@@ -538,6 +564,11 @@ impl Dashboard<'_, '_, '_> {
         };
         let focus = Focus::of(top.as_ref());
         self.keys.focus(&focus);
+        if self.keys.deadline().is_none()
+            && let Some(observers) = top.observers()
+        {
+            observers.begin_key();
+        }
         let fed = self
             .keys
             .feed(top.kind(), key, self.session.clock.monotonic());
@@ -561,7 +592,7 @@ impl Dashboard<'_, '_, '_> {
                             &mut self.work,
                             handle,
                             &focus,
-                            top.snapshot(),
+                            top.as_mut(),
                         );
                     }
                     Transition::Stay
@@ -876,6 +907,11 @@ pub(crate) trait Screen {
     /// The scopes the focused area applies to, most specific first.
     fn focus_scopes(&self) -> Vec<plugin_manifest::Scope> {
         self.focus_identity().scopes(true)
+    }
+
+    /// The observations owned by this screen instance.
+    fn observers(&mut self) -> Option<&mut observers::Observers> {
+        None
     }
 
     /// The accepted snapshot the focus was read from, or none while the screen shows none.

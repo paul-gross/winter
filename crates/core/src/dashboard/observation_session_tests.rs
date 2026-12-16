@@ -223,8 +223,9 @@ fn returning_after_a_failed_native_refresh_observes_nothing() {
 }
 
 #[test]
-fn the_key_of_an_action_that_requires_an_observation_launches_nothing() {
-    let rig = observed_rig();
+fn an_empty_observation_launches_nothing() {
+    let mut rig = observed_rig();
+    rig.reply = br#"{"items":[{"ref":"r0","empty":true}]}"#;
     let script = vec![
         Step::Wait(WORKSPACE),
         chunks(1),
@@ -328,5 +329,307 @@ fn a_chunk_runs_under_its_own_root_which_records_ids_and_outcome_and_no_value() 
                 .env
                 .contains(&("TRACEPARENT".into(), "00-observed-observed-01".into()))
         );
+    }
+}
+
+const LINKED: &[u8] = br#"{"items":[{"ref":"r0","spans":[{"text":"MR42","tone":"accent"}],"target":{"token":"private42"}}]}"#;
+
+fn linked() -> Rig {
+    let mut rig = observed_rig();
+    rig.reply = LINKED;
+    rig
+}
+
+fn grid<'r>() -> Step<'r> {
+    Step::Key(Key {
+        code: KeyCode::Tab,
+        modifiers: Modifiers::default(),
+    })
+}
+
+fn actions(rig: &Rig) -> Vec<serde_json::Value> {
+    locked(&rig.events.exchanged)
+        .iter()
+        .map(|sent| serde_json::from_str::<serde_json::Value>(&sent.request).unwrap())
+        .filter(|request| request["kind"] == "action")
+        .collect()
+}
+
+#[test]
+fn linked_actions_follow_subject_owner_and_scope_on_both_screens() {
+    use serde_json::{Value, json};
+    let mut rig = observed_rig();
+    rig.files.put(CONFIG_PATH, format!("{CONFIG}[[project_repository]]\nname='web'\n[tui.dashboard]\nlayout='repos-as-columns'\n").as_bytes());
+    for path in ["/ws/projects/web/.git", "/ws/alpha/web/.git"] {
+        rig.files.put(path, b"gitdir: /elsewhere\n");
+    }
+    let both = DECLARATION.replace("[\"worktree\"]", "[\"environment\",\"worktree\"]");
+    for (name, key) in [("probe", "o"), ("other", "O")] {
+        let manifest = both
+            .replace("probe", name)
+            .replace("key = \"o\"", &format!("key = \"{key}\""));
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/{name}/winter-plugin.toml"),
+            manifest.as_bytes(),
+        );
+    }
+    rig.events.reply_for = Some(|call| {
+        let request: Value = serde_json::from_slice(call.request).unwrap();
+        let owner = call.cwd.file_name().unwrap().to_str().unwrap();
+        let items:Vec<_> = request["items"].as_array().into_iter().flatten().map(|item| {
+            let name = item["selection"]["repository"]["name"].as_str().unwrap_or("env");
+            json!({"ref":item["ref"],"spans":[{"text":name,"tone":"normal"}],"target":{"token":format!("private-{owner}-{name}")}})
+        }).collect();
+        json!({"items":items}).to_string().into_bytes()
+    });
+    let pause = || Step::Pass(Duration::from_secs(6));
+    let ran = rig.run(vec![
+        Step::Wait(WORKSPACE),
+        chunks(2),
+        grid(),
+        press('o'),
+        Step::Wait("Open succeeded"),
+        pause(),
+        press('l'),
+        press('o'),
+        Step::Wait("Open succeeded"),
+        pause(),
+        press('l'),
+        press('O'),
+        Step::Wait("Open succeeded"),
+        pause(),
+        enter(),
+        chunks(4),
+        press('o'),
+        Step::Wait("Open succeeded"),
+        pause(),
+        Step::Key(Key {
+            code: KeyCode::Up,
+            modifiers: Modifiers::default(),
+        }),
+        press('O'),
+        Step::Wait("Open succeeded"),
+        press('4'),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    let sent = actions(&rig);
+    let tokens: Vec<_> = sent
+        .iter()
+        .map(|request| request["target"]["token"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tokens,
+        [
+            "private-probe-env",
+            "private-probe-api",
+            "private-other-web",
+            "private-probe-web",
+            "private-other-api"
+        ]
+    );
+    assert_eq!(sent[0]["selection"]["scope"], "environment");
+    assert!(!ran.stderr.contains("private-"));
+    assert!(
+        ran.seen
+            .screens
+            .iter()
+            .all(|frame| !frame.contains("private-"))
+    );
+    assert!(
+        locked(&rig.roots.opened)
+            .iter()
+            .flat_map(|root| &root.attributes)
+            .all(|(_, value)| !value.contains("private-"))
+    );
+}
+
+#[test]
+fn clipping_refuses_until_detail_presents_the_whole_observation() {
+    let mut rig = linked();
+    rig.reply = br#"{"items":[{"ref":"r0","spans":[{"text":"MR42abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzEND","tone":"accent"}],"target":{"token":"private42"}}]}"#;
+    rig.run(vec![
+        Step::Wait("MR42"),
+        grid(),
+        press('o'),
+        Step::Wait("fully visible"),
+        enter(),
+        Step::Wait("END"),
+        press('o'),
+        Step::Wait("Open succeeded"),
+        Step::Key(ctrl('q')),
+    ])
+    .success();
+    let sent = actions(&rig);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["target"]["token"], "private42");
+}
+
+#[test]
+fn changes_during_confirmation_revoke_even_if_the_next_frame_is_identical() {
+    for change in [press('r'), Step::Resize, press('4')] {
+        let rig = linked();
+        rig.run(vec![
+            Step::Wait("MR42"),
+            grid(),
+            Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+            press('o'),
+            Step::Do(Box::new(|| rig.gate.wait_reached())),
+            change,
+            Step::Do(Box::new(|| {
+                rig.hold_runs.store(false, Ordering::SeqCst);
+                rig.gate.open();
+            })),
+            Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
+            Step::Key(ctrl('q')),
+        ])
+        .success();
+        assert!(actions(&rig).is_empty());
+    }
+}
+
+#[test]
+fn branch_change_before_confirmation_refuses_but_after_dispatch_cannot_retarget() {
+    for before in [true, false] {
+        let mut rig = linked();
+        rig.events.hold_action = !before;
+        rig.events.reply_for = Some(|exchange| {
+            let request: serde_json::Value = serde_json::from_slice(exchange.request).unwrap();
+            if request["items"][0]["selection"]["repository"]["branch"] == "other" {
+                br#"{"items":[{"ref":"r0","spans":[{"text":"MR99","tone":"accent"}],"target":{"token":"replacement"}}]}"#.to_vec()
+            } else {
+                LINKED.to_vec()
+            }
+        });
+        let mut script = vec![Step::Wait("MR42"), grid()];
+        let change = Step::Do(Box::new(|| {
+            rig.events.branch_changed.store(true, Ordering::SeqCst)
+        }));
+        if before {
+            script.extend([change, press('o'), Step::Wait("selection is stale")]);
+        } else {
+            script.extend([
+                press('o'),
+                Step::Do(Box::new(|| rig.gate.wait_reached())),
+                change,
+                Step::Resize,
+                press('r'),
+                Step::Wait("MR99"),
+                Step::Do(Box::new(|| rig.gate.open())),
+                Step::Wait("Open succeeded"),
+            ]);
+        }
+        script.push(press('q'));
+        rig.run(script).success();
+        let sent = actions(&rig);
+        assert_eq!(sent.len(), usize::from(!before));
+        if !before {
+            assert_eq!(sent[0]["target"]["token"], "private42");
+        }
+    }
+}
+
+#[test]
+fn a_held_key_cannot_claim_a_reply_accepted_before_its_due_turn_redraws() {
+    let mut rig = linked();
+    rig.hold_exchange = true;
+    let longer = DECLARATION
+        .split_once("[[actions]]")
+        .unwrap()
+        .1
+        .replace("\"open\"", "\"longer\"")
+        .replace("\"o\"", "\"oo\"");
+    rig.files.put(
+        &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+        format!("{DECLARATION}[[actions]]{longer}").as_bytes(),
+    );
+    let ended = rig.roots.watch(roots::PLUGIN_OBSERVATION);
+    let held = &rig;
+    rig.run(vec![
+        Step::Wait("probe:~"),
+        grid(),
+        press('o'),
+        Step::Do(Box::new(move || {
+            held.gate.open();
+            ended
+                .recv_timeout(GATE_DEADLINE)
+                .expect("reply queued before the next receive");
+            held.host.sleep(Duration::from_secs(2));
+        })),
+        chunks(1),
+        Step::Wait("fully visible"),
+        Step::Wait("MR42"),
+        Step::Do(Box::new(|| assert!(actions(&rig).is_empty()))),
+        press('o'),
+        Step::Pass(Duration::from_secs(2)),
+        Step::Wait("Open succeeded"),
+        press('q'),
+    ])
+    .success();
+    assert_eq!(actions(&rig).len(), 1);
+}
+
+#[test]
+fn missing_and_partially_covered_dependencies_are_unbound_even_with_a_visible_target() {
+    for declaration in [
+        DECLARATION.replace("requires = \"mr\"", "requires = \"unknown\""),
+        DECLARATION.replace(
+            "scopes = [\"worktree\"]\nrequires",
+            "scopes = [\"worktree\", \"environment\"]\nrequires",
+        ),
+    ] {
+        let rig = linked();
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+            declaration.as_bytes(),
+        );
+        let ran = rig.run(vec![
+            Step::Wait("unbound"),
+            Step::Pass(Duration::from_secs(15)),
+            Step::Wait("MR42"),
+            grid(),
+            Step::Snap,
+            press('o'),
+            Step::Pass(Duration::from_secs(1)),
+            press('q'),
+        ]);
+        ran.success();
+        assert!(!ran.seen.snaps[0].contains("probe: Open"));
+        assert!(actions(&rig).is_empty());
+    }
+}
+
+#[test]
+fn terminal_permission_is_checked_before_lending_the_request() {
+    for resize in [false, true] {
+        let rig = linked();
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+            DECLARATION.replace("background", "terminal").as_bytes(),
+        );
+        let mut script = vec![
+            Step::Wait("MR42"),
+            grid(),
+            Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+            press('o'),
+            Step::Do(Box::new(|| rig.gate.wait_reached())),
+        ];
+        if resize {
+            script.push(Step::Resize);
+        }
+        script.extend([
+            Step::Do(Box::new(|| rig.gate.open())),
+            Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
+            press('q'),
+        ]);
+        rig.run(script).success();
+        let lent = locked(&rig.events.lent);
+        assert_eq!(lent.len(), usize::from(!resize));
+        assert_eq!(locked(&rig.events.launched).len(), lent.len());
+        if !resize {
+            let request: serde_json::Value = serde_json::from_slice(&lent[0]).unwrap();
+            assert_eq!(request["target"]["token"], "private42");
+        }
     }
 }

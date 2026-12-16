@@ -82,6 +82,7 @@ const HANDOFF_POLL: Duration = Duration::from_millis(50);
 /// A terminal-mode program that is validated and ready to start: what the worker hands the loop, which alone may
 /// lend the terminal.
 pub(crate) struct Launch {
+    pub permission: Option<super::observers::Permission>,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,

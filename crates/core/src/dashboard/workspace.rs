@@ -23,7 +23,7 @@ use super::decorate;
 use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
-use super::observers::{Observers, State};
+use super::observers::Observers;
 use super::plugin_manifest::Scope;
 use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
@@ -624,7 +624,7 @@ impl Content {
 
     fn observed<'a>(
         mut line: Line<'static>,
-        marks: impl Iterator<Item = (&'a str, &'a State)>,
+        marks: impl Iterator<Item = (Vec<Span<'static>>, Option<&'a str>)>,
     ) -> Self {
         let marked = decorate::append(&mut line, marks);
         Self {
@@ -705,7 +705,7 @@ fn grid_data(
             badges.get(&e.name).span(),
             Span::raw(format!(" {}", env_title(e))),
         ]);
-        let mut header = Content::observed(title, observers.marks(&e.name, None));
+        let mut header = Content::observed(title, observers.segments(&e.name, None));
         header.lines.push(branch);
         header
     };
@@ -717,7 +717,7 @@ fn grid_data(
         } else {
             Content::observed(
                 native,
-                observers.marks(&e.name, Some(&o.projects[index].name)),
+                observers.segments(&e.name, Some(&o.projects[index].name)),
             )
         }
     };
@@ -798,7 +798,10 @@ fn grid_data(
             for e in &o.environments {
                 for i in 0..o.projects.len() {
                     let name = if i == 0 {
-                        Content::observed(Line::from(env_title(e)), observers.marks(&e.name, None))
+                        Content::observed(
+                            Line::from(env_title(e)),
+                            observers.segments(&e.name, None),
+                        )
                     } else {
                         Content::plain(Line::default())
                     };
@@ -881,6 +884,10 @@ impl Screen for WorkspaceScreen {
     fn id(&self) -> u64 {
         self.id
     }
+    fn observers(&mut self) -> Option<&mut super::observers::Observers> {
+        Some(&mut self.observers)
+    }
+
     fn kind(&self) -> ScreenKind {
         ScreenKind::Workspace
     }
