@@ -9,6 +9,8 @@ use ratatui_core::backend::{Backend, ClearType, WindowSize};
 use ratatui_core::buffer::Cell;
 use ratatui_core::layout::{Position, Size};
 
+use crate::programs::TerminalLoan;
+
 /// An open terminal. Dropping it restores the terminal as it was before [`OpenTerminal::open`].
 pub trait Terminal {
     fn size(&self) -> io::Result<Size>;
@@ -19,6 +21,14 @@ pub trait Terminal {
     fn flush(&mut self) -> io::Result<()>;
     /// The next event, waiting at most `timeout`; `Ok(None)` when none arrived.
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>>;
+    /// Lends the terminal to a program: leaves the modes the terminal was opened in, so that the program finds it
+    /// as it was before, and answers what the program port starts the program with. `request` is what the program
+    /// reads from its descriptor 3. The caller [`reclaims`](Terminal::reclaim) before it uses the terminal again,
+    /// and dropping the terminal first restores it as it was before [`OpenTerminal::open`].
+    fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan>;
+    /// Takes the terminal back after [`Terminal::lend`], once the program has ended: the modes are entered again
+    /// and what was typed during the loan is dropped. The next frame is drawn in full.
+    fn reclaim(&mut self) -> io::Result<()>;
 }
 
 /// Enters raw mode and the alternate screen; dropping the returned terminal leaves both.
@@ -201,6 +211,12 @@ mod scripted {
         pub(crate) frames: Vec<Buffer>,
         pub(crate) cursor_visible: bool,
         pub(crate) clears: usize,
+        /// The request of each lend, in order.
+        pub(crate) lends: Vec<Vec<u8>>,
+        /// How many times the terminal was reclaimed.
+        pub(crate) reclaims: usize,
+        /// Whether a reclaim answers an error.
+        pub(crate) reclaim_fails: bool,
     }
 
     impl<'h> ScriptedTerminal<'h> {
@@ -226,6 +242,9 @@ mod scripted {
                 frames: Vec::new(),
                 cursor_visible: true,
                 clears: 0,
+                lends: Vec::new(),
+                reclaims: 0,
+                reclaim_fails: false,
             }
         }
     }
@@ -275,6 +294,19 @@ mod scripted {
                 Scripted::Key(key) => TerminalEvent::Key(key),
                 Scripted::Resize => TerminalEvent::Resize,
             }))
+        }
+
+        fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
+            self.lends.push(request.to_vec());
+            Ok(TerminalLoan::empty())
+        }
+
+        fn reclaim(&mut self) -> io::Result<()> {
+            self.reclaims += 1;
+            if self.reclaim_fails {
+                return Err(io::Error::other("the terminal could not be reclaimed"));
+            }
+            Ok(())
         }
     }
 }
@@ -381,6 +413,12 @@ mod tests {
             Err(io::Error::other("refused"))
         }
         fn next_event(&mut self, _: Duration) -> io::Result<Option<TerminalEvent>> {
+            Err(io::Error::other("refused"))
+        }
+        fn lend(&mut self, _: &[u8]) -> io::Result<TerminalLoan> {
+            Err(io::Error::other("refused"))
+        }
+        fn reclaim(&mut self) -> io::Result<()> {
             Err(io::Error::other("refused"))
         }
     }

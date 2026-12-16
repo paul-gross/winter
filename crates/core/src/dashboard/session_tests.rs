@@ -27,7 +27,9 @@ use crate::context::{Invoked, RootOptions};
 use crate::files::{MemoryFiles, OsFiles, OsLogFiles, SessionFiles};
 use crate::logging::{Level, Log};
 use crate::process::{HoldPanics, Homes, Identity, ProcessEnv};
-use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, Program, RunPrograms};
+use crate::programs::{
+    Call, Exchange, Exchanged, Exit, Finished, Program, RunPrograms, TerminalLoan,
+};
 use crate::services::host::MemoryHost;
 use crate::termination::Usage;
 use crate::trace::{CommandTracer, OperationSpan, RootSpan, TraceLog, roots};
@@ -654,6 +656,8 @@ enum Fault {
     OpenFails,
     /// The first draw fails once a git call waits at the gate.
     DrawFails,
+    /// Every reclaim of the terminal fails.
+    ReclaimFails,
 }
 
 /// What the terminal of a session recorded.
@@ -682,7 +686,7 @@ impl OpenTerminal for Opener<'_> {
         match self.fault {
             Fault::NoTerminal => return Err(OpenError::NoTerminal),
             Fault::OpenFails => return Err(OpenError::Io(io::Error::other("no raw mode"))),
-            Fault::None | Fault::DrawFails => {}
+            Fault::None | Fault::DrawFails | Fault::ReclaimFails => {}
         }
         locked(&self.seen).opened = true;
         self.events.note("open");
@@ -804,6 +808,17 @@ impl Terminal for Scripted<'_, '_> {
                 Step::Fail => return Err(io::Error::other("the read failed")),
             }
         }
+    }
+
+    fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
+        self.opener.events.note("lend");
+        self.inner.lend(request)
+    }
+
+    fn reclaim(&mut self) -> io::Result<()> {
+        self.opener.events.note("reclaim");
+        self.inner.reclaim_fails = self.opener.fault == Fault::ReclaimFails;
+        self.inner.reclaim()
     }
 }
 

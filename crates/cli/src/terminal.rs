@@ -6,10 +6,18 @@
 //!
 //! crossterm writes its keyboard enhancement query to standard output, so file descriptor 1 names the terminal
 //! for the length of that query and nothing reaches what standard output was opened on.
+//!
+//! The terminal is also lent to a program the library starts: [`Terminal::lend`] leaves the modes and prepares the
+//! descriptors, [`Terminal::reclaim`] takes the terminal back. This file transfers the foreground process group of
+//! the terminal and changes a signal mask; it starts, waits on and signals no child.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
@@ -27,11 +35,14 @@ use ratatui_core::buffer::Cell;
 use ratatui_core::layout::Size;
 use ratatui_crossterm::CrosstermBackend;
 use winter_workspace_core::{
-    Key, KeyCode, Modifiers, OpenError, OpenTerminal, Terminal, TerminalEvent,
+    Key, KeyCode, Modifiers, OpenError, OpenTerminal, Terminal, TerminalEvent, TerminalLoan,
 };
 
-/// Opens the controlling terminal of the process.
-pub(crate) struct TtyTerminal;
+/// Opens the controlling terminal of the process. `temp` is the directory the request files of lent terminals are
+/// made in.
+pub(crate) struct TtyTerminal {
+    pub(crate) temp: PathBuf,
+}
 
 impl OpenTerminal for TtyTerminal {
     fn open(&self) -> Result<Box<dyn Terminal + '_>, OpenError> {
@@ -46,6 +57,8 @@ impl OpenTerminal for TtyTerminal {
             backend: CrosstermBackend::new(BufWriter::new(tty)),
             control,
             entered: Entered::default(),
+            temp: self.temp.clone(),
+            lent: None,
         };
         // A failure from here on drops `opened`, which undoes what was entered.
         opened.enter().map_err(OpenError::Io)?;
@@ -112,6 +125,17 @@ struct Opened {
     /// A second handle of the same terminal, which the unbuffered mode changes are written to.
     control: File,
     entered: Entered,
+    temp: PathBuf,
+    /// What a reclaim restores, while the terminal is lent.
+    lent: Option<Lent>,
+}
+
+/// The terminal as it stood when it was lent.
+struct Lent {
+    /// The foreground process group of the terminal, which was the dashboard's.
+    foreground: libc::pid_t,
+    /// The terminal's settings with the modes undone.
+    cooked: libc::termios,
 }
 
 impl Opened {
@@ -164,8 +188,22 @@ impl Opened {
     }
 }
 
+impl Opened {
+    /// Gives the terminal back to the dashboard, the foreground group first: until it holds the foreground, the
+    /// dashboard is stopped by SIGTTOU at any change of the terminal's settings.
+    fn restore(&self, lent: &Lent) -> io::Result<()> {
+        set_foreground(self.control.as_raw_fd(), lent.foreground)?;
+        set_settings(self.control.as_fd(), &lent.cooked)
+    }
+}
+
 impl Drop for Opened {
     fn drop(&mut self) {
+        // A terminal still lent goes back first: its modes are undone already, and the writes of `undo` are
+        // those of a background process until the foreground is the dashboard's again.
+        if let Some(lent) = self.lent.take() {
+            let _ = self.restore(&lent);
+        }
         self.undo();
     }
 }
@@ -211,6 +249,186 @@ impl Terminal for Opened {
             if let Some(event) = translate(crossterm::event::read()?) {
                 return Ok(Some(event));
             }
+        }
+    }
+
+    fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
+        if self.lent.is_some() {
+            return Err(io::Error::other("the terminal is lent already"));
+        }
+        // Nothing of the terminal changes until every descriptor is made.
+        let request = request_file(&self.temp, request)?;
+        let tty = |control: &File| control.try_clone().map(OwnedFd::from);
+        let (stdin, stdout, stderr) = (
+            tty(&self.control)?,
+            tty(&self.control)?,
+            tty(&self.control)?,
+        );
+        let foreground = foreground_of(self.control.as_fd())?;
+        self.undo();
+        let cooked = match settings(self.control.as_fd()) {
+            Ok(cooked) => cooked,
+            Err(error) => {
+                // The dashboard goes on as it was.
+                if self.enter().is_err() {
+                    self.undo();
+                }
+                return Err(error);
+            }
+        };
+        self.lent = Some(Lent { foreground, cooked });
+        Ok(TerminalLoan::new(
+            stdin,
+            stdout,
+            stderr,
+            request,
+            claim_foreground,
+        ))
+    }
+
+    fn reclaim(&mut self) -> io::Result<()> {
+        let Some(lent) = self.lent.take() else {
+            return Err(io::Error::other("the terminal is not lent"));
+        };
+        if let Err(error) = self.restore(&lent) {
+            // The drop tries again.
+            self.lent = Some(lent);
+            return Err(error);
+        }
+        // What was typed while the program ran is not the dashboard's: the kernel's queue, then what crossterm
+        // parsed of it before the loan.
+        flush_input(self.control.as_fd())?;
+        while crossterm::event::poll(Duration::ZERO)? {
+            crossterm::event::read()?;
+        }
+        if let Err(error) = self.enter() {
+            self.undo();
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+/// An unlinked file holding `request`, open read-only at its start. It is made in `temp`, private to the user.
+fn request_file(temp: &Path, request: &[u8]) -> io::Result<OwnedFd> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let (mut writer, path) = loop {
+        let path = temp.join(format!(
+            "winter-request-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => break (file, path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    let prepared = writer
+        .write_all(request)
+        .and_then(|()| writer.flush())
+        .and_then(|()| File::open(&path));
+    // Unlinked whatever the steps answered, so that nothing is left behind.
+    let unlinked = std::fs::remove_file(&path);
+    let file = prepared?;
+    unlinked?;
+    Ok(file.into())
+}
+
+/// The foreground process group of the terminal `tty` names.
+fn foreground_of(tty: BorrowedFd<'_>) -> io::Result<libc::pid_t> {
+    // SAFETY: `tcgetpgrp` takes an integer and has no other effect.
+    match unsafe { libc::tcgetpgrp(tty.as_raw_fd()) } {
+        -1 => Err(io::Error::last_os_error()),
+        group => Ok(group),
+    }
+}
+
+fn settings(tty: BorrowedFd<'_>) -> io::Result<libc::termios> {
+    let mut termios = MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `tcgetattr` writes the whole structure when it answers 0, and only then is it read.
+    unsafe {
+        if libc::tcgetattr(tty.as_raw_fd(), termios.as_mut_ptr()) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(termios.assume_init())
+    }
+}
+
+/// Sets the settings of the terminal `tty` names and drops what is queued unread.
+fn set_settings(tty: BorrowedFd<'_>, termios: &libc::termios) -> io::Result<()> {
+    // SAFETY: `termios` is a valid structure for the length of the call, which only reads it.
+    if unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSAFLUSH, termios) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn flush_input(tty: BorrowedFd<'_>) -> io::Result<()> {
+    // SAFETY: `tcflush` takes integers alone.
+    if unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Makes the process group `group` the foreground group of the terminal `tty` names, with SIGTTOU blocked in this
+/// thread for the call alone: a process of a background group that calls `tcsetpgrp` is otherwise stopped by it.
+/// Async-signal-safe.
+fn set_foreground(tty: RawFd, group: libc::pid_t) -> io::Result<()> {
+    let _blocked = BlockedTtou::new()?;
+    // SAFETY: `tcsetpgrp` takes integers alone.
+    if unsafe { libc::tcsetpgrp(tty, group) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The claim a program the terminal is lent to runs in its own new group before it executes: its group becomes the
+/// foreground of the terminal on its descriptor 0. Async-signal-safe: it allocates nothing and makes system calls
+/// alone.
+fn claim_foreground() -> io::Result<()> {
+    // SAFETY: `getpgrp` has no failure and no effect.
+    set_foreground(libc::STDIN_FILENO, unsafe { libc::getpgrp() })
+}
+
+/// SIGTTOU blocked in the calling thread until this is dropped. No signal disposition changes.
+struct BlockedTtou {
+    before: libc::sigset_t,
+}
+
+impl BlockedTtou {
+    fn new() -> io::Result<Self> {
+        let mut block = MaybeUninit::<libc::sigset_t>::uninit();
+        let mut before = MaybeUninit::<libc::sigset_t>::uninit();
+        // SAFETY: `sigemptyset` initializes the set, `sigaddset` adds a valid signal to it, and `pthread_sigmask`
+        // reads it and writes the previous mask, which is read only when it answered 0. All three are
+        // async-signal-safe and allocate nothing.
+        unsafe {
+            libc::sigemptyset(block.as_mut_ptr());
+            libc::sigaddset(block.as_mut_ptr(), libc::SIGTTOU);
+            let answer =
+                libc::pthread_sigmask(libc::SIG_BLOCK, block.as_ptr(), before.as_mut_ptr());
+            if answer != 0 {
+                return Err(io::Error::from_raw_os_error(answer));
+            }
+            Ok(Self {
+                before: before.assume_init(),
+            })
+        }
+    }
+}
+
+impl Drop for BlockedTtou {
+    fn drop(&mut self) {
+        // SAFETY: `before` is the mask this thread had; setting it back is async-signal-safe.
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut());
         }
     }
 }
@@ -330,6 +548,33 @@ mod tests {
 
         assert!(unwound.is_err());
         assert_eq!(std::fs::read_to_string(target_path).expect("read"), "after");
+    }
+
+    #[test]
+    fn a_request_file_is_read_only_unlinked_and_read_from_its_start() {
+        let tree = TempTree::new().expect("a tree");
+        let temp = tree.root().join("temp");
+        std::fs::create_dir(&temp).expect("a directory");
+        let request = request_file(&temp, b"{\"request\":1}\n").expect("a request file");
+
+        let mut file = File::from(request);
+        // SAFETY: `fcntl` with `F_GETFL` takes integers alone.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_eq!(flags & libc::O_ACCMODE, libc::O_RDONLY);
+        assert!(file.write_all(b"more").is_err());
+        assert_eq!(std::fs::read_dir(&temp).expect("a listing").count(), 0);
+        let mut read = String::new();
+        io::Read::read_to_string(&mut file, &mut read).expect("a read");
+        assert_eq!(read, "{\"request\":1}\n");
+    }
+
+    #[test]
+    fn a_request_file_that_cannot_be_made_leaves_nothing() {
+        let tree = TempTree::new().expect("a tree");
+        let missing = tree.root().join("missing");
+
+        assert!(request_file(&missing, b"x").is_err());
+        assert!(!missing.exists());
     }
 
     fn press(code: CtCode, modifiers: KeyModifiers) -> Event {

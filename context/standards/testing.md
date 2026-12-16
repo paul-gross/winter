@@ -25,7 +25,7 @@ the command-path naming of [scenarios.md](../verification/scenarios.md).
 
 A unit test takes no file, git, or process input and uses nothing from the support package, except:
 
-- Tests of the file port and of the binary's descriptor swap touch the file system only inside a `TempTree` of their
+- Tests of the file port and of the binary's descriptor preparation touch the file system only inside a `TempTree` of their
   own, and leave the test process's standard descriptors alone.
 - A test whose subject ends its own process or changes its own environment, such as the SIGINT handler, runs it in a
   child fixture as in [Tests that must fail](#tests-that-must-fail).
