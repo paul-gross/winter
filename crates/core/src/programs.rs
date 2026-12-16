@@ -917,13 +917,14 @@ impl OsPrograms {
         let claim = loan.claim;
         // SAFETY: the hook runs in the forked child, after the standard library has leveled descriptors 0 through 2
         // and made the child lead its group, and before `exec`. It makes only async-signal-safe system calls,
-        // dup2(2) or fcntl(2) and whatever the claim makes, and allocates nothing: an error is built from a raw
+        // dup2(2) or fcntl(2), close_range(2) or fcntl(2), and whatever the claim makes, and allocates nothing: an error is built from a raw
         // errno. `request` is open in the child because the loan outlives the spawn. The `OwnedFd` of descriptor 3
         // is wrapped in `ManuallyDrop`, so the hook never closes what it does not own. A failure of either step
         // fails the spawn, so the program never runs without its request or outside the foreground.
         unsafe {
             command.pre_exec(move || {
                 map_request(request)?;
+                seal_above_request();
                 claim()
             });
         }
@@ -945,6 +946,40 @@ fn map_request(request: RawFd) -> io::Result<()> {
         rustix::io::dup2(source, &mut target)
     }
     .map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
+}
+
+/// Marks every descriptor above 3 close-on-exec, so the program holds none of the dashboard's besides the four it
+/// was given. Closing them outright would take the pipe the standard library reports a failed `exec` through.
+/// Async-signal-safe and allocation-free: one `close_range(2)`, or where that is missing a bounded `fcntl(2)` loop.
+fn seal_above_request() {
+    const FIRST: libc::c_uint = 4;
+    #[cfg(target_os = "linux")]
+    {
+        const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+        // SAFETY: close_range(2) takes plain integers and touches no memory; with the flag it only sets
+        // close-on-exec on descriptors of this child.
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                FIRST,
+                libc::c_uint::MAX,
+                CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if done == 0 {
+            return;
+        }
+    }
+    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+        .current
+        .map_or(1 << 20, |limit| limit.min(1 << 20));
+    for fd in FIRST as u64..limit {
+        // SAFETY: the borrow lasts one call and closes nothing; a descriptor that is not open just fails the call.
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd as RawFd) };
+        if let Ok(flags) = rustix::io::fcntl_getfd(fd) {
+            let _ = rustix::io::fcntl_setfd(fd, flags | rustix::io::FdFlags::CLOEXEC);
+        }
+    }
 }
 
 /// What the wait of a terminal launch sees of the program it leads.

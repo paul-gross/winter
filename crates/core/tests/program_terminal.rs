@@ -11,7 +11,7 @@ mod programs;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -188,6 +188,32 @@ case!(
         assert_eq!(read("stderr"), "to-stderr\n");
         assert_eq!(read("request-copy"), "{\"kind\":\"action\"}\n");
         assert_eq!(read("fds"), "0\n1\n2\n3\n");
+    }
+);
+
+case!(
+    a_descriptor_the_caller_holds_open_above_three_is_not_the_childs,
+    inherited_fixture,
+    {
+        let (tree, programs, cwd) = setup();
+        // A descriptor above 3 that stays open across exec, as any opened without close-on-exec does.
+        let held = rustix::io::fcntl_dupfd_cloexec(std::io::stdout(), 10).expect("duplicate");
+        rustix::io::fcntl_setfd(&held, rustix::io::FdFlags::empty()).expect("clear close-on-exec");
+        assert!(held.as_raw_fd() > 3, "the held descriptor sits above 3");
+        let outcome = run(
+            &tree,
+            &programs,
+            &cwd,
+            "ls /proc/$$/fd | grep -v '^255$' > fds",
+            claims_nothing,
+        );
+
+        assert_eq!(outcome, ExchangeOutcome::Success);
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("fds")).expect("fds"),
+            "0\n1\n2\n3\n"
+        );
+        drop(held);
     }
 );
 

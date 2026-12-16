@@ -107,7 +107,8 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
 - `crates/core/src/files.rs` — the macOS `renamex_np` call.
 - `crates/core/src/programs.rs` — the `pre_exec` hooks of the two children it starts for a caller that supplies the
   descriptors: the one that makes an exchange's child the leader of a new session, and the terminal launch's, which
-  maps the request descriptor to 3 and calls the binary's foreground claim.
+  maps the request descriptor to 3, marks every descriptor above it close-on-exec with `close_range(2)` or a bounded
+  `fcntl(2)` loop, and calls the binary's foreground claim.
 
 A new location is a design decision for review, not a local fix.
 
