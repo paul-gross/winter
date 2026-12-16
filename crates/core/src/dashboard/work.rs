@@ -82,7 +82,6 @@ const HANDOFF_POLL: Duration = Duration::from_millis(50);
 /// A terminal-mode program that is validated and ready to start: what the worker hands the loop, which alone may
 /// lend the terminal.
 pub(crate) struct Launch {
-    pub permission: Option<super::observers::Permission>,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,
@@ -91,28 +90,41 @@ pub(crate) struct Launch {
     pub request: Vec<u8>,
 }
 
-/// A [`Launch`] with the way back to the worker that waits for how it ended.
+/// Linked background workers send only the permission. The input loop owns the
+/// live viewport check; the request and the program stay on the worker.
 pub(crate) struct Handoff {
-    pub launch: Launch,
-    reply: mpsc::Sender<crate::programs::Outcome>,
+    pub permission: Option<super::observers::Permission>,
+    pub terminal: Option<Launch>,
+    reply: mpsc::Sender<Decision>,
+}
+
+pub(crate) enum Decision {
+    Revoked,
+    Background,
+    Terminal(crate::programs::Outcome),
 }
 
 impl Handoff {
-    /// Tells the waiting worker how the program ended. A worker that stopped waiting is not told.
-    pub(crate) fn answer(self, outcome: crate::programs::Outcome) {
-        let _ = self.reply.send(outcome);
+    pub(crate) fn answer(self, decision: Decision) {
+        let _ = self.reply.send(decision);
     }
 }
 
-/// Hands `launch` to the loop through `ready` and waits for how the program ended. Answers `None` when the worker is
-/// cancelled first, or the loop dropped the handoff without starting the program.
+/// Wait for dispatch or terminal completion, stopping on cancellation or a dropped handoff.
 pub(crate) fn hand_over(
     ready: &mpsc::Sender<Handoff>,
-    launch: Launch,
+    permission: Option<super::observers::Permission>,
+    terminal: Option<Launch>,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<crate::programs::Outcome> {
+) -> Option<Decision> {
     let (reply, answer) = mpsc::channel();
-    ready.send(Handoff { launch, reply }).ok()?;
+    ready
+        .send(Handoff {
+            permission,
+            terminal,
+            reply,
+        })
+        .ok()?;
     loop {
         match answer.recv_timeout(HANDOFF_POLL) {
             Ok(outcome) => return Some(outcome),
@@ -223,7 +235,7 @@ pub(crate) struct Work<'scope, 'env> {
     writer: &'env dyn WriteFiles,
     homes: &'env Homes,
     done: mpsc::Sender<Done>,
-    /// Where a terminal action's worker hands the loop its program, and where the loop takes it from.
+    /// Where workers request dispatch from the input loop.
     ready: mpsc::Sender<Handoff>,
     handoffs: mpsc::Receiver<Handoff>,
     /// Set at quit.
@@ -303,7 +315,7 @@ impl<'scope, 'env> Work<'scope, 'env> {
         }
     }
 
-    /// The sender of a terminal action's worker.
+    /// The sender for actions that require the input loop at dispatch.
     pub(super) fn ready(&self) -> mpsc::Sender<Handoff> {
         self.ready.clone()
     }

@@ -18,7 +18,7 @@ use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
 use super::programs::{self, NonInteractive, exchange_reason, restart_reason};
 use super::selection::{self, Captured, Refusal};
 use super::text::safe;
-use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
+use super::work::{self, Decision, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
 use super::{Focus, Notice, PluginHandle, Session, Severity, Work};
 use crate::programs::Outcome as Exchange;
 use crate::trace::{
@@ -38,6 +38,7 @@ const NOTICE: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug)]
 pub(crate) enum Ended {
     Succeeded,
+    Revoked,
     /// The dashboard quit, or the session was interrupted, before the program ended.
     Cancelled,
     /// The plugin directory is no longer where it was registered.
@@ -55,7 +56,7 @@ impl Ended {
             Self::Succeeded => "succeeded",
             Self::Cancelled => "cancelled",
             Self::Restart(_) => "restart",
-            Self::Refused(_) => "stale",
+            Self::Revoked | Self::Refused(_) => "stale",
             Self::Failed(_) => "failed",
         }
     }
@@ -66,6 +67,9 @@ impl Ended {
             Self::Succeeded => "succeeded".to_owned(),
             Self::Cancelled => "was cancelled before it ended".to_owned(),
             Self::Restart(reason) => restart_reason(*reason),
+            Self::Revoked => {
+                "observation changed or lost visibility; show it in full and try again".into()
+            }
             Self::Refused(refusal) => format!("the selection is stale: {}", refused(refusal)),
             Self::Failed(outcome) => exchange_reason(*outcome),
         }
@@ -92,6 +96,7 @@ pub(crate) struct Report {
 
 /// Everything a worker is handed, captured at the keypress.
 struct Job {
+    mode: Mode,
     permission: Option<super::observers::Permission>,
     plugin: String,
     action: String,
@@ -183,6 +188,7 @@ pub(super) fn start(
         None
     };
     let mut job = Job {
+        mode: entry.mode,
         permission,
         plugin: entry.plugin.clone(),
         action: entry.action.clone(),
@@ -198,9 +204,9 @@ pub(super) fn start(
             context,
         },
     };
-    let terminal = (entry.mode == Mode::Terminal).then(|| work.ready());
+    let ready = work.ready();
     let started = work.start_action(roots::PLUGIN_ACTION, move |ports, _| {
-        Outcome::PluginAction(Box::new(run(ports, &mut job, terminal.as_ref())))
+        Outcome::PluginAction(Box::new(run(ports, &mut job, &ready)))
     });
     if !started {
         notify(session, Severity::Warning, &entry.plugin, BUSY.to_owned());
@@ -208,7 +214,7 @@ pub(super) fn start(
 }
 
 /// The worker's body: validate against disk, launch once, and say how it ended.
-fn run(ports: &WorkerPorts<'_>, job: &mut Job, terminal: Option<&mpsc::Sender<Handoff>>) -> Report {
+fn run(ports: &WorkerPorts<'_>, job: &mut Job, ready: &mpsc::Sender<Handoff>) -> Report {
     let mut span = ports.tracer.operation(
         OPERATION,
         &[
@@ -217,7 +223,7 @@ fn run(ports: &WorkerPorts<'_>, job: &mut Job, terminal: Option<&mpsc::Sender<Ha
             (PLUGIN_SCOPE_ATTRIBUTE, job.scope.name()),
         ],
     );
-    let ended = dispatch(ports, job, terminal, span.child_context());
+    let ended = dispatch(ports, job, ready, span.child_context());
     span.set_attribute(PLUGIN_OUTCOME_ATTRIBUTE, ended.kind());
     if !matches!(ended, Ended::Succeeded) {
         span.failed(ended.kind());
@@ -232,7 +238,7 @@ fn run(ports: &WorkerPorts<'_>, job: &mut Job, terminal: Option<&mpsc::Sender<Ha
 fn dispatch(
     ports: &WorkerPorts<'_>,
     job: &mut Job,
-    terminal: Option<&mpsc::Sender<Handoff>>,
+    ready: &mpsc::Sender<Handoff>,
     context: Option<(String, Option<String>)>,
 ) -> Ended {
     if let Recheck::Restart(reason) = job.registry.recheck(ports.files, &job.source) {
@@ -248,32 +254,26 @@ fn dispatch(
     ) {
         return Ended::Refused(refusal);
     }
-    if let Some(ready) = terminal {
-        let mut env: Vec<(OsString, OsString)> = Vec::new();
-        let mut remove: Vec<OsString> = Vec::new();
-        trace::lay_context(context, &mut env, &mut remove);
-        let launch = Launch {
-            permission: job.permission.take(),
-            args: job.argv.iter().map(OsString::from).collect(),
-            cwd: job.source.directory.clone(),
-            env,
-            remove,
-            request: job.request.clone(),
-        };
-        return match work::hand_over(ready, launch, ports.cancelled) {
-            Some(Exchange::Success) => Ended::Succeeded,
-            Some(Exchange::Cancelled) | None => Ended::Cancelled,
-            Some(other) => Ended::Failed(other),
-        };
-    }
-    if job
-        .permission
-        .take()
-        .is_some_and(|permission| !permission.consume())
-    {
-        return Ended::Refused(Refusal::Changed {
-            what: "observation".into(),
+    if job.mode == Mode::Terminal || job.permission.is_some() {
+        let terminal = (job.mode == Mode::Terminal).then(|| {
+            let mut env: Vec<(OsString, OsString)> = Vec::new();
+            let mut remove: Vec<OsString> = Vec::new();
+            trace::lay_context(context.clone(), &mut env, &mut remove);
+            Launch {
+                args: job.argv.iter().map(OsString::from).collect(),
+                cwd: job.source.directory.clone(),
+                env,
+                remove,
+                request: std::mem::take(&mut job.request),
+            }
         });
+        match work::hand_over(ready, job.permission.take(), terminal, ports.cancelled) {
+            Some(Decision::Revoked) => return Ended::Revoked,
+            Some(Decision::Terminal(Exchange::Success)) => return Ended::Succeeded,
+            Some(Decision::Terminal(Exchange::Cancelled)) | None => return Ended::Cancelled,
+            Some(Decision::Terminal(other)) => return Ended::Failed(other),
+            Some(Decision::Background) => {}
+        }
     }
     let exchanged = programs::background(
         &programs,
@@ -378,6 +378,7 @@ mod tests {
     fn endings() -> Vec<Ended> {
         vec![
             Ended::Succeeded,
+            Ended::Revoked,
             Ended::Cancelled,
             Ended::Restart(RestartReason::Moved),
             Ended::Refused(Refusal::Missing {
