@@ -12,12 +12,12 @@ use std::fmt;
 use ratatui_core::text::Span as Measure;
 use serde_json::{Map, Value, json};
 
-use super::collect::{EnvState, Environment as EnvironmentRead, Read};
+use super::collect::{Environment as EnvironmentRead, Read};
 use super::plugin_manifest::Scope;
 use super::programs::BACKGROUND;
 use super::selection::{
     self, EnvironmentInfo, Refusal, Snapshot, WorkspaceInfo, Worktree, environment_json,
-    worktree_json,
+    workspace_json, worktree_json,
 };
 use super::text::safe;
 use crate::config_model::Workspace as Loaded;
@@ -107,20 +107,15 @@ fn worktrees(workspace: &Loaded, read: &EnvironmentRead, subjects: &mut Subjects
         repository: repository.map(str::to_owned),
         refusal,
     };
-    let entries = &workspace.config.project_repositories;
-    let cells = match &read.state {
-        EnvState::Read { cells, .. } if cells.len() == entries.len() => cells,
-        _ => {
-            let refusal = Refusal::IncompleteInventory {
-                environment: read.name.clone(),
-            };
+    let cells = match selection::inventory(workspace, read) {
+        Ok(cells) => cells,
+        Err(refusal) => {
             subjects.unavailable.push(unavailable(None, refusal));
             return;
         }
     };
     let environment_path = selection::utf8(&workspace.root.join(&read.name));
-    for (entry, cell) in entries.iter().zip(cells) {
-        let name = entry.common.name.as_str();
+    for (name, cell) in cells {
         let subject = match cell {
             Read::Ok(probed) => environment_path.clone().and_then(|environment_path| {
                 Ok(Subject::Worktree {
@@ -182,7 +177,7 @@ fn split(
             "version": 1,
             "kind": "observe",
             "id": observer,
-            "workspace": {"root": workspace.root, "main_branch": workspace.main_branch},
+            "workspace": workspace_json(workspace),
             "items": items,
         })
         .to_string()
@@ -290,11 +285,11 @@ pub(crate) enum ItemOutcome {
 }
 
 /// Why a whole batch yielded nothing. Its subjects have no outcome of their own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum BatchError {
-    /// The program did not succeed.
+    #[error("the observer program did not succeed")]
     Failed(Outcome),
-    /// The reply is not one JSON object with an `items` array.
+    #[error("the reply is not one JSON object with an `items` array")]
     InvalidReply,
 }
 
@@ -374,7 +369,8 @@ fn one_line(text: &str) -> String {
     safe(text).replace('\n', "\\n")
 }
 
-/// Whether drawing `text` would show anything: some character is neither blank, a control, nor of no width.
+/// Whether `text`, as the observer wrote it, holds a character that is neither blank, a control, nor of no width.
+/// Text of controls alone does not count, although its escapes would draw.
 fn shows(text: &str) -> bool {
     text.chars()
         .any(|c| !c.is_whitespace() && !c.is_control() && Measure::raw(c.to_string()).width() > 0)

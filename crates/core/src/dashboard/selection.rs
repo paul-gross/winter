@@ -154,13 +154,17 @@ impl Context {
         };
         json!({
             "version": 1,
-            "workspace": {
-                "root": self.workspace.root,
-                "main_branch": self.workspace.main_branch,
-            },
+            "workspace": workspace_json(&self.workspace),
             "selection": selection,
         })
     }
+}
+
+pub(super) fn workspace_json(workspace: &WorkspaceInfo) -> Value {
+    json!({
+        "root": workspace.root,
+        "main_branch": workspace.main_branch,
+    })
 }
 
 fn repository_json(repository: &Repository) -> Value {
@@ -264,34 +268,41 @@ pub(super) fn worktree(
     })
 }
 
+/// The cell of each configured project in `read`, in configuration order, or
+/// [`Refusal::IncompleteInventory`] when the environment's cells do not cover them.
+pub(super) fn inventory<'a>(
+    workspace: &'a Loaded,
+    read: &'a EnvironmentRead,
+) -> Result<impl Iterator<Item = (&'a str, &'a Read<Probed>)>, Refusal> {
+    let entries = &workspace.config.project_repositories;
+    match &read.state {
+        EnvState::Read { cells, .. } if cells.len() == entries.len() => Ok(entries
+            .iter()
+            .map(|entry| entry.common.name.as_str())
+            .zip(cells)),
+        _ => Err(Refusal::IncompleteInventory {
+            environment: read.name.clone(),
+        }),
+    }
+}
+
 /// The environment of `read`, listing every present worktree in configuration order.
 pub(super) fn environment(
     workspace: &Loaded,
     read: &EnvironmentRead,
 ) -> Result<EnvironmentInfo, Refusal> {
-    let incomplete = || Refusal::IncompleteInventory {
-        environment: read.name.clone(),
-    };
-    let EnvState::Read { cells, .. } = &read.state else {
-        return Err(incomplete());
-    };
-    let entries = &workspace.config.project_repositories;
-    if cells.len() != entries.len() {
-        return Err(incomplete());
-    }
     let mut worktrees = Vec::new();
-    for (entry, cell) in entries.iter().zip(cells) {
+    for (name, cell) in inventory(workspace, read)? {
         match cell {
             Read::Ok(probed) => {
-                worktrees.push(worktree(
-                    workspace,
-                    &read.name,
-                    &entry.common.name,
-                    &probed.identity,
-                )?);
+                worktrees.push(worktree(workspace, &read.name, name, &probed.identity)?);
             }
             Read::Absent => {}
-            Read::Unreadable => return Err(incomplete()),
+            Read::Unreadable => {
+                return Err(Refusal::IncompleteInventory {
+                    environment: read.name.clone(),
+                });
+            }
         }
     }
     Ok(EnvironmentInfo {
