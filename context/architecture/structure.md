@@ -150,6 +150,14 @@ admission and output and disconnects the receiver before joining, releasing bloc
 the original ending is returned. An environment's worktrees run on the same scheduler, lent by `bootstrap` to
 `env_create`. Reconciliation does not defer SIGINT.
 
+The dashboard's one-shot children, which are plugin actions and observer read chunks, run at most four at once: three
+read slots shared by every read series, and one slot held for a deliberate action, so saturated reads never keep an
+action from starting. A read series has at most one chunk in flight and the rest wait first come, first served; a newer
+series replaces only its own key's pending and in-flight chunks, while a continuation appends behind its series without
+superseding it. A slot is held until its worker is reaped, not until its child exits. Quit cancels every one-shot group
+and the dashboard joins every worker before `dashboard::run` returns; a chunk still waiting never starts. The admission
+policy is pure data in `dashboard/work/oneshot.rs`; `Work` owns the threads.
+
 Service status runs at most eight cells at once; log following has one worker per routed provider. A worker never shares
 a diagnostics handle: each off-thread provider call gets buffered `Diagnostics`, which status replays whole in cell
 order and log following sends line by line through its bounded queue for the calling thread to write. How a worker
