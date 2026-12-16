@@ -229,7 +229,9 @@ sends the program this [request](#the-request):
 ### Observations
 
 An enabled plugin's observers run on the workspace overview: on each accepted refresh, and again when you return to it
-from another screen. Changing the layout or moving the cursor runs nothing. What an observer says follows the native
+from another screen. A return during a refresh waits for that refresh. While the overview is stale, after a failed
+refresh, nothing is observed again until a refresh is accepted. Changing the layout or moving the cursor runs nothing.
+What an observer says follows the native
 status of each worktree cell and environment header, in every layout, labelled with the plugin's id. A long line is cut
 short at the column's width limit; the native status never is.
 
