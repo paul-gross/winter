@@ -8,6 +8,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
+mod oneshot;
+
 use super::collect::{EnvState, Overview, RefreshFailure, TargetFailure};
 use super::detail::RepoDetail;
 use super::history::Cause;
@@ -21,6 +23,7 @@ use crate::programs::RunPrograms;
 use crate::services::host::ProviderHost;
 use crate::termination::panic_text;
 use crate::trace::{CommandTracer, open_root};
+use oneshot::{JobId, Policy, ReadKey, Step};
 
 #[cfg(test)]
 pub(crate) static NO_HOMES: Homes = Homes {
@@ -55,11 +58,22 @@ pub(crate) enum WorkKind {
     DockerStats,
     Init,
     Repository,
+    /// A deliberate plugin action's one-shot child, held to its own slot.
+    PluginAction,
+    /// One chunk of an observer's read series, among the shared read slots.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "overview observers submit read series")
+    )]
+    Read,
 }
 
 impl WorkKind {
     fn mutates(self) -> bool {
-        matches!(self, Self::Repository | Self::Init | Self::ServiceAction)
+        matches!(
+            self,
+            Self::Repository | Self::Init | Self::ServiceAction | Self::PluginAction
+        )
     }
 }
 
@@ -169,6 +183,10 @@ pub(crate) struct Work<'scope, 'env> {
     sent: Arc<Mutex<HashSet<Ticket>>>,
     /// Every worker not yet joined, superseded ones included.
     workers: Vec<(Ticket, ScopedJoinHandle<'scope, ()>)>,
+    /// The admission of one-shot children: deliberate actions and read chunks. A job's id is its ticket's generation.
+    oneshot: Policy<Held<'scope, 'env>>,
+    /// The cancel flag of each one-shot job not yet reaped or dropped.
+    flags: HashMap<JobId, Arc<AtomicBool>>,
 }
 
 impl<'scope, 'env> Work<'scope, 'env> {
@@ -192,6 +210,8 @@ impl<'scope, 'env> Work<'scope, 'env> {
             latest: HashMap::new(),
             sent: Arc::default(),
             workers: Vec::new(),
+            oneshot: Policy::new(),
+            flags: HashMap::new(),
         }
     }
 
@@ -303,10 +323,13 @@ impl<'scope, 'env> Work<'scope, 'env> {
 
     /// True when `ticket` is still the latest of its screen and kind, and its screen is on `stack` or is `SESSION`.
     pub(crate) fn accepts(&self, ticket: &Ticket, stack: &[Box<dyn Screen>]) -> bool {
-        let latest = self
-            .latest
-            .get(&(ticket.screen, ticket.kind))
-            .is_some_and(|(generation, _)| *generation == ticket.generation);
+        let latest = if ticket.kind == WorkKind::Read {
+            self.oneshot.current(ticket.generation)
+        } else {
+            self.latest
+                .get(&(ticket.screen, ticket.kind))
+                .is_some_and(|(generation, _)| *generation == ticket.generation)
+        };
         latest
             && (ticket.screen == SESSION || stack.iter().any(|screen| screen.id() == ticket.screen))
     }
@@ -328,6 +351,11 @@ impl<'scope, 'env> Work<'scope, 'env> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&ticket);
+            if matches!(ticket.kind, WorkKind::PluginAction | WorkKind::Read) {
+                self.flags.remove(&ticket.generation);
+                let step = self.oneshot.release(ticket.generation);
+                self.apply(step);
+            }
         }
         let ready: Vec<Key> = self
             .pending
@@ -352,14 +380,116 @@ impl<'scope, 'env> Work<'scope, 'env> {
         }
     }
 
-    /// Waits for every worker, superseded ones included, and answers the text of each panic, in the order the
-    /// workers started. A start still held never runs.
-    pub(crate) fn finish(self) -> Vec<String> {
+    /// Cancels every one-shot child, then waits for every worker, superseded ones included, and answers the text of
+    /// each panic, in the order the workers started. A start still held never runs.
+    pub(crate) fn finish(mut self) -> Vec<String> {
+        let step = self.oneshot.shut();
+        self.apply(step);
         self.workers
             .into_iter()
             .filter_map(|(_, handle)| handle.join().err())
             .map(|payload| panic_text(payload.as_ref()).to_owned())
             .collect()
+    }
+
+    /// Starts a deliberate action, which has a slot of its own however many reads run. Answers false, starting
+    /// nothing, when an action already holds it. The ticket is of `SESSION`, so its `Done` is accepted after the
+    /// screen that asked has popped.
+    #[cfg_attr(not(test), allow(dead_code, reason = "plugin dispatch starts actions"))]
+    pub(crate) fn start_action(
+        &mut self,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) -> bool {
+        let job = self.oneshot.reserve();
+        if !self.oneshot.take_action(job) {
+            return false;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.flags.insert(job, Arc::clone(&cancel));
+        let key = (SESSION, WorkKind::PluginAction);
+        self.latest.insert(key, (job, Arc::clone(&cancel)));
+        let ticket = Ticket {
+            screen: SESSION,
+            kind: WorkKind::PluginAction,
+            generation: job,
+        };
+        self.launch(ticket, cancel, root, task);
+        true
+    }
+
+    /// Replace series: submits `key`'s next read chunk, dropping the series' pending chunks and cancelling its
+    /// in-flight one; no other key is touched.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "overview observers submit read series")
+    )]
+    pub(crate) fn replace_series(
+        &mut self,
+        key: ReadKey,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) {
+        let (job, held) = self.read_chunk(key, root, task);
+        let step = self.oneshot.replace_series(key, job, held);
+        self.apply(step);
+    }
+
+    /// Continue series: submits `key`'s next read chunk at the back, after its slot is released; it supersedes
+    /// nothing.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "overview observers submit read series")
+    )]
+    pub(crate) fn continue_series(
+        &mut self,
+        key: ReadKey,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) {
+        let (job, held) = self.read_chunk(key, root, task);
+        let step = self.oneshot.continue_series(key, job, held);
+        self.apply(step);
+    }
+
+    /// A read chunk's job id, with its cancel flag recorded, and the start the policy holds until it admits it.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "overview observers submit read series")
+    )]
+    fn read_chunk(
+        &mut self,
+        key: ReadKey,
+        root: &'static str,
+        task: impl FnOnce(&WorkerPorts<'_>, &mut Diagnostics<'_>) -> Outcome + Send + 'scope,
+    ) -> (JobId, Held<'scope, 'env>) {
+        let job = self.oneshot.reserve();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.flags.insert(job, Arc::clone(&cancel));
+        let ticket = Ticket {
+            screen: key.screen,
+            kind: WorkKind::Read,
+            generation: job,
+        };
+        (
+            job,
+            Box::new(move |work| work.launch(ticket, cancel, root, task)),
+        )
+    }
+
+    /// Carries out what the policy decided: cancels, forgets what never started, and starts what was admitted.
+    fn apply(&mut self, step: Step<Held<'scope, 'env>>) {
+        for job in step.cancel {
+            if let Some(flag) = self.flags.get(&job) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        for job in step.dropped {
+            self.flags.remove(&job);
+        }
+        for (_, start) in step.start {
+            start(self);
+        }
     }
 
     /// Takes the next generation of `key`, cancelling the one it supersedes.
@@ -989,6 +1119,173 @@ mod tests {
                 events.clear();
             }
             assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    fn read_key(observer: u64) -> ReadKey {
+        ReadKey {
+            screen: 7,
+            owner: 1,
+            observer,
+        }
+    }
+
+    /// Joins until `done` has been reaped by the policy, so a freed slot has started what was waiting.
+    fn reap(work: &mut Work<'_, '_>, ticket: Ticket) {
+        work.join_received(ticket);
+    }
+
+    #[test]
+    fn a_deliberate_action_starts_while_every_read_slot_is_taken() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
+            let mut gates = Vec::new();
+            for observer in 1..=4 {
+                let (gate, task) = gated(observer as u32);
+                gates.push(gate);
+                work.replace_series(read_key(observer), roots::REFRESH_WORKSPACE, task);
+            }
+            assert_eq!(work.workers.len(), 3, "the fourth read waits");
+            let (action_gate, action) = gated(9);
+            assert!(work.start_action(roots::SETUP, action));
+            assert_eq!(work.workers.len(), 4);
+            assert!(work.mutation_running(), "an action counts as a mutation");
+            let (_, second) = gated(8);
+            assert!(
+                !work.start_action(roots::SETUP, second),
+                "one action holds the slot"
+            );
+            action_gate.send(()).expect("the action waits");
+            let finished = done.recv().expect("the action finished first");
+            assert_eq!(value(&finished), 90);
+            assert!(work.accepts(&finished.ticket, &stack_of(&[])));
+            reap(&mut work, finished.ticket);
+            assert!(!work.mutation_running());
+            for gate in gates {
+                let _ = gate.send(());
+            }
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_continuation_waits_for_its_series_slot_and_never_cancels_the_chunk_before_it() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
+            let stack = stack_of(&[7]);
+            let (first_gate, first) = gated(1);
+            work.replace_series(read_key(1), roots::REFRESH_WORKSPACE, first);
+            let (second_gate, second) = gated(2);
+            work.continue_series(read_key(1), roots::REFRESH_WORKSPACE, second);
+            assert_eq!(work.workers.len(), 1, "the continuation waits");
+            first_gate.send(()).expect("the first waits");
+            let first_done = done.recv().expect("the first done");
+            assert_eq!(value(&first_done), 10, "the continuation did not cancel it");
+            assert!(work.accepts(&first_done.ticket, &stack));
+            assert_eq!(work.workers.len(), 1, "the slot is held until the reap");
+            reap(&mut work, first_done.ticket);
+            assert_eq!(work.workers.len(), 1, "the continuation started");
+            second_gate.send(()).expect("the second waits");
+            let second_done = done.recv().expect("the second done");
+            assert_eq!(value(&second_done), 20);
+            assert!(work.accepts(&second_done.ticket, &stack));
+            assert!(join_all(&mut work).is_empty());
+        });
+    }
+
+    #[test]
+    fn a_newer_series_replaces_only_its_own_keys_pending_and_in_flight_work() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        thread::scope(|scope| {
+            let (sender, done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
+            let stack = stack_of(&[7]);
+            let (old_gate, old) = gated(1);
+            let (other_gate, other) = gated(2);
+            work.replace_series(read_key(1), roots::REFRESH_WORKSPACE, old);
+            work.replace_series(read_key(2), roots::REFRESH_WORKSPACE, other);
+            let (ran, ran_ids) = mpsc::channel::<u32>();
+            let pending = ran.clone();
+            work.continue_series(read_key(1), roots::REFRESH_WORKSPACE, move |_, _| {
+                pending.send(3).expect("the test listens");
+                Outcome::Test(3)
+            });
+            let (new_gate, new) = gated(4);
+            work.replace_series(read_key(1), roots::REFRESH_WORKSPACE, new);
+            old_gate.send(()).expect("the old waits");
+            let old_done = done.recv().expect("the old done");
+            assert_eq!(value(&old_done), 11, "its in-flight chunk was cancelled");
+            assert!(
+                !work.accepts(&old_done.ticket, &stack),
+                "and is not accepted"
+            );
+            reap(&mut work, old_done.ticket);
+            other_gate.send(()).expect("the other waits");
+            let other_done = done.recv().expect("the other done");
+            assert_eq!(value(&other_done), 20, "the other key was never cancelled");
+            assert!(work.accepts(&other_done.ticket, &stack));
+            new_gate.send(()).expect("the new waits");
+            let new_done = done.recv().expect("the new done");
+            assert_eq!(value(&new_done), 40);
+            assert!(work.accepts(&new_done.ticket, &stack));
+            assert!(join_all(&mut work).is_empty());
+            assert!(
+                ran_ids.try_recv().is_err(),
+                "the replaced pending chunk never ran"
+            );
+        });
+    }
+
+    #[test]
+    fn finish_cancels_and_joins_every_one_shot_worker_and_never_starts_a_waiting_one() {
+        let fixture = Fixture::over(NoTrace);
+        let stop = AtomicBool::new(false);
+        let writer = crate::files::MemoryTree::default();
+        let ended = std::sync::atomic::AtomicUsize::new(0);
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        thread::scope(|scope| {
+            let (sender, _done) = mpsc::channel();
+            let mut work = Work::new(scope, &writer, &NO_HOMES, sender, &stop, fixture.shared());
+            let spin = |ports: &WorkerPorts<'_>, _: &mut Diagnostics<'_>| {
+                started.fetch_add(1, Ordering::SeqCst);
+                while !(ports.cancelled)() {
+                    thread::yield_now();
+                }
+                ended.fetch_add(1, Ordering::SeqCst);
+                Outcome::Test(0)
+            };
+            for observer in 1..=4 {
+                work.replace_series(read_key(observer), roots::REFRESH_WORKSPACE, spin);
+            }
+            assert!(work.start_action(roots::SETUP, spin));
+            work.start(7, WorkKind::Refresh, roots::REFRESH_WORKSPACE, spin);
+            while started.load(Ordering::SeqCst) < 5 {
+                thread::yield_now();
+            }
+            // Quit sets the stop flag; finish cancels the one-shot groups itself.
+            stop.store(true, Ordering::SeqCst);
+            let panics = work.finish();
+            assert!(panics.is_empty());
+            assert_eq!(
+                ended.load(Ordering::SeqCst),
+                started.load(Ordering::SeqCst),
+                "every started worker was joined"
+            );
+            assert_eq!(
+                started.load(Ordering::SeqCst),
+                5,
+                "the waiting read never started"
+            );
         });
     }
 }
