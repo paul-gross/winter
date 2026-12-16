@@ -312,6 +312,14 @@ pub(super) fn environment(
     })
 }
 
+/// The workspace every request names.
+pub(crate) fn workspace_info(workspace: &Loaded) -> Result<WorkspaceInfo, Refusal> {
+    Ok(WorkspaceInfo {
+        root: utf8(&workspace.root)?,
+        main_branch: workspace.config.main_branch.clone(),
+    })
+}
+
 /// The context of `focus` at `scope`, from one snapshot: the configuration `workspace` it was read under and,
 /// for an environment or worktree scope, the environment read of it.
 ///
@@ -355,10 +363,7 @@ pub(crate) fn project(
     }
     let context = |selection| {
         Ok(Context {
-            workspace: WorkspaceInfo {
-                root: utf8(&workspace.root)?,
-                main_branch: workspace.config.main_branch.clone(),
-            },
+            workspace: workspace_info(workspace)?,
             selection,
         })
     };

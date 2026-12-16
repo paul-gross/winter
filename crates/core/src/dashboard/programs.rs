@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use crate::process::Interrupts;
 use crate::programs::{
-    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Outcome, Pacing, RunPrograms,
-    Stdin, StreamError, TerminalLaunch, TerminalLoan,
+    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Outcome, Pacing, Refusal,
+    RunPrograms, Stdin, StreamError, TerminalLaunch, TerminalLoan,
 };
 
 /// How long a group that is ended has between SIGTERM and SIGKILL.
@@ -22,6 +22,23 @@ pub(super) const BACKGROUND: ExchangeLimits = ExchangeLimits {
     deadline: Duration::from_secs(10),
     grace: GRACE,
 };
+
+/// Why a plugin program's run did not succeed, without a path, name, argument, or output of anything it ran.
+pub(super) fn exchange_reason(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Success => "succeeded".to_owned(),
+        Outcome::Refused(Refusal::Command) => "its command is not runnable".to_owned(),
+        Outcome::Refused(Refusal::Request) => "its request is too large".to_owned(),
+        Outcome::Refused(Refusal::Unsupported) => "this host cannot run plugin programs".to_owned(),
+        Outcome::LaunchError(kind) => format!("its program could not be started ({kind})"),
+        Outcome::Deadline => "its program did not end in time".to_owned(),
+        Outcome::Cancelled => "was cancelled before it ended".to_owned(),
+        Outcome::Limit => "its program wrote more output than allowed".to_owned(),
+        Outcome::IncompleteInput => "its program ended before it read the request".to_owned(),
+        Outcome::Exit(Exit::Code(code)) => format!("its program exited with status {code}"),
+        Outcome::Exit(Exit::Signal(signal)) => format!("its program was ended by signal {signal}"),
+    }
+}
 
 /// Runs the plugin program `argv` of a terminal action on the terminal lent as `loan`, in `cwd` with the invocation's
 /// environment, `remove` taken out and `env` laid over. It has no deadline; an interrupt of the session ends it.
@@ -228,7 +245,7 @@ mod tests {
     mod terminal {
         use super::super::*;
         use crate::process::Interrupts;
-        use crate::programs::{Refusal, TerminalLoan};
+        use crate::programs::TerminalLoan;
         use std::sync::Mutex;
 
         /// Answers one scripted outcome and records what the launch was handed.
@@ -304,7 +321,7 @@ mod tests {
 
     mod exchange {
         use super::super::*;
-        use crate::programs::{Outcome, Refusal};
+        use crate::programs::Outcome;
         use std::sync::Mutex;
 
         /// What one exchange was handed: argv, cwd, request and limits.

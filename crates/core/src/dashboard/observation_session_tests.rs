@@ -1,0 +1,244 @@
+//! Overview observations through the session: what hiding and returning cancel and repeat, and what a chunk's trace
+//! records.
+
+use std::sync::atomic::Ordering;
+
+use super::*;
+use crate::trace::{PLUGIN_ATTRIBUTE, PLUGIN_OBSERVER_ATTRIBUTE, PLUGIN_OUTCOME_ATTRIBUTE};
+
+const HOME: &str = "/home/me";
+const DECLARATION: &str = "version = 1\nid = \"probe\"\n\
+    [[observations]]\nid = \"mr\"\nscopes = [\"worktree\"]\ncommand = [\"/bin/sh\", \"observe.sh\"]\n\
+    [[actions]]\nid = \"open\"\ntitle = \"Open\"\nkey = \"o\"\nscopes = [\"worktree\"]\nrequires = \"mr\"\n\
+    mode = \"background\"\ncommand = [\"/bin/sh\", \"open.sh\"]\n";
+const STATE: &str = "/ws/.winter/state.toml";
+const DETAIL: &str = "in sync";
+const GRID: &str = "Feature Repositories";
+
+/// A rig with the `probe` personal plugin and, in its environment `alpha`, the checkout `api`.
+fn observed_rig() -> Rig {
+    let mut rig = Rig::new();
+    rig.home = Some(PathBuf::from(HOME));
+    rig.files.put(
+        &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+        DECLARATION.as_bytes(),
+    );
+    rig
+}
+
+fn exchanged(rig: &Rig) -> usize {
+    locked(&rig.events.exchanged).len()
+}
+
+fn processed_of(kind: WorkKind) -> usize {
+    PROCESSED.with_borrow(|tickets| tickets.iter().filter(|ticket| ticket.kind == kind).count())
+}
+
+/// How many refreshes of the overview, the first screen to refresh, have been handled.
+fn overviews() -> usize {
+    PROCESSED.with_borrow(|tickets| {
+        let mut refreshes = tickets
+            .iter()
+            .filter(|ticket| ticket.kind == WorkKind::Refresh);
+        refreshes.next().map_or(0, |first| {
+            1 + refreshes
+                .filter(|ticket| ticket.screen == first.screen)
+                .count()
+        })
+    })
+}
+
+fn chunks<'r>(count: usize) -> Step<'r> {
+    Step::Hold(Box::new(move || processed_of(WorkKind::Read) >= count))
+}
+
+fn into_detail<'r>() -> Vec<Step<'r>> {
+    vec![
+        Step::Key(Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers::default(),
+        }),
+        enter(),
+        Step::Wait(DETAIL),
+    ]
+}
+
+#[test]
+fn opening_detail_drops_the_running_reply_and_returning_observes_once() {
+    let mut rig = observed_rig();
+    rig.hold_exchange = true;
+    let mut script = vec![
+        Step::Wait(WORKSPACE),
+        Step::Hold(Box::new(|| exchanged(&rig) == 1)),
+    ];
+    script.extend(into_detail());
+    script.extend([
+        Step::Do(Box::new(|| rig.gate.open())),
+        chunks(1),
+        press('q'),
+        Step::Wait(GRID),
+        chunks(2),
+        Step::Pass(Duration::from_secs(1)),
+        press('4'),
+        Step::Wait("Plugin probe"),
+        Step::Snap,
+        Step::Key(ctrl('q')),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    assert_eq!(exchanged(&rig), 2);
+    let cancelled = ran
+        .events
+        .iter()
+        .filter(|event| *event == "exchange cancelled")
+        .count();
+    assert_eq!(cancelled, 1, "{:?}", ran.events);
+    let history = &ran.seen.snaps[0];
+    assert_eq!(
+        // The source column clips the location.
+        history.matches("Plugin probe: observe").count(),
+        1,
+        "only the second reply was judged: {history}"
+    );
+}
+
+#[test]
+fn returning_while_a_native_refresh_runs_observes_only_when_it_is_accepted() {
+    let rig = observed_rig();
+    let mut script = vec![Step::Wait(WORKSPACE), chunks(1)];
+    script.extend(into_detail());
+    script.extend([
+        Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+        Step::Pass(Duration::from_secs(31)),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('q'),
+        Step::Wait(GRID),
+        Step::Pass(Duration::from_secs(1)),
+        Step::Do(Box::new(|| {
+            assert_eq!(exchanged(&rig), 1);
+            rig.hold_runs.store(false, Ordering::SeqCst);
+            rig.gate.open();
+        })),
+        chunks(2),
+        Step::Pass(Duration::from_secs(1)),
+        Step::Key(ctrl('q')),
+    ]);
+    rig.run(script).success();
+    assert_eq!(exchanged(&rig), 2);
+}
+
+#[test]
+fn returning_after_a_failed_native_refresh_observes_nothing() {
+    let rig = observed_rig();
+    let mut script = vec![Step::Wait(WORKSPACE), chunks(1)];
+    script.extend(into_detail());
+    script.extend([
+        Step::Do(Box::new(|| rig.files.put(STATE, b"[[broken"))),
+        Step::Pass(Duration::from_secs(31)),
+        Step::Hold(Box::new(|| overviews() >= 2)),
+        press('q'),
+        // The failure's notice covers the stale mark until it expires, before the next poll.
+        Step::Pass(Duration::from_secs(20)),
+        Step::Wait("stale since"),
+        Step::Key(ctrl('q')),
+    ]);
+    rig.run(script).success();
+    assert_eq!(exchanged(&rig), 1);
+}
+
+#[test]
+fn the_key_of_an_action_that_requires_an_observation_launches_nothing() {
+    let rig = observed_rig();
+    let script = vec![
+        Step::Wait(WORKSPACE),
+        chunks(1),
+        Step::Key(Key {
+            code: KeyCode::Tab,
+            modifiers: Modifiers::default(),
+        }),
+        press('o'),
+        Step::Pass(Duration::from_secs(1)),
+        Step::Key(ctrl('q')),
+    ];
+    let ran = rig.run(script);
+    ran.success();
+    assert_eq!(exchanged(&rig), 1);
+    assert_eq!(
+        locked(&rig.events.exchanged)[0].argv,
+        ["/bin/sh", "observe.sh"]
+    );
+    assert!(locked(&rig.events.launched).is_empty());
+}
+
+#[test]
+fn a_stalled_observer_holds_up_neither_keys_nor_drawing() {
+    let mut rig = observed_rig();
+    rig.hold_exchange = true;
+    let script = vec![
+        Step::Wait(WORKSPACE),
+        Step::Hold(Box::new(|| exchanged(&rig) == 1)),
+        press('t'),
+        Step::Wait(COLUMNS),
+        press('t'),
+        Step::Wait("repos-as-rows"),
+        Step::Do(Box::new(|| assert_eq!(processed_of(WorkKind::Read), 0))),
+        press('q'),
+    ];
+    let ran = rig.run(script);
+    ran.success();
+    assert_eq!(exchanged(&rig), 1);
+}
+
+/// The attributes of the one observation root of a session whose observer answers `answer` with a private target.
+fn traced_observation(
+    answer: crate::programs::Outcome,
+) -> (Vec<(&'static str, String)>, Vec<Sent>) {
+    let mut rig = observed_rig();
+    rig.answer = answer;
+    rig.reply = b"{\"items\":[{\"ref\":\"r0\",\"spans\":[{\"text\":\"!482\",\"tone\":\"accent\"}],\
+        \"target\":{\"url\":\"https://private.example\"}}]}";
+    rig.roots.context = Some(("00-observed-observed-01".into(), None));
+    let ran = rig.run(vec![Step::Wait(WORKSPACE), chunks(1), press('q')]);
+    ran.success();
+    let roots = locked(&rig.roots.opened);
+    let mine: Vec<_> = roots
+        .iter()
+        .filter(|root| root.name == roots::PLUGIN_OBSERVATION)
+        .collect();
+    assert_eq!(mine.len(), 1, "one root for one chunk");
+    assert!(mine[0].ended);
+    assert_eq!(mine[0].operations, ["plugin observation"]);
+    let sent = locked(&rig.events.exchanged).clone();
+    (mine[0].attributes.clone(), sent)
+}
+
+#[test]
+fn a_chunk_runs_under_its_own_root_which_records_ids_and_outcome_and_no_value() {
+    for (answer, outcome) in [
+        (crate::programs::Outcome::Success, "succeeded"),
+        (crate::programs::Outcome::Exit(Exit::Code(3)), "failed"),
+    ] {
+        let (attributes, sent) = traced_observation(answer);
+
+        for (key, value) in [
+            (PLUGIN_ATTRIBUTE, "probe"),
+            (PLUGIN_OBSERVER_ATTRIBUTE, "mr"),
+            (PLUGIN_OUTCOME_ATTRIBUTE, outcome),
+        ] {
+            assert!(
+                attributes.contains(&(key, value.to_owned())),
+                "{key}={value} in {attributes:?}"
+            );
+        }
+        for (key, value) in &attributes {
+            for private in ["/ws", "observe.sh", "!482", "private", "{"] {
+                assert!(!value.contains(private), "{key}={value}");
+            }
+        }
+        assert!(
+            sent[0]
+                .env
+                .contains(&("TRACEPARENT".into(), "00-observed-observed-01".into()))
+        );
+    }
+}

@@ -47,11 +47,8 @@ pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
 pub(crate) mod keys;
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "overview observers plan and decode batches")
-)]
 mod observation;
+mod observers;
 pub(crate) mod plugin_manifest;
 pub(crate) mod plugins;
 mod programs;
@@ -409,7 +406,9 @@ impl Dashboard<'_, '_, '_> {
             if !matches!(done.ticket.kind, WorkKind::Init) {
                 self.buffered.extend_from_slice(&done.diagnostics);
             }
-            if !self.work.accepts(&done.ticket, &self.stack) {
+            let accepted = self.work.accepts(&done.ticket, &self.stack);
+            self.work.consumed(&done.ticket);
+            if !accepted {
                 #[cfg(test)]
                 let ticket = done.ticket;
                 done.outcome.dropped(&mut self.session);
@@ -512,9 +511,13 @@ impl Dashboard<'_, '_, '_> {
             let Some(screen) = self.stack.get_mut(index) else {
                 return;
             };
-            if index != self.active && screen.kind() == ScreenKind::Services {
+            if index == self.active {
+                screen.shown(now, &mut self.work);
+            } else {
                 screen.hidden(now, &mut self.work);
-                continue;
+                if screen.kind() == ScreenKind::Services {
+                    continue;
+                }
             }
             let transition = screen.on_tick(now, &mut self.session, &mut self.work);
             self.apply(transition);
@@ -921,7 +924,11 @@ pub(crate) trait Screen {
         work: &mut Work<'_, '_>,
     ) -> Transition;
 
+    /// Called each loop turn before `on_tick` while another screen is the active one.
     fn hidden(&mut self, _now: Duration, _work: &mut Work<'_, '_>) {}
+
+    /// Called each loop turn before `on_tick` while this screen is the active one.
+    fn shown(&mut self, _now: Duration, _work: &mut Work<'_, '_>) {}
 
     /// Called once per loop turn with the session clock, for polls, countdowns, and spinners.
     fn on_tick(

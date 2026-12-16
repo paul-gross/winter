@@ -4,6 +4,8 @@
 mod action_session_tests;
 #[path = "agent_session_extra_tests.rs"]
 mod agent_session_extra_tests;
+#[path = "observation_session_tests.rs"]
+mod observation_session_tests;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -40,6 +42,7 @@ const SIZE: Size = Size {
     width: 120,
     height: 30,
 };
+const REPLY: &[u8] = b"{\"path\":\"/secret/reply\"}";
 const WORKSPACE: &str = "Standalone Repositories";
 const HISTORY: &str = "No errors captured in this session.";
 
@@ -143,6 +146,7 @@ fn cancelled_matrix_task_reads_nothing_and_reports_no_effects() {
         gate: &rig.gate,
         events: &rig.events,
         answer: crate::programs::Outcome::Success,
+        reply: REPLY,
         hold_exchange: false,
         hold_runs: &AtomicBool::new(false),
     };
@@ -525,6 +529,7 @@ struct Git<'r> {
     events: &'r Events,
     /// What a plugin program's exchange answers, and whether it first waits at the gate.
     answer: crate::programs::Outcome,
+    reply: &'static [u8],
     hold_exchange: bool,
     /// Whether every call that runs a program first waits at the gate.
     hold_runs: &'r AtomicBool,
@@ -556,13 +561,14 @@ impl RunPrograms for Git<'_> {
         if self.hold_exchange {
             self.gate.pass();
             if (exchange.cancel)() {
+                self.events.note("exchange cancelled");
                 outcome = crate::programs::Outcome::Cancelled;
             }
         }
         Exchanged {
             outcome,
             reply: if outcome == crate::programs::Outcome::Success {
-                b"{\"path\":\"/secret/reply\"}".to_vec()
+                self.reply.to_vec()
             } else {
                 Vec::new()
             },
@@ -1076,6 +1082,8 @@ struct Rig {
     release_file_on_terminal_drop: Option<&'static str>,
     /// What a plugin program's exchange answers; it first waits at the gate when `hold_exchange`.
     answer: crate::programs::Outcome,
+    /// What a successful exchange replies.
+    reply: &'static [u8],
     hold_exchange: bool,
     /// Whether the programs of calls that run one wait at the gate.
     hold_runs: AtomicBool,
@@ -1142,6 +1150,7 @@ impl Rig {
             fault: Fault::None,
             release_file_on_terminal_drop: None,
             answer: crate::programs::Outcome::Success,
+            reply: REPLY,
             hold_exchange: false,
             hold_runs: AtomicBool::new(false),
         }
@@ -1183,6 +1192,7 @@ impl Rig {
             gate: &self.gate,
             events: &self.events,
             answer: self.answer,
+            reply: self.reply,
             hold_exchange: self.hold_exchange,
             hold_runs: &self.hold_runs,
         };
