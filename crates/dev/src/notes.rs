@@ -566,10 +566,12 @@ fn has_instructions(text: &str) -> bool {
         "a an the your their this these those it to from into for of on in with by
         at and or as instead now please not only";
     let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
+    // An introductory condition can precede an imperative. Keep its
+    // arguments separate so they cannot supply a missing migration target.
     text.to_ascii_lowercase()
-        .split(['.', '!', '?', ';', '\n'])
-        .any(|sentence| {
-            let words: Vec<_> = sentence
+        .split(['.', '!', '?', ';', ',', ':', '—', '\n'])
+        .any(|clause| {
+            let words: Vec<_> = clause
                 .split_whitespace()
                 .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
                 .filter(|word| !word.is_empty())
@@ -942,6 +944,32 @@ mod tests {
             );
             let instructions = format!("{note}\n\nConvert legacy profiles to the new format.");
             assert_eq!(run(&[(PENDING, &instructions)], 0), "");
+        }
+    }
+
+    #[test]
+    fn a_conditional_upgrade_needs_an_action_and_target_after_the_condition() {
+        let prefix =
+            "---\nkind: removed\nbreaking: true\n---\n\n`--old` is gone.\n\n## Upgrade\n\n";
+        for instructions in [
+            "If your scripts pass `--old`, replace it with `--new`.",
+            "When upgrading from version 1,\nuse `--new` instead.",
+            "For existing scripts: switch to `--new`.",
+            "Before upgrading, **remove** the old flag.",
+        ] {
+            let note = format!("{prefix}{instructions}");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+        }
+        for instructions in [
+            "If your scripts pass `--old`,",
+            "If your scripts pass `--old`, replace it with.",
+            "When upgrading, TODO.",
+        ] {
+            let note = format!("{prefix}{instructions}");
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: empty `## Upgrade` section\n")
+            );
         }
     }
 
