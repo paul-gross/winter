@@ -180,3 +180,50 @@ fn wide_branch_clipped_at_right_edge_does_not_reach_next_row() {
         " "
     );
 }
+
+#[test]
+fn an_identical_overview_refresh_keeps_a_held_plugin_key_and_a_changed_one_drops_it() {
+    use crate::dashboard::detail::TableTarget;
+    use crate::dashboard::keymap::held_y_after;
+    use crate::dashboard::keys::{Fed, PluginHandle};
+    use collect::TableRow;
+
+    let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
+    let workspace = config_load::load(&files, Path::new("/ws")).unwrap();
+    let host = MemoryHost::default();
+    let session = Session {
+        badges: Default::default(),
+        init: Default::default(),
+        title: "Dashboard".into(),
+        launch: workspace.clone(),
+        history: History::default(),
+        notices: Notices::default(),
+        plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+        plugin_bindings: Default::default(),
+        clock: Clock::new(&host, UtcOffset::UTC),
+    };
+    let snapshot = |state: Read<collect::CheckoutRead>| Overview {
+        workspace: Arc::new(workspace.clone()),
+        config_failure: None,
+        table: vec![TableRow {
+            name: "ws".into(),
+            kind: TableTarget::Root,
+            state,
+        }],
+        projects: vec![],
+        environments: vec![],
+        auto: DashboardLayout::ReposAsRows,
+        failures: vec![],
+    };
+    let mut screen = WorkspaceScreen::new(&session);
+    screen.show(snapshot(Read::Absent));
+    assert_eq!(
+        held_y_after(&mut screen, |screen| screen.show(snapshot(Read::Absent))),
+        [Fed::Plugin(PluginHandle(0))]
+    );
+    assert!(
+        held_y_after(&mut screen, |screen| screen
+            .show(snapshot(Read::Unreadable)))
+        .is_empty()
+    );
+}

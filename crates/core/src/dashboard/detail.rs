@@ -130,6 +130,18 @@ fn standalone_takes(key: Key) -> bool {
         || (ctrl && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown))
 }
 
+impl StandaloneDetail {
+    /// Shows `detail`. Its generation advances only when it differs from the one shown, so an idle poll keeps a
+    /// held key sequence.
+    fn show(&mut self, detail: RepoDetail) {
+        if self.detail.as_ref() != Some(&detail) {
+            self.generation += 1;
+        }
+        self.detail = Some(detail);
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+}
+
 impl Screen for StandaloneDetail {
     fn id(&self) -> u64 {
         self.id
@@ -228,14 +240,7 @@ impl Screen for StandaloneDetail {
     ) -> Transition {
         if let Outcome::Standalone(read) = done.outcome {
             match read {
-                Some(Ok(detail)) => {
-                    // An identical read is no new snapshot: a held key sequence survives an idle poll.
-                    if self.detail.as_ref() != Some(&detail) {
-                        self.generation += 1;
-                    }
-                    self.detail = Some(detail);
-                    self.scroll = self.scroll.min(self.max_scroll());
-                }
+                Some(Ok(detail)) => self.show(detail),
                 Some(Err(cause)) => history::capture(
                     session,
                     Failure {
@@ -2206,6 +2211,28 @@ mod tests {
         )
         .expect("what was read");
         assert!(before.calls().is_empty());
+    }
+
+    #[test]
+    fn an_identical_standalone_poll_keeps_a_held_plugin_key_and_a_changed_one_drops_it() {
+        use crate::config_load;
+        use crate::dashboard::keymap::held_y_after;
+        use crate::dashboard::keys::{Fed, PluginHandle};
+
+        let files = MemoryFiles::default().with("/ws/.winter/config.toml", b"");
+        let launch = config_load::load(&files, Path::new("/ws")).unwrap();
+        let mut screen =
+            StandaloneDetail::for_target("lib".into(), Arc::new(launch), TableTarget::Standalone);
+        screen.show(detail());
+        assert_eq!(
+            held_y_after(&mut screen, |screen| screen.show(detail())),
+            [Fed::Plugin(PluginHandle(0))]
+        );
+        let changed = RepoDetail {
+            ahead: 9,
+            ..detail()
+        };
+        assert!(held_y_after(&mut screen, |screen| screen.show(changed)).is_empty());
     }
 
     // -- the drawing --
