@@ -1187,6 +1187,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "moult"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d62156a5b687cf61829f0ec2e158f2e108390e93e7b1e5277a196a5a0c0f5f6"
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2782,6 +2788,7 @@ dependencies = [
  "cargo_metadata",
  "isolang",
  "libc",
+ "moult",
  "psl",
  "pulldown-cmark",
  "semver",

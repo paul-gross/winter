@@ -1,5 +1,6 @@
 //! Read-only validation of the shared Platform format documented in `changes/README.md`.
 
+use moult::VerbForm;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use semver::Version;
 use sentencex::languages::{English, Language};
@@ -367,30 +368,41 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, stem: &str) -
     if ENGLISH.next_word_is_sentence_starter(next) || next.starts_with('\u{fffc}') {
         return false;
     }
-    let following = rest.next();
-    // A language can also be the subject of a new clause ("English is
-    // the default"), rather than a modifier in "English locale names".
-    let qualifier = isolang::Language::from_name(next).is_some()
-        && !following.is_some_and(|word| {
-            // A language is singular. Distinguish a present-tense verb
-            // ("defaults to") from a plural noun ("locales." or "locales are").
-            let auxiliary = matches!(
-                word,
-                "is" | "was" | "has" | "will" | "can" | "must" | "should" | "now"
-            );
-            auxiliary
-                || (word.ends_with('s')
-                    && rest.next().is_some_and(|after| {
-                        !matches!(
-                            after,
-                            "are" | "were" | "have" | "and" | "or" | "in" | "for" | "from" | "with"
-                        )
-                    }))
-        });
-    next.starts_with(char::is_uppercase)
-        && (next.ends_with(['.', ',', ';', ':', '!', '?'])
-            || qualifier
-            || following.is_some_and(|word| word.starts_with(char::is_uppercase)))
+    // A capitalized phrase can be a place name or the subject of a new
+    // clause. Look past the entire phrase for a predicate, not just at the
+    // first two capitals ("Virgin Islands." vs "GitHub Actions verifies").
+    let mut name = next;
+    let mut compound = false;
+    while !name.ends_with(['.', ',', ';', ':', '!', '?']) {
+        let Some(word) = rest.next() else { return true };
+        if word.starts_with(char::is_uppercase) {
+            compound = true;
+            name = word;
+            continue;
+        }
+        let locale = isolang::Language::from_name(next).is_some();
+        if !compound && !locale {
+            return false;
+        }
+        return !predicate(word, rest.next());
+    }
+    true
+}
+
+fn predicate(word: &str, following: Option<&str>) -> bool {
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    if matches!(word, "will" | "can" | "must" | "should" | "now") {
+        return true;
+    }
+    moult::verb_readings(word).any(|reading| {
+        reading.forms.contains(VerbForm::Present)
+            || reading.forms.contains(VerbForm::Past)
+            || (reading.forms.contains(VerbForm::ThirdPersonSingular)
+                && !matches!(
+                    following,
+                    Some("are" | "were" | "have" | "and" | "or" | "in" | "for" | "from" | "with")
+                ))
+    })
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -445,11 +457,7 @@ fn inline_interface(code: &str) -> bool {
                 Some("agents" | "dependencies" | "fingerprint" | "path" | "worktrees"),
             )
             | (Some("provision"), Some("clean"))
-            | (Some("cargo"), Some("build" | "dev" | "check" | "test"))
-            | (
-                Some("git"),
-                Some("clone" | "fetch" | "status" | "pull" | "push")
-            )
+            | (Some("cargo" | "git"), Some(_))
     );
     invocation || names_interface(code)
 }
@@ -578,12 +586,6 @@ fn file_name(name: &str) -> bool {
 // that happens not to include a known placeholder. Inline examples supply
 // targets but never supply the instruction itself.
 fn has_instructions(text: &str) -> bool {
-    const ACTIONS: &str = "accept adapt add adjust allow apply back build call change check choose clean clear
-        configure connect convert copy create delete disable disconnect download drop edit enable ensure enter
-        export follow generate handle import include install invoke keep launch load make migrate modify move open
-        pass pin point provide read rebuild reconfigure recreate regenerate reinstall reload remove rename replace rerun
-        reset restart restore review rewrite rotate run save select set specify start stop store substitute switch
-        take turn uninstall update upgrade use verify write";
     const FUNCTION_WORDS: &str =
         "a an the your their this these those it to from into for of on in with by
         at and or as instead now please not only";
@@ -618,20 +620,48 @@ fn has_instructions(text: &str) -> bool {
                 .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
                 .filter(|word| !word.is_empty())
                 .collect();
+            // A conditional describes who is affected, not what to do.
+            // Test the independent clause following its comma separately.
+            if matches!(
+                words.first(),
+                Some(
+                    &"if"
+                        | &"unless"
+                        | &"when"
+                        | &"whenever"
+                        | &"while"
+                        | &"before"
+                        | &"after"
+                        | &"where"
+                )
+            ) {
+                return false;
+            }
             words.iter().enumerate().any(|(index, &verb)| {
-                let prefix = &words[..index];
-                let directive = prefix.is_empty()
+                let directive = index == 0
                     || matches!(
-                        prefix.last(),
-                        Some(&"please" | &"must" | &"should" | &"to" | &"not" | &"can" | &"then")
+                        words[index - 1],
+                        "please" | "must" | "should" | "to" | "not" | "can" | "then"
                     );
                 directive
-                    && contains(ACTIONS, verb)
+                    && imperative(verb)
                     && words[index + 1..]
                         .iter()
                         .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
+}
+
+// Use base-form readings rather than a closed list of migration verbs.
+// Productive re- compounds need not have their own dictionary entry.
+fn imperative(word: &str) -> bool {
+    let base = |word: &str| {
+        moult::verb_readings(word).any(|reading| reading.forms.contains(VerbForm::Base))
+    };
+    base(word)
+        || word
+            .strip_prefix("re")
+            .is_some_and(|suffix| base(suffix.trim_start_matches('-')))
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
@@ -907,6 +937,8 @@ mod tests {
             (" ", "Validation runs automatically."),
             (" ", "English is the default."),
             (" ", "English defaults to UTF-8."),
+            (" ", "GitHub Actions verifies the output."),
+            (" ", "GitHub Actions reports the result."),
             (" ", "Spanish falls back to English."),
             (" ", "Spanish remains available."),
         ] {
@@ -1013,6 +1045,10 @@ mod tests {
             "---\nkind: removed\nbreaking: true\n---\n\n`--old` is gone.\n\n## Upgrade\n\n";
         for instructions in [
             "If your scripts pass `--old`, replace it with `--new`.",
+            "If your scripts can use `--old`, replace it with `--new`.",
+            "If your scripts use `--old`, replace it with `--new`.",
+            "Bump the minimum version to `2.0.0`.",
+            "Reconfigure your environment.",
             "When upgrading from version 1,\nuse `--new` instead.",
             "For existing scripts: switch to `--new`.",
             "Before upgrading, **remove** the old flag.",
@@ -1022,6 +1058,8 @@ mod tests {
         }
         for instructions in [
             "If your scripts pass `--old`,",
+            "If your scripts can use `--old`, they will fail.",
+            "When users must pass `--old`, the command fails.",
             "If your scripts pass `--old`, replace it with.",
             "When upgrading, TODO.",
         ] {
@@ -1141,6 +1179,9 @@ mod tests {
             "The winter env command shows the active workspace.",
             "winter env prints the current environment.",
             "`winter status` shows the current workspace.",
+            "`cargo fetch` now downloads the locked dependencies.",
+            "`cargo metadata` lists all workspace packages.",
+            "`git restore` no longer changes the index.",
             "Run `status` to check the current workspace.",
             "Use --verbose to see details.",
             "The format of config.toml changed.",

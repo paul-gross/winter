@@ -15,6 +15,7 @@ dist = false
 cargo_metadata = "0.23"
 isolang = "2.4.0"
 libc = "0.2"
+moult = "0.6"
 psl = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
