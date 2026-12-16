@@ -428,6 +428,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What happened outside the dashboard, in order.
 #[derive(Default)]
 struct Events {
+    smaller_viewport: AtomicBool,
     branch_changed: AtomicBool,
     reply_for: Option<fn(&Exchange<'_>) -> Vec<u8>>,
     hold_action: bool,
@@ -790,6 +791,9 @@ fn text(buffer: &Buffer) -> String {
 
 impl Terminal for Scripted<'_, '_> {
     fn size(&self) -> io::Result<Size> {
+        if self.opener.events.smaller_viewport.load(Ordering::SeqCst) {
+            return Ok(Size { width: 36, ..SIZE });
+        }
         self.inner.size()
     }
 

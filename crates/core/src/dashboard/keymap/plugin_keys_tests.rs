@@ -321,6 +321,7 @@ fn y_waits_for_yp_completes_on_p_fires_on_timeout_and_breaks_on_a_mismatch() {
         map.feed(screen, r, ms(4100)),
         [
             Fed::Plugin(PluginHandle(0)),
+            Fed::Restart,
             Fed::Key {
                 key: r,
                 native: Some(ActionId("workspace.refresh"))
@@ -333,7 +334,7 @@ fn y_waits_for_yp_completes_on_p_fires_on_timeout_and_breaks_on_a_mismatch() {
     assert_eq!(map.plugin_footer(screen), [("z z".into(), PluginHandle(2))]);
     assert_eq!(
         map.feed(screen, y, ms(5100)),
-        Vec::<Fed>::new(),
+        vec![Fed::Restart],
         "y starts a new hold"
     );
     assert_eq!(

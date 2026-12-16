@@ -311,8 +311,13 @@ impl Dashboard<'_, '_, '_> {
                 let refresh = self.refresh(start);
                 if dirty || refresh != last_refresh {
                     let mut visible = Default::default();
+                    let previous = ui.get_frame().area();
                     ui.draw(|frame| {
                         if let Some(observers) = self.stack[self.active].observers() {
+                            // Ratatui can detect a resize before the event arrives.
+                            if frame.area() != previous {
+                                observers.presented(&Default::default());
+                            }
                             observers.begin_frame();
                         }
                         self.draw(frame, refresh.clone());
@@ -376,14 +381,21 @@ impl Dashboard<'_, '_, '_> {
             if self.quit {
                 continue;
             }
-            if handoff
-                .launch
-                .permission
-                .take()
-                .is_some_and(|permission| !permission.consume())
-            {
-                handoff.answer(Exchange::Cancelled);
-                continue;
+            if let Some(permission) = handoff.launch.permission.take() {
+                // Handoffs drain before events. A resize may already have changed
+                // the live terminal without its event reaching the loop yet.
+                if ui.size()? != ui.get_frame().area().as_size() {
+                    if let Some(observers) = self.stack[self.active].observers() {
+                        observers.presented(&Default::default());
+                    }
+                    handed = true;
+                    handoff.answer(Exchange::Cancelled);
+                    continue;
+                }
+                if !permission.consume() {
+                    handoff.answer(Exchange::Cancelled);
+                    continue;
+                }
             }
             handed = true;
             let launch = &handoff.launch;
@@ -523,7 +535,7 @@ impl Dashboard<'_, '_, '_> {
                     );
                     Transition::Stay
                 }
-                Fed::Key { .. } => Transition::Stay,
+                Fed::Restart | Fed::Key { .. } => Transition::Stay,
             };
             moved |= !matches!(transition, Transition::Stay);
             self.apply(transition);
@@ -582,6 +594,12 @@ impl Dashboard<'_, '_, '_> {
                 return;
             };
             let transition = match item {
+                Fed::Restart => {
+                    if let Some(observers) = top.observers() {
+                        observers.begin_key();
+                    }
+                    continue;
+                }
                 Fed::Action(_) | Fed::Plugin(_) if moved => continue,
                 Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
                 Fed::Plugin(handle) => {

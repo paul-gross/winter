@@ -602,7 +602,7 @@ fn missing_and_partially_covered_dependencies_are_unbound_even_with_a_visible_ta
 
 #[test]
 fn terminal_permission_is_checked_before_lending_the_request() {
-    for resize in [false, true] {
+    for (resize, pending) in [(false, false), (true, false), (true, true)] {
         let rig = linked();
         rig.files.put(
             &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
@@ -615,7 +615,11 @@ fn terminal_permission_is_checked_before_lending_the_request() {
             press('o'),
             Step::Do(Box::new(|| rig.gate.wait_reached())),
         ];
-        if resize {
+        if pending {
+            script.push(Step::Do(Box::new(|| {
+                rig.events.smaller_viewport.store(true, Ordering::SeqCst)
+            })));
+        } else if resize {
             script.push(Step::Resize);
         }
         script.extend([
@@ -631,5 +635,43 @@ fn terminal_permission_is_checked_before_lending_the_request() {
             let request: serde_json::Value = serde_json::from_slice(&lent[0]).unwrap();
             assert_eq!(request["target"]["token"], "private42");
         }
+    }
+}
+
+#[test]
+fn a_broken_prefix_starts_a_fresh_visibility_interval_even_for_a_new_hold() {
+    for shortcut in ["o", "op"] {
+        let mut rig = linked();
+        rig.hold_exchange = true;
+        let declaration = DECLARATION.replace("key = \"o\"", &format!("key = \"{shortcut}\""));
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+            format!(
+                "{declaration}{}",
+                r#"
+[[actions]]
+id = "unrelated"
+title = "Other"
+key = "zz"
+scopes = ["worktree"]
+mode = "background"
+command = ["other"]
+"#
+            )
+            .as_bytes(),
+        );
+        let mut script = vec![
+            Step::Wait("probe:~"),
+            grid(),
+            press('z'),
+            Step::Do(Box::new(|| rig.gate.open())),
+            Step::Wait("MR42"),
+        ];
+        script.extend(shortcut.chars().map(press));
+        script.extend([Step::Wait("Open succeeded"), press('q')]);
+        rig.run(script).success();
+        let sent = actions(&rig);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["token"], "private42");
     }
 }
