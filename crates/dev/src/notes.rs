@@ -296,65 +296,46 @@ impl Description {
         if !self.inline_name && !self.prose.split_whitespace().any(user_name) {
             rules.push("description must name a command, flag or file".into());
         }
-        // Count punctuation at word boundaries, not dots inside versions, filenames or inline code.
-        let mut sentences = 0;
-        let mut unfinished = false;
-        let mut words = self.prose.split_whitespace().peekable();
-        while let Some(word) = words.next() {
-            let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
-            unfinished |= word.contains(char::is_alphanumeric);
-            if dotted_initials(word) && words.peek().is_some_and(|next| !starts_sentence(next)) {
-                continue;
-            }
-            if unfinished && word.ends_with(['.', '!', '?']) {
-                sentences += 1;
-                unfinished = false;
-            }
-        }
-        if !(1..=3).contains(&(sentences + usize::from(unfinished))) {
+        // Markdown paragraph boundaries always separate independent runs of prose.
+        let sentences: usize = self.prose.lines().map(sentence_count).sum();
+        if !(1..=3).contains(&sentences) {
             rules.push("description must be one to three sentences".into());
         }
     }
 }
 
-// Capitalization alone is ambiguous after initials: a proper name can continue there.
-// Count a boundary only with a likely sentence opener, preferring to accept ambiguous prose.
-fn starts_sentence(word: &str) -> bool {
-    const OPENERS: &[&str] = &[
-        "A",
-        "An",
-        "The",
-        "It",
-        "Its",
-        "They",
-        "Their",
-        "This",
-        "That",
-        "These",
-        "Those",
-        "We",
-        "You",
-        "Your",
-        "There",
-        "Users",
-        "Each",
-        "All",
-        "No",
-        "Now",
-        "Previously",
-        "When",
-        "If",
-        "For",
-        "To",
-        "Use",
-        "Run",
-        "Set",
-        "Add",
-        "Remove",
-        "See",
-    ];
-    let word = word.trim_start_matches(['"', '\'', '“', '‘', '(']);
-    word.starts_with('\u{fffc}') || OPENERS.contains(&word.trim_end_matches(','))
+fn sentence_count(paragraph: &str) -> usize {
+    let mut sentences = 0;
+    let mut unfinished = false;
+    let mut words = paragraph.split_whitespace();
+    while let Some(word) = words.next() {
+        let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
+        unfinished |= word.contains(char::is_alphanumeric);
+        if dotted_initials(word) && continues_abbreviation(words.clone()) {
+            continue;
+        }
+        if unfinished && word.ends_with(['.', '!', '?']) {
+            sentences += 1;
+            unfinished = false;
+        }
+    }
+    sentences + usize::from(unfinished)
+}
+
+// Within one paragraph, lowercase prose or a proper name can follow initials. A name
+// can end immediately (U.K. English.) or continue in title case (U.S. Virgin Islands).
+// A capitalized word followed by ordinary prose instead starts a new sentence.
+fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>) -> bool {
+    let Some(next) = rest.next() else {
+        return false;
+    };
+    let next = next.trim_start_matches(['"', '\'', '“', '‘', '(']);
+    next.starts_with(char::is_lowercase)
+        || (next.starts_with(char::is_uppercase)
+            && (next.ends_with(['.', ',', ';', ':', '!', '?'])
+                || rest
+                    .next()
+                    .is_some_and(|word| word.starts_with(char::is_uppercase))))
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -457,9 +438,8 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             Event::End(TagEnd::Heading(_)) => open = false,
             Event::Start(Tag::CodeBlock(_)) => code_block = true,
             Event::End(TagEnd::CodeBlock) => code_block = false,
-            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph)
-                if sections.is_empty() =>
-            {
+            Event::End(TagEnd::Paragraph) if sections.is_empty() => preamble.prose.push('\n'),
+            Event::SoftBreak | Event::HardBreak if sections.is_empty() => {
                 preamble.prose.push(' ');
             }
             Event::Text(text) if sections.is_empty() && !code_block => {
@@ -660,6 +640,27 @@ mod tests {
                     .lines()
                     .any(|line| line.starts_with(&format!("notes: {path}: {rule}"))),
                 "{report}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fourth_sentence_fails_even_when_the_first_ends_in_initials() {
+        for (separator, second) in [
+            (" ", "Configuration is validated."),
+            ("\n", "Configuration is validated."),
+            ("\n\n", "Configuration is validated."),
+            ("\n\n", "configuration is validated."),
+            (" ", "Validation runs automatically."),
+        ] {
+            let three = format!(
+                "---\nkind: added\n---\n\n`winter` now accepts profile names for the U.S.{separator}{second} Existing profiles still work."
+            );
+            assert_eq!(run(&[(PENDING, &three)], 0), "");
+            let four = format!("{three} Exit codes remain unchanged.");
+            assert_eq!(
+                run(&[(PENDING, &four)], 1),
+                format!("notes: {PENDING}: description must be one to three sentences\n")
             );
         }
     }
