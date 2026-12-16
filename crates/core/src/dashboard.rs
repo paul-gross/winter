@@ -385,7 +385,9 @@ impl Dashboard<'_, '_, '_> {
             if let Some(permission) = handoff.permission.take() {
                 // Handoffs drain before events. A resize may already have changed
                 // the live terminal without its event reaching the loop yet.
-                if ui.size()? != ui.get_frame().area().as_size() {
+                if ui.size()? != ui.get_frame().area().as_size()
+                    || !ui.backend_mut().viewport_current()?
+                {
                     if let Some(observers) = self.stack[self.active].observers() {
                         observers.presented(&Default::default());
                     }

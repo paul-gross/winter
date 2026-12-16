@@ -747,3 +747,58 @@ fn a_separator_used_to_wrap_detail_is_not_clipping() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0]["target"]["token"], "private42");
 }
+
+#[test]
+fn detail_accepts_a_joined_emoji_split_across_like_styled_spans() {
+    let mut rig = linked();
+    rig.reply = r#"{"items":[{"ref":"r0","spans":[{"text":"MR42 👩‍","tone":"accent"},{"text":"💻 abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz END","tone":"accent"}],"target":{"token":"private42"}}]}"#.as_bytes();
+    let ran = rig.run(vec![
+        Step::Wait("MR42"),
+        grid(),
+        enter(),
+        Step::Wait("END"),
+        Step::Snap,
+        press('o'),
+        Step::Wait("Open succeeded"),
+        Step::Key(ctrl('q')),
+    ]);
+    ran.success();
+    assert!(ran.seen.snaps[0].contains("👩‍💻"));
+    let sent = actions(&rig);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["target"]["token"], "private42");
+}
+
+#[test]
+fn unread_resize_round_trip_revokes_both_modes_even_behind_a_key() {
+    for mode in ["background", "terminal"] {
+        let rig = linked();
+        rig.files.put(
+            &format!("{HOME}/.config/winter/plugins/probe/winter-plugin.toml"),
+            DECLARATION.replace("background", mode).as_bytes(),
+        );
+        rig.run(vec![
+            Step::Wait("MR42"),
+            grid(),
+            Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+            press('o'),
+            Step::Do(Box::new(|| {
+                rig.gate.wait_reached();
+                // The port is back at SIZE but both resize events are still queued.
+                locked(&rig.events.pending_input).extend([
+                    TerminalEvent::Key(key('t')),
+                    TerminalEvent::Resize,
+                    TerminalEvent::Resize,
+                ]);
+                rig.gate.open();
+            })),
+            Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
+            Step::Wait("observation changed"),
+            Step::Wait(COLUMNS),
+            press('q'),
+        ])
+        .success();
+        assert!(actions(&rig).is_empty());
+        assert!(locked(&rig.events.lent).is_empty());
+    }
+}

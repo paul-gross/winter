@@ -428,6 +428,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What happened outside the dashboard, in order.
 #[derive(Default)]
 struct Events {
+    /// Input arriving just before the next nonblocking dispatch poll.
+    pending_input: Mutex<VecDeque<TerminalEvent>>,
     smaller_viewport: AtomicBool,
     branch_changed: AtomicBool,
     reply_for: Option<fn(&Exchange<'_>) -> Vec<u8>>,
@@ -827,6 +829,9 @@ impl Terminal for Scripted<'_, '_> {
     }
 
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
+        if timeout.is_zero() {
+            return Ok(locked(&self.opener.events.pending_input).pop_front());
+        }
         locked(&self.opener.seen).timeouts.push(timeout);
         let mut script = locked(&self.opener.script);
         loop {
