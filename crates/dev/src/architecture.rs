@@ -32,7 +32,7 @@ const ALLOWED_EDGES: [(&str, &str, EdgeKind); 4] = [
 ];
 
 /// The packages that are never published.
-const UNPUBLISHED: [&str; 2] = [DEV, TEST_SUPPORT];
+const UNPUBLISHED: [&str; 4] = MEMBERS;
 
 /// What no library source may name. The library returns values: streams, the process environment, and the exit
 /// belong to the binary, and so does handing the terminal's foreground to a process group.
@@ -515,6 +515,80 @@ pub fn unpublished(packages: &[Package]) -> Vec<Violation> {
             package: package.name.clone(),
         })
         .collect()
+}
+
+/// Checks the source manifests of the release packages and the static launcher handoff.
+pub fn release_declaration(root: &str, manifests: &[(&str, &str)], component: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let parse = |text: &str| {
+        toml::from_str::<toml::Table>(text)
+            .ok()
+            .map(toml::Value::Table)
+    };
+    let root = parse(root);
+    let workspace = root
+        .as_ref()
+        .and_then(|v| v.get("workspace"))
+        .and_then(|v| v.get("package"));
+    if workspace
+        .and_then(|v| v.get("repository"))
+        .and_then(toml::Value::as_str)
+        != Some("https://github.com/c5xlabs/winter-workspace")
+        || workspace
+            .and_then(|v| v.get("publish"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+        || workspace
+            .and_then(|v| v.get("version"))
+            .and_then(toml::Value::as_str)
+            .is_none()
+    {
+        errors.push("workspace package metadata is invalid".into());
+    }
+    if root
+        .as_ref()
+        .and_then(|v| v.get("profile"))
+        .and_then(|v| v.get("dist"))
+        .and_then(|v| v.get("inherits"))
+        .and_then(toml::Value::as_str)
+        != Some("release")
+    {
+        errors.push("dist profile must inherit release".into());
+    }
+    for (name, text) in manifests {
+        let manifest = parse(text);
+        let package = manifest.as_ref().and_then(|v| v.get("package"));
+        for field in ["version", "repository", "publish"] {
+            if package
+                .and_then(|v| v.get(field))
+                .and_then(|v| v.get("workspace"))
+                .and_then(toml::Value::as_bool)
+                != Some(true)
+            {
+                errors.push(format!("{name}: {field} must inherit from workspace"));
+            }
+        }
+        if package
+            .and_then(|v| v.get("metadata"))
+            .and_then(|v| v.get("dist"))
+            .and_then(|v| v.get("dist"))
+            .and_then(toml::Value::as_bool)
+            != Some(*name == CLI)
+        {
+            errors.push(format!("{name}: incorrect distribution eligibility"));
+        }
+    }
+    let declaration = parse(component);
+    let table = declaration.as_ref().and_then(toml::Value::as_table);
+    if !table.is_some_and(|t| {
+        t.len() == 2
+            && t.get("handoff").and_then(toml::Value::as_integer) == Some(1)
+            && t.get("executable").and_then(toml::Value::as_str) == Some(CLI)
+    }) {
+        errors
+            .push("component.toml must contain only handoff 1 and the workspace executable".into());
+    }
+    errors
 }
 
 /// The forbidden tokens of one library source. `file` is its path from the repository root, with `/` between
@@ -1012,6 +1086,64 @@ pub fn documented_commands(file: &str, commands: &[(usize, String)]) -> Vec<Viol
 mod tests {
     use super::*;
 
+    #[test]
+    fn release_rules_reject_invalid_metadata_and_component_fields() {
+        let root = r#"
+[workspace.package]
+version = "1.2.3-rc.1"
+repository = "https://github.com/c5xlabs/winter-workspace"
+publish = false
+[profile.dist]
+inherits = "release"
+"#;
+        let cli = "[package]\nversion.workspace = true\nrepository.workspace = true\npublish.workspace = true\n[package.metadata.dist]\ndist = true\n";
+        let core = cli.replace("dist = true", "dist = false");
+        let component = "handoff = 1\nexecutable = \"winter-workspace\"\n";
+        let manifests = [(CLI, cli), (CORE, core.as_str())];
+        assert_eq!(
+            release_declaration(root, &manifests, component),
+            Vec::<String>::new()
+        );
+        for field in [
+            "role = \"workspace\"",
+            "version = \"1\"",
+            "target = \"x\"",
+            "executables = []",
+        ] {
+            assert!(
+                !release_declaration(root, &manifests, &format!("{component}{field}\n")).is_empty()
+            );
+        }
+        assert!(
+            !release_declaration(
+                root,
+                &[(
+                    CLI,
+                    &cli.replace("repository.workspace = true", "repository = \"wrong\"")
+                )],
+                component
+            )
+            .is_empty()
+        );
+        assert!(!release_declaration(root, &[(CORE, cli)], component).is_empty());
+        assert!(
+            !release_declaration(
+                &root.replace("publish = false", "publish = true"),
+                &manifests,
+                component
+            )
+            .is_empty()
+        );
+        assert!(
+            !release_declaration(
+                root,
+                &manifests,
+                "handoff = 2\nexecutable = \"winter-workspace\"\n"
+            )
+            .is_empty()
+        );
+    }
+
     fn package(name: &str, publishable: bool, edges: &[(&str, EdgeKind)]) -> Package {
         Package {
             name: name.to_owned(),
@@ -1031,10 +1163,10 @@ mod tests {
         vec![
             package(
                 CLI,
-                true,
+                false,
                 &[(CORE, EdgeKind::Normal), (TEST_SUPPORT, EdgeKind::Dev)],
             ),
-            package(CORE, true, &[(TEST_SUPPORT, EdgeKind::Dev)]),
+            package(CORE, false, &[(TEST_SUPPORT, EdgeKind::Dev)]),
             package(DEV, false, &[(TEST_SUPPORT, EdgeKind::Normal)]),
             package(TEST_SUPPORT, false, &[]),
         ]
@@ -1177,8 +1309,12 @@ jobs:
     }
 
     #[test]
-    fn the_product_packages_may_be_publishable() {
-        assert_eq!(unpublished(&layout()), []);
+    fn every_package_must_be_private() {
+        for index in 0..4 {
+            let mut packages = layout();
+            packages[index].publishable = true;
+            assert_eq!(unpublished(&packages).len(), 1);
+        }
     }
 
     #[test]

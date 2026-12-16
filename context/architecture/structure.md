@@ -20,7 +20,7 @@ The allowed edges between them:
 - the binary and the library dev-depend on test-support;
 - the driver depends on test-support.
 
-Nothing else. Test-support and the driver are never published, no workspace package build-depends on another, and the
+Nothing else. No package is published to a registry; only the CLI is distributable. No workspace package build-depends on another, and the
 workspace has exactly these four members. The rules live in `crates/dev/src/architecture.rs` and
 `crates/dev/tests/architecture.rs` applies them to the checkout; [the verifiability matrix](../verification/matrix.md)
 names the command that runs them.

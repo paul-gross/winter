@@ -78,6 +78,46 @@ fn the_package_graph_is_the_one_the_layout_lists() {
     violations.extend(architecture::edges(&packages));
     violations.extend(architecture::unpublished(&packages));
     assert_none("package graph", &violations);
+    let executables: Vec<_> = metadata
+        .workspace_packages()
+        .iter()
+        .flat_map(|p| {
+            p.targets
+                .iter()
+                .filter(|t| t.kind.iter().any(|k| k == &cargo_metadata::TargetKind::Bin))
+                .map(move |t| (p.name.as_str(), t.name.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        executables,
+        [
+            (architecture::CLI, architecture::CLI),
+            (architecture::DEV, "winter-workspace-dev")
+        ]
+    );
+}
+
+#[test]
+fn release_manifests_declare_the_static_component() {
+    let root = read("Cargo.toml");
+    let files = [
+        (architecture::CLI, read("crates/cli/Cargo.toml")),
+        (architecture::CORE, read("crates/core/Cargo.toml")),
+        (architecture::DEV, read("crates/dev/Cargo.toml")),
+        (
+            architecture::TEST_SUPPORT,
+            read("crates/test-support/Cargo.toml"),
+        ),
+    ];
+    let manifests: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    let component = read("component.toml");
+    assert_eq!(
+        architecture::release_declaration(&root, &manifests, &component),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
