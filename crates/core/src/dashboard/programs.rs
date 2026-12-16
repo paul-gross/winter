@@ -5,11 +5,13 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use super::plugins::RestartReason;
 use crate::process::Interrupts;
 use crate::programs::{
     Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Outcome, Pacing, Refusal,
     RunPrograms, Stdin, StreamError, TerminalLaunch, TerminalLoan,
 };
+use crate::trace;
 
 /// How long a group that is ended has between SIGTERM and SIGKILL.
 const GRACE: Duration = Duration::from_millis(500);
@@ -40,6 +42,11 @@ pub(super) fn exchange_reason(outcome: Outcome) -> String {
     }
 }
 
+/// Why a plugin program was not launched from a directory that is no longer where it was registered.
+pub(super) fn restart_reason(reason: RestartReason) -> String {
+    format!("{reason}; restart the dashboard")
+}
+
 /// Runs the plugin program `argv` of a terminal action on the terminal lent as `loan`, in `cwd` with the invocation's
 /// environment, `remove` taken out and `env` laid over. It has no deadline; an interrupt of the session ends it.
 pub(super) fn terminal(
@@ -64,23 +71,30 @@ pub(super) fn terminal(
 }
 
 /// Hands `request` once to the plugin program `argv`, run literally in `cwd` with the invocation's environment, in
-/// a session of its own. `remove` is taken out of that environment and `env` laid over it, for this call alone.
+/// a session of its own. The trace `context` is laid over that environment, for this call alone.
 /// Whatever the outcome, it is never retried here; its output is never copied into diagnostics.
 pub(super) fn background(
     programs: &dyn RunPrograms,
     argv: &[String],
     cwd: &Path,
     request: &[u8],
-    env: &[(&OsStr, &OsStr)],
-    remove: &[&OsStr],
+    context: Option<(String, Option<String>)>,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Exchanged {
     let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    let mut remove: Vec<OsString> = Vec::new();
+    trace::lay_context(context, &mut env, &mut remove);
+    let env: Vec<(&OsStr, &OsStr)> = env
+        .iter()
+        .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+        .collect();
+    let remove: Vec<&OsStr> = remove.iter().map(OsString::as_os_str).collect();
     programs.exchange(&Exchange {
         args: &args,
         cwd,
-        env,
-        remove,
+        env: &env,
+        remove: &remove,
         request,
         limits: BACKGROUND,
         cancel,
@@ -386,8 +400,7 @@ mod tests {
                     &argv,
                     Path::new("/plugins/p"),
                     b"{\"version\":1}",
-                    &[],
-                    &[],
+                    None,
                     &|| false,
                 );
                 assert_eq!(got.outcome, outcome);

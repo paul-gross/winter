@@ -310,7 +310,6 @@ impl Run<'_, '_> {
             return false;
         };
         let accepted = self.work.accepts(&done.ticket, &self.stack);
-        self.work.consumed(&done.ticket);
         if accepted {
             self.screen.on_done(done, &mut self.session, &mut self.work);
         } else {
