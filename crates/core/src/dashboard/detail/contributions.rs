@@ -115,7 +115,11 @@ pub(super) fn paragraphs(
 }
 
 /// `line` broken into rows of `width`, at a space where one is in reach.
-fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+fn wrap(
+    line: &Line<'static>,
+    width: usize,
+    mut separator: impl FnMut(Style),
+) -> Vec<Line<'static>> {
     let glyphs: Vec<(&str, Style)> = line
         .styled_graphemes(Style::new())
         .map(|glyph| (glyph.symbol, glyph.style))
@@ -136,8 +140,12 @@ fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
             .then(|| glyphs[from + 1..=end].iter().rposition(|(s, _)| *s == " "))
             .flatten();
         let (cut, next) = match space {
-            Some(at) => (from + 1 + at, from + 2 + at),
-            None => (end, end),
+            Some(at) if from + 2 + at < glyphs.len() => {
+                let cut = from + 1 + at;
+                separator(glyphs[cut].1);
+                (cut, cut + 1)
+            }
+            _ => (end, end),
         };
         let mut spans: Vec<Span<'static>> = Vec::new();
         for &(symbol, style) in &glyphs[from..cut] {
@@ -154,7 +162,12 @@ fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
 
 /// Draws the section at the top of `area`, the rows of Commit History, and answers what is left of them. History
 /// keeps its heading and one line; text that does not fit the rest ends in `…`.
-pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, paragraphs: &[Line<'static>]) -> Rect {
+pub(super) fn draw(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    paragraphs: &[Line<'static>],
+    observers: &Observers,
+) -> Rect {
     let spare = area.height.saturating_sub(2);
     if paragraphs.is_empty() || spare == 0 {
         return area;
@@ -163,7 +176,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, area: Rect, paragraphs: &[Line<'static
     let width = usize::from(area.width.saturating_sub(2));
     let mut rows: Vec<_> = paragraphs
         .iter()
-        .flat_map(|paragraph| wrap(paragraph, width))
+        .flat_map(|paragraph| {
+            wrap(paragraph, width, |style| {
+                observers.wrapped_separator(style.underline_color)
+            })
+        })
         .collect();
     let header = u16::from(spare > 1);
     let shown = usize::from(spare - header);
@@ -191,7 +208,7 @@ mod tests {
     use super::*;
 
     fn wrapped(text: &str, width: usize) -> Vec<String> {
-        wrap(&Line::from(text.to_owned()), width)
+        wrap(&Line::from(text.to_owned()), width, |_| {})
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -217,7 +234,7 @@ mod tests {
         let red = Style::new().fg(Color::Red);
         let line = Line::from(vec![Span::raw("ab "), Span::styled("cd ef", red)]);
 
-        let rows = wrap(&line, 5);
+        let rows = wrap(&line, 5, |_| {});
 
         assert_eq!(
             rows,

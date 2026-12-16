@@ -13,7 +13,7 @@ use std::sync::{
 use ratatui_core::{
     buffer::Buffer,
     style::{Color, Style},
-    text::{Line, Span},
+    text::Span,
 };
 
 use super::{Observers, State, Subject};
@@ -65,7 +65,25 @@ impl Permission {
     }
 }
 
+fn occurrence(drawing: &mut [Occurrence], color: Color) -> Option<&mut Occurrence> {
+    let Color::Rgb(r, g, b) = color else {
+        return None;
+    };
+    drawing.get_mut(u32::from_le_bytes([r, g, b, 0]) as usize)
+}
+
 impl Observers {
+    /// A separator consumed by an explicit detail line break accounts for one
+    /// column of this occurrence only. Clipping never earns this credit.
+    pub(crate) fn wrapped_separator(&self, color: Option<Color>) {
+        if let Some(color) = color
+            && let Some(drawing) = self.frame.drawing.borrow_mut().as_mut()
+            && let Some(mark) = occurrence(drawing, color)
+        {
+            mark.visible += 1;
+        }
+    }
+
     pub(crate) fn begin_frame(&self) {
         self.frame.drawing.replace(Some(Vec::new()));
     }
@@ -87,11 +105,13 @@ impl Observers {
                 ) && let Some(drawing) = self.frame.drawing.borrow_mut().as_mut()
                     && drawing.len() < 1 << 24
                 {
-                    // Count glyph starts, not columns. A wrap may discard a separator.
-                    let expected = Line::from(segment.clone())
-                        .styled_graphemes(Style::new())
-                        .filter(|g| g.symbol != " " && Span::raw(g.symbol).width() > 0)
-                        .count();
+                    // Count display columns including spaces. A wide glyph cut
+                    // at the viewport edge leaves only one blank column.
+                    let expected = segment
+                        .iter()
+                        .flat_map(|span| span.styled_graphemes(Style::new()))
+                        .map(|glyph| Span::raw(glyph.symbol).width())
+                        .sum();
                     let [r, g, b, ..] = drawing.len().to_le_bytes();
                     for span in &mut segment {
                         span.style.underline_color = Some(Color::Rgb(r, g, b));
@@ -116,13 +136,9 @@ impl Observers {
             return HashSet::new();
         }
         for cell in &mut buffer.content {
-            if let Color::Rgb(r, g, b) = cell.underline_color
-                && let Some(mark) = drawing.get_mut(u32::from_le_bytes([r, g, b, 0]) as usize)
-            {
+            if let Some(mark) = occurrence(&mut drawing, cell.underline_color) {
                 cell.underline_color = Color::Reset;
-                if cell.symbol() != " " {
-                    mark.visible += 1;
-                }
+                mark.visible += Span::raw(cell.symbol()).width();
             }
         }
         drawing

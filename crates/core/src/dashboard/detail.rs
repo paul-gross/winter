@@ -1044,7 +1044,7 @@ impl Screen for WorktreeDetail {
             }
         };
         let below = panels::upper(frame, area, detail, partial);
-        let below = contributions::draw(frame, below, &observed);
+        let below = contributions::draw(frame, below, &observed, &self.observers);
         self.graph_page = panels::history(
             frame,
             below,
