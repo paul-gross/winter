@@ -5,7 +5,9 @@ title: Declare a repository in the configuration
 
 `winter-workspace repo add <url>` appends a project repository to the shared configuration file. It edits that file
 only: nothing is cloned. The URL is an `http`, `https`, `ssh`, or `git` URL, or the `user@host:path` form. A repository
-of the same type with the same URL or name is refused.
+of the same type with the same URL or name is refused, and so is a standalone whose location, with symbolic links
+followed, is that of a declared standalone. A file that writes the repositories as an inline array, such as
+`project_repository = [{ ... }]`, is refused. A refused addition leaves the file unchanged.
 
 - `winter-workspace repo add <url> --name <name>` sets the name; otherwise it comes from the URL.
 - `winter-workspace repo add <url> --main-branch <branch>` sets the main branch.

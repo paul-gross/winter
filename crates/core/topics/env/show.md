@@ -17,5 +17,6 @@ panes and their child processes to infer service state. If session identity or o
 panes are read, tmux reports unavailable. Health is `unknown` because no health probes run.
 Ports come from service declarations and the scope's port allocation; they do not confirm a listening process.
 
-Inspection does not create a scope, allocate an index, fetch from Git remotes, or start services. To print variables
+Inspection does not create a scope, allocate an index, resolve secret lookups, fetch from Git remotes, or start
+services. To print variables
 for use in a shell, see `winter-workspace context env/export`.

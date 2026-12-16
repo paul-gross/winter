@@ -52,7 +52,8 @@ The exit code is 0 when every stage succeeded and no selected feature env is mis
 on a usage error. A failed command ends the run of its feature env, and the others still run. A failed workspace-scope
 handler leaves every feature env unattempted. A missing `project` directory, or scope variables that cannot be computed,
 also stops what comes after. Nothing a handler did is undone. Ctrl-C waits for the running command, starts nothing more,
-reports what was not attempted, and exits 1. Under `--dry-run` it ends the command at once.
+reports what was not attempted, and ends with the notice `aborted`, exit code 1. Under `--dry-run` it ends the command
+at once.
 
 To provision a feature environment named `clean`, use `winter-workspace provision -- clean`. The `--` passes `clean`
 as an environment name rather than selecting the cleanup subcommand.
