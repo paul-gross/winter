@@ -61,7 +61,7 @@ fn dispatch(run: &mut Run<'_, '_>, key: Key) -> Option<Transition> {
                     );
                 }
             }
-            Fed::Plugin(_) => {}
+            Fed::Restart | Fed::Plugin(_) => {}
             Fed::Key { key, native } => {
                 if let Some(result) = run.key(key) {
                     return Some(result);

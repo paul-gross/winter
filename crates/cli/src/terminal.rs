@@ -15,7 +15,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -311,8 +311,17 @@ impl Terminal for Opened {
 
 /// An unlinked file holding `request`, open read-only at its start. It is made in `temp`, private to the user.
 fn request_file(temp: &Path, request: &[u8]) -> io::Result<OwnedFd> {
+    let (mut writer, reader) = unlinked_pair(temp)?;
+    writer.write_all(request)?;
+    writer.flush()?;
+    Ok(reader.into())
+}
+
+/// Open both descriptions while the file is empty. Even a failed unlink or an
+/// interrupted write must never leave a named file containing request bytes.
+fn unlinked_pair(temp: &Path) -> io::Result<(File, File)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let (mut writer, path) = loop {
+    let (writer, path) = loop {
         let path = temp.join(format!(
             "winter-request-{}-{}",
             std::process::id(),
@@ -329,15 +338,15 @@ fn request_file(temp: &Path, request: &[u8]) -> io::Result<OwnedFd> {
             Err(error) => return Err(error),
         }
     };
-    let prepared = writer
-        .write_all(request)
-        .and_then(|()| writer.flush())
-        .and_then(|()| File::open(&path));
-    // Unlinked whatever the steps answered, so that nothing is left behind.
-    let unlinked = std::fs::remove_file(&path);
-    let file = prepared?;
-    unlinked?;
-    Ok(file.into())
+    let reader = File::open(&path);
+    std::fs::remove_file(&path)?;
+    let reader = reader?;
+    let write = writer.metadata()?;
+    let read = reader.metadata()?;
+    if write.nlink() != 0 || (write.dev(), write.ino()) != (read.dev(), read.ino()) {
+        return Err(io::Error::other("request file changed before unlink"));
+    }
+    Ok((writer, reader))
 }
 
 /// The foreground process group of the terminal `tty` names.
@@ -548,6 +557,17 @@ mod tests {
 
         assert!(unwound.is_err());
         assert_eq!(std::fs::read_to_string(target_path).expect("read"), "after");
+    }
+
+    #[test]
+    fn the_request_writer_has_no_name_before_it_receives_any_bytes() {
+        let tree = TempTree::new().expect("a tree");
+        let (writer, reader) = unlinked_pair(tree.root()).expect("private descriptors");
+        for file in [writer, reader] {
+            let metadata = file.metadata().expect("file metadata");
+            assert_eq!(metadata.nlink(), 0);
+            assert_eq!(metadata.len(), 0);
+        }
     }
 
     #[test]

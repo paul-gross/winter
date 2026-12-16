@@ -46,6 +46,9 @@ pub(crate) struct Focus {
 /// What a fed key completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fed {
+    /// The preceding hold broke. The physical key starts a fresh sequence,
+    /// even if that sequence produces no action until a later key or timeout.
+    Restart,
     Action(ActionId),
     /// A plugin action bound in the focused area.
     Plugin(PluginHandle),
