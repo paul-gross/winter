@@ -39,7 +39,8 @@ steps in order, each as one Cargo process:
 
 Every step runs even when an earlier one failed, so one run reports everything that is wrong. A step that runs past 15
 minutes has its process group killed and fails. A gate changes no tracked file and uses no network. CI,
-`.github/workflows/check.yml`, runs the bootstrap and then the full gate, and nothing a contributor cannot run locally.
+`.github/workflows/check.yml`, runs the bootstrap and then the full gate in one job, and the
+[notices check](#third-party-notices) in another, and nothing a contributor cannot run locally.
 
 ## Formatting
 
@@ -79,6 +80,43 @@ One scenario, or the scenarios of one command, replay with a filter:
 ```bash
 cargo scenarios repo-remove
 ```
+
+## Third-party notices
+
+`THIRD-PARTY-NOTICES.md` lists the licenses of the crates compiled into the production `winter-workspace` on any release
+target: normal dependencies of the binary's default features, without workspace packages, build dependencies, or test
+tools. `about.toml` selects that graph and the license families it accepts; `about.hbs` is the template. The file is
+generated; never edit it by hand, and `dprint` and `rumdl` skip it.
+
+The renderer is a pinned `cargo-about`, which the gates never need. Install it once per checkout, and again whenever
+`dev-tools.env` changes:
+
+```bash
+./scripts/bootstrap-tools.sh
+```
+
+It downloads the prebuilt release for the host into `.tools/bin` and checks the archive against the SHA-256 digest
+`dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. It is the only step
+here that uses the network. To change the pin, update the version and every target's digest together.
+
+When a change touches `Cargo.lock`, `about.toml`, or `about.hbs`, rewrite the file and commit it:
+
+```bash
+cargo dev notices
+```
+
+It renders offline from the locked graph and replaces the file only when the render succeeds; on the same lockfile it
+leaves the file unchanged. CI's `notices` job runs the check, which changes no file:
+
+```bash
+cargo dev notices check
+```
+
+The check first renders a built-in dependency fixture through the checkout's configuration and fails unless the output
+lists its musl-only production dependency and omits its private member and its test-only dependency, and unless two
+renders agree. It then fails when the committed file differs from a fresh rendering. Each failure is a line beginning
+`notices check:`, and the last line is `notices check: ok` or `notices check: failed`. A renderer that is missing or not
+the pinned one fails both commands with a pointer to the bootstrap.
 
 ## Running the built binary
 
