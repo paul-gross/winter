@@ -256,6 +256,7 @@ fn a_chunk_runs_under_its_own_root_which_records_ids_and_outcome_and_no_value() 
     for (answer, outcome) in [
         (crate::programs::Outcome::Success, "succeeded"),
         (crate::programs::Outcome::Exit(Exit::Code(3)), "failed"),
+        (crate::programs::Outcome::Cancelled, "cancelled"),
     ] {
         let (attributes, sent) = traced_observation(answer);
 
@@ -269,6 +270,17 @@ fn a_chunk_runs_under_its_own_root_which_records_ids_and_outcome_and_no_value() 
                 "{key}={value} in {attributes:?}"
             );
         }
+        let errors: Vec<_> = attributes
+            .iter()
+            .filter(|(key, _)| *key == "error.type")
+            .map(|(_, value)| value.as_str())
+            .collect();
+        let expected: &[&str] = if outcome == "succeeded" {
+            &[]
+        } else {
+            &[outcome]
+        };
+        assert_eq!(errors, expected);
         for (key, value) in &attributes {
             for private in ["/ws", "observe.sh", "!482", "private", "{"] {
                 assert!(!value.contains(private), "{key}={value}");
