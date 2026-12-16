@@ -4,6 +4,7 @@ pub mod architecture;
 pub mod bless;
 mod fmt;
 mod gate;
+pub mod notices;
 mod step;
 
 use std::ffi::OsString;
@@ -14,7 +15,7 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev bless <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notices | cargo dev notices check | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
 pub(crate) const SCENARIOS: &str = "scenarios";
@@ -22,7 +23,8 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 /// Runs the driver command that `args` names and returns the process exit code.
 ///
 /// `env` looks up one variable of the driver's environment and `root` is the repository root. The commands
-/// are `gate slice`, `gate full`, and `fmt`; each answers 0 when every step it ran passed and 1 otherwise.
+/// are `gate slice`, `gate full`, `fmt`, `notices`, and `notices check`; each answers 0 when every step it ran passed and 1 otherwise.
+/// `notices` rewrites `THIRD-PARTY-NOTICES.md` and `notices check` checks it, as [`notices`] describes.
 /// `bless`, with the arguments after it, is [`bless::run`] over the scenarios of the repository.
 /// Arguments that name no command the driver has are unknown and answer 2.
 pub fn main_with(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>, root: &Path) -> u8 {
@@ -46,6 +48,8 @@ fn main_to(
         [Some("gate"), Some("slice")] => Command::Gate(Gate::Slice),
         [Some("gate"), Some("full")] => Command::Gate(Gate::Full),
         [Some("fmt")] => Command::Format,
+        [Some("notices")] => Command::Notices,
+        [Some("notices"), Some("check")] => Command::NoticesCheck,
         _ => {
             let _ = writeln!(err, "{USAGE}");
             return 2;
@@ -72,12 +76,37 @@ fn main_to(
                 step::Outcome::Failed | step::Outcome::Interrupted => 1,
             }
         }
+        Command::Notices => match notices::write(root, STEP_DEADLINE, err) {
+            Ok(()) => {
+                let _ = writeln!(err, "notices: ok");
+                0
+            }
+            Err(e) => {
+                let _ = writeln!(err, "notices: failed: {e}");
+                1
+            }
+        },
+        Command::NoticesCheck => {
+            let errors = notices::check(&cargo, root, STEP_DEADLINE, err);
+            for e in &errors {
+                let _ = writeln!(err, "notices check: {e}");
+            }
+            if errors.is_empty() {
+                let _ = writeln!(err, "notices check: ok");
+                0
+            } else {
+                let _ = writeln!(err, "notices check: failed");
+                1
+            }
+        }
     }
 }
 
 enum Command {
     Gate(Gate),
     Format,
+    Notices,
+    NoticesCheck,
 }
 
 /// Scratch directories for the driver's unit tests.
@@ -131,6 +160,8 @@ mod tests {
             &["gate", "nope"],
             &["gate", "slice", "more"],
             &["fmt", "--check"],
+            &["notices", "write"],
+            &["notices", "check", "more"],
             &["blessed"],
         ] {
             let mut err = Vec::new();
@@ -146,7 +177,13 @@ mod tests {
     fn a_command_without_the_cargo_variable_fails_and_names_it() {
         let root = Path::new("/nowhere");
 
-        for command in [&["gate", "slice"][..], &["gate", "full"], &["fmt"]] {
+        for command in [
+            &["gate", "slice"][..],
+            &["gate", "full"],
+            &["fmt"],
+            &["notices"],
+            &["notices", "check"],
+        ] {
             let mut err = Vec::new();
 
             let code = main_to(&args(command), &no_environment, root, &mut err);

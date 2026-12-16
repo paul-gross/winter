@@ -278,10 +278,12 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() 
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
-        let place = if id == "workspace:manual" {
-            "fresh directory under the system temporary directory"
-        } else {
-            "scratch workspace of `workspace:manual`"
+        let place = match id.as_str() {
+            "workspace:manual" => "fresh directory under the system temporary directory",
+            "workspace:manual-gates" => {
+                "scratch copy of the checkout in a fresh directory under the system temporary directory"
+            }
+            _ => "scratch workspace of `workspace:manual`",
         };
         assert!(
             text.contains(place),

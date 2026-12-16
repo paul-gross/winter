@@ -1,0 +1,15 @@
+# What `cargo dev notices` lists in THIRD-PARTY-NOTICES.md: the crates compiled into the production
+# `winter-workspace` for the release targets. `accepted` is exactly what that graph needs, so a dependency
+# bringing a new license family fails until it is added here.
+accepted = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Workspace packages are `publish = false`. One that loses it fails on its unaccepted license.
+private = { ignore = true }
+no-clearly-defined = true

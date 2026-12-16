@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives. |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
 | `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
@@ -34,9 +34,9 @@ what no test can reach: watching the binary run against real programs and a real
 
 ## Manual testing
 
-Every manual method drives the built binary by hand in a scratch workspace. The built-binary rule of
-[AGENTS.md](../../AGENTS.md) decides where it may run; the setup of `workspace:manual` is the baseline the others build
-on.
+Every manual method but `workspace:manual-gates`, which runs the gates in a scratch copy of the checkout, drives the
+built binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
+run; the setup of `workspace:manual` is the baseline the others build on.
 
 ### `workspace:manual`
 
@@ -178,6 +178,20 @@ Keep the scratch path short: the daemon's socket path must fit in 107 bytes.
 **Success.** Services start in dependency order, a second `up` updates the running daemon, `restart` and `logs --follow`
 behave as the topic says, a killed daemon is recovered on the next command, and no daemon or service process remains
 after `down`.
+
+### `workspace:manual-gates`
+
+Inject failures into a checkout that has no release tools and watch the gates report them. Use it when changing the
+gates, the driver, the workflow, or the tool bootstrap, to show the ordinary gates still stand on the pinned toolchain
+alone.
+
+**Setup.** A scratch copy of the checkout in a fresh directory under the system temporary directory, made with `git
+worktree add --detach` or a copy without `target/` and `.tools/`, so no `cargo-about` is present. Inject one failure per
+step the gate runs: a misformatted line, a Clippy warning, and a failing `#[test]` in any package.
+
+**Success.** `cargo dev gate slice` in the copy runs every step, prints `gate slice: failed: fmt, clippy, test` last on
+stderr and exits 1, and no output names `cargo-about` or `.tools`. With the injected failures removed it prints `gate
+slice: ok`. Remove the copy when done.
 
 ## Tools
 
