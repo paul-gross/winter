@@ -36,7 +36,10 @@ fn run_with(args: Vec<OsString>, variables: &[(&str, &str)]) -> (String, String,
 fn version_prints_the_program_and_its_version_on_stdout() {
     let (stdout, stderr, exit) = run(&["--version"]);
 
-    assert_eq!(stdout, "winter-workspace 0.1.0\n");
+    assert_eq!(
+        stdout,
+        concat!("winter-workspace ", env!("CARGO_PKG_VERSION"), "\n")
+    );
     assert_eq!(stderr, "");
     assert_eq!(exit, Exit::Code(0));
 }
