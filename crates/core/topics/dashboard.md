@@ -254,6 +254,57 @@ The dashboard copies it into the action request as `target` only when the select
 has been shown in full. If the grid clips it, open environment detail to see the full text. A refresh, resize or
 loss of visibility before dispatch cancels permission; wait for the full observation and press the key again.
 
+### A GitLab-style observer and action
+
+For example, a personal plugin at `~/.config/winter/plugins/gitlab/winter-plugin.toml` can pair a read-only
+observer with an action. `gitlab.py` is your own program, run from the plugin directory:
+
+```toml
+version = 1
+id = "gitlab"
+
+[[observations]]
+id = "mr"
+scopes = ["environment", "worktree"]
+command = ["python3", "gitlab.py", "observe"]
+
+[[actions]]
+id = "open-mr"
+title = "Open MR"
+key = "m"
+scopes = ["worktree"]
+requires = "mr"
+command = ["python3", "gitlab.py", "open"]
+mode = "background"
+```
+
+The observer reads one JSON object on stdin, with `version: 1`, `kind: "observe"`, its `id`, `workspace`,
+and `items`. Each item has an opaque `ref` and a `selection`: an environment selection has `scope` and
+`environment`; a worktree selection also has `repository`, but its environment has only `name` and `path`, not
+the sibling worktree list. Return one result per requested ref on stdout, for example:
+
+```json
+{
+  "items": [
+    {"ref": "r0", "spans": [{"text": "2 merge requests", "tone": "normal"}]},
+    {"ref": "r1", "spans": [{"text": "!482", "tone": "accent"}, {"text": " ✔", "tone": "success"}],
+     "target": {"url": "https://gitlab.example/team/api/-/merge_requests/482"}},
+    {"ref": "r2", "spans": [{"text": "!517", "tone": "accent"}, {"text": " ✗", "tone": "error"}],
+     "target": {"url": "https://gitlab.example/team/web/-/merge_requests/517"}}
+  ]
+}
+```
+
+Refs are only valid in the request that supplied them; echo them rather than deriving identity from their spelling.
+An item may instead contain `empty: true` or an `error` string. Missing or duplicate results fail that item;
+unknown refs are discarded. Observers must only read the workspace and external systems: a grant permits execution,
+but does not enforce read-only behavior.
+
+When `m` is eligible on the first worktree, the action reads the normal action request with the additional top-level
+`"target": {"url": "https://gitlab.example/team/api/-/merge_requests/482"}`. The URL is private: the dashboard
+does not render or log it. The action may use it to open the MR; it must treat the request as data. If the observation
+is clipped, stale, failed, or has no target, the action does not run.
+
 ### Older Python plugins
 
 A `plugin.py` is never read, imported, or run. It is reported with its path in the inventory: in a personal or workspace
