@@ -63,8 +63,9 @@ run's process group survives. Started with SIGINT ignored, the binary does not r
 ### `workspace:manual-dashboard`
 
 Use `dashboard` on a real terminal. Use it when changing the dashboard's session loop, screens, keys, footer, keymap,
-`crates/cli/src/terminal.rs`, or the dashboard topic. Its unit tests drive the loop over a scripted terminal; only a
-real one shows rendering, raw mode, and the terminal being restored.
+the terminal handoff of a `terminal` plugin action (`crates/core/src/dashboard/action.rs`, the program adapter's
+terminal launch), `crates/cli/src/terminal.rs`, or the dashboard topic. Its unit tests drive the loop over a scripted
+terminal; only a real one shows rendering, raw mode, the foreground group, and the terminal being restored.
 
 **Setup.** The scratch workspace of `workspace:manual`, with two environments and a tmux service so the screens have
 something to show. Run the dashboard in a pane of a private tmux server: set `TMUX_TMPDIR` inside the scratch directory,
@@ -75,9 +76,35 @@ personal plugins and grants come from it. To check a background child, install a
 whose `/bin/sh` stand-in appends its session id (`ps -o sid=` of its own pid) and whether `/dev/tty` opens to an evidence
 file in the scratch directory, and record the dashboard's own session id (pane pid → `ps -o sid=`) first.
 
+To check a terminal action, give that plugin `terminal` actions whose `/bin/sh` stand-in takes a variant as its
+argument and an evidence directory from the environment the pane's shell started with. The stand-in writes to the
+evidence directory, in this order: `ps -o pid=,pgid=,sid=,tpgid= -p $$`, `ls -l /proc/$$/fd`, `stty -g`, and fd 3
+(`cat <&3`); then a readiness line to a file; then it reads one line from the terminal and writes it to the evidence
+directory. The variants then exit 0, exit 3, stop itself (`kill -STOP $$`), or name a command that does not exist. Give
+each action a workspace-scope key no native binding or plugin shares, since a conflict leaves it unbound. Record the
+pane shell's `stty -g`, `#{alternate_on}` and `#{cursor_x},#{cursor_y}`, then start the dashboard with stdout redirected
+to a file, and record its own pid, pgid, sid and tpgid by `ps`. Fire an action, wait for its readiness line, then
+`send-keys` a line and Enter. For the interrupt checks, `send-keys C-c` while the program waits, and, in a separate run,
+`kill -INT` the dashboard's pid alone.
+
 **Success.** Each screen and key does what the footer and `context dashboard` say, quitting or Ctrl-C leaves the pane's
 terminal modes as they were, and no process of the run remains once the servers are killed. A background child's
 evidence shows a session id different from the dashboard's and a failed `/dev/tty` open.
+
+A terminal action's evidence shows, while the program waits:
+
+- its pgid equals its tpgid and differs from the dashboard's pgid, and its sid equals the dashboard's;
+- fd 0, 1 and 2 are the terminal, fd 3 holds exactly the request from its first byte, and no other descriptor is open
+  but the interpreter's own script descriptor, which links to the script;
+- its `stty -g` is the cooked setting the pane shell had before the dashboard started, and the typed line reached it.
+
+When it returns, the dashboard shows the same selection with a full frame at the pane's current size (a `resize-window`
+made while the program ran included), keys work, `#{alternate_on}` is 1, `#{mouse_any_flag}` is 0, the redirected stdout
+file holds no frame, and a notice names the plugin and action as succeeded. The exit-3, stopped, and missing-command
+variants each post a failure notice and a Diagnostics entry and leave the dashboard usable, and the stopped program is
+no longer in `ps`. Ctrl+C while the program waits reaches only it: the dashboard stays up and its keys work. `kill -INT`
+of the dashboard alone leaves no program, ends the dashboard with exit 130, and leaves the pane's `stty -g`,
+`#{alternate_on}`, and cursor as they were before it started.
 
 ### `workspace:manual-tmux`
 
