@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -143,6 +144,7 @@ fn cancelled_matrix_task_reads_nothing_and_reports_no_effects() {
         events: &rig.events,
         answer: crate::programs::Outcome::Success,
         hold_exchange: false,
+        hold_runs: &AtomicBool::new(false),
     };
     let tracer = Tracer {
         events: &rig.events,
@@ -426,6 +428,12 @@ struct Events {
     started: Mutex<Vec<Program>>,
     /// Every exchange a plugin program was handed, in order.
     exchanged: Mutex<Vec<Sent>>,
+    /// Every terminal launch, in order; its request is what the terminal lent.
+    launched: Mutex<Vec<Sent>>,
+    /// The request of each lend, in order.
+    lent: Mutex<Vec<Vec<u8>>>,
+    /// The address of the interrupts and the grace of each terminal launch.
+    interrupts: Mutex<Vec<(usize, Duration)>>,
 }
 
 /// What one exchange was handed.
@@ -518,6 +526,8 @@ struct Git<'r> {
     /// What a plugin program's exchange answers, and whether it first waits at the gate.
     answer: crate::programs::Outcome,
     hold_exchange: bool,
+    /// Whether every call that runs a program first waits at the gate.
+    hold_runs: &'r AtomicBool,
 }
 
 fn assert_isolated(call: &Call<'_>) {
@@ -561,6 +571,25 @@ impl RunPrograms for Git<'_> {
         }
     }
 
+    fn terminal(&self, launch: &crate::programs::TerminalLaunch<'_>) -> crate::programs::Outcome {
+        let text = |word: &std::ffi::OsStr| word.to_string_lossy().into_owned();
+        self.events.note("terminal");
+        locked(&self.events.launched).push(Sent {
+            argv: launch.args.iter().map(|word| text(word)).collect(),
+            cwd: launch.cwd.to_path_buf(),
+            request: String::new(),
+            env: launch
+                .env
+                .iter()
+                .map(|(name, value)| (text(name), text(value)))
+                .collect(),
+            remove: launch.remove.iter().map(|name| text(name)).collect(),
+        });
+        locked(&self.events.interrupts)
+            .push((std::ptr::from_ref(launch.interrupts) as usize, launch.grace));
+        self.answer
+    }
+
     fn stream(
         &self,
         call: &Call<'_>,
@@ -578,6 +607,9 @@ impl RunPrograms for Git<'_> {
     }
 
     fn run(&self, call: &Call<'_>) -> io::Result<Finished> {
+        if self.hold_runs.load(Ordering::SeqCst) {
+            self.gate.pass();
+        }
         locked(&self.events.started).push(call.program);
         let args: Vec<_> = call
             .args
@@ -669,6 +701,12 @@ struct Seen {
     snap_buffers: Vec<Buffer>,
     timeouts: Vec<Duration>,
     opened: bool,
+    /// The cells of each draw, in order.
+    drawn: Vec<usize>,
+    /// How many draws had been made at each reclaim.
+    reclaimed_at: Vec<usize>,
+    /// The steps of the script no event was read for.
+    unread: usize,
 }
 
 struct Opener<'r> {
@@ -712,6 +750,7 @@ struct Scripted<'o, 'r> {
 impl Drop for Scripted<'_, '_> {
     fn drop(&mut self) {
         self.opener.events.note("drop");
+        locked(&self.opener.seen).unread = locked(&self.opener.script).len();
         if let Some((files, path)) = self.opener.release_file {
             files.release(path);
         }
@@ -740,10 +779,12 @@ impl Terminal for Scripted<'_, '_> {
             self.opener.gate.wait_reached();
             return Err(io::Error::other("the draw failed"));
         }
+        locked(&self.opener.seen).drawn.push(cells.len());
         self.inner.draw(cells)
     }
 
     fn clear(&mut self) -> io::Result<()> {
+        self.opener.events.note("clear");
         self.inner.clear()
     }
 
@@ -812,12 +853,17 @@ impl Terminal for Scripted<'_, '_> {
 
     fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
         self.opener.events.note("lend");
+        locked(&self.opener.events.lent).push(request.to_vec());
         self.inner.lend(request)
     }
 
     fn reclaim(&mut self) -> io::Result<()> {
         self.opener.events.note("reclaim");
         self.inner.reclaim_fails = self.opener.fault == Fault::ReclaimFails;
+        let mut seen = locked(&self.opener.seen);
+        let drawn = seen.drawn.len();
+        seen.reclaimed_at.push(drawn);
+        drop(seen);
         self.inner.reclaim()
     }
 }
@@ -1028,6 +1074,8 @@ struct Rig {
     /// What a plugin program's exchange answers; it first waits at the gate when `hold_exchange`.
     answer: crate::programs::Outcome,
     hold_exchange: bool,
+    /// Whether the programs of calls that run one wait at the gate.
+    hold_runs: AtomicBool,
 }
 
 /// What a session ended with and left behind.
@@ -1092,6 +1140,7 @@ impl Rig {
             release_file_on_terminal_drop: None,
             answer: crate::programs::Outcome::Success,
             hold_exchange: false,
+            hold_runs: AtomicBool::new(false),
         }
     }
 
@@ -1132,6 +1181,7 @@ impl Rig {
             events: &self.events,
             answer: self.answer,
             hold_exchange: self.hold_exchange,
+            hold_runs: &self.hold_runs,
         };
         let holder = Holder(&self.events);
         let tracer = Tracer {
@@ -2141,6 +2191,11 @@ impl KeyDispatch for Sequences {
         Vec::new()
     }
 
+    fn clear_held(&mut self) {
+        self.held = None;
+        self.due.clear();
+    }
+
     fn natives(&self, screen: ScreenKind) -> Vec<Native> {
         default_test_keymap().natives(screen)
     }
@@ -2281,6 +2336,7 @@ impl KeyDispatch for Claiming {
     fn fire_due(&mut self, _: ScreenKind, _: Duration) -> Vec<Fed> {
         Vec::new()
     }
+    fn clear_held(&mut self) {}
     fn natives(&self, _: ScreenKind) -> Vec<Native> {
         Vec::new()
     }

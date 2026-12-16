@@ -2,6 +2,7 @@
 //! session.
 
 use std::backtrace::Backtrace;
+use std::ffi::OsString;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -24,6 +25,7 @@ use crate::config_model::Workspace;
 use crate::context::Context;
 use crate::diagnostics;
 use crate::process::Interrupts;
+use crate::programs::Outcome as Exchange;
 use crate::services::host::ProviderHost;
 use crate::termination::{CommandError, DashboardError, InternalError, Termination};
 
@@ -269,6 +271,7 @@ impl Dashboard<'_, '_, '_> {
             let notices = self.session.notices.held.len();
             let history = self.session.history.entries().len();
             let active = self.stack[self.active].id();
+            dirty |= self.hand_over(&mut ui, interrupts)?;
             dirty |= self.receive();
             self.reap();
             dirty |= self.fire_due();
@@ -335,6 +338,61 @@ impl Dashboard<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// Runs each terminal-mode program a worker has handed over, on the terminal lent to it. The terminal is taken
+    /// back, a held key sequence dropped and the next frame drawn in full before anything else is read; a program
+    /// handed over after the loop is quitting is dropped, and its worker told nothing. An error is the terminal's
+    /// failure to be taken back, which ends the session.
+    fn hand_over(
+        &mut self,
+        ui: &mut Ratatui<PortBackend<'_>>,
+        interrupts: &Interrupts,
+    ) -> io::Result<bool> {
+        let mut handed = false;
+        while let Some(handoff) = self.work.take_handoff() {
+            if self.quit {
+                continue;
+            }
+            handed = true;
+            let launch = &handoff.launch;
+            let outcome = match ui.backend_mut().lend(&launch.request) {
+                Err(error) => Exchange::LaunchError(error.kind()),
+                Ok(loan) => {
+                    let env: Vec<_> = launch
+                        .env
+                        .iter()
+                        .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
+                        .collect();
+                    let remove: Vec<_> = launch.remove.iter().map(OsString::as_os_str).collect();
+                    let outcome = programs::terminal(
+                        self.work.programs(),
+                        &launch.args,
+                        &launch.cwd,
+                        &env,
+                        &remove,
+                        &loan,
+                        interrupts,
+                    );
+                    drop(loan);
+                    let back = ui.backend_mut().reclaim();
+                    if let Err(error) = back {
+                        handoff.answer(outcome);
+                        return Err(error);
+                    }
+                    outcome
+                }
+            };
+            self.keys.clear_held();
+            // Resizing to the size the terminal has now clears it and forgets the frame ratatui last drew.
+            let size = ui.size()?;
+            ui.resize(size.into())?;
+            handoff.answer(outcome);
+            if interrupts.pending() {
+                self.quit = true;
+            }
+        }
+        Ok(handed)
     }
 
     /// Takes every finished piece of work that has arrived, without waiting.

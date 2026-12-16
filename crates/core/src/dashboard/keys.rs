@@ -67,6 +67,8 @@ pub(crate) trait KeyDispatch {
     fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<Fed>;
     /// The focused area the next keys are resolved in; a change drops a held sequence.
     fn focus(&mut self, _focus: &Focus) {}
+    /// Drops a held key sequence, as when the terminal was away and the keys typed since mean nothing to it.
+    fn clear_held(&mut self);
     /// The plugin bindings the footer shows for `screen`: while a sequence is held, the plugin continuations of it;
     /// otherwise every plugin binding of the focused area. Each with its key text, in registry order.
     fn plugin_footer(&self, _screen: ScreenKind) -> Vec<(String, PluginHandle)> {

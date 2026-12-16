@@ -1,14 +1,18 @@
 //! Dashboard-specific adapters to the shared program port.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::process::Interrupts;
 use crate::programs::{
     Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Outcome, Pacing, RunPrograms,
-    Stdin, StreamError, TerminalLaunch,
+    Stdin, StreamError, TerminalLaunch, TerminalLoan,
 };
+
+/// How long a group that is ended has between SIGTERM and SIGKILL.
+const GRACE: Duration = Duration::from_millis(500);
 
 /// The bounds of a background action or observation batch: 10 s from spawn, a request and a reply of at most
 /// 1 MiB each, and 500 ms between SIGTERM and SIGKILL of a stopped group.
@@ -16,8 +20,31 @@ pub(super) const BACKGROUND: ExchangeLimits = ExchangeLimits {
     request: 1 << 20,
     reply: 1 << 20,
     deadline: Duration::from_secs(10),
-    grace: Duration::from_millis(500),
+    grace: GRACE,
 };
+
+/// Runs the plugin program `argv` of a terminal action on the terminal lent as `loan`, in `cwd` with the invocation's
+/// environment, `remove` taken out and `env` laid over. It has no deadline; an interrupt of the session ends it.
+pub(super) fn terminal(
+    programs: &dyn RunPrograms,
+    argv: &[OsString],
+    cwd: &Path,
+    env: &[(&OsStr, &OsStr)],
+    remove: &[&OsStr],
+    loan: &TerminalLoan,
+    interrupts: &Interrupts,
+) -> Outcome {
+    let args: Vec<&OsStr> = argv.iter().map(OsString::as_os_str).collect();
+    programs.terminal(&TerminalLaunch {
+        args: &args,
+        cwd,
+        env,
+        remove,
+        loan,
+        interrupts,
+        grace: GRACE,
+    })
+}
 
 /// Hands `request` once to the plugin program `argv`, run literally in `cwd` with the invocation's environment, in
 /// a session of its own. `remove` is taken out of that environment and `env` laid over it, for this call alone.

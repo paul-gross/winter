@@ -103,6 +103,16 @@ impl<'t> PortBackend<'t> {
     pub(crate) fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
         self.terminal.next_event(timeout)
     }
+
+    /// The port's [`Terminal::lend`].
+    pub(crate) fn lend(&mut self, request: &[u8]) -> io::Result<TerminalLoan> {
+        self.terminal.lend(request)
+    }
+
+    /// The port's [`Terminal::reclaim`].
+    pub(crate) fn reclaim(&mut self) -> io::Result<()> {
+        self.terminal.reclaim()
+    }
 }
 
 fn unsupported(what: &str) -> io::Error {

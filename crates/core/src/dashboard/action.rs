@@ -1,5 +1,6 @@
-//! Background plugin actions: capture at the keypress, admit, validate and launch off the input loop, and report one
-//! attributed outcome at session scope.
+//! Plugin actions: capture at the keypress, admit, validate and launch off the input loop, and report one attributed
+//! outcome at session scope. A background action's worker starts the program itself; a terminal action's worker hands
+//! it to the input loop, which alone may lend the terminal, and waits for how it ended.
 //!
 //! The request is the selection of the snapshot the person saw, captured once; navigation afterwards never
 //! retargets it. A worker checks the plugin directory and the captured selection against disk, hands the request to
@@ -7,6 +8,7 @@
 //! vector, request, and output are data: none of them reaches a notice, a history entry, a span, or a diagnostic.
 
 use std::ffi::{OsStr, OsString};
+use std::sync::mpsc;
 
 use serde_json::json;
 
@@ -16,7 +18,7 @@ use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
 use super::programs::{self, NonInteractive};
 use super::selection::{self, Captured, Refusal, Snapshot};
 use super::text::safe;
-use super::work::{Outcome, SESSION, WorkKind, WorkerPorts};
+use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
 use super::{Focus, Notice, PluginHandle, Session, Severity, Work};
 use crate::programs::{Exit, Outcome as Exchange, Refusal as Declined};
 use crate::trace::{
@@ -36,7 +38,7 @@ const NOTICE: std::time::Duration = std::time::Duration::from_secs(5);
 #[derive(Debug)]
 pub(crate) enum Ended {
     Succeeded,
-    /// The dashboard quit before the program ended.
+    /// The dashboard quit, or the session was interrupted, before the program ended.
     Cancelled,
     /// The plugin directory is no longer where it was registered.
     Restart(RestartReason),
@@ -133,19 +135,6 @@ pub(super) fn start(
     let Some(scope) = selection::resolve_scope(&entry.scopes, &focus.scopes) else {
         return;
     };
-    if entry.mode == Mode::Terminal {
-        notify(
-            session,
-            Severity::Warning,
-            &entry.plugin,
-            format!(
-                "{} ({} scope): terminal actions are not supported in this version; nothing was started",
-                safe(&entry.title),
-                scope.name()
-            ),
-        );
-        return;
-    }
     if session.busy(work) {
         notify(session, Severity::Warning, &entry.plugin, BUSY.to_owned());
         return;
@@ -207,8 +196,9 @@ pub(super) fn start(
             context,
         },
     };
+    let terminal = (entry.mode == Mode::Terminal).then(|| work.ready());
     let started = work.start_action(roots::PLUGIN_ACTION, move |ports, _| {
-        Outcome::PluginAction(Box::new(run(ports, &job)))
+        Outcome::PluginAction(Box::new(run(ports, &job, terminal.as_ref())))
     });
     if !started {
         notify(session, Severity::Warning, &entry.plugin, BUSY.to_owned());
@@ -216,7 +206,7 @@ pub(super) fn start(
 }
 
 /// The worker's body: validate against disk, launch once, and say how it ended.
-fn run(ports: &WorkerPorts<'_>, job: &Job) -> Report {
+fn run(ports: &WorkerPorts<'_>, job: &Job, terminal: Option<&mpsc::Sender<Handoff>>) -> Report {
     let mut span = ports.tracer.operation(
         OPERATION,
         &[
@@ -225,7 +215,7 @@ fn run(ports: &WorkerPorts<'_>, job: &Job) -> Report {
             (PLUGIN_SCOPE_ATTRIBUTE, job.scope.name()),
         ],
     );
-    let ended = dispatch(ports, job, span.child_context());
+    let ended = dispatch(ports, job, terminal, span.child_context());
     span.set_attribute(PLUGIN_OUTCOME_ATTRIBUTE, ended.kind());
     if !matches!(ended, Ended::Succeeded) {
         span.failed(ended.kind());
@@ -240,6 +230,7 @@ fn run(ports: &WorkerPorts<'_>, job: &Job) -> Report {
 fn dispatch(
     ports: &WorkerPorts<'_>,
     job: &Job,
+    terminal: Option<&mpsc::Sender<Handoff>>,
     context: Option<(String, Option<String>)>,
 ) -> Ended {
     if let Recheck::Restart(reason) = job.registry.recheck(ports.files, &job.source) {
@@ -258,6 +249,20 @@ fn dispatch(
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     let mut remove: Vec<OsString> = Vec::new();
     trace::lay_context(context, &mut env, &mut remove);
+    if let Some(ready) = terminal {
+        let launch = Launch {
+            args: job.argv.iter().map(OsString::from).collect(),
+            cwd: job.source.directory.clone(),
+            env,
+            remove,
+            request: job.request.clone(),
+        };
+        return match work::hand_over(ready, launch, ports.cancelled) {
+            Some(Exchange::Success) => Ended::Succeeded,
+            Some(Exchange::Cancelled) | None => Ended::Cancelled,
+            Some(other) => Ended::Failed(other),
+        };
+    }
     let env: Vec<(&OsStr, &OsStr)> = env
         .iter()
         .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
