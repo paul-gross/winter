@@ -116,10 +116,34 @@ fn the_binary_sources_start_wait_on_and_signal_no_child() {
 }
 
 #[test]
-fn the_workflow_runs_the_bootstrap_and_the_full_gate() {
+fn pushes_and_pull_requests_run_the_full_gate_and_notes_without_publishing_credentials() {
     let workflow = read(".github/workflows/check.yml");
 
     assert_none("workflow", &architecture::workflow(&workflow));
+    assert!(!workflow.to_ascii_lowercase().contains("secrets"));
+    // Pin the job around the checked steps: no extra permissions, secret inputs or job filters.
+    let envelope: Vec<_> = workflow
+        .lines()
+        .filter(|line| !line.starts_with("      - run: ") && !line.starts_with("      - uses: "))
+        .collect();
+    assert_eq!(
+        envelope,
+        [
+            "name: check",
+            "on: [push, pull_request]",
+            "permissions:",
+            "  contents: read",
+            "jobs:",
+            "  gate:",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 60",
+            "    steps:",
+            "        if: ${{ !cancelled() }}",
+        ]
+    );
+    assert!(
+        workflow.ends_with("      - run: cargo dev notes check\n        if: ${{ !cancelled() }}\n")
+    );
 }
 
 #[test]
@@ -218,6 +242,7 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
             "workspace:component-test",
             "workspace:executable-test",
             "workspace:architecture",
+            "workspace:notes",
             "workspace:slice-gate",
             "workspace:full-gate",
             "workspace:scenario",
@@ -233,15 +258,16 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
 fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() {
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
     assert!(!methods.is_empty(), "{MATRIX} declares no manual method");
+    assert!(methods.iter().any(|(id, _)| id == "workspace:manual-gates"));
 
     for (id, text) in &methods {
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
-        let place = if id == "workspace:manual" {
-            "fresh directory under the system temporary directory"
-        } else {
-            "scratch workspace of `workspace:manual`"
+        let place = match id.as_str() {
+            "workspace:manual" => "fresh directory under the system temporary directory",
+            "workspace:manual-gates" => "scratch copy of the checkout",
+            _ => "scratch workspace of `workspace:manual`",
         };
         assert!(
             text.contains(place),

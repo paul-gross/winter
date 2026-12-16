@@ -14,21 +14,40 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package edges, library rules, the context tree, workflow, aliases.                                               |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package edges, library rules, context, aliases, read-only CI and scratch change notes.                           |
+| `workspace:notes`             | `cargo dev notes check`                          | Committed note layout, ids, fields, descriptions, upgrade instructions and released changelog sections.           |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
 | `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
 
 [testing.md](../standards/testing.md) says which tier a claim belongs to and how one test file runs alone.
 
-A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
-what no test can reach: watching the binary run against real programs and a real terminal.
+`workspace:architecture` drives the dispatcher on scratch trees. Valid pending and released notes pass unchanged.
+Duplicate ids, misplaced files, invalid fields or bodies, missing upgrade text and absent stable sections each give
+the path and rule. The workflow check requires both the full gate and note validation on pushes and pull requests
+with read-only permissions and no publishing credentials.
 
 ## Manual testing
 
-Every manual method drives the built binary by hand in a scratch workspace. The built-binary rule of
+Manual methods that drive the built binary use a scratch workspace. The built-binary rule of
 [AGENTS.md](../../AGENTS.md) decides where it may run; the setup of `workspace:manual` is the baseline the others build
 on.
+
+### `workspace:manual-gates`
+
+**Setup.** In a scratch copy of the checkout under a temporary directory outside any workspace, bootstrap and
+start from a clean git status. Inject one fault at a time, undoing it before the next. For the first four, edit a
+library source and run `cargo dev gate slice`. Keep all but the first edit formatted.
+
+- Mis-indent a line: exit 1, `failed: fmt`.
+- Add an unused binding: exit 1, `failed: clippy` (compiler warning).
+- Add `let _x = 1u8.clone();`: exit 1, `failed: clippy` (Clippy warning).
+- Add a unit test with `assert_eq!(std::process::id(), 0);`: exit 1, `failed: test` alone.
+- Create an empty `scenarios/x-y/z/`: `cargo scenarios` exits 1 naming the directory, `cargo dev gate full`
+  exits 1 with `failed: scenarios`, and `cargo dev gate slice` exits 0.
+
+**Success.** Each exit and summary matches, every later step still runs, and `git status` shows only the injected
+edit (nothing for the empty directory).
 
 ### `workspace:manual`
 

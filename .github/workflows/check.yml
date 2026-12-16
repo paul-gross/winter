@@ -11,3 +11,5 @@ jobs:
       - run: rustup toolchain install          # reads rust-toolchain.toml
       - run: cargo fetch --locked
       - run: cargo dev gate full
+      - run: cargo dev notes check
+        if: ${{ !cancelled() }}
