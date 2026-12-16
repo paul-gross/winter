@@ -16,6 +16,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
 fastrand = "2"
+libc = "0.2"
 rustix = { version = "1.1", features = ["event", "fs", "process"] }
 unicode-general-category = "1"
 unicode-normalization = "0.1"
@@ -25,9 +26,6 @@ yaml-rust2 = { version = "0.13", default-features = false }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 ratatui-core = "0.1"
 ratatui-widgets = { version = "0.3", default-features = false }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2"
 
 [build-dependencies]
 pulldown-cmark = { version = "0.13", default-features = false }
