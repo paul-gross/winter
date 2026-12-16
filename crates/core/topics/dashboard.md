@@ -245,8 +245,9 @@ Environment detail observes its own environment, apart from the overview: on eac
 return to it. Leaving or closing it cancels what it was asking. Its header carries the environment's marks, and a
 Contributions column beside the native status carries each worktree's. Below, a Contributions section shows the selected
 worktree's observations and then the environment's in full, wrapped, with the reason an observer gave for a failure.
-Text that does not fit ends in `…`. Moving the cursor or changing pane runs nothing. Observers are not yet shown in
-repository detail, and an action that `requires` an observation is not yet bound.
+Text that does not fit ends in `…`; on a terminal too short to leave Commit History its heading and a line, the section
+is left out. Moving the cursor or changing pane runs nothing. Observers are not yet shown in repository detail, and an
+action that `requires` an observation is not yet bound.
 
 ### Older Python plugins
 

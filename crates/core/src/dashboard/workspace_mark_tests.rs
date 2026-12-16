@@ -386,9 +386,10 @@ fn drilling_down_from_a_clipped_overview_shows_the_right_owners_full_text() {
         run.settle();
         run.screen.chosen = DashboardLayout::List;
         run.screen.focus = Focus::Grid;
-        run.screen.grid_cursor = (1, 0);
+        // The first row: docs on the overview, and the last in detail.
+        run.screen.grid_cursor = (0, 0);
         let overview = draw(run, 160, 45);
-        holds(&line(&overview, "#aw-BEGIN"), &["web", "…"]);
+        holds(&line(&overview, "#ad-BEGIN"), &["docs", "…"]);
         assert!(!lines(&overview).join("\n").contains("-END"));
 
         let Transition::Push(mut detail) = run.screen.on_action(
@@ -421,15 +422,15 @@ fn drilling_down_from_a_clipped_overview_shows_the_right_owners_full_text() {
         holds(
             &text,
             &[
-                "alpha-p:#aw-BEGIN",
-                "-aw-END",
-                "zeta-p:#aw",
+                "alpha-p:#ad-BEGIN",
+                "-ad-END",
+                "zeta-p:#ad",
                 "environment alpha-p:#a-ENV",
             ],
         );
-        assert!(!text.contains("#aa") && !text.contains("#ad"), "{text}");
+        assert!(!text.contains("#aa") && !text.contains("#aw"), "{text}");
 
-        for (code, subject) in [(KeyCode::Up, "aa"), (KeyCode::PageDown, "ad")] {
+        for (code, subject) in [(KeyCode::Up, "aw"), (KeyCode::Up, "aa")] {
             let key = Key {
                 code,
                 modifiers: Modifiers::default(),
