@@ -320,6 +320,56 @@ fn shown(text: &str) -> ItemOutcome {
     }
 }
 
+#[test]
+fn the_dashboard_topic_gitlab_reply_decodes_each_subject_and_its_private_target() {
+    let environments = [read(
+        "alpha",
+        vec![probed("api", "a1"), probed("web", "b2")],
+    )];
+    let subjects = taken(&environments, &BOTH).present;
+    let batch = plan("gitlab", "mr", &info(), subjects).batches.remove(0);
+    let reply = crate::topics::dashboard_gitlab_example("json");
+    let decoded = batch.decode(&replied(Outcome::Success, reply)).unwrap();
+    assert_eq!(
+        names(
+            &decoded
+                .iter()
+                .map(|(subject, _)| subject.clone())
+                .collect::<Vec<_>>()
+        ),
+        ["alpha", "alpha/api", "alpha/web"]
+    );
+    let expected = [
+        (vec![("2 merge requests", Tone::Normal)], None),
+        (
+            vec![("!482", Tone::Accent), (" ✔", Tone::Success)],
+            Some("https://gitlab.example/team/api/-/merge_requests/482"),
+        ),
+        (
+            vec![("!517", Tone::Accent), (" ✗", Tone::Error)],
+            Some("https://gitlab.example/team/web/-/merge_requests/517"),
+        ),
+    ];
+    for ((_, outcome), (expected_spans, expected_url)) in decoded.iter().zip(expected) {
+        let ItemOutcome::Spans { spans, target } = outcome else {
+            panic!("expected spans, got {outcome:?}");
+        };
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| (span.text.as_str(), span.tone))
+                .collect::<Vec<_>>(),
+            expected_spans
+        );
+        assert_eq!(
+            target
+                .as_ref()
+                .map(|target| target.object()["url"].as_str().unwrap()),
+            expected_url
+        );
+    }
+}
+
 fn span_of(text: &str) -> Value {
     json!([{"text": text, "tone": "normal"}])
 }

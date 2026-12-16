@@ -161,9 +161,11 @@ file, never opens a URL. Keep the evidence file outside the worktrees, in the sc
 Capture the overview header and both styled cells, including the failing peer's mark, then open environment detail and
 capture its header, Contributions column and full selected text. Capture a narrow frame showing the ellipsis. Press `m`
 on a fully visible observation and check that the matching identifier alone is appended; on a clipped observation it
-must not append until its full text is visible in detail. Force a native refresh failure (temporarily make the scratch
-`.winter/state.toml` invalid), press `r`, and check `m` cannot append the old target. Restore the state, refresh, and
-check the fresh observation can be acted on. Navigate while observers run, quit, and compare terminal modes and
+must not append until its full text is visible in detail. Return to the overview, select an unclipped worktree cell,
+and press `m` to confirm its identifier is appended. Temporarily make the scratch `.winter/state.toml` invalid, press
+`r` on the overview, and wait for its failed-refresh notice or stale indication. Press `m` and check the old target
+is not appended. Restore the state, press `r`, wait for the fresh observation to appear in full, and check `m` appends
+its identifier again. Navigate while observers run, quit, and compare terminal modes and
 alternate-screen state with the pre-launch values. Capture styled frames with `capture-pane -e` as well as plain text.
 
 ### `workspace:manual-tmux`
