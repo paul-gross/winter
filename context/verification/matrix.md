@@ -63,9 +63,10 @@ run's process group survives. Started with SIGINT ignored, the binary does not r
 ### `workspace:manual-dashboard`
 
 Use `dashboard` on a real terminal. Use it when changing the dashboard's session loop, screens, keys, footer, keymap,
-the terminal handoff of a `terminal` plugin action (`crates/core/src/dashboard/action.rs`, the program adapter's
-terminal launch), `crates/cli/src/terminal.rs`, or the dashboard topic. Its unit tests drive the loop over a scripted
-terminal; only a real one shows rendering, raw mode, the foreground group, and the terminal being restored.
+plugin sources, grants, the plugin inventory or plugin keys, the terminal handoff of a `terminal` plugin action
+(`crates/core/src/dashboard/action.rs`, the program adapter's terminal launch), `crates/cli/src/terminal.rs`, or the
+dashboard topic. Its unit tests drive the loop over a scripted terminal; only a real one shows rendering, raw mode, the
+foreground group, and the terminal being restored.
 
 **Setup.** The scratch workspace of `workspace:manual`, with two environments and a tmux service so the screens have
 something to show. Run the dashboard in a pane of a private tmux server: set `TMUX_TMPDIR` inside the scratch directory,
@@ -105,6 +106,40 @@ variants each post a failure notice and a Diagnostics entry and leave the dashbo
 no longer in `ps`. Ctrl+C while the program waits reaches only it: the dashboard stays up and its keys work. `kill -INT`
 of the dashboard alone leaves no program, ends the dashboard with exit 130, and leaves the pane's `stty -g`,
 `#{alternate_on}`, and cursor as they were before it started.
+
+**Shortcut and migration exercise.** Run it for a change to plugin sources, grants, the inventory, plugin keys or the
+topic's plugin text. The stand-ins above gain these, all `/bin/sh`, each recording the request it was sent to the
+evidence directory and doing nothing else. The run's `PATH` reaches no real editor, terminal emulator, browser or
+clipboard program.
+
+- Personal plugins under the scratch `HOME`: `o` (worktree and standalone) and `D` (worktree) as `background` actions,
+  `T` (worktree) as a `terminal` one, and two copy actions whose keys share the prefix `y`, one of them rebound to `yp`
+  in `[keybindings.bindings]`.
+- Disabled sources: an ungranted workspace plugin, and a personal and a granted workspace plugin with the same id, each
+  with a key of its own.
+- Older plugins: a plugin directory holding both `winter-plugin.toml` and a `plugin.py` that would write a marker file
+  if imported, a `plugin.py` in a standalone repository, and a `plugin.` binding that names no action.
+- A granted workspace plugin in the first workspace, and a second scratch workspace under the same `HOME`.
+- Tracing on: unset `OTEL_SDK_DISABLED` and set `WINTER_OTEL_EXPORTER_OTLP_ENDPOINT` to a loopback listener that saves
+  every request body in the scratch directory. A stand-in's arguments, stdout and stderr carry unique sentinel strings,
+  and one background stand-in exits nonzero.
+
+It succeeds when:
+
+- `o` on a worktree and on a standalone row, `D` on a worktree and `T` on a worktree each record the focused
+  identity's path, `D` with every present worktree of the environment. `o` on an absent worktree starts nothing.
+- `y` shows its continuations in the footer, and `yp` records the focused path. The notice names the action as
+  succeeded without the path, and the focus does not move.
+- The inventory lists each disabled source with its path and reason, and its key starts nothing. It lists each older
+  `plugin.py` and the unresolved binding with `winter-workspace context dashboard` as the guide. The marker file never
+  appears, and the mixed directory's declared actions still run.
+- The saved bodies hold `dashboard plugin action` spans and, as raw bytes, the trace id of a stand-in's recorded
+  `TRACEPARENT`. None holds a sentinel.
+- The failing stand-in posts a failure notice and a Diagnostics entry with no sentinel, path or command in either, and
+  the dashboard stays usable.
+- The workspace plugin's key runs in the first workspace. In the second, the personal `o` works unchanged and the first
+  workspace's plugins are absent.
+- `q` ends the dashboard with exit 0, the pane's modes are as before, and no process of the run remains.
 
 ### `workspace:manual-tmux`
 
