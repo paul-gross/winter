@@ -2,11 +2,13 @@
 //! stale or closed screen from being updated.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
+use std::time::Duration;
 
 mod oneshot;
 
@@ -74,6 +76,51 @@ impl WorkKind {
             self,
             Self::Repository | Self::Init | Self::ServiceAction | Self::PluginAction
         )
+    }
+}
+
+/// How often a worker that waits for the loop checks that it was cancelled.
+const HANDOFF_POLL: Duration = Duration::from_millis(50);
+
+/// A terminal-mode program that is validated and ready to start: what the worker hands the loop, which alone may
+/// lend the terminal.
+pub(crate) struct Launch {
+    pub args: Vec<OsString>,
+    pub cwd: PathBuf,
+    pub env: Vec<(OsString, OsString)>,
+    pub remove: Vec<OsString>,
+    /// What the program reads from its descriptor 3.
+    pub request: Vec<u8>,
+}
+
+/// A [`Launch`] with the way back to the worker that waits for how it ended.
+pub(crate) struct Handoff {
+    pub launch: Launch,
+    reply: mpsc::Sender<crate::programs::Outcome>,
+}
+
+impl Handoff {
+    /// Tells the waiting worker how the program ended. A worker that stopped waiting is not told.
+    pub(crate) fn answer(self, outcome: crate::programs::Outcome) {
+        let _ = self.reply.send(outcome);
+    }
+}
+
+/// Hands `launch` to the loop through `ready` and waits for how the program ended. Answers `None` when the worker is
+/// cancelled first, or the loop dropped the handoff without starting the program.
+pub(crate) fn hand_over(
+    ready: &mpsc::Sender<Handoff>,
+    launch: Launch,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<crate::programs::Outcome> {
+    let (reply, answer) = mpsc::channel();
+    ready.send(Handoff { launch, reply }).ok()?;
+    loop {
+        match answer.recv_timeout(HANDOFF_POLL) {
+            Ok(outcome) => return Some(outcome),
+            Err(mpsc::RecvTimeoutError::Timeout) if !cancelled() => {}
+            Err(_) => return None,
+        }
     }
 }
 
@@ -173,6 +220,9 @@ pub(crate) struct Work<'scope, 'env> {
     writer: &'env dyn WriteFiles,
     homes: &'env Homes,
     done: mpsc::Sender<Done>,
+    /// Where a terminal action's worker hands the loop its program, and where the loop takes it from.
+    ready: mpsc::Sender<Handoff>,
+    handoffs: mpsc::Receiver<Handoff>,
     /// Set at quit.
     stop: &'env AtomicBool,
     ports: SharedPorts<'env>,
@@ -200,12 +250,15 @@ impl<'scope, 'env> Work<'scope, 'env> {
         stop: &'env AtomicBool,
         ports: SharedPorts<'env>,
     ) -> Self {
+        let (ready, handoffs) = mpsc::channel();
         Self {
             service_refresh_requested: false,
             scope,
             writer,
             homes,
             done,
+            ready,
+            handoffs,
             stop,
             ports,
             pending: HashMap::new(),
@@ -245,6 +298,21 @@ impl<'scope, 'env> Work<'scope, 'env> {
         } else {
             self.launch(ticket, cancel, root, task);
         }
+    }
+
+    /// The sender of a terminal action's worker.
+    pub(super) fn ready(&self) -> mpsc::Sender<Handoff> {
+        self.ready.clone()
+    }
+
+    /// The next program a worker handed over, without waiting.
+    pub(super) fn take_handoff(&mut self) -> Option<Handoff> {
+        self.handoffs.try_recv().ok()
+    }
+
+    /// The program port of the session.
+    pub(super) fn programs(&self) -> &'env dyn RunPrograms {
+        self.ports.programs
     }
 
     /// The event loop admits one mutation across all tabs, including held and draining workers.

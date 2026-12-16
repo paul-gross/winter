@@ -392,6 +392,10 @@ impl KeyDispatch for Keymap {
         }
     }
 
+    fn clear_held(&mut self) {
+        self.held = None;
+    }
+
     fn plugin_footer(&self, screen: ScreenKind) -> Vec<(String, PluginHandle)> {
         let bound = self.plugin_area(screen);
         let held = self

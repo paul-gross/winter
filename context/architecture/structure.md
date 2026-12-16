@@ -171,6 +171,13 @@ superseding it. A slot is held until its worker is reaped, not until its child e
 and the dashboard joins every worker before `dashboard::run` returns; a chunk still waiting never starts. The admission
 policy is pure data in `dashboard/work/oneshot.rs`; `Work` owns the threads.
 
+A terminal action's worker holds the action slot but never lends the terminal: it validates under the action's root,
+hands the ready launch to the event loop, and waits for the loop's report. The loop alone lends the terminal, runs the
+child on its own thread through the program port with the session's interrupts, takes the terminal back, clears the
+held keys and the drawn frame, and replies. The worker's wait ends on that reply, on the loop dropping the launch, or
+on the dashboard's stop, so it never blocks the join; the loop launches nothing once it is quitting. A terminal that
+cannot be taken back ends the session with the terminal's error.
+
 Service status runs at most eight cells at once; log following has one worker per routed provider. A worker never shares
 a diagnostics handle: each off-thread provider call gets buffered `Diagnostics`, which status replays whole in cell
 order and log following sends line by line through its bounded queue for the calling thread to write. How a worker

@@ -342,27 +342,225 @@ fn a_refused_launch_reports_its_typed_reason() {
     rig.run(script).success();
 }
 
+fn launched(rig: &Rig) -> Vec<Sent> {
+    locked(&rig.events.launched).clone()
+}
+
+const TERM_DONE: &str = "Title term succeeded";
+
 #[test]
-fn a_terminal_action_is_unsupported_and_starts_nothing() {
+fn a_terminal_action_lends_then_reclaims_once_and_reports_its_completion_once() {
     let rig = probe_rig();
     let mut script = on_the_worktree();
     script.extend([
         press('T'),
-        Step::Wait("Title term (worktree scope)"),
+        Step::Wait(TERM_DONE),
         Step::Snap,
+        // The selection is where it was: the next action still names the worktree it was pressed on.
+        press('o'),
+        Step::Wait(OPENED),
+        Step::Pass(Duration::from_secs(1)),
         press('q'),
     ]);
     let ran = rig.run(script);
     ran.success();
-    assert!(sent(&rig).is_empty());
-    let notice = &ran.seen.snaps[0];
-    for word in ["terminal", "not supported", "nothing was started"] {
-        let flat = notice.split_whitespace().collect::<Vec<_>>().join(" ");
+    let events = &ran.events;
+    let count = |event: &str| events.iter().filter(|held| *held == event).count();
+    assert_eq!(
+        (count("lend"), count("terminal"), count("reclaim")),
+        (1, 1, 1)
+    );
+    assert!(ran.position("lend") < ran.position("terminal"));
+    assert!(ran.position("terminal") < ran.position("reclaim"));
+    assert!(
+        events[ran.position("reclaim")..].contains(&"clear".to_owned()),
+        "the screen is cleared after the terminal is back: {events:?}"
+    );
+    // The terminal's screen was emptied by the clear, so what it shows after the loan is what the next draw painted.
+    let at = ran.seen.reclaimed_at[0];
+    assert!(ran.seen.drawn[at] > 0, "{:?}", ran.seen.drawn);
+    for painted in [WORKSPACE, "Feature Repositories", "api", TERM_DONE] {
         assert!(
-            flat.contains(word) || word.split(' ').all(|w| flat.contains(w)),
-            "{word}: {notice}"
+            ran.seen.snaps[0].contains(painted),
+            "{painted}: {}",
+            ran.seen.snaps[0]
         );
     }
+    assert_eq!(ran.seen.snaps[0].matches(TERM_DONE).count(), 1);
+    assert!(
+        sent(&rig).len() == 1,
+        "only the background action exchanged"
+    );
+    let selection = &json(&sent(&rig)[0])["selection"];
+    assert_eq!(selection["repository"]["name"], "api");
+    let [launch] = launched(&rig).try_into().expect("one launch");
+    assert_eq!(launch.argv, ["/bin/sh", "term.sh", "$SECRET_ARG"]);
+    assert_eq!(launch.cwd, Path::new(PROBE_DIR));
+    let lent = locked(&rig.events.lent).clone();
+    let [request] = lent.as_slice() else {
+        panic!("{lent:?}");
+    };
+    let request: Value = serde_json::from_slice(request).expect("a JSON request");
+    assert_eq!(request["kind"], "action");
+    assert_eq!(request["id"], "term");
+    assert_eq!(request["selection"]["scope"], "worktree");
+    let [(address, grace)] = locked(&rig.events.interrupts)
+        .clone()
+        .try_into()
+        .expect("one");
+    assert_eq!(address, std::ptr::from_ref(&rig.interrupts) as usize);
+    assert_eq!(grace, Duration::from_millis(500));
+}
+
+/// A dispatch that answers `T` with the plugin action `term`, holds a sequence after `d`, and counts what drops it.
+struct Handing {
+    held: Option<Duration>,
+    cleared: usize,
+    fired: usize,
+}
+
+impl KeyDispatch for Handing {
+    fn feed(&mut self, screen: ScreenKind, pressed: Key, now: Duration) -> Vec<Fed> {
+        match pressed.code {
+            KeyCode::Char('T') => vec![Fed::Plugin(PluginHandle(3))],
+            KeyCode::Char('d') => {
+                self.held = Some(now + Duration::from_millis(500));
+                Vec::new()
+            }
+            _ => default_test_keymap().feed(screen, pressed, now),
+        }
+    }
+    fn opened(&mut self, _: ScreenKind, _: Duration, _: &mut Notices) {}
+    fn deadline(&self) -> Option<Duration> {
+        self.held
+    }
+    fn fire_due(&mut self, _: ScreenKind, now: Duration) -> Vec<Fed> {
+        if self.held.is_some_and(|due| now >= due) {
+            self.held = None;
+            self.fired += 1;
+        }
+        Vec::new()
+    }
+    fn clear_held(&mut self) {
+        self.cleared += 1;
+        self.held = None;
+    }
+    fn natives(&self, screen: ScreenKind) -> Vec<Native> {
+        default_test_keymap().natives(screen)
+    }
+    fn native(&self, screen: ScreenKind, pressed: Key) -> Option<ActionId> {
+        default_test_keymap().native(screen, pressed)
+    }
+}
+
+#[test]
+fn a_held_key_sequence_does_not_survive_the_loan() {
+    let rig = probe_rig();
+    let mut keys = Handing {
+        held: None,
+        cleared: 0,
+        fired: 0,
+    };
+    let mut script = on_the_worktree();
+    script.extend([
+        press('d'),
+        press('T'),
+        Step::Wait(TERM_DONE),
+        Step::Pass(Duration::from_secs(1)),
+        press('q'),
+    ]);
+    let ran = rig.run_with(script, &mut keys, |session| {
+        Box::new(WorkspaceScreen::new(session))
+    });
+    ran.success();
+    assert_eq!(launched(&rig).len(), 1);
+    assert_eq!(keys.cleared, 1);
+    assert_eq!(
+        keys.fired, 0,
+        "the held sequence was dropped, not completed"
+    );
+}
+
+#[test]
+fn a_terminal_action_refused_as_busy_lends_nothing() {
+    let mut rig = probe_rig();
+    rig.hold_exchange = true;
+    let mut script = on_the_worktree();
+    script.extend([
+        press('o'),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('T'),
+        Step::Wait("Wait for the current workspace operation to finish"),
+        Step::Do(Box::new(|| rig.gate.open())),
+        Step::Wait(OPENED),
+        press('q'),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    assert!(launched(&rig).is_empty());
+    assert!(!ran.events.contains(&"lend".to_owned()));
+}
+
+#[test]
+fn a_failed_terminal_program_is_an_error_notice_and_a_history_record() {
+    let mut rig = probe_rig();
+    rig.answer = Answer::Exit(Exit::Code(3));
+    let mut script = on_the_worktree();
+    script.extend([
+        press('T'),
+        Step::Wait("exited with status 3"),
+        press('4'),
+        Step::Wait("Plugin probe"),
+        press('q'),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    assert!(
+        ran.events.contains(&"reclaim".to_owned()),
+        "the terminal came back"
+    );
+}
+
+#[test]
+fn a_terminal_that_cannot_be_reclaimed_ends_the_session_and_reads_nothing_more() {
+    let mut rig = probe_rig();
+    rig.fault = Fault::ReclaimFails;
+    let mut script = on_the_worktree();
+    script.extend([press('T'), Step::Wait("never shown"), press('q')]);
+    let ran = rig.run(script);
+    assert!(
+        matches!(ran.ending, Termination::Command(_)),
+        "{:?}",
+        ran.ending
+    );
+    assert!(
+        ran.message().contains("could not be reclaimed"),
+        "{}",
+        ran.message()
+    );
+    assert_eq!(ran.seen.unread, 2, "no event was read after the failure");
+    assert_eq!(
+        rig.roots.ended(),
+        locked(&rig.roots.opened).len(),
+        "the worker was joined"
+    );
+}
+
+#[test]
+fn quitting_during_preflight_launches_nothing_and_joins_the_worker() {
+    let rig = probe_rig();
+    let mut script = on_the_worktree();
+    script.extend([
+        Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+        press('T'),
+        Step::Do(Box::new(|| rig.gate.wait_reached())),
+        press('q'),
+    ]);
+    let ran = rig.run(script);
+    ran.success();
+    assert!(launched(&rig).is_empty());
+    assert!(!ran.events.contains(&"lend".to_owned()));
+    assert_eq!(rig.roots.ended(), locked(&rig.roots.opened).len());
 }
 
 /// The environment a child ends with: the snapshot with `remove` taken out, then `env` laid over.
@@ -380,6 +578,15 @@ fn effective(snapshot: &[(&str, &str)], sent: &Sent) -> Vec<(String, String)> {
 }
 
 fn traced(context: Option<(String, Option<String>)>) -> (Rig, Ran) {
+    traced_by('o', OPENED, context)
+}
+
+/// Runs the action on key `pressed` over a caller that has trace variables of its own.
+fn traced_by(
+    pressed: char,
+    done: &'static str,
+    context: Option<(String, Option<String>)>,
+) -> (Rig, Ran) {
     let mut rig = probe_rig();
     rig.env = ProcessEnv::from_vars([
         ("TRACEPARENT".into(), "00-caller-caller-01".into()),
@@ -387,7 +594,7 @@ fn traced(context: Option<(String, Option<String>)>) -> (Rig, Ran) {
     ]);
     rig.roots.context = context;
     let mut script = on_the_worktree();
-    script.extend([press('o'), Step::Wait(OPENED), press('q')]);
+    script.extend([press(pressed), Step::Wait(done), press('q')]);
     let ran = rig.run(script);
     ran.success();
     (rig, ran)
@@ -493,5 +700,49 @@ fn quitting_while_an_action_runs_cancels_it_and_joins_its_worker() {
             .screens
             .iter()
             .all(|screen| !screen.contains(OPENED))
+    );
+}
+
+#[test]
+fn a_terminal_launch_carries_the_action_roots_trace_context() {
+    let (rig, _) = traced_by(
+        'T',
+        TERM_DONE,
+        Some(("00-action-action-01".into(), Some("action=1".into()))),
+    );
+    let [launch] = launched(&rig).try_into().expect("one launch");
+    let env = effective(
+        &[
+            ("TRACEPARENT", "00-caller-caller-01"),
+            ("TRACESTATE", "caller=1"),
+        ],
+        &launch,
+    );
+    assert!(env.contains(&("TRACEPARENT".into(), "00-action-action-01".into())));
+    assert!(env.contains(&("TRACESTATE".into(), "action=1".into())));
+}
+
+#[test]
+fn a_terminal_launch_removes_the_callers_tracestate_when_the_root_has_none() {
+    let (rig, _) = traced_by('T', TERM_DONE, Some(("00-action-action-01".into(), None)));
+    let [launch] = launched(&rig).try_into().expect("one launch");
+    let env = effective(
+        &[
+            ("TRACEPARENT", "00-caller-caller-01"),
+            ("TRACESTATE", "caller=1"),
+        ],
+        &launch,
+    );
+    assert!(env.contains(&("TRACEPARENT".into(), "00-action-action-01".into())));
+    assert!(!env.iter().any(|(name, _)| name == "TRACESTATE"), "{env:?}");
+}
+
+#[test]
+fn a_terminal_launch_leaves_the_callers_variables_alone_without_a_recorded_context() {
+    let (rig, _) = traced_by('T', TERM_DONE, None);
+    let [launch] = launched(&rig).try_into().expect("one launch");
+    assert!(
+        launch.env.is_empty() && launch.remove.is_empty(),
+        "{launch:?}"
     );
 }

@@ -139,7 +139,8 @@ back to 60 when absent or invalid.
 
 A plugin is a directory with a `winter-plugin.toml` that declares actions. The dashboard finds every declaration once,
 at launch, and lists them in the plugin inventory (`p` in Diagnostics). A key bound to a `background` action runs its
-program; a `terminal` action is not supported yet and starts nothing. See [Plugin action keys](#plugin-action-keys).
+program; a key bound to a `terminal` action hands the terminal to its program. See
+[Plugin action keys](#plugin-action-keys).
 
 Sources, each a directory holding `winter-plugin.toml`:
 
@@ -339,7 +340,13 @@ or an error saying why not: the plugin moved and the dashboard must be restarted
 captured, the program could not start, timed out, wrote too much, or exited nonzero. A failure is also recorded in
 Diagnostics under `Plugin <id>: <title>`, without the command, request, paths, or output. The focus does not move.
 
-A `terminal` action posts a notice that terminal actions are not supported and starts nothing. An action that
+A `terminal` action is admitted, checked and reported exactly as a `background` one, but its program is given the
+terminal. The dashboard leaves its screen, and the program runs with the terminal as its stdin, stdout and stderr, the
+request on descriptor 3 (read-only, from its start), the plugin directory as its working directory, and the same
+environment and trace variables. It has no time limit. Ctrl+C reaches the program, not the dashboard. When the program
+ends, the dashboard comes back at the same selection, with whatever was typed meanwhile dropped, and posts the same
+notice as for a background action; a program that stops is ended and reported as failed. An interrupt sent to the
+dashboard itself ends the program and then the session, with exit 130. An action that
 `requires` an observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin
 inventory lists the effective keys by area and every key conflict.
 
