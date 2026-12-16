@@ -8,6 +8,9 @@ use winter_workspace_dev::architecture::{self, Violation};
 /// The directory whose files are the library's sources, from the repository root.
 const LIBRARY_SOURCES: &str = "crates/core/src";
 
+/// The directory whose files are the binary's sources, from the repository root.
+const BINARY_SOURCES: &str = "crates/cli/src";
+
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -94,6 +97,22 @@ fn the_library_sources_name_nothing_forbidden_and_hold_no_mod_file() {
     }
 
     assert_none("library rules", &violations);
+}
+
+#[test]
+fn the_binary_sources_start_wait_on_and_signal_no_child() {
+    let root = repository_root();
+    let files = files_below(&root.join(BINARY_SOURCES));
+    assert!(!files.is_empty(), "{BINARY_SOURCES} holds no file");
+
+    let mut violations = Vec::new();
+    for path in files {
+        let file = path.strip_prefix(&root).unwrap().to_str().unwrap();
+        let source = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        violations.extend(architecture::binary_spawn_tokens(file, &source));
+    }
+
+    assert_none("binary rules", &violations);
 }
 
 #[test]

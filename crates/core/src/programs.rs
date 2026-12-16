@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -341,6 +342,70 @@ impl Pacing {
 /// After the child writes the specified stdout suffix, obtain the final bytes to send.
 pub type InputAck<'a> = (&'a [u8], &'a dyn Fn() -> &'static [u8]);
 
+/// What a terminal launch runs in the child just after it leads its own process group and before it executes the
+/// program: the binary's claim that makes that group the foreground group of the terminal. It runs in a forked
+/// child, so it makes only async-signal-safe calls and allocates nothing. An error fails the spawn.
+pub type ForegroundClaim = fn() -> io::Result<()>;
+
+/// The terminal as the binary lends it to one child: the descriptors the child gets as 0, 1 and 2, the read-only
+/// descriptor of its request that it gets as 3, and the claim the child runs before it executes. The dashboard
+/// hands it from the terminal to the program port unchanged and reads nothing of it.
+pub struct TerminalLoan {
+    descriptors: Option<LentDescriptors>,
+}
+
+struct LentDescriptors {
+    stdin: OwnedFd,
+    stdout: OwnedFd,
+    stderr: OwnedFd,
+    request: OwnedFd,
+    claim: ForegroundClaim,
+}
+
+impl TerminalLoan {
+    /// A loan of the descriptors `stdin`, `stdout` and `stderr`, and `request`, which the child reads from its
+    /// start, with the `claim` the child runs.
+    pub fn new(
+        stdin: OwnedFd,
+        stdout: OwnedFd,
+        stderr: OwnedFd,
+        request: OwnedFd,
+        claim: ForegroundClaim,
+    ) -> Self {
+        Self {
+            descriptors: Some(LentDescriptors {
+                stdin,
+                stdout,
+                stderr,
+                request,
+                claim,
+            }),
+        }
+    }
+
+    /// A loan that holds no descriptor, for a scripted terminal and port, which open none.
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self { descriptors: None }
+    }
+}
+
+/// One start of a program on the controlling terminal. The program is that of [`Program::Argv`]: the first argument
+/// names it, literally, and no shell is involved. Its environment is that of the invocation with `remove` then `env`
+/// laid over, as for a [`Call`].
+#[derive(Clone, Copy)]
+pub struct TerminalLaunch<'a> {
+    pub args: &'a [&'a OsStr],
+    pub cwd: &'a Path,
+    pub env: &'a [(&'a OsStr, &'a OsStr)],
+    pub remove: &'a [&'a OsStr],
+    pub loan: &'a TerminalLoan,
+    /// An interrupt noted before the start starts nothing; one noted while the program runs ends its group.
+    pub interrupts: &'a Interrupts,
+    /// How long a group that is ended has between SIGTERM and SIGKILL.
+    pub grace: Duration,
+}
+
 /// Starts programs.
 pub trait RunPrograms: Sync {
     /// The sleep and the draw a retried call paces itself with.
@@ -417,6 +482,21 @@ pub trait RunPrograms: Sync {
     /// Implementations without this answer [`Refusal::Unsupported`] without starting a program.
     fn exchange(&self, _: &Exchange<'_>) -> Exchanged {
         Exchanged::refused(Refusal::Unsupported)
+    }
+
+    /// Starts the program of `launch` on the controlling terminal and waits for it with no deadline. Its stdio and
+    /// descriptor 3 are the descriptors of [`TerminalLaunch::loan`] and nothing else of this process's; it leads a
+    /// new process group of the session of this process, and runs the claim of the loan after that and before it
+    /// executes, so it never runs outside the foreground. A failed claim fails the spawn.
+    ///
+    /// The wait sees exit, signal and stop, and notes [`TerminalLaunch::interrupts`] at most 50 ms late. A pending
+    /// interrupt before the start starts nothing and answers [`Outcome::Cancelled`]; one noted during the wait, or
+    /// a stop of the program, sends its group SIGTERM, then SIGKILL after the grace, and the program is reaped. An
+    /// interrupt answers [`Outcome::Cancelled`] and a stop [`Outcome::Exit`] of the stopping signal; a program that
+    /// cannot be started answers [`Outcome::LaunchError`]. Descendants left in the group are killed with it.
+    /// Implementations without this answer [`Refusal::Unsupported`] without starting a program.
+    fn terminal(&self, _: &TerminalLaunch<'_>) -> Outcome {
+        Outcome::Refused(Refusal::Unsupported)
     }
 }
 
@@ -745,22 +825,40 @@ impl RunPrograms for OsPrograms {
             Err(error) => Exchanged::ended(Outcome::LaunchError(error.kind())),
         }
     }
+
+    fn terminal(&self, launch: &TerminalLaunch<'_>) -> Outcome {
+        if unusable_command(launch.args) {
+            return Outcome::Refused(Refusal::Command);
+        }
+        if launch.interrupts.pending() {
+            return Outcome::Cancelled;
+        }
+        match self
+            .terminal_command(launch)
+            .and_then(|mut command| command.spawn())
+        {
+            Ok(child) => follow_terminal(child, launch),
+            Err(error) => Outcome::LaunchError(error.kind()),
+        }
+    }
 }
 
 /// Why `exchange` may not start, checked before anything is.
 fn refusal(exchange: &Exchange<'_>) -> Option<Refusal> {
-    let command = match exchange.args.first() {
-        Some(word) if !word.is_empty() => {
-            exchange.args.iter().any(|arg| arg.as_bytes().contains(&0))
-        }
-        _ => true,
-    };
-    if command {
+    if unusable_command(exchange.args) {
         Some(Refusal::Command)
     } else if exchange.request.len() > exchange.limits.request {
         Some(Refusal::Request)
     } else {
         None
+    }
+}
+
+/// Whether `args` is no argument vector a program starts from: empty, naming an empty program, or holding a NUL.
+fn unusable_command(args: &[&OsStr]) -> bool {
+    match args.first() {
+        Some(word) if !word.is_empty() => args.iter().any(|arg| arg.as_bytes().contains(&0)),
+        _ => true,
     }
 }
 
@@ -790,6 +888,131 @@ impl OsPrograms {
             });
         }
         Ok(command)
+    }
+}
+
+impl OsPrograms {
+    /// The command of `launch`: that of [`Program::Argv`] with its literal words, cwd and environment, in a new
+    /// group of this session, with the descriptors of the loan as 0 through 3, and the claim run last.
+    fn terminal_command(&self, launch: &TerminalLaunch<'_>) -> io::Result<std::process::Command> {
+        let Some(loan) = launch.loan.descriptors.as_ref() else {
+            return Err(invalid("a loan that holds no descriptor"));
+        };
+        let mut command = self.command(&Call {
+            program: Program::Argv,
+            args: launch.args,
+            cwd: launch.cwd,
+            timeout: None,
+            env: launch.env,
+            remove: launch.remove,
+            stdin: Stdin::Null,
+            group: Group::Own,
+            interrupts: None,
+        })?;
+        command
+            .stdin(loan.stdin.try_clone()?)
+            .stdout(loan.stdout.try_clone()?)
+            .stderr(loan.stderr.try_clone()?);
+        let request = loan.request.as_raw_fd();
+        let claim = loan.claim;
+        // SAFETY: the hook runs in the forked child, after the standard library has leveled descriptors 0 through 2
+        // and made the child lead its group, and before `exec`. It makes only async-signal-safe system calls,
+        // dup2(2) or fcntl(2) and whatever the claim makes, and allocates nothing: an error is built from a raw
+        // errno. `request` is open in the child because the loan outlives the spawn. The `OwnedFd` of descriptor 3
+        // is wrapped in `ManuallyDrop`, so the hook never closes what it does not own. A failure of either step
+        // fails the spawn, so the program never runs without its request or outside the foreground.
+        unsafe {
+            command.pre_exec(move || {
+                map_request(request)?;
+                claim()
+            });
+        }
+        Ok(command)
+    }
+}
+
+/// Makes descriptor `request` descriptor 3 of this process, open across `exec`. Async-signal-safe.
+fn map_request(request: RawFd) -> io::Result<()> {
+    const REQUEST: RawFd = 3;
+    // SAFETY: the wrapper is never dropped, and descriptor 3 is only the target of the duplication.
+    let mut target = std::mem::ManuallyDrop::new(unsafe { OwnedFd::from_raw_fd(REQUEST) });
+    if request == REQUEST {
+        // Already in place, and still closed on exec until its flag is cleared.
+        rustix::io::fcntl_setfd(&*target, rustix::io::FdFlags::empty())
+    } else {
+        // SAFETY: `request` is open in this process, as the caller states.
+        let source = unsafe { std::os::fd::BorrowedFd::borrow_raw(request) };
+        rustix::io::dup2(source, &mut target)
+    }
+    .map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
+}
+
+/// What the wait of a terminal launch sees of the program it leads.
+enum Seen {
+    Running,
+    Ended,
+    /// Stopped by the signal.
+    Stopped(i32),
+}
+
+/// Looks at the leader `child` without reaping it, so that the id of its group stays reserved until it is.
+fn look(child: &Child) -> io::Result<Seen> {
+    let options = rustix::process::WaitIdOptions::EXITED
+        | rustix::process::WaitIdOptions::STOPPED
+        | rustix::process::WaitIdOptions::NOHANG
+        | rustix::process::WaitIdOptions::NOWAIT;
+    match rustix::process::waitid(
+        rustix::process::WaitId::Pid(Pid::from_child(child)),
+        options,
+    ) {
+        Ok(Some(status)) if status.exited() || status.killed() || status.dumped() => {
+            Ok(Seen::Ended)
+        }
+        Ok(Some(status)) if status.stopped() => Ok(Seen::Stopped(
+            status.stopping_signal().unwrap_or(Signal::STOP.as_raw()),
+        )),
+        Ok(_) => Ok(Seen::Running),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// Waits for the started program of `launch` without a deadline, ends its group when an interrupt is noted or the
+/// program stops, kills what the group still holds, and reaps the leader.
+fn follow_terminal(mut child: Child, launch: &TerminalLaunch<'_>) -> Outcome {
+    let group = Pid::from_child(&child);
+    let ended = loop {
+        if launch.interrupts.pending() {
+            break Some(Outcome::Cancelled);
+        }
+        match look(&child) {
+            Ok(Seen::Running) => {}
+            Ok(Seen::Ended) => break None,
+            Ok(Seen::Stopped(signal)) => break Some(Outcome::Exit(Exit::Signal(signal))),
+            Err(error) => break Some(Outcome::LaunchError(error.kind())),
+        }
+        std::thread::sleep(STOP_POLL);
+    };
+    if ended.is_some() {
+        let _ = kill_process_group(group, Signal::TERM);
+        // A stopped group sees its SIGTERM only once it continues.
+        let _ = kill_process_group(group, Signal::CONT);
+        let until = Instant::now() + launch.grace;
+        while !leader_ended(&child).unwrap_or(true) && Instant::now() < until {
+            std::thread::sleep(EXIT_POLL.min(until.saturating_duration_since(Instant::now())));
+        }
+    }
+    // The unreaped leader keeps the id of the group from being given to another.
+    let _ = kill_process_group(group, Signal::KILL);
+    let _ = child.kill();
+    let status = child.wait();
+    match (ended, status) {
+        (Some(outcome), _) => outcome,
+        (None, Ok(status)) => match exit_of(status) {
+            Some(Exit::Code(0)) => Outcome::Success,
+            Some(exit) => Outcome::Exit(exit),
+            None => Outcome::Exit(Exit::Signal(9)),
+        },
+        (None, Err(error)) => Outcome::LaunchError(error.kind()),
     }
 }
 
