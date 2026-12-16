@@ -13,7 +13,7 @@ use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use ratatui_widgets::scrollbar::{ScrollbarOrientation, ScrollbarState};
 
 use super::widgets::{
-    content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
+    clip, content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
     wrapped_height,
 };
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
@@ -22,7 +22,7 @@ use super::collect::{self, EnvState, Environment, Following, Overview, Project, 
 use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture, record};
 use super::keys::ActionId;
-use super::observers::{Observers, chunk};
+use super::observers::{Observers, State, chunk};
 use super::plugin_manifest::Scope;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
@@ -34,6 +34,7 @@ use crate::status::Probed;
 use crate::trace::roots;
 use time::OffsetDateTime;
 
+mod decorate;
 pub(super) mod operations;
 mod snow;
 pub(super) use snow::Snow;
@@ -631,6 +632,56 @@ fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
     Cell::from(text)
 }
 
+/// The width observation marks may widen a column to.
+const MARKED_CAP: u16 = 40;
+
+/// A cell that may carry observation marks, after the native text of its first line.
+struct Content {
+    lines: Vec<Line<'static>>,
+    marked: bool,
+}
+
+impl Content {
+    fn plain(line: Line<'static>) -> Self {
+        Self {
+            lines: vec![line],
+            marked: false,
+        }
+    }
+
+    fn observed<'a>(
+        mut line: Line<'static>,
+        marks: impl Iterator<Item = (&'a str, &'a State)>,
+    ) -> Self {
+        let marked = decorate::append(&mut line, marks);
+        Self {
+            lines: vec![line],
+            marked,
+        }
+    }
+
+    fn into_cell(mut self, width: u16) -> Cell<'static> {
+        if let Some(first) = self.lines.first_mut().filter(|_| self.marked) {
+            clip(first, usize::from(width.saturating_sub(2)));
+        }
+        padded(self.lines, width)
+    }
+}
+
+/// The width of a column that is `today` wide without marks: enough for its widest marked line, up to
+/// [`MARKED_CAP`], or `today` when that is wider.
+fn fitted<'a>(today: u16, column: impl IntoIterator<Item = &'a Content>) -> u16 {
+    let widest = column
+        .into_iter()
+        .filter(|content| content.marked)
+        .filter_map(|content| content.lines.first())
+        .map(|line| u16::try_from(line.width()).unwrap_or(u16::MAX))
+        .map(|width| width.saturating_add(2))
+        .max()
+        .unwrap_or(0);
+    widest.clamp(today, today.max(MARKED_CAP))
+}
+
 /// Both repository lists scroll by whole columns. The last width is a scroll threshold, not a cap.
 pub(super) fn repo_table(
     area: Rect,
@@ -684,6 +735,7 @@ fn grid_data(
     o: &Overview,
     layout: DashboardLayout,
     badges: &super::services::badges::Badges,
+    observers: &Observers,
 ) -> (Vec<Cell<'static>>, Vec<Row<'static>>, Vec<u16>) {
     if o.environments.is_empty() {
         return (vec![], vec![], vec![]);
@@ -703,34 +755,72 @@ fn grid_data(
             badges.get(&e.name).span(),
             Span::raw(format!(" {}", env_title(e))),
         ]);
-        padded(vec![title, branch], 22)
+        let mut header = Content::observed(title, observers.marks(&e.name, None));
+        header.lines.push(branch);
+        header
+    };
+    let worktree = |e: &Environment, index: usize| {
+        let read = env_cell(e, index);
+        let native = cell(read);
+        if *read == Read::Absent {
+            Content::plain(native)
+        } else {
+            Content::observed(
+                native,
+                observers.marks(&e.name, Some(&o.projects[index].name)),
+            )
+        }
     };
     match layout {
         DashboardLayout::ReposAsRows => {
             let label_width = widest().max(42);
+            let headers: Vec<Content> = o.environments.iter().map(environment).collect();
+            let cells: Vec<Vec<Content>> = (0..o.projects.len())
+                .map(|i| o.environments.iter().map(|e| worktree(e, i)).collect())
+                .collect();
+            let mut widths = vec![label_width];
+            widths.extend(headers.iter().enumerate().map(|(column, header)| {
+                fitted(
+                    22,
+                    std::iter::once(header).chain(cells.iter().map(|row| &row[column])),
+                )
+            }));
             let mut header = vec![padded("Repositories", label_width)];
-            header.extend(o.environments.iter().map(environment));
+            header.extend(
+                headers
+                    .into_iter()
+                    .zip(&widths[1..])
+                    .map(|(content, &width)| content.into_cell(width)),
+            );
             let rows = o
                 .projects
                 .iter()
-                .enumerate()
-                .map(|(i, p)| {
+                .zip(cells)
+                .map(|(p, row)| {
                     let mut cells = vec![padded(project_label(p), label_width)];
                     cells.extend(
-                        o.environments
-                            .iter()
-                            .map(|e| padded(cell(env_cell(e, i)), 22)),
+                        row.into_iter()
+                            .zip(&widths[1..])
+                            .map(|(content, &width)| content.into_cell(width)),
                     );
                     Row::new(cells)
                 })
                 .collect();
-            let mut widths = vec![label_width];
-            widths.extend(o.environments.iter().map(|_| 22));
             (header, rows, widths)
         }
         DashboardLayout::ReposAsColumns => {
-            let mut widths = vec![22];
-            widths.extend(o.projects.iter().map(|p| project_width(p).max(22)));
+            let headers: Vec<Content> = o.environments.iter().map(environment).collect();
+            let cells: Vec<Vec<Content>> = o
+                .environments
+                .iter()
+                .map(|e| (0..o.projects.len()).map(|i| worktree(e, i)).collect())
+                .collect();
+            let mut widths = vec![fitted(22, &headers)];
+            widths.extend(
+                o.projects.iter().enumerate().map(|(i, p)| {
+                    fitted(project_width(p).max(22), cells.iter().map(|row| &row[i]))
+                }),
+            );
             let mut header = vec![padded("Environment", widths[0])];
             header.extend(
                 o.projects
@@ -738,16 +828,15 @@ fn grid_data(
                     .zip(&widths[1..])
                     .map(|(p, &w)| padded(project_label(p), w)),
             );
-            let rows = o
-                .environments
-                .iter()
-                .map(|e| {
-                    let mut cells = vec![environment(e)];
+            let rows = headers
+                .into_iter()
+                .zip(cells)
+                .map(|(environment, row)| {
+                    let mut cells = vec![environment.into_cell(widths[0])];
                     cells.extend(
-                        o.projects
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| padded(cell(env_cell(e, i)), widths[i + 1])),
+                        row.into_iter()
+                            .zip(&widths[1..])
+                            .map(|(content, &width)| content.into_cell(width)),
                     );
                     Row::new(cells).height(2)
                 })
@@ -755,34 +844,48 @@ fn grid_data(
             (header, rows, widths)
         }
         DashboardLayout::List => {
-            let widths = [14, widest().max(22), 32, 22, 22];
-            let mut rows = Vec::new();
+            let mut fields = Vec::new();
             for e in &o.environments {
-                for (i, p) in o.projects.iter().enumerate() {
-                    let read = env_cell(e, i);
-                    let remote = match read {
+                for i in 0..o.projects.len() {
+                    let name = if i == 0 {
+                        Content::observed(Line::from(env_title(e)), observers.marks(&e.name, None))
+                    } else {
+                        Content::plain(Line::default())
+                    };
+                    fields.push((e, i, name, worktree(e, i)));
+                }
+            }
+            let widths = [
+                fitted(14, fields.iter().map(|(_, _, name, _)| name)),
+                widest().max(22),
+                32,
+                fitted(22, fields.iter().map(|(_, _, _, status)| status)),
+                22,
+            ];
+            let rows = fields
+                .into_iter()
+                .map(|(e, i, name, status)| {
+                    let remote = match env_cell(e, i) {
                         Read::Ok(p) => {
                             Line::from(one_line(p.row.upstream.as_deref().unwrap_or("—")))
                         }
                         Read::Absent => Line::from("—"),
                         Read::Unreadable => Line::from(magenta_unknown()),
                     };
-                    rows.push(Row::new(vec![
-                        padded(if i == 0 { env_title(e) } else { String::new() }, widths[0]),
-                        padded(project_label(p), widths[1]),
+                    let services = if i == 0 {
+                        badges.get(&e.name).span()
+                    } else {
+                        Span::default()
+                    };
+                    Row::new(vec![
+                        name.into_cell(widths[0]),
+                        padded(project_label(&o.projects[i]), widths[1]),
                         padded(remote, widths[2]),
-                        padded(cell(read), widths[3]),
-                        padded(
-                            if i == 0 {
-                                badges.get(&e.name).span()
-                            } else {
-                                Span::default()
-                            },
-                            widths[4],
-                        ),
-                    ]));
-                }
-            }
+                        status.into_cell(widths[3]),
+                        padded(services, widths[4]),
+                    ])
+                })
+                .collect();
             (
                 ["Env", "Project", "Remote", "Git status", "Services"]
                     .into_iter()
@@ -797,7 +900,8 @@ fn grid_data(
     }
 }
 
-fn legend() -> Line<'static> {
+/// The legend; `observing` adds the marks of observations.
+fn legend(observing: bool) -> Line<'static> {
     let mut spans = Vec::new();
     for (mark, explanation, style) in [
         ("+N", " ahead of main  ", Style::new().fg(Color::Green)),
@@ -815,6 +919,10 @@ fn legend() -> Line<'static> {
     ] {
         spans.push(Span::styled(mark, style));
         spans.push(Span::styled(explanation, dim()));
+    }
+    if observing {
+        spans.push(Span::raw("  "));
+        spans.extend(decorate::legend());
     }
     Line::from(spans)
 }
@@ -903,7 +1011,7 @@ impl Screen for WorkspaceScreen {
         } else {
             layout_name(layout).to_owned()
         };
-        let legend_line = legend();
+        let legend_line = legend(self.observers.declared());
         let stale = match &self.view {
             View::Shown { stale: Some(t), .. } => format!(
                 "stale since {:02}:{:02}:{:02} ",
@@ -995,7 +1103,7 @@ impl Screen for WorkspaceScreen {
         }
         frame.render_stateful_widget(table, table_area, &mut state);
         draw_scrollbar(frame, table_bar, state.offset());
-        let (head, rows, column_widths) = grid_data(o, layout, &session.badges);
+        let (head, rows, column_widths) = grid_data(o, layout, &session.badges, &self.observers);
         let grid_total = rows.len();
         let header_height = if layout == DashboardLayout::ReposAsRows {
             2
@@ -1050,10 +1158,13 @@ impl Screen for WorkspaceScreen {
                 || selected_left < grid_start
             {
                 grid_start = selected_left;
-            } else if selected_right > grid_start + usize::from(grid_area.width)
-                && selected_right - selected_left <= usize::from(grid_area.width)
-            {
-                grid_start = selected_right.saturating_sub(usize::from(grid_area.width));
+            } else if selected_right > grid_start + usize::from(grid_area.width) {
+                // A column wider than the view shows from its start, where its native status is.
+                grid_start = if selected_right - selected_left <= usize::from(grid_area.width) {
+                    selected_right.saturating_sub(usize::from(grid_area.width))
+                } else {
+                    selected_left
+                };
             }
         }
         grid_start = grid_start.min(max_grid_start);

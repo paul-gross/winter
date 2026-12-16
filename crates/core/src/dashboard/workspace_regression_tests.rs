@@ -36,7 +36,8 @@ fn project_columns_fit_full_name_and_source_mark_in_every_layout() {
         (DashboardLayout::ReposAsColumns, 1),
         (DashboardLayout::List, 1),
     ] {
-        let (_, _, widths) = grid_data(&overview, layout, &Default::default());
+        let observers = Observers::new(1, &crate::dashboard::plugins::PluginRegistry::empty());
+        let (_, _, widths) = grid_data(&overview, layout, &Default::default(), &observers);
         assert!(usize::from(widths[column]) >= expected + 2);
     }
 }

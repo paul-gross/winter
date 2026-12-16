@@ -147,6 +147,9 @@ fn table_and_legend_are_drawn_with_their_cell_styles() {
             assert!(all.contains(text), "missing {text}\n{all}");
         }
         assert!(!all.contains("tmux running"), "inactive provider\n{all}");
+        for mark in ["observing", "observer failed", "not observed", "clipped"] {
+            assert!(!all.contains(mark), "no observer is declared: {mark}\n{all}");
+        }
         let commit = locate(&b, "a subject");
         assert!(b[commit].modifier.contains(Modifier::DIM));
         let clean = locate(&b, "·");
