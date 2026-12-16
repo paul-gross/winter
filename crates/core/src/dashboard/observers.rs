@@ -1,7 +1,8 @@
 //! The observer lifecycle of one screen instance: what each enabled observer said of each subject of the snapshot
 //! the screen accepted, and which batch of its run is next.
 //!
-//! This is pure data: it starts nothing and draws nothing. Each observer has one run at a time, numbered by a
+//! The lifecycle here is pure data: it starts nothing and draws nothing. [`chunk`] is the read worker that runs an
+//! observer's program for one batch. Each observer has one run at a time, numbered by a
 //! generation; a result of another generation changes nothing. A result is kept by the logical identity of its
 //! subject, so it survives whatever moves the subject on screen and is dropped once the subject reads differently.
 
@@ -12,7 +13,7 @@ use super::history::{Cause, Failure};
 use super::observation::{self, Batch, BatchError, ItemOutcome, Span, Subject, Target};
 use super::plugin_manifest::Scope;
 use super::plugins::{PluginRegistry, RestartReason};
-use super::programs::exchange_reason;
+use super::programs::{exchange_reason, restart_reason};
 use super::selection::{self, Snapshot};
 use super::text::safe;
 use super::work::ReadKey;
@@ -58,22 +59,20 @@ pub(crate) struct Chunk {
     batch: Batch,
 }
 
-/// Why a whole batch yielded nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a whole batch yielded nothing, in words without a path, name, argument, request or output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ChunkError {
     /// The plugin directory is no longer where it was registered.
+    #[error("{}", restart_reason(*.0))]
     Restart(RestartReason),
+    #[error("{}", batch_reason(*.0))]
     Batch(BatchError),
 }
 
-impl ChunkError {
-    /// Why, without a path, name, argument, request or output.
-    fn reason(self) -> String {
-        match self {
-            Self::Restart(reason) => format!("{reason}; restart the dashboard"),
-            Self::Batch(BatchError::Failed(outcome)) => exchange_reason(outcome),
-            Self::Batch(error @ BatchError::InvalidReply) => error.to_string(),
-        }
+fn batch_reason(error: BatchError) -> String {
+    match error {
+        BatchError::Failed(outcome) => exchange_reason(outcome),
+        BatchError::InvalidReply => error.to_string(),
     }
 }
 
@@ -299,7 +298,7 @@ impl Observers {
                         safe(&run.observer)
                     ),
                     repository: None,
-                    cause: Cause::Other(error.reason()),
+                    cause: Cause::Other(error.to_string()),
                     title: "plugin error",
                 })
             }

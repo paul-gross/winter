@@ -7,7 +7,7 @@
 //! the plugin program exactly once under its own trace root, and reports what happened. A plugin's reply, argument
 //! vector, request, and output are data: none of them reaches a notice, a history entry, a span, or a diagnostic.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::history::{self, Cause, Failure};
 use super::plugin_manifest::{Mode, Scope};
 use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
-use super::programs::{self, NonInteractive, exchange_reason};
+use super::programs::{self, NonInteractive, exchange_reason, restart_reason};
 use super::selection::{self, Captured, Refusal, Snapshot};
 use super::text::safe;
 use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
@@ -65,7 +65,7 @@ impl Ended {
         match self {
             Self::Succeeded => "succeeded".to_owned(),
             Self::Cancelled => "was cancelled before it ended".to_owned(),
-            Self::Restart(reason) => format!("{reason}; restart the dashboard"),
+            Self::Restart(reason) => restart_reason(*reason),
             Self::Refused(refusal) => format!("the selection is stale: {}", refused(refusal)),
             Self::Failed(outcome) => exchange_reason(*outcome),
         }
@@ -226,10 +226,10 @@ fn dispatch(
     ) {
         return Ended::Refused(refusal);
     }
-    let mut env: Vec<(OsString, OsString)> = Vec::new();
-    let mut remove: Vec<OsString> = Vec::new();
-    trace::lay_context(context, &mut env, &mut remove);
     if let Some(ready) = terminal {
+        let mut env: Vec<(OsString, OsString)> = Vec::new();
+        let mut remove: Vec<OsString> = Vec::new();
+        trace::lay_context(context, &mut env, &mut remove);
         let launch = Launch {
             args: job.argv.iter().map(OsString::from).collect(),
             cwd: job.source.directory.clone(),
@@ -243,18 +243,12 @@ fn dispatch(
             Some(other) => Ended::Failed(other),
         };
     }
-    let env: Vec<(&OsStr, &OsStr)> = env
-        .iter()
-        .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
-        .collect();
-    let remove: Vec<&OsStr> = remove.iter().map(OsString::as_os_str).collect();
     let exchanged = programs::background(
         &programs,
         &job.argv,
         &job.source.directory,
         &job.request,
-        &env,
-        &remove,
+        context,
         ports.cancelled,
     );
     match exchanged.outcome {

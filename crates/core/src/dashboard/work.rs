@@ -393,10 +393,13 @@ impl<'scope, 'env> Work<'scope, 'env> {
         self.workers.iter().any(|(held, _)| *held == ticket) && !sent.contains(&ticket)
     }
 
-    /// True when `ticket` is still the latest of its screen and kind, and its screen is on `stack` or is `SESSION`.
-    pub(crate) fn accepts(&self, ticket: &Ticket, stack: &[Box<dyn Screen>]) -> bool {
+    /// Judges a received `Done`, once: true when `ticket` is still the latest of its screen and kind, and its screen
+    /// is on `stack` or is `SESSION`. A judged read is forgotten.
+    pub(crate) fn accepts(&mut self, ticket: &Ticket, stack: &[Box<dyn Screen>]) -> bool {
         let latest = if ticket.kind == WorkKind::Read {
-            self.oneshot.current(ticket.generation)
+            let current = self.oneshot.current(ticket.generation);
+            self.oneshot.consume(ticket.generation);
+            current
         } else {
             self.latest
                 .get(&(ticket.screen, ticket.kind))
@@ -519,13 +522,6 @@ impl<'scope, 'env> Work<'scope, 'env> {
     pub(crate) fn revoke_series(&mut self, key: ReadKey) {
         let step = self.oneshot.revoke(key);
         self.apply(step);
-    }
-
-    /// Forgets the read `ticket` once its `Done` has been judged.
-    pub(crate) fn consumed(&mut self, ticket: &Ticket) {
-        if ticket.kind == WorkKind::Read {
-            self.oneshot.consume(ticket.generation);
-        }
     }
 
     /// A read chunk's job id, with its cancel flag recorded, and the start the policy holds until it admits it.
@@ -848,7 +844,6 @@ mod tests {
 
             let first = reaped_chunk(&mut work, &done, key);
             assert!(work.accepts(&first.ticket, &stack));
-            work.consumed(&first.ticket);
             work.continue_series(key, roots::PLUGIN_OBSERVATION, |_, _| Outcome::Test(2));
             assert_eq!(value(&done.recv().expect("the continuation")), 2);
             assert!(join_all(&mut work).is_empty());
