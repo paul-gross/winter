@@ -299,10 +299,18 @@ impl Description {
         // Count punctuation at word boundaries, not dots inside versions, filenames or inline code.
         let mut sentences = 0;
         let mut unfinished = false;
-        for word in self.prose.split_whitespace() {
+        let mut words = self.prose.split_whitespace().peekable();
+        while let Some(word) = words.next() {
             let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
             unfinished |= word.contains(char::is_alphanumeric);
-            if unfinished && word.ends_with(['.', '!', '?']) && !matches!(word, "e.g." | "i.e.") {
+            if dotted_initials(word)
+                && words
+                    .peek()
+                    .is_some_and(|next| next.starts_with(char::is_lowercase))
+            {
+                continue;
+            }
+            if unfinished && word.ends_with(['.', '!', '?']) {
                 sentences += 1;
                 unfinished = false;
             }
@@ -313,23 +321,80 @@ impl Description {
     }
 }
 
-// Unformatted names that can be recognised without a dictionary of every command.
+// Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
+fn dotted_initials(word: &str) -> bool {
+    let Some(stem) = word.strip_suffix('.') else {
+        return false;
+    };
+    stem.contains('.')
+        && stem
+            .split('.')
+            .all(|part| part.len() == 1 && part.starts_with(char::is_alphabetic))
+}
+
+// A bare subcommand in code can be a command name, but in prose words like “help” and
+// “status” are ambiguous. Full invocations, flags and filenames need no Markdown styling.
+fn inline_interface(code: &str) -> bool {
+    const COMMANDS: &[&str] = &[
+        "cargo",
+        "git",
+        "env",
+        "repo",
+        "service",
+        "standalone",
+        "inspect",
+        "provision",
+        "init",
+        "context",
+        "dashboard",
+        "status",
+        "doctor",
+        "help",
+        "setup",
+        "lint",
+    ];
+    code.split_whitespace()
+        .next()
+        .is_some_and(|first| COMMANDS.contains(&first))
+        || code.split_whitespace().any(user_name)
+}
+
 fn user_name(word: &str) -> bool {
-    let name = word
-        .trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?'])
-        .trim_end_matches('.');
-    matches!(name, "winter" | "winter-workspace" | "README" | "LICENSE")
+    const FILES: &[&str] = &[
+        "README",
+        "LICENSE",
+        "CHANGELOG",
+        "CONTRIBUTING",
+        "NOTICE",
+        "Makefile",
+        "Dockerfile",
+        "Containerfile",
+        "Justfile",
+        "Gemfile",
+        "Rakefile",
+        "Procfile",
+    ];
+    let word = word.trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?']);
+    if dotted_initials(word) || word.contains("://") {
+        return false;
+    }
+    let name = word.trim_end_matches('.');
+    let path = ["./", "../", "/"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty())
+    });
+    matches!(name, "winter" | "winter-workspace")
+        || FILES.contains(&name)
+        || path
         || name
             .strip_prefix("--")
             .is_some_and(|flag| flag.starts_with(char::is_alphanumeric))
         || name
             .strip_prefix('-')
             .is_some_and(|flag| flag.len() == 1 && flag.starts_with(char::is_alphabetic))
-        || name.rsplit_once('.').is_some_and(|(_, ext)| {
-            ext.starts_with(char::is_alphabetic)
-                && !matches!(name, "e.g" | "i.e")
-                && !name.contains("://")
-        })
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.starts_with(char::is_alphabetic))
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
@@ -366,7 +431,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             }
             Event::Code(name) if sections.is_empty() => {
                 // Preserve the boundary without counting an example alone as a sentence.
-                preamble.inline_name |= name.contains(char::is_alphabetic);
+                preamble.inline_name |= inline_interface(&name);
                 preamble.prose.push('\u{fffc}');
             }
             Event::Text(text) | Event::Code(text) if !open && !text.trim().is_empty() => {
@@ -572,6 +637,8 @@ mod tests {
         );
         for body in [
             "Things changed.",
+            "Things are `better`.",
+            "The U.S. and Canada have improved results.",
             "Things changed. <!-- `winter` -->\n\n## Upgrade\nRun `winter`.",
             "Things changed.\n\n```\nwinter --help\n```",
         ] {
@@ -590,6 +657,12 @@ mod tests {
             "winter now reads a new setting.",
             "Use --verbose to see details.",
             "The format of config.toml changed.",
+            "The Makefile now checks that the toolchain is installed.",
+            "`env export` prints secrets only when requested.",
+            "Run ./tools/check before committing.",
+            "`Dockerfile` uses a new base image.",
+            "`winter` now shows results for the U.S. and Canada. It also prints totals. It keeps the same exit code.",
+            "Use `--all` in the U.K. and Ireland. It prints totals. It includes taxes.",
             "`winter env` accepts 1.2.3. It reads `config.toml`.\nIt also accepts `a. b.`!\n\n## Upgrade\nRun it again.",
         ] {
             let note = format!("---\nkind: changed\n---\n{body}");

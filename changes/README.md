@@ -23,11 +23,12 @@ Use one unquoted field per line. `kind` is required: `added`, `changed`, `deprec
 `security`. The only other field is `breaking`, either `false` (the default) or `true` for a changed or removed
 interface. Mark breaking changes explicitly.
 
-Describe what users can now do in one to three sentences, naming the command, flag or file they know. Put the
-name in backticks so the checker can identify it. It also recognizes plain `winter` and `winter-workspace`,
-flags such as `--verbose` and filenames such as `config.toml`. Examples in fenced blocks and text under
-`## Upgrade` do not count toward the description. For any
-breaking change or removal, add `## Upgrade` and tell users what to do. No other heading is allowed.
+Describe what users can now do in one to three sentences, naming the command, flag or file they know.
+Use a full command such as `winter env`, a flag such as `--verbose`, or a filename such as `config.toml`
+or `Makefile`. Backticks are optional. For an unusual extensionless filename, give its path, such as
+`./tools/check`. Examples in fenced blocks and text under `## Upgrade` do not count toward the description.
+
+For any breaking change or removal, add `## Upgrade` and tell users what to do. No other heading is allowed.
 
 Released notes live in `changes/X.Y.Z/` with a matching `## X.Y.Z` section in the [changelog](../CHANGELOG.md).
 Correct their prose when necessary, but keep their ids, directories and frontmatter and never delete them.
