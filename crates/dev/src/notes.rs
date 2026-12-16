@@ -303,11 +303,7 @@ impl Description {
         while let Some(word) = words.next() {
             let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
             unfinished |= word.contains(char::is_alphanumeric);
-            if dotted_initials(word)
-                && words
-                    .peek()
-                    .is_some_and(|next| next.starts_with(char::is_lowercase))
-            {
+            if dotted_initials(word) && words.peek().is_some_and(|next| !starts_sentence(next)) {
                 continue;
             }
             if unfinished && word.ends_with(['.', '!', '?']) {
@@ -319,6 +315,46 @@ impl Description {
             rules.push("description must be one to three sentences".into());
         }
     }
+}
+
+// Capitalization alone is ambiguous after initials: a proper name can continue there.
+// Count a boundary only with a likely sentence opener, preferring to accept ambiguous prose.
+fn starts_sentence(word: &str) -> bool {
+    const OPENERS: &[&str] = &[
+        "A",
+        "An",
+        "The",
+        "It",
+        "Its",
+        "They",
+        "Their",
+        "This",
+        "That",
+        "These",
+        "Those",
+        "We",
+        "You",
+        "Your",
+        "There",
+        "Users",
+        "Each",
+        "All",
+        "No",
+        "Now",
+        "Previously",
+        "When",
+        "If",
+        "For",
+        "To",
+        "Use",
+        "Run",
+        "Set",
+        "Add",
+        "Remove",
+        "See",
+    ];
+    let word = word.trim_start_matches(['"', '\'', '“', '‘', '(']);
+    word.starts_with('\u{fffc}') || OPENERS.contains(&word.trim_end_matches(','))
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -624,6 +660,23 @@ mod tests {
                     .lines()
                     .any(|line| line.starts_with(&format!("notes: {path}: {rule}"))),
                 "{report}"
+            );
+        }
+    }
+
+    #[test]
+    fn dotted_initials_can_continue_a_name_or_end_a_sentence() {
+        for body in [
+            "`winter` now accepts profile names for the U.S. Virgin Islands. It also validates their configuration. It keeps the same exit code.",
+            "`winter` now accepts profile names for the U.S. It also validates their configuration. It keeps the same exit code.",
+            "`winter` recognizes U.K. English. It selects the locale. It preserves overrides.",
+        ] {
+            let note = format!("---\nkind: added\n---\n\n{body}");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+            let fourth = format!("{note} It also prints a summary.");
+            assert_eq!(
+                run(&[(PENDING, &fourth)], 1),
+                format!("notes: {PENDING}: description must be one to three sentences\n")
             );
         }
     }
