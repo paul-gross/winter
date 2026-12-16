@@ -511,7 +511,7 @@ fn branch_change_before_confirmation_refuses_but_after_dispatch_cannot_retarget(
         } else {
             script.extend([
                 press('o'),
-                Step::Do(Box::new(|| rig.gate.wait_reached())),
+                Step::Hold(Box::new(|| !actions(&rig).is_empty())),
                 change,
                 Step::Resize,
                 press('r'),
@@ -601,6 +601,35 @@ fn missing_and_partially_covered_dependencies_are_unbound_even_with_a_visible_ta
 }
 
 #[test]
+fn a_live_shrink_before_the_resize_event_refuses_background_dispatch() {
+    let rig = linked();
+    rig.run(vec![
+        Step::Wait("MR42"),
+        grid(),
+        Step::Do(Box::new(|| rig.hold_runs.store(true, Ordering::SeqCst))),
+        press('o'),
+        Step::Do(Box::new(|| {
+            rig.gate.wait_reached();
+            rig.events.smaller_viewport.store(true, Ordering::SeqCst);
+            rig.gate.open();
+        })),
+        Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
+        // No resize event is delivered. Inspect the typed outcome below rather
+        // than relying on how the refusal notice wraps at 36 columns.
+        press('q'),
+    ])
+    .success();
+    assert!(actions(&rig).is_empty());
+    assert!(locked(&rig.events.lent).is_empty());
+    assert!(locked(&rig.roots.opened).iter().any(|root| {
+        root.name == roots::PLUGIN_ACTION
+            && root
+                .attributes
+                .contains(&(PLUGIN_OUTCOME_ATTRIBUTE, "stale".into()))
+    }));
+}
+
+#[test]
 fn terminal_permission_is_checked_before_lending_the_request() {
     for (resize, pending) in [(false, false), (true, false), (true, true)] {
         let rig = linked();
@@ -625,8 +654,11 @@ fn terminal_permission_is_checked_before_lending_the_request() {
         script.extend([
             Step::Do(Box::new(|| rig.gate.open())),
             Step::Hold(Box::new(|| processed_of(WorkKind::PluginAction) > 0)),
-            press('q'),
         ]);
+        if resize && !pending {
+            script.push(Step::Wait("observation changed"));
+        }
+        script.push(press('q'));
         rig.run(script).success();
         let lent = locked(&rig.events.lent);
         assert_eq!(lent.len(), usize::from(!resize));

@@ -367,6 +367,7 @@ impl Dashboard<'_, '_, '_> {
         Ok(())
     }
 
+    /// Authorizes linked actions at the live viewport and releases background workers.
     /// Runs each terminal-mode program a worker has handed over, on the terminal lent to it. The terminal is taken
     /// back, a held key sequence dropped and the next frame drawn in full before anything else is read; a program
     /// handed over after the loop is quitting is dropped, and its worker told nothing. An error is the terminal's
@@ -381,7 +382,7 @@ impl Dashboard<'_, '_, '_> {
             if self.quit {
                 continue;
             }
-            if let Some(permission) = handoff.launch.permission.take() {
+            if let Some(permission) = handoff.permission.take() {
                 // Handoffs drain before events. A resize may already have changed
                 // the live terminal without its event reaching the loop yet.
                 if ui.size()? != ui.get_frame().area().as_size() {
@@ -389,16 +390,19 @@ impl Dashboard<'_, '_, '_> {
                         observers.presented(&Default::default());
                     }
                     handed = true;
-                    handoff.answer(Exchange::Cancelled);
+                    handoff.answer(work::Decision::Revoked);
                     continue;
                 }
                 if !permission.consume() {
-                    handoff.answer(Exchange::Cancelled);
+                    handoff.answer(work::Decision::Revoked);
                     continue;
                 }
             }
+            let Some(launch) = &handoff.terminal else {
+                handoff.answer(work::Decision::Background);
+                continue;
+            };
             handed = true;
-            let launch = &handoff.launch;
             let outcome = match ui.backend_mut().lend(&launch.request) {
                 Err(error) => Exchange::LaunchError(error.kind()),
                 Ok(loan) => {
@@ -420,7 +424,7 @@ impl Dashboard<'_, '_, '_> {
                     drop(loan);
                     let back = ui.backend_mut().reclaim();
                     if let Err(error) = back {
-                        handoff.answer(outcome);
+                        handoff.answer(work::Decision::Terminal(outcome));
                         return Err(error);
                     }
                     outcome
@@ -430,7 +434,7 @@ impl Dashboard<'_, '_, '_> {
             // Resizing to the size the terminal has now clears it and forgets the frame ratatui last drew.
             let size = ui.size()?;
             ui.resize(size.into())?;
-            handoff.answer(outcome);
+            handoff.answer(work::Decision::Terminal(outcome));
             if interrupts.pending() {
                 self.quit = true;
             }
