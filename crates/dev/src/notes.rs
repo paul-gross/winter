@@ -322,20 +322,62 @@ fn sentence_count(paragraph: &str) -> usize {
     sentences + usize::from(unfinished)
 }
 
-// Within one paragraph, lowercase prose or a proper name can follow initials. A name
-// can end immediately (U.K. English.) or continue in title case (U.S. Virgin Islands).
-// A capitalized word followed by ordinary prose instead starts a new sentence.
+// After initials, a capital followed by lowercase text may still be a noun phrase
+// ("U.S. English locale names"). Look for a new clause, not just a change in case.
+// Paragraph boundaries are handled separately and never depend on these hints.
 fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>) -> bool {
     let Some(next) = rest.next() else {
         return false;
     };
     let next = next.trim_start_matches(['"', '\'', '“', '‘', '(']);
-    next.starts_with(char::is_lowercase)
-        || (next.starts_with(char::is_uppercase)
-            && (next.ends_with(['.', ',', ';', ':', '!', '?'])
-                || rest
-                    .next()
-                    .is_some_and(|word| word.starts_with(char::is_uppercase))))
+    if !next.starts_with(char::is_uppercase) {
+        return next.starts_with(char::is_lowercase);
+    }
+    if next.ends_with(['.', ',', ';', ':', '!', '?']) {
+        return true;
+    }
+    let Some(following) = rest.next() else {
+        return true;
+    };
+    if following.starts_with(char::is_uppercase) {
+        return true;
+    }
+    // A determiner or pronoun starts a new clause; a noun followed by an
+    // auxiliary or a third-person verb does too ("Configuration is ...").
+    let subject = matches!(
+        next,
+        "A" | "An" | "The" | "It" | "They" | "We" | "You" | "This" | "That" | "These" | "Those"
+    );
+    let verb = following.trim_end_matches(['.', '?', '!']);
+    let auxiliary = |word: &str| {
+        matches!(
+            word,
+            "am" | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "be"
+                | "has"
+                | "have"
+                | "had"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "should"
+                | "must"
+                | "may"
+                | "now"
+        )
+    };
+    // A plural object can also end in s ("English locales." or "English
+    // settings are ..."). Do not infer a verb from the suffix alone there.
+    let predicate = auxiliary(verb)
+        || (following.ends_with('s') && rest.next().is_some_and(|word| !auxiliary(word)));
+    !(subject || predicate)
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -668,6 +710,9 @@ mod tests {
     #[test]
     fn dotted_initials_can_continue_a_name_or_end_a_sentence() {
         for body in [
+            "`winter` now recognizes U.S. English locale names. It preserves existing overrides. It reports unsupported locales.",
+            "`winter` reads U.K. English configuration files. It validates entries. It reports errors.",
+            "`winter` supports U.S. English locales. It validates entries. It reports errors.",
             "`winter` now accepts profile names for the U.S. Virgin Islands. It also validates their configuration. It keeps the same exit code.",
             "`winter` now accepts profile names for the U.S. It also validates their configuration. It keeps the same exit code.",
             "`winter` recognizes U.K. English. It selects the locale. It preserves overrides.",
