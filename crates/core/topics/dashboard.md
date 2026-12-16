@@ -138,8 +138,9 @@ back to 60 when absent or invalid.
 ## Plugins
 
 A plugin is a directory with a `winter-plugin.toml` that declares actions. The dashboard finds every declaration once,
-at launch, and lists them in the plugin inventory (`p` in Diagnostics). **Plugin actions are listed but not yet bound
-or run:** no `plugin.*` key is active and the dashboard starts no plugin program.
+at launch, and lists them in the plugin inventory (`p` in Diagnostics). **Plugin actions are bound but not yet run:** a
+plugin key shows a notice naming the action and its scope, and the dashboard starts no plugin program. See
+[Plugin action keys](#plugin-action-keys).
 
 Sources, each a directory holding `winter-plugin.toml`:
 
@@ -232,8 +233,7 @@ The footer shows a label when the screen exposes that action as a native binding
 | `agent_matrix.setup` | Agent view | `I` | setup |
 
 `agent_matrix.setup` runs `winter-workspace setup`, which can change the workspace.
-Keybindings whose ids start with `plugin.` do not rebind anything yet: plugin actions are not bound, and the plugin
-inventory reports each such binding as unresolved (see [Plugins](#plugins)).
+Keybindings whose ids start with `plugin.` bind plugin actions; see [Plugin action keys](#plugin-action-keys).
 An empty default means there is no binding until you configure one.
 
 ```toml
@@ -290,6 +290,37 @@ binding.
 
 A `leader` that does not parse ends the command before the dashboard opens, with
 `keybindings.leader '<leader>' is not a key spec: <reason>` and exit 1.
+
+## Plugin action keys
+
+A plugin action's binding id is `plugin.<plugin id>.<action id>`. Its key is the declared `key`, unless
+`[keybindings.bindings]` sets one under the full quoted id, such as `"plugin.nvim.open" = "<leader>o"`. Overrides use
+the same leader, modifiers, sequences, and `timeoutlen` as native bindings.
+
+A key works where the focus is: the action runs at the most specific of its declared scopes that the focus offers.
+
+| Focus | Scopes, most specific first |
+| ----- | --------------------------- |
+| Worktree cell, or a row of Environment detail | worktree, environment, workspace |
+| Environment label, or an absent worktree | environment, workspace |
+| Standalone table row, or its detail | standalone, workspace |
+| Root, product, harness, or repository-only label | workspace |
+| Loading, or any other tab | none |
+
+Native keys always win. A plugin key is refused when it holds Ctrl+C or Ctrl+Q, starts with a tab key (`1` to `5`),
+Enter, Esc, Tab, an arrow, Page Up or Down, Home or End (or `h`, `j`, `k`, `l` on the overview), or equals, starts, or
+extends a native binding of that screen. A refused or invalid override is reported and the declared key is tried; a
+refused or invalid declared key leaves the action unbound there. When two plugin actions bind the same keys where both
+apply, both ids are reported and neither works there; elsewhere each keeps its key. A `plugin.` id that names no
+enabled action is reported and ignored.
+
+While a plugin sequence is pending, the footer shows its continuations. A key that completes one binding and starts a
+longer one waits `timeoutlen` before it runs. Moving the cursor, switching screens, or a refresh that changes what the
+screen shows drops a pending sequence; it never runs against a new selection.
+
+Plugin actions are not run yet: a bound key posts a notice and starts nothing. An action that `requires` an
+observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin inventory lists the
+effective keys by area and every key conflict.
 
 ## Layouts
 

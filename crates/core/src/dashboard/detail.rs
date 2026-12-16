@@ -229,9 +229,12 @@ impl Screen for StandaloneDetail {
         if let Outcome::Standalone(read) = done.outcome {
             match read {
                 Some(Ok(detail)) => {
+                    // An identical read is no new snapshot: a held key sequence survives an idle poll.
+                    if self.detail.as_ref() != Some(&detail) {
+                        self.generation += 1;
+                    }
                     self.detail = Some(detail);
                     self.scroll = self.scroll.min(self.max_scroll());
-                    self.generation += 1;
                 }
                 Some(Err(cause)) => history::capture(
                     session,
@@ -681,11 +684,15 @@ impl WorktreeDetail {
             }
             EnvState::Unreadable => false,
         };
-        self.header = Some(Environment {
+        let header = Environment {
             name: self.env.clone(),
             state,
-        });
-        self.generation += 1;
+        };
+        // An identical read is no new snapshot: a held key sequence survives an idle poll.
+        if self.header.as_ref() != Some(&header) {
+            self.generation += 1;
+        }
+        self.header = Some(header);
         self.poll.finished(session.clock.monotonic());
         if load {
             self.load_detail(work);
