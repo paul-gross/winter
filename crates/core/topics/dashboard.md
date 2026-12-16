@@ -239,8 +239,20 @@ with the plugin's id. A long line is cut short at the column's width limit; the 
 - `?`: the observer was not asked, because what it would be asked about cannot be read.
 - `…`: the line is clipped.
 
-A failure changes only that plugin's marks. A run that fails as a whole is also recorded in Diagnostics. Observers are
-not yet shown in worktree or repository detail, and an action that `requires` an observation is not yet bound.
+A failure changes only that plugin's marks. A run that fails as a whole is also recorded in Diagnostics.
+
+Environment detail observes its own environment, apart from the overview: on each refresh it accepts, and again when you
+return to it. Leaving or closing it cancels what it was asking. Its header carries the environment's marks, and a
+Contributions column beside the native status carries each worktree's. Below, a Contributions section shows the selected
+worktree's observations and then the environment's in full, wrapped, with the reason an observer gave for a failure.
+Text that does not fit ends in `…`; on a terminal too short to leave Commit History its heading and a line, the section
+is left out. Moving the cursor or changing pane runs nothing. Observers are not shown in repository detail.
+
+To link an action to an observation, set `requires = "mr"` on the action, where `mr` is an observer in the same
+plugin that covers every scope of the action. The observer may return a private `target` object alongside its spans.
+The dashboard copies it into the action request as `target` only when the selected subject's current observation
+has been shown in full. If the grid clips it, open environment detail to see the full text. A refresh, resize or
+loss of visibility before dispatch cancels permission; wait for the full observation and press the key again.
 
 ### Older Python plugins
 
@@ -261,7 +273,7 @@ Replace each older registration with a declaration:
 | Textual screen | A separate terminal program started by a `mode = "terminal"` action. |
 
 An action is a shortcut inside the dashboard; a Click command is a program you run yourself. Observations run on the
-workspace overview only, so a detail panel has no working replacement yet.
+workspace overview and in environment detail; repository detail shows none yet.
 
 ## Keybindings
 
@@ -401,7 +413,8 @@ plugin, `workspace` holds `root` and `main_branch`, and `selection` depends on t
 - An environment has `name`, `path`, and `worktrees`: every present worktree in configuration order, the selected one
   included. Absent worktrees are omitted. If one cannot be read, the action is refused.
 
-Paths are absolute.
+Paths are absolute. For an action linked by `requires`, the request also includes a top-level `target` object
+copied from the selected observation. Actions that omit `requires` receive no `target`.
 
 ### Running an action
 
@@ -413,8 +426,9 @@ terminal, with the dashboard's environment and, when tracing is on, the action's
 none). Its output is never read into a notice, Diagnostics, or a trace. It has 10 seconds; quitting the dashboard stops
 it.
 
-Moving the cursor, switching screens, or closing the screen after the key never changes what the action receives, and
-a key never runs an action twice.
+Moving the cursor never retargets a captured request. Before dispatch, switching or closing screens, refreshing,
+resizing, or losing sight of the full observation revokes a linked action. Once dispatched, the action receives the
+captured request exactly once, even if the selection or observation changes.
 
 One workspace operation, agent setup, service action, or plugin action runs at a time. A plugin key pressed meanwhile
 posts a notice, `Wait for the current workspace operation to finish`, and starts nothing; it is not queued. The action
@@ -431,9 +445,11 @@ request on descriptor 3 (read-only, from its start), the plugin directory as its
 environment and trace variables. It has no time limit. Ctrl+C reaches the program, not the dashboard. When the program
 ends, the dashboard comes back at the same selection, with whatever was typed meanwhile dropped, and posts the same
 notice as for a background action; a program that stops is ended and reported as failed. An interrupt sent to the
-dashboard itself ends the program and then the session, with exit 130. An action that
-`requires` an observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin
-inventory lists the effective keys by area and every key conflict.
+dashboard itself ends the program and then the session, with exit 130.
+
+`requires` is optional. If declared, it must name an observer in the same plugin that covers every action scope;
+otherwise the action remains unbound. Reports appear as notices when a screen opens, and the plugin inventory in
+Diagnostics lists the effective keys by area and every key conflict.
 
 ## Layouts
 

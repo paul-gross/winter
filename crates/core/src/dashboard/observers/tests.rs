@@ -161,7 +161,7 @@ fn at(observers: &Observers, repository: Option<&str>) -> Vec<String> {
                     format!("spans {}{held}", shown(spans))
                 }
                 State::Empty => "empty".to_owned(),
-                State::Failed => "failed".to_owned(),
+                State::Failed(_) => "failed".to_owned(),
                 State::Unavailable => "unavailable".to_owned(),
             };
             format!("{owner}: {state}")

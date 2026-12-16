@@ -8,6 +8,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "FSL-1.1-ALv2"
+repository = "https://github.com/c5xlabs/winter-workspace"
+publish = false
 
 [workspace.dependencies]
 winter-workspace-core = { path = "crates/core" }
@@ -17,3 +19,6 @@ winter-workspace-test-support = { path = "crates/test-support" }
 panic = "unwind"
 [profile.release]
 panic = "unwind"
+
+[profile.dist]
+inherits = "release"

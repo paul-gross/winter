@@ -20,7 +20,7 @@ The allowed edges between them:
 - the binary and the library dev-depend on test-support;
 - the driver depends on test-support.
 
-Nothing else. Test-support and the driver are never published, no workspace package build-depends on another, and the
+Nothing else. No package is published to a registry; only the CLI is distributable. No workspace package build-depends on another, and the
 workspace has exactly these four members. The rules live in `crates/dev/src/architecture.rs` and
 `crates/dev/tests/architecture.rs` applies them to the checkout; [the verifiability matrix](../verification/matrix.md)
 names the command that runs them.
@@ -167,10 +167,10 @@ The dashboard's one-shot children, which are plugin actions and observer read ch
 read slots shared by every read series, and one slot held for a deliberate action, so saturated reads never keep an
 action from starting. A read series has at most one chunk in flight and the rest wait first come, first served; a newer
 series replaces only its own key's pending and in-flight chunks, while a continuation appends behind its series without
-superseding it. A series can also be revoked with no replacement, as when a refresh starts or its screen is hidden. A
-slot is held until its worker is reaped, not until its child exits. Quit cancels every one-shot group and the dashboard
-joins every worker before `dashboard::run` returns; a chunk still waiting never starts. The admission policy is pure
-data in `dashboard/work/oneshot.rs`; `Work` owns the threads.
+superseding it. A series can also be revoked with no replacement, as when a refresh starts or its screen is hidden or
+closed. A slot is held until its worker is reaped, not until its child exits. Quit cancels every one-shot group and the
+dashboard joins every worker before `dashboard::run` returns; a chunk still waiting never starts. The admission policy
+is pure data in `dashboard/work/oneshot.rs`; `Work` owns the threads.
 
 A terminal action's worker holds the action slot but never lends the terminal: it validates under the action's root,
 hands the ready launch to the event loop, and waits for the loop's report. The loop alone lends the terminal, runs the

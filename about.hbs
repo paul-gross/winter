@@ -1,0 +1,18 @@
+# Third-party notices
+
+The `winter-workspace` executable includes the third-party crates below. Each section holds one license text and the
+crates that carry it. `cargo dev notices` writes this file; do not edit it.
+{{#each licenses}}
+
+## {{{name}}}
+
+Used by:
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}
+{{/each}}
+
+````text
+{{{text}}}
+````
+{{/each}}

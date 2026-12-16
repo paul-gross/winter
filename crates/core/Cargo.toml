@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.dist]
+dist = false
 
 [dependencies]
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
@@ -24,7 +29,7 @@ caseless = "0.2"
 fancy-regex = "0.17"
 yaml-rust2 = { version = "0.13", default-features = false }
 time = { version = "0.3", features = ["formatting", "parsing"] }
-ratatui-core = "0.1"
+ratatui-core = { version = "0.1", features = ["underline-color"] }
 ratatui-widgets = { version = "0.3", default-features = false }
 
 [build-dependencies]

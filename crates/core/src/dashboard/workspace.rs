@@ -7,26 +7,28 @@ use ratatui_core::buffer::Buffer;
 use ratatui_core::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui_core::style::{Color, Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span, Text};
+use ratatui_core::text::{Line, Span};
 use ratatui_core::widgets::StatefulWidget;
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use ratatui_widgets::scrollbar::{ScrollbarOrientation, ScrollbarState};
 
 use super::widgets::{
-    clip, content_rail, draw_scrollbar, heading, paint_columns, reserve_scrollbar, scrollbar,
-    wrapped_height,
+    clip, columns_table, content_rail, draw_scrollbar, heading, padded, paint_columns,
+    reserve_scrollbar, scrollbar, wrapped_height,
 };
 use ratatui_widgets::table::{Cell, Row, Table, TableState};
 
 use super::collect::{self, EnvState, Environment, Following, Overview, Project, Read};
+use super::decorate;
 use super::detail::{StandaloneDetail, WorktreeDetail};
-use super::history::{Cause, Failure, capture, record};
+use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
-use super::observers::{Observers, State, chunk};
+use super::observers::Observers;
 use super::plugin_manifest::Scope;
+use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
-use super::text::safe;
+use super::text::one_line;
 use super::work::{Done, Outcome, Work, WorkKind};
 use super::{Screen, ScreenKind, Session, Transition, next_screen_id};
 use crate::config_model::{DashboardLayout, Workspace};
@@ -34,7 +36,6 @@ use crate::status::Probed;
 use crate::trace::roots;
 use time::OffsetDateTime;
 
-mod decorate;
 pub(super) mod operations;
 mod snow;
 pub(super) use snow::Snow;
@@ -344,13 +345,6 @@ impl WorkspaceScreen {
         }
     }
 
-    /// Cancels what is being observed and leaves every observation waiting, with no target.
-    fn revoke_observations(&mut self, work: &mut Work<'_, '_>) {
-        for key in self.observers.revoke() {
-            work.revoke_series(key);
-        }
-    }
-
     /// Takes the snapshot shown as the one observed, and observes it unless the screen is hidden.
     fn observe(&mut self, work: &mut Work<'_, '_>) {
         let View::Shown { overview, .. } = &self.view else {
@@ -360,13 +354,12 @@ impl WorkspaceScreen {
             workspace: &overview.workspace,
             environments: &overview.environments,
         };
-        for chunk in self.observers.accept(&snapshot, !self.hidden) {
-            work.replace_series(chunk.key, roots::PLUGIN_OBSERVATION, chunk::task(chunk));
-        }
+        self.observers
+            .observe_snapshot(&snapshot, !self.hidden, work);
     }
 
     fn refresh(&mut self, now: Duration, work: &mut Work<'_, '_>) {
-        self.revoke_observations(work);
+        self.observers.withdraw(work);
         work.request_service_refresh();
         let last_good = Arc::clone(&self.last_good);
         work.start(
@@ -531,7 +524,7 @@ impl WorkspaceScreen {
         }
     }
 
-    fn open(&self) -> Transition {
+    fn open(&self, plugins: &PluginRegistry) -> Transition {
         match self.focused() {
             FocusIdentity::Table { name, kind } => Transition::Push(Box::new(
                 StandaloneDetail::for_target(name, Arc::clone(&self.launch), kind),
@@ -544,10 +537,17 @@ impl WorkspaceScreen {
                 &environment,
                 &repository,
                 Arc::clone(&self.launch),
+                plugins,
             ))),
-            FocusIdentity::Environment { environment } => Transition::Push(Box::new(
-                WorktreeDetail::new(next_screen_id(), &environment, "", Arc::clone(&self.launch)),
-            )),
+            FocusIdentity::Environment { environment } => {
+                Transition::Push(Box::new(WorktreeDetail::new(
+                    next_screen_id(),
+                    &environment,
+                    "",
+                    Arc::clone(&self.launch),
+                    plugins,
+                )))
+            }
             FocusIdentity::Workspace | FocusIdentity::None => Transition::Stay,
         }
     }
@@ -560,10 +560,6 @@ fn layout_name(layout: DashboardLayout) -> &'static str {
         DashboardLayout::ReposAsColumns => "repos-as-columns",
         DashboardLayout::List => "list",
     }
-}
-
-fn one_line(value: &str) -> String {
-    safe(value).replace('\n', "^J")
 }
 
 fn workspace_refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
@@ -609,29 +605,6 @@ fn table_status(read: &collect::CheckoutRead) -> Line<'static> {
     }
 }
 
-// Reserve the final space even when the text would otherwise fill the cell.
-fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
-    let mut text = content.into();
-    let limit = usize::from(width.saturating_sub(2));
-    for line in &mut text.lines {
-        if line.width() > limit {
-            let mut remaining = limit;
-            let mut spans = Vec::new();
-            for grapheme in line.styled_graphemes(Style::new()) {
-                let size = Span::raw(grapheme.symbol).width();
-                if size > remaining {
-                    break;
-                }
-                remaining -= size;
-                spans.push(Span::styled(grapheme.symbol.to_owned(), grapheme.style));
-            }
-            line.spans = spans;
-        }
-        line.spans.insert(0, Span::raw(" "));
-    }
-    Cell::from(text)
-}
-
 /// The width observation marks may widen a column to.
 const MARKED_CAP: u16 = 40;
 
@@ -651,7 +624,7 @@ impl Content {
 
     fn observed<'a>(
         mut line: Line<'static>,
-        marks: impl Iterator<Item = (&'a str, &'a State)>,
+        marks: impl Iterator<Item = (Vec<Span<'static>>, Option<&'a str>)>,
     ) -> Self {
         let marked = decorate::append(&mut line, marks);
         Self {
@@ -689,38 +662,15 @@ pub(super) fn repo_table(
     focused: bool,
     rows: impl Iterator<Item = [Line<'static>; 4]>,
 ) -> (Table<'static>, usize) {
-    let mut widths = [42u16, 22, 22, 32];
-    let max = (0..widths.len())
-        .find(|&i| widths[i..].iter().sum::<u16>() <= area.width)
-        .unwrap_or(widths.len() - 1);
-    *start = (*start).min(max);
-    let first = *start;
-    let mut remaining = area.width;
-    for width in &mut widths[first..3] {
-        *width = (*width).min(remaining);
-        remaining -= *width;
-    }
-    widths[3] = remaining;
-    let row = |lines: [Line<'static>; 4]| {
-        Row::new(
-            lines
-                .into_iter()
-                .zip(widths)
-                .skip(first)
-                .map(|(line, width)| padded(line, width)),
-        )
-    };
-    let mut table = Table::new(
-        rows.map(row),
-        widths.into_iter().skip(first).map(Constraint::Length),
+    columns_table(
+        area,
+        start,
+        focused,
+        &["Repositories", "Branch", "Status", "Latest Commit"],
+        vec![42, 22, 22, 32],
+        None,
+        rows.map(Vec::from),
     )
-    .column_spacing(0)
-    .row_highlight_style(super::PALETTE.selection_style(focused));
-    if area.height > 1 {
-        let labels = ["Repositories", "Branch", "Status", "Latest Commit"];
-        table = table.header(row(labels.map(Line::from)).style(super::PALETTE.columns()));
-    }
-    (table, max)
 }
 
 fn section_title(frame: &mut Frame<'_>, area: Rect, title: &str, focused: bool) {
@@ -755,7 +705,7 @@ fn grid_data(
             badges.get(&e.name).span(),
             Span::raw(format!(" {}", env_title(e))),
         ]);
-        let mut header = Content::observed(title, observers.marks(&e.name, None));
+        let mut header = Content::observed(title, observers.segments(&e.name, None));
         header.lines.push(branch);
         header
     };
@@ -767,7 +717,7 @@ fn grid_data(
         } else {
             Content::observed(
                 native,
-                observers.marks(&e.name, Some(&o.projects[index].name)),
+                observers.segments(&e.name, Some(&o.projects[index].name)),
             )
         }
     };
@@ -848,7 +798,10 @@ fn grid_data(
             for e in &o.environments {
                 for i in 0..o.projects.len() {
                     let name = if i == 0 {
-                        Content::observed(Line::from(env_title(e)), observers.marks(&e.name, None))
+                        Content::observed(
+                            Line::from(env_title(e)),
+                            observers.segments(&e.name, None),
+                        )
                     } else {
                         Content::plain(Line::default())
                     };
@@ -931,6 +884,10 @@ impl Screen for WorkspaceScreen {
     fn id(&self) -> u64 {
         self.id
     }
+    fn observers(&mut self) -> Option<&mut super::observers::Observers> {
+        Some(&mut self.observers)
+    }
+
     fn kind(&self) -> ScreenKind {
         ScreenKind::Workspace
     }
@@ -1242,7 +1199,7 @@ impl Screen for WorkspaceScreen {
             "workspace.open_log" => return Transition::Select(super::Tab::Diagnostics),
             "workspace.open_agent_matrix" => return Transition::Select(super::Tab::Agents),
             "app.quit" => return Transition::Quit,
-            "worktree.open_detail" => return self.open(),
+            "worktree.open_detail" => return self.open(&session.plugins),
             _ => {}
         }
         Transition::Stay
@@ -1277,7 +1234,7 @@ impl Screen for WorkspaceScreen {
     fn on_key(
         &mut self,
         key: Key,
-        _session: &mut Session<'_>,
+        session: &mut Session<'_>,
         _work: &mut Work<'_, '_>,
     ) -> Option<Transition> {
         if !self.takes(key) {
@@ -1295,7 +1252,7 @@ impl Screen for WorkspaceScreen {
             return Some(Transition::Stay);
         }
         if key.code == KeyCode::Enter {
-            return Some(self.open());
+            return Some(self.open(&session.plugins));
         }
         let o = self.overview()?;
         let table_last = o.table.len().saturating_sub(1);
@@ -1393,18 +1350,7 @@ impl Screen for WorkspaceScreen {
                 return Transition::Stay;
             }
             Outcome::Observed(observed) => {
-                if let Some(applied) = self.observers.complete(*observed) {
-                    if let Some(failure) = applied.failure {
-                        record(session, failure);
-                    }
-                    if let Some(chunk) = applied.next {
-                        work.continue_series(
-                            chunk.key,
-                            roots::PLUGIN_OBSERVATION,
-                            chunk::task(chunk),
-                        );
-                    }
-                }
+                self.observers.apply_result(*observed, session, work);
                 return Transition::Stay;
             }
             other => {
@@ -1484,7 +1430,7 @@ impl Screen for WorkspaceScreen {
     }
     fn hidden(&mut self, _: Duration, work: &mut Work<'_, '_>) {
         if !std::mem::replace(&mut self.hidden, true) {
-            self.revoke_observations(work);
+            self.observers.withdraw(work);
         }
     }
 

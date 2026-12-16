@@ -63,11 +63,11 @@ pub(super) fn fit(text: &str, width: usize) -> String {
     result
 }
 
-pub(super) fn section(
+pub(super) fn section<'a>(
     frame: &mut Frame<'_>,
     area: Rect,
-    title: &str,
-    suffix: Option<Span<'static>>,
+    title: &'a str,
+    suffix: impl IntoIterator<Item = Span<'a>>,
     focused: bool,
     header: u16,
 ) -> Rect {
@@ -81,7 +81,7 @@ pub(super) fn section(
 }
 
 // Table cells supply their own padding; plain text needs one space after the rail.
-fn inset(area: Rect) -> Rect {
+pub(super) fn inset(area: Rect) -> Rect {
     Rect {
         x: area.x.saturating_add(1),
         width: area.width.saturating_sub(1),
@@ -286,8 +286,29 @@ pub(super) fn draw(
     pane: Option<Pane>,
     partial: Option<Partial>,
 ) -> usize {
-    let area = area.inner(Margin::new(1, 0));
-    let history = summary(frame, area, detail, partial);
+    let below = upper(frame, area, detail, partial);
+    history(frame, below, detail, scroll, pane, partial)
+}
+
+/// Draws the summary panels at the top of `area` and answers the rows left below them for Commit History.
+pub(super) fn upper(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    detail: &RepoDetail,
+    partial: Option<Partial>,
+) -> Rect {
+    summary(frame, area.inner(Margin::new(1, 0)), detail, partial)
+}
+
+/// Draws Commit History over `history`, and answers the height of its graph.
+pub(super) fn history(
+    frame: &mut Frame<'_>,
+    history: Rect,
+    detail: &RepoDetail,
+    scroll: &mut usize,
+    pane: Option<Pane>,
+    partial: Option<Partial>,
+) -> usize {
     let viewport = inset(section(
         frame,
         history,

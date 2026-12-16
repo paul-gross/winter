@@ -90,28 +90,27 @@ pub(crate) struct Launch {
     pub request: Vec<u8>,
 }
 
-/// A [`Launch`] with the way back to the worker that waits for how it ended.
-pub(crate) struct Handoff {
-    pub launch: Launch,
-    reply: mpsc::Sender<crate::programs::Outcome>,
+/// Linked actions of either mode first surrender the one-use permission. A
+/// terminal request is handed over separately, only after native revalidation.
+pub(crate) enum Handoff {
+    Authorize {
+        permission: super::observers::Permission,
+        reply: mpsc::Sender<bool>,
+    },
+    Terminal {
+        launch: Launch,
+        reply: mpsc::Sender<crate::programs::Outcome>,
+    },
 }
 
-impl Handoff {
-    /// Tells the waiting worker how the program ended. A worker that stopped waiting is not told.
-    pub(crate) fn answer(self, outcome: crate::programs::Outcome) {
-        let _ = self.reply.send(outcome);
-    }
-}
-
-/// Hands `launch` to the loop through `ready` and waits for how the program ended. Answers `None` when the worker is
-/// cancelled first, or the loop dropped the handoff without starting the program.
-pub(crate) fn hand_over(
+/// Wait for authorization or terminal completion, stopping on cancellation or a dropped handoff.
+pub(crate) fn hand_over<T>(
     ready: &mpsc::Sender<Handoff>,
-    launch: Launch,
+    request: impl FnOnce(mpsc::Sender<T>) -> Handoff,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<crate::programs::Outcome> {
+) -> Option<T> {
     let (reply, answer) = mpsc::channel();
-    ready.send(Handoff { launch, reply }).ok()?;
+    ready.send(request(reply)).ok()?;
     loop {
         match answer.recv_timeout(HANDOFF_POLL) {
             Ok(outcome) => return Some(outcome),
@@ -222,7 +221,7 @@ pub(crate) struct Work<'scope, 'env> {
     writer: &'env dyn WriteFiles,
     homes: &'env Homes,
     done: mpsc::Sender<Done>,
-    /// Where a terminal action's worker hands the loop its program, and where the loop takes it from.
+    /// Where workers request dispatch from the input loop.
     ready: mpsc::Sender<Handoff>,
     handoffs: mpsc::Receiver<Handoff>,
     /// Set at quit.
@@ -302,7 +301,7 @@ impl<'scope, 'env> Work<'scope, 'env> {
         }
     }
 
-    /// The sender of a terminal action's worker.
+    /// The sender for actions that require the input loop at dispatch.
     pub(super) fn ready(&self) -> mpsc::Sender<Handoff> {
         self.ready.clone()
     }

@@ -14,12 +14,15 @@ use ratatui_widgets::paragraph::Paragraph;
 use ratatui_widgets::table::TableState;
 
 use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
+use super::decorate;
 use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
+use super::observers::Observers;
+use super::plugins::PluginRegistry;
 use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
-use super::text::safe;
-use super::widgets::{draw_scrollbar, reserve_scrollbar};
+use super::text::one_line;
+use super::widgets::{clip, draw_scrollbar, reserve_scrollbar};
 use super::work::{Done, Outcome, Work, WorkKind, WorkerPorts};
 use super::workspace::{
     Poll, branch_label, cell, env_title, refresh_status, repo_table, spinner_frame,
@@ -32,6 +35,7 @@ use crate::status::{Probed, against_main};
 use crate::targets;
 use crate::trace::roots;
 
+mod contributions;
 mod panels;
 
 /// The commits of the graph drawn from `HEAD`.
@@ -427,11 +431,6 @@ fn styled(text: &str, style: Style) -> Span<'static> {
     Span::styled(one_line(text), style)
 }
 
-/// `text` as one drawn line: through `safe`, with the line feed it keeps escaped too.
-fn one_line(text: &str) -> String {
-    safe(text).replace('\n', "^J")
-}
-
 /// One graph line, each run of 7 to 40 characters of `[0-9a-f]` between word boundaries yellow.
 fn graph_line(line: &str) -> Line<'static> {
     let text = one_line(line);
@@ -538,6 +537,10 @@ pub(crate) struct WorktreeDetail {
     /// The visible detail may belong to the previous snapshot while it refreshes.
     fresh: bool,
     pending: Option<String>,
+    /// What this screen's own snapshot is observed to say.
+    observers: Observers,
+    /// Whether another screen is the active one, so that nothing is observed.
+    hidden: bool,
     /// The first graph line shown, kept across loads and clamped to the graph.
     scroll: usize,
     poll: Poll,
@@ -594,9 +597,17 @@ fn taken(pane: Pane, key: Key) -> bool {
 }
 
 impl WorktreeDetail {
-    pub(crate) fn new(id: u64, env: &str, repo: &str, launch: Arc<Workspace>) -> Self {
+    pub(crate) fn new(
+        id: u64,
+        env: &str,
+        repo: &str,
+        launch: Arc<Workspace>,
+        plugins: &PluginRegistry,
+    ) -> Self {
         Self {
             id,
+            observers: Observers::new(id, plugins),
+            hidden: false,
             env: env.to_owned(),
             launch,
             rows: Vec::new(),
@@ -621,6 +632,7 @@ impl WorktreeDetail {
 
     /// Starts a refresh, superseding one that runs.
     fn start_refresh(&mut self, work: &mut Work<'_, '_>, now: Duration) {
+        self.observers.withdraw(work);
         let launch = Arc::clone(&self.launch);
         work.request_service_refresh();
         let env = self.env.clone();
@@ -634,6 +646,19 @@ impl WorktreeDetail {
             },
         );
         self.poll.started(now);
+    }
+
+    /// Takes the environment snapshot shown as the one observed, and observes it unless the screen is hidden.
+    fn observe(&mut self, work: &mut Work<'_, '_>) {
+        let Some(header) = &self.header else {
+            return;
+        };
+        let snapshot = Snapshot {
+            workspace: &self.launch,
+            environments: std::slice::from_ref(header),
+        };
+        self.observers
+            .observe_snapshot(&snapshot, !self.hidden, work);
     }
 
     /// Starts the detail load of the focused repository, superseding one that runs.
@@ -706,6 +731,7 @@ impl WorktreeDetail {
         }
         self.header = Some(header);
         self.poll.finished(session.clock.monotonic());
+        self.observe(work);
         if load {
             self.load_detail(work);
         }
@@ -830,12 +856,17 @@ impl WorktreeDetail {
             String::new()
         };
         let available = usize::from(area.width).saturating_sub(6 + badge.width() + position.len());
+        // The environment's marks take what the title can spare, up to half.
+        let mut marks = Line::default();
+        decorate::append(&mut marks, self.observers.segments(&self.env, None));
+        clip(&mut marks, available / 2);
+        let available = available.saturating_sub(marks.width());
         let title = format!("{}{position}", self.title(available));
         let mut area = panels::section(
             frame,
             area,
             &title,
-            Some(badge),
+            std::iter::once(badge).chain(marks.spans),
             self.pane == Pane::Table,
             header,
         );
@@ -849,9 +880,20 @@ impl WorktreeDetail {
         } else if self.cursor >= self.table_offset + self.table_page {
             self.table_offset = self.cursor + 1 - self.table_page;
         }
+        let focused = self.pane == Pane::Table;
         let rows = self.rows.iter().map(|(repo, read)| Self::texts(repo, read));
-        let (widget, max) =
-            repo_table(area, &mut self.table_scroll, self.pane == Pane::Table, rows);
+        let (widget, max) = if self.observers.declared() {
+            let rows = rows
+                .zip(&self.rows)
+                .map(|(native, row)| {
+                    let marks = contributions::cell(&self.observers, &self.env, row);
+                    (native, marks)
+                })
+                .collect();
+            contributions::table(area, &mut self.table_scroll, focused, rows)
+        } else {
+            repo_table(area, &mut self.table_scroll, focused, rows)
+        };
         self.table_scroll_max = max;
         let mut state = TableState::default().with_offset(self.table_offset);
         if !self.rows.is_empty() {
@@ -903,6 +945,10 @@ impl WorktreeDetail {
 impl Screen for WorktreeDetail {
     fn id(&self) -> u64 {
         self.id
+    }
+
+    fn observers(&mut self) -> Option<&mut super::observers::Observers> {
+        Some(&mut self.observers)
     }
 
     fn kind(&self) -> ScreenKind {
@@ -968,42 +1014,45 @@ impl Screen for WorktreeDetail {
         let [table, area] =
             Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
         self.draw_table(frame, table, session.badges.get(&self.env).span());
-        if let Some(detail) = &self.detail
-            && Some(&detail.name) == self.focused.as_ref()
-        {
-            self.graph_page =
-                panels::draw(frame, area, detail, &mut self.scroll, Some(self.pane), None);
-        } else {
-            let name = self.focused.as_deref().unwrap_or_default();
-            let mut preview = RepoDetail::empty(name, "");
-            let dirty = match self.rows.get(self.cursor) {
-                Some((repo, Read::Ok(probed))) if repo == name => {
-                    let row = &probed.row;
-                    preview.branch.clone_from(&row.branch);
-                    preview.upstream.clone_from(&row.upstream);
-                    preview.tracking = row
-                        .tracking_ref_present
-                        .then_some((row.tracking_ahead, row.tracking_behind));
-                    preview.main_branch.clone_from(&row.main_branch);
-                    preview.ahead = row.ahead;
-                    preview.behind = row.behind;
-                    Some(usize::try_from(row.dirty).unwrap_or(usize::MAX))
-                }
-                _ => None,
-            };
-            let partial = panels::Partial {
-                dirty,
-                spinner: self.waiting().then(|| spinner_frame(Duration::ZERO, now)),
-            };
-            self.graph_page = panels::draw(
-                frame,
-                area,
-                &preview,
-                &mut self.scroll,
-                Some(self.pane),
-                Some(partial),
-            );
-        }
+        let observed =
+            contributions::paragraphs(&self.observers, &self.env, self.rows.get(self.cursor));
+        let name = self.focused.as_deref().unwrap_or_default();
+        let mut preview = RepoDetail::empty(name, "");
+        let (detail, partial) = match &self.detail {
+            Some(detail) if Some(&detail.name) == self.focused.as_ref() => (detail, None),
+            _ => {
+                let dirty = match self.rows.get(self.cursor) {
+                    Some((repo, Read::Ok(probed))) if repo == name => {
+                        let row = &probed.row;
+                        preview.branch.clone_from(&row.branch);
+                        preview.upstream.clone_from(&row.upstream);
+                        preview.tracking = row
+                            .tracking_ref_present
+                            .then_some((row.tracking_ahead, row.tracking_behind));
+                        preview.main_branch.clone_from(&row.main_branch);
+                        preview.ahead = row.ahead;
+                        preview.behind = row.behind;
+                        Some(usize::try_from(row.dirty).unwrap_or(usize::MAX))
+                    }
+                    _ => None,
+                };
+                let partial = panels::Partial {
+                    dirty,
+                    spinner: self.waiting().then(|| spinner_frame(Duration::ZERO, now)),
+                };
+                (&preview, Some(partial))
+            }
+        };
+        let below = panels::upper(frame, area, detail, partial);
+        let below = contributions::draw(frame, below, &observed, &self.observers);
+        self.graph_page = panels::history(
+            frame,
+            below,
+            detail,
+            &mut self.scroll,
+            Some(self.pane),
+            partial,
+        );
     }
 
     fn on_action(
@@ -1110,6 +1159,9 @@ impl Screen for WorktreeDetail {
             Outcome::Environment(state, failures) => {
                 self.refreshed((state, failures), session, work);
             }
+            Outcome::Observed(observed) => {
+                self.observers.apply_result(*observed, session, work);
+            }
             Outcome::RepoDetail { repo, read } if self.pending.as_ref() == Some(&repo) => {
                 self.pending = None;
                 match read {
@@ -1138,6 +1190,19 @@ impl Screen for WorktreeDetail {
             other => other.dropped(session),
         }
         Transition::Stay
+    }
+
+    fn hidden(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        if !std::mem::replace(&mut self.hidden, true) {
+            self.observers.withdraw(work);
+        }
+    }
+
+    fn shown(&mut self, _: Duration, work: &mut Work<'_, '_>) {
+        // A running refresh observes when it is accepted.
+        if std::mem::replace(&mut self.hidden, false) && self.poll.running_since.is_none() {
+            self.observe(work);
+        }
     }
 
     fn on_tick(

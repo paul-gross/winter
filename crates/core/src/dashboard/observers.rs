@@ -1,8 +1,8 @@
 //! The observer lifecycle of one screen instance: what each enabled observer said of each subject of the snapshot
 //! the screen accepted, and which batch of its run is next.
 //!
-//! The lifecycle here is pure data: it starts nothing and draws nothing. [`chunk`] is the read worker that runs an
-//! observer's program for one batch. Each observer has one run at a time, numbered by a
+//! The lifecycle here is pure data: it starts nothing and draws nothing. [`series`] drives it through the scheduler,
+//! and [`chunk`] is the read worker that runs an observer's program for one batch. Each observer has one run at a time, numbered by a
 //! generation; a result of another generation changes nothing. A result is kept by the logical identity of its
 //! subject, so it survives whatever moves the subject on screen and is dropped once the subject reads differently.
 
@@ -19,6 +19,9 @@ use super::text::safe;
 use super::work::ReadKey;
 
 pub(super) mod chunk;
+mod presentation;
+mod series;
+pub(crate) use presentation::Permission;
 
 #[cfg(test)]
 mod tests;
@@ -34,8 +37,9 @@ pub(crate) enum State {
     },
     /// Nothing to show, and nothing wrong.
     Empty,
-    /// The observation failed, or its subject is too large to send.
-    Failed,
+    /// The observation failed, or its subject is too large to send. Holds the reason the observer gave, if it
+    /// gave one.
+    Failed(Option<String>),
     /// The subject could not be read, so it was not asked about.
     Unavailable,
 }
@@ -45,7 +49,7 @@ impl State {
         let prior = match std::mem::replace(self, Self::Waiting { prior: None }) {
             Self::Spans { spans, .. } => Some(spans),
             Self::Waiting { prior } => prior,
-            Self::Empty | Self::Failed | Self::Unavailable => None,
+            Self::Empty | Self::Failed(_) | Self::Unavailable => None,
         };
         *self = Self::Waiting { prior };
     }
@@ -128,6 +132,7 @@ struct Entry {
     /// `None` when the snapshot could not name the subject.
     subject: Option<Subject>,
     state: State,
+    shown: presentation::Shown,
 }
 
 /// One observer's run over the accepted snapshot.
@@ -147,6 +152,7 @@ impl Run {
         self.generation += 1;
         self.remaining.clear();
         for entry in &mut self.entries {
+            entry.shown.clear();
             entry.state.wait();
         }
     }
@@ -166,6 +172,7 @@ impl Run {
             .iter_mut()
             .find(|entry| entry.subject.as_ref() == Some(subject))
         {
+            entry.shown.clear();
             entry.state = state;
         }
     }
@@ -175,6 +182,7 @@ impl Run {
 pub(crate) struct Observers {
     registry: Arc<PluginRegistry>,
     runs: Vec<Run>,
+    frame: presentation::Presentation,
 }
 
 impl Observers {
@@ -204,6 +212,7 @@ impl Observers {
         Self {
             registry: Arc::new(registry.clone()),
             runs,
+            frame: Default::default(),
         }
     }
 
@@ -233,7 +242,7 @@ impl Observers {
             for subject in subjects.present {
                 let state = match &plan {
                     None => State::Unavailable,
-                    Some(plan) if plan.oversized.contains(&subject) => State::Failed,
+                    Some(plan) if plan.oversized.contains(&subject) => State::Failed(None),
                     Some(_) => before
                         .iter()
                         .position(|entry| entry.subject.as_ref() == Some(&subject))
@@ -242,6 +251,7 @@ impl Observers {
                         }),
                 };
                 run.entries.push(Entry {
+                    shown: Default::default(),
                     place: Place::of(&subject),
                     subject: Some(subject),
                     state,
@@ -249,6 +259,7 @@ impl Observers {
             }
             run.entries
                 .extend(subjects.unavailable.into_iter().map(|refused| Entry {
+                    shown: Default::default(),
                     place: Place {
                         scope: refused.scope,
                         environment: refused.environment,
@@ -278,10 +289,12 @@ impl Observers {
                     let state = match outcome {
                         ItemOutcome::Spans { spans, target } => State::Spans { spans, target },
                         ItemOutcome::Empty => State::Empty,
-                        ItemOutcome::Reported(_)
-                        | ItemOutcome::Missing
-                        | ItemOutcome::Duplicate
-                        | ItemOutcome::Malformed => State::Failed,
+                        ItemOutcome::Reported(reason) => {
+                            State::Failed(Some(reason).filter(|reason| !reason.is_empty()))
+                        }
+                        ItemOutcome::Missing | ItemOutcome::Duplicate | ItemOutcome::Malformed => {
+                            State::Failed(None)
+                        }
                     };
                     run.set(&subject, state);
                 }
@@ -289,7 +302,7 @@ impl Observers {
             }
             Err(error) => {
                 for subject in &observed.subjects {
-                    run.set(subject, State::Failed);
+                    run.set(subject, State::Failed(None));
                 }
                 Some(Failure {
                     location: format!(
@@ -314,28 +327,39 @@ impl Observers {
         !self.runs.is_empty()
     }
 
-    /// What each observer says at a place of the overview, as (owner id, state) in drawing order: the header of
+    /// What each observer says at a place of the snapshot, as (owner id, state) in drawing order: the header of
     /// `environment` without a repository, otherwise the worktree of `repository` in it. An observer with no
     /// subject there is left out.
+    #[cfg(test)]
     pub(crate) fn marks<'a>(
         &'a self,
         environment: &'a str,
         repository: Option<&'a str>,
     ) -> impl Iterator<Item = (&'a str, &'a State)> {
+        self.at(environment, repository)
+            .map(|(_, owner, entry)| (owner, &entry.state))
+    }
+
+    fn at<'a>(
+        &'a self,
+        environment: &'a str,
+        repository: Option<&'a str>,
+    ) -> impl Iterator<Item = ((usize, usize), &'a str, &'a Entry)> {
         let scope = match repository {
             Some(_) => Scope::Worktree,
             None => Scope::Environment,
         };
-        self.runs.iter().filter_map(move |run| {
+        self.runs.iter().enumerate().filter_map(move |(r, run)| {
             run.entries
                 .iter()
-                .find(|entry| {
+                .enumerate()
+                .find(|(_, entry)| {
                     let place = &entry.place;
                     place.scope == scope
                         && place.environment == environment
                         && (place.repository.is_none() || place.repository.as_deref() == repository)
                 })
-                .map(|entry| (run.owner.as_str(), &entry.state))
+                .map(move |(e, entry)| ((r, e), run.owner.as_str(), entry))
         })
     }
 }

@@ -428,6 +428,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What happened outside the dashboard, in order.
 #[derive(Default)]
 struct Events {
+    /// Input arriving just before the next nonblocking dispatch poll.
+    pending_input: Mutex<VecDeque<TerminalEvent>>,
+    smaller_viewport: AtomicBool,
+    branch_changed: AtomicBool,
+    checkout_at_viewport_check: AtomicBool,
+    reply_for: Option<fn(&Exchange<'_>) -> Vec<u8>>,
+    hold_action: bool,
     noted: Mutex<Vec<String>>,
     started: Mutex<Vec<Program>>,
     /// Every exchange a plugin program was handed, in order.
@@ -558,7 +565,9 @@ impl RunPrograms for Git<'_> {
             remove: exchange.remove.iter().map(|name| text(name)).collect(),
         });
         let mut outcome = self.answer;
-        if self.hold_exchange {
+        if self.hold_exchange
+            || (self.events.hold_action && exchange.args.iter().any(|arg| *arg == "open.sh"))
+        {
             self.gate.pass();
             if (exchange.cancel)() {
                 self.events.note("exchange cancelled");
@@ -568,7 +577,9 @@ impl RunPrograms for Git<'_> {
         Exchanged {
             outcome,
             reply: if outcome == crate::programs::Outcome::Success {
-                self.reply.to_vec()
+                self.events
+                    .reply_for
+                    .map_or_else(|| self.reply.to_vec(), |reply| reply(exchange))
             } else {
                 Vec::new()
             },
@@ -650,6 +661,9 @@ impl RunPrograms for Git<'_> {
             && call.cwd == Path::new("/ws/alpha/api")
             && args.first().is_some_and(|arg| arg == "status");
         let output = match args.first().map(String::as_str) {
+            Some("status") if self.events.branch_changed.load(Ordering::SeqCst) => {
+                "# branch.oid def\0# branch.head other\0"
+            }
             Some("status") => {
                 "# branch.oid abc\0# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +0 -0\0"
             }
@@ -671,6 +685,7 @@ impl RunPrograms for Git<'_> {
 
 /// One step of a terminal's script.
 enum Step<'r> {
+    Resize,
     Key(Key),
     /// Waits, without time passing, until the screen holds the text.
     Wait(&'static str),
@@ -779,6 +794,9 @@ fn text(buffer: &Buffer) -> String {
 
 impl Terminal for Scripted<'_, '_> {
     fn size(&self) -> io::Result<Size> {
+        if self.opener.events.smaller_viewport.load(Ordering::SeqCst) {
+            return Ok(Size { width: 36, ..SIZE });
+        }
         self.inner.size()
     }
 
@@ -812,6 +830,22 @@ impl Terminal for Scripted<'_, '_> {
     }
 
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
+        if timeout.is_zero() {
+            // This poll is inside dispatch, after worker preflight and before
+            // the UI consumes the permission. No refresh or resize is involved.
+            if self
+                .opener
+                .events
+                .checkout_at_viewport_check
+                .swap(false, Ordering::SeqCst)
+            {
+                self.opener
+                    .events
+                    .branch_changed
+                    .store(true, Ordering::SeqCst);
+            }
+            return Ok(locked(&self.opener.events.pending_input).pop_front());
+        }
         locked(&self.opener.seen).timeouts.push(timeout);
         let mut script = locked(&self.opener.script);
         loop {
@@ -819,6 +853,7 @@ impl Terminal for Scripted<'_, '_> {
                 return Err(io::Error::other("the script ran out"));
             };
             match step {
+                Step::Resize => return Ok(Some(TerminalEvent::Resize)),
                 Step::Key(key) => return Ok(Some(TerminalEvent::Key(key))),
                 Step::Wait(wanted) => {
                     if !locked(&self.opener.seen).screen.contains(wanted) {

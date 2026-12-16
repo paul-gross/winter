@@ -15,12 +15,14 @@ use time::UtcOffset;
 use super::*;
 use crate::config_load;
 use crate::dashboard::history::History;
+use crate::dashboard::observation_fixtures::{Observer, OnStack, homes};
+use crate::dashboard::plugins::resolve_plugins;
 use crate::dashboard::work::{SharedPorts, Ticket};
 use crate::dashboard::{Clock, Notices};
 use crate::files::{MemoryFiles, SessionFiles, WriteFiles};
 use crate::logging::{Level, Log};
 use crate::process::ProcessEnv;
-use crate::programs::{Call, Exit, Finished, RunPrograms};
+use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, RunPrograms};
 use crate::services::host::MemoryHost;
 use crate::trace::NoTrace;
 
@@ -29,6 +31,9 @@ const CONFIG: &str = "main_branch = \"main\"\n\n\
     [[project_repository]]\nname = \"web\"\n\n\
     [[project_repository]]\nname = \"docs\"\n";
 const ENV: &str = "alpha";
+
+#[path = "worktree_observation_tests.rs"]
+mod observation_tests;
 const WAIT_TURNS: usize = 2_000;
 const WAIT_TURN: Duration = Duration::from_millis(5);
 
@@ -83,6 +88,7 @@ struct Script {
     cwds: Mutex<Vec<PathBuf>>,
     rule: Box<Rule>,
     latch: Option<Arc<Latch>>,
+    observer: Observer,
 }
 
 impl Script {
@@ -95,6 +101,7 @@ impl Script {
             cwds: Mutex::default(),
             rule: Box::new(rule),
             latch: None,
+            observer: Observer::default(),
         }
     }
 
@@ -146,6 +153,10 @@ impl RunPrograms for Script {
             Some("log") => finished("a subject\n"),
             _ => finished(""),
         })
+    }
+
+    fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
+        self.observer.exchange(exchange)
     }
 }
 
@@ -217,55 +228,28 @@ impl Rig {
     }
 
     fn session(&self) -> Session<'_> {
+        let launch = self.launch();
         Session {
+            plugins: resolve_plugins(&self.files, &homes(), &launch),
             badges: Default::default(),
             init: Default::default(),
             title: "Winter Dashboard".to_owned(),
-            launch: self.launch(),
+            launch,
             history: History::default(),
             notices: Notices::default(),
-            plugins: crate::dashboard::plugins::PluginRegistry::empty(),
             plugin_bindings: Default::default(),
             clock: Clock::new(&self.host, UtcOffset::UTC),
         }
     }
 
     fn screen(&self, repo: &str) -> WorktreeDetail {
-        WorktreeDetail::new(500, ENV, repo, Arc::new(self.launch()))
-    }
-}
-
-/// A screen of the stack that only holds an id.
-struct Held(u64);
-
-impl Screen for Held {
-    fn id(&self) -> u64 {
-        self.0
-    }
-    fn kind(&self) -> ScreenKind {
-        ScreenKind::Worktree
-    }
-    fn render(&mut self, _: &mut Frame<'_>, _: &Session<'_>) {}
-    fn on_action(&mut self, _: ActionId, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn on_key(&mut self, _: Key, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Option<Transition> {
-        None
-    }
-    fn takes(&self, _: Key) -> bool {
-        false
-    }
-    fn handles(&self, _: ActionId) -> bool {
-        false
-    }
-    fn on_done(&mut self, _: Done, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn on_tick(&mut self, _: Duration, _: &mut Session<'_>, _: &mut Work<'_, '_>) -> Transition {
-        Transition::Stay
-    }
-    fn own_footer(&self) -> Vec<(Key, String, &'static str)> {
-        Vec::new()
+        WorktreeDetail::new(
+            500,
+            ENV,
+            repo,
+            Arc::new(self.launch()),
+            &self.session().plugins,
+        )
     }
 }
 
@@ -408,7 +392,7 @@ fn run<R>(rig: &Rig, repo: &str, body: impl FnOnce(&mut Run<'_, '_, '_>) -> R) -
             rig.shared(),
         );
         let screen = rig.screen(repo);
-        let stack: Vec<Box<dyn Screen>> = vec![Box::new(Held(screen.id()))];
+        let stack: Vec<Box<dyn Screen>> = vec![Box::new(OnStack(screen.id()))];
         let mut run = Run {
             screen,
             session: rig.session(),

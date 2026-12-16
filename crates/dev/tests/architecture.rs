@@ -78,6 +78,46 @@ fn the_package_graph_is_the_one_the_layout_lists() {
     violations.extend(architecture::edges(&packages));
     violations.extend(architecture::unpublished(&packages));
     assert_none("package graph", &violations);
+    let executables: Vec<_> = metadata
+        .workspace_packages()
+        .iter()
+        .flat_map(|p| {
+            p.targets
+                .iter()
+                .filter(|t| t.kind.iter().any(|k| k == &cargo_metadata::TargetKind::Bin))
+                .map(move |t| (p.name.as_str(), t.name.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        executables,
+        [
+            (architecture::CLI, architecture::CLI),
+            (architecture::DEV, "winter-workspace-dev")
+        ]
+    );
+}
+
+#[test]
+fn release_manifests_declare_the_static_component() {
+    let root = read("Cargo.toml");
+    let files = [
+        (architecture::CLI, read("crates/cli/Cargo.toml")),
+        (architecture::CORE, read("crates/core/Cargo.toml")),
+        (architecture::DEV, read("crates/dev/Cargo.toml")),
+        (
+            architecture::TEST_SUPPORT,
+            read("crates/test-support/Cargo.toml"),
+        ),
+    ];
+    let manifests: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    let component = read("component.toml");
+    assert_eq!(
+        architecture::release_declaration(&root, &manifests, &component),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -116,15 +156,19 @@ fn the_binary_sources_start_wait_on_and_signal_no_child() {
 }
 
 #[test]
-fn pushes_and_pull_requests_run_the_full_gate_and_notes_without_publishing_credentials() {
+fn pushes_and_pull_requests_run_read_only_gates_notes_and_notices() {
     let workflow = read(".github/workflows/check.yml");
 
     assert_none("workflow", &architecture::workflow(&workflow));
     assert!(!workflow.to_ascii_lowercase().contains("secrets"));
-    // Pin the job around the checked steps: no extra permissions, secret inputs or job filters.
+    assert!(workflow.contains("      - run: cargo dev gate full\n      - run: cargo dev notes check\n        if: ${{ !cancelled() }}\n"));
     let envelope: Vec<_> = workflow
         .lines()
-        .filter(|line| !line.starts_with("      - run: ") && !line.starts_with("      - uses: "))
+        .filter(|line| {
+            !line.starts_with("      - run: ")
+                && !line.starts_with("      - uses: ")
+                && !line.trim_start().starts_with('#')
+        })
         .collect();
     assert_eq!(
         envelope,
@@ -139,10 +183,13 @@ fn pushes_and_pull_requests_run_the_full_gate_and_notes_without_publishing_crede
             "    timeout-minutes: 60",
             "    steps:",
             "        if: ${{ !cancelled() }}",
+            "  notices:",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 30",
+            "    steps:",
+            "        with:",
+            "          persist-credentials: false",
         ]
-    );
-    assert!(
-        workflow.ends_with("      - run: cargo dev notes check\n        if: ${{ !cancelled() }}\n")
     );
 }
 
@@ -258,15 +305,17 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
 fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() {
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
     assert!(!methods.is_empty(), "{MATRIX} declares no manual method");
-    assert!(methods.iter().any(|(id, _)| id == "workspace:manual-gates"));
 
+    assert!(methods.iter().any(|(id, _)| id == "workspace:manual-gates"));
     for (id, text) in &methods {
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
         let place = match id.as_str() {
             "workspace:manual" => "fresh directory under the system temporary directory",
-            "workspace:manual-gates" => "scratch copy of the checkout",
+            "workspace:manual-gates" => {
+                "scratch copy of the checkout in a fresh directory under the system temporary directory"
+            }
             _ => "scratch workspace of `workspace:manual`",
         };
         assert!(

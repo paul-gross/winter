@@ -33,6 +33,11 @@ pub(crate) fn safe(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `text` as one drawn line: through [`safe`], with the line feed it keeps escaped too.
+pub(crate) fn one_line(text: &str) -> String {
+    safe(text).replace('\n', "^J")
+}
+
 fn needs_escape(c: char) -> bool {
     c == '\t' || (c.is_control() && c != '\n')
 }

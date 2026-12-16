@@ -253,7 +253,6 @@ pub(crate) struct Span {
 pub(crate) struct Target(Map<String, Value>);
 
 impl Target {
-    #[allow(dead_code, reason = "action dispatch reads the target")]
     pub(crate) fn object(&self) -> &Map<String, Value> {
         &self.0
     }
@@ -276,7 +275,7 @@ pub(crate) enum ItemOutcome {
     /// Nothing to show, and nothing wrong.
     Empty,
     /// The observer said it could not observe this subject.
-    Reported(#[allow(dead_code, reason = "worktree detail shows the reason")] String),
+    Reported(String),
     /// The reply has no result for this ref.
     Missing,
     /// The reply has more than one result for this ref.

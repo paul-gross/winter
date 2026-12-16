@@ -2,6 +2,7 @@
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use semver::Version;
+use sentencex::languages::{English, Language};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -304,6 +305,8 @@ impl Description {
     }
 }
 
+const ENGLISH: English = English {};
+
 fn sentence_count(paragraph: &str) -> usize {
     let mut sentences = 0;
     let mut unfinished = false;
@@ -311,8 +314,15 @@ fn sentence_count(paragraph: &str) -> usize {
     while let Some(word) = words.next() {
         let word = word.trim_end_matches(['"', '\'', '”', '’', ')', ']']);
         unfinished |= word.contains(char::is_alphanumeric);
-        if dotted_initials(word) && continues_abbreviation(words.clone()) {
-            continue;
+        if let Some(stem) = word.strip_suffix('.') {
+            // Use English abbreviation and sentence-starter data rather than a
+            // local list of titles. Single letters can be arguments ("accepts A.").
+            let initials = dotted_initials(word);
+            if (initials || (stem.len() > 1 && ENGLISH.is_abbreviation_for(stem, ".")))
+                && continues_abbreviation(words.clone(), initials)
+            {
+                continue;
+            }
         }
         if unfinished && word.ends_with(['.', '!', '?']) {
             sentences += 1;
@@ -325,11 +335,17 @@ fn sentence_count(paragraph: &str) -> usize {
 // After initials, a capital followed by lowercase text may still be a noun phrase
 // ("U.S. English locale names"). Look for a new clause, not just a change in case.
 // Paragraph boundaries are handled separately and never depend on these hints.
-fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>) -> bool {
+fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: bool) -> bool {
     let Some(next) = rest.next() else {
         return false;
     };
     let next = next.trim_start_matches(['"', '\'', '“', '‘', '(']);
+    if ENGLISH.next_word_is_sentence_starter(next) || next.starts_with('\u{fffc}') {
+        return false;
+    }
+    if !initials {
+        return true;
+    }
     if !next.starts_with(char::is_uppercase) {
         return next.starts_with(char::is_lowercase);
     }
@@ -342,12 +358,8 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>) -> bool {
     if following.starts_with(char::is_uppercase) {
         return true;
     }
-    // A determiner or pronoun starts a new clause; a noun followed by an
-    // auxiliary or a third-person verb does too ("Configuration is ...").
-    let subject = matches!(
-        next,
-        "A" | "An" | "The" | "It" | "They" | "We" | "You" | "This" | "That" | "These" | "Those"
-    );
+    // A noun followed by an auxiliary or a third-person verb can start
+    // a clause even without a conventional opener ("Configuration is ...").
     let verb = following.trim_end_matches(['.', '?', '!']);
     let auxiliary = |word: &str| {
         matches!(
@@ -377,7 +389,7 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>) -> bool {
     // settings are ..."). Do not infer a verb from the suffix alone there.
     let predicate = auxiliary(verb)
         || (following.ends_with('s') && rest.next().is_some_and(|word| !auxiliary(word)));
-    !(subject || predicate)
+    !predicate
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -451,9 +463,26 @@ fn user_name(word: &str) -> bool {
         || name
             .strip_prefix('-')
             .is_some_and(|flag| flag.len() == 1 && flag.starts_with(char::is_alphabetic))
-        || name
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.starts_with(char::is_alphabetic))
+        || file_name(name)
+}
+
+// Bare DNS names and filenames overlap. Prefer a known public suffix as a
+// hostname, except for common source extensions that also happen to be TLDs.
+fn file_name(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if !ext.starts_with(char::is_alphabetic) || name.contains('@') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    stem.is_empty()
+        || name.contains('/')
+        || matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "md" | "rs" | "sh" | "py" | "js" | "ts" | "go" | "java" | "zip"
+        )
+        || !psl::suffix(lower.as_bytes()).is_some_and(|suffix| suffix.is_known())
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
@@ -462,9 +491,15 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
     let mut sections = Vec::new();
     let mut open = false;
     let mut code_block = false;
+    let mut images = 0;
     let mut containers = 0usize;
     for (event, range) in Parser::new(markdown).into_offset_iter() {
         match event {
+            // The parser emits alt text (including inline code) as ordinary
+            // events. It describes the image, not the change or upgrade.
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images -= 1,
+            _ if images > 0 => continue,
             Event::Start(Tag::BlockQuote(_) | Tag::List(_)) => containers += 1,
             Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_)) => {
                 containers = containers.saturating_sub(1);
@@ -710,6 +745,9 @@ mod tests {
     #[test]
     fn dotted_initials_can_continue_a_name_or_end_a_sentence() {
         for body in [
+            "`winter` now recognizes Dr. Smith in profile names. Existing names still work. Exit codes stay the same.",
+            "`winter` accepts Prof. Jones in profile names. Existing names still work. Exit codes stay the same.",
+            "`winter` supports the U.S. All data remains available. Old profiles still work.",
             "`winter` now recognizes U.S. English locale names. It preserves existing overrides. It reports unsupported locales.",
             "`winter` reads U.K. English configuration files. It validates entries. It reports errors.",
             "`winter` supports U.S. English locales. It validates entries. It reports errors.",
@@ -724,6 +762,48 @@ mod tests {
                 run(&[(PENDING, &fourth)], 1),
                 format!("notes: {PENDING}: description must be one to three sentences\n")
             );
+        }
+    }
+
+    #[test]
+    fn hostnames_are_not_files_and_image_descriptions_are_not_instructions() {
+        for host in [
+            "example.com",
+            "api.example.co.uk",
+            "`example.org`",
+            "EXAMPLE.NET",
+        ] {
+            let note = format!(
+                "---\nkind: changed\n---\nThe service is faster for users in {host}. Results stay the same."
+            );
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: description must name a command, flag or file\n")
+            );
+        }
+        for file in [
+            "config.toml",
+            "README.md",
+            "lib.rs",
+            "check.sh",
+            "./example.com",
+        ] {
+            let note = format!("---\nkind: changed\n---\nThe service reads {file}.");
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+        }
+        for image in [
+            "![TODO](placeholder.png)",
+            "![`winter` **example**](example.png)",
+        ] {
+            let note = format!(
+                "---\nkind: removed\n---\n`winter` no longer supports legacy profiles.\n\n## Upgrade\n\n{image}"
+            );
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: empty `## Upgrade` section\n")
+            );
+            let instructions = format!("{note}\n\nConvert legacy profiles to the new format.");
+            assert_eq!(run(&[(PENDING, &instructions)], 0), "");
         }
     }
 

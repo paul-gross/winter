@@ -1,14 +1,15 @@
 //! Shared dashboard presentation primitives. Screen models own their selection and viewport state.
 
 use ratatui_core::buffer::Buffer;
-use ratatui_core::layout::Rect;
+use ratatui_core::layout::{Constraint, Rect};
 use ratatui_core::style::{Modifier, Style};
 use ratatui_core::terminal::Frame;
-use ratatui_core::text::{Line, Span};
+use ratatui_core::text::{Line, Span, Text};
 use ratatui_widgets::block::Block;
 use ratatui_widgets::borders::{BorderType, Borders};
 use ratatui_widgets::paragraph::{Paragraph, Wrap};
 use ratatui_widgets::scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui_widgets::table::{Cell, Row, Table};
 
 pub(super) fn content_rail(frame: &mut Frame<'_>, area: Rect, focused: bool) -> Rect {
     let rail = Block::new()
@@ -24,16 +25,22 @@ pub(super) fn content_rail(frame: &mut Frame<'_>, area: Rect, focused: bool) -> 
     inner
 }
 
-pub(super) fn heading<'a>(title: &'a str, suffix: Option<Span<'a>>, focused: bool) -> Line<'a> {
+pub(super) fn heading<'a>(
+    title: &'a str,
+    suffix: impl IntoIterator<Item = Span<'a>>,
+    focused: bool,
+) -> Line<'a> {
     let (marker, style) = if focused {
         ("› ", super::PALETTE.accent())
     } else {
         ("  ", super::PALETTE.section())
     };
     let mut line = Line::from(vec![Span::raw(marker), Span::raw(title)]).style(style);
-    if let Some(suffix) = suffix {
-        line.push_span("  ");
-        line.push_span(suffix);
+    for (index, span) in suffix.into_iter().enumerate() {
+        if index == 0 {
+            line.push_span("  ");
+        }
+        line.push_span(span);
     }
     line.push_span("  ");
     line.centered()
@@ -152,6 +159,75 @@ pub(super) fn paint_columns(frame: &mut Frame<'_>, area: Rect, source: &Buffer, 
             frame.buffer_mut()[(area.x + x, area.y + y)] = cell;
         }
     }
+}
+
+// Reserve the final space even when the text would otherwise fill the cell.
+pub(super) fn padded(content: impl Into<Text<'static>>, width: u16) -> Cell<'static> {
+    let mut text = content.into();
+    let limit = usize::from(width.saturating_sub(2));
+    for line in &mut text.lines {
+        if line.width() > limit {
+            let mut remaining = limit;
+            let mut spans = Vec::new();
+            for grapheme in line.styled_graphemes(Style::new()) {
+                let size = Span::raw(grapheme.symbol).width();
+                if size > remaining {
+                    break;
+                }
+                remaining -= size;
+                spans.push(Span::styled(grapheme.symbol.to_owned(), grapheme.style));
+            }
+            line.spans = spans;
+        }
+        line.spans.insert(0, Span::raw(" "));
+    }
+    Cell::from(text)
+}
+
+/// A table of the columns given that scrolls by whole columns, the last width a scroll threshold and not a cap. A line
+/// of the `clipped` column too wide for it ends in `…`.
+pub(super) fn columns_table(
+    area: Rect,
+    start: &mut usize,
+    focused: bool,
+    labels: &[&'static str],
+    mut widths: Vec<u16>,
+    clipped: Option<usize>,
+    rows: impl Iterator<Item = Vec<Line<'static>>>,
+) -> (Table<'static>, usize) {
+    let last = widths.len() - 1;
+    let max = (0..widths.len())
+        .find(|&i| widths[i..].iter().sum::<u16>() <= area.width)
+        .unwrap_or(last);
+    *start = (*start).min(max);
+    let first = *start;
+    let mut remaining = area.width;
+    for width in &mut widths[first..last] {
+        *width = (*width).min(remaining);
+        remaining -= *width;
+    }
+    widths[last] = remaining;
+    let row = |lines: Vec<Line<'static>>| {
+        Row::new(lines.into_iter().zip(&widths).enumerate().skip(first).map(
+            |(column, (mut line, &width))| {
+                if Some(column) == clipped {
+                    clip(&mut line, usize::from(width.saturating_sub(2)));
+                }
+                padded(line, width)
+            },
+        ))
+    };
+    let mut table = Table::new(
+        rows.map(row),
+        widths.iter().skip(first).copied().map(Constraint::Length),
+    )
+    .column_spacing(0)
+    .row_highlight_style(super::PALETTE.selection_style(focused));
+    if area.height > 1 {
+        let labels = labels.iter().map(|&label| Line::from(label)).collect();
+        table = table.header(row(labels).style(super::PALETTE.columns()));
+    }
+    (table, max)
 }
 
 #[cfg(test)]

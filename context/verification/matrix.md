@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package edges, library rules, context, aliases, read-only CI and scratch change notes.                           |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives. |
 | `workspace:notes`             | `cargo dev notes check`                          | Committed note layout, ids, fields, descriptions, upgrade instructions and released changelog sections.           |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
@@ -24,31 +24,27 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 
 `workspace:architecture` drives the dispatcher on scratch trees. Valid pending and released notes pass unchanged.
 Duplicate ids, misplaced files, invalid fields, descriptions missing a command, flag or file or exceeding three
-sentences, missing upgrade text and absent stable sections each give
-the path and rule. The workflow check requires both the full gate and note validation on pushes and pull requests
+sentences, missing upgrade text and absent stable sections each give the path and rule. Fixtures distinguish
+abbreviations from sentence endings, filenames from hostnames and instructions from image alt text.
+The workflow check requires both the full gate and note validation on pushes and pull requests
 with read-only permissions and no publishing credentials.
+
+`workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
+`winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
+holding a stand-in `winter-workspace`. Both official installs and fork rehearsals pass; a failed, cached or misreported
+install, a wrong home, a write to the ordinary cache, an invalid manifest or a different build with the same version
+stops before any launch; a cache miss, wrong help or version, missing context or provider, changed selection, new user
+default or warning fails. Every case asserts the launcher saw only the probe's homes, `PATH` and locale, and that the
+scratch tree is gone. No test installs a real binary; only the release workflow runs the probe on published packages.
+
+A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
+what no test can reach: watching the binary run against real programs and a real terminal.
 
 ## Manual testing
 
-Manual methods that drive the built binary use a scratch workspace. The built-binary rule of
-[AGENTS.md](../../AGENTS.md) decides where it may run; the setup of `workspace:manual` is the baseline the others build
-on.
-
-### `workspace:manual-gates`
-
-**Setup.** In a scratch copy of the checkout under a temporary directory outside any workspace, bootstrap and
-start from a clean git status. Inject one fault at a time, undoing it before the next. For the first four, edit a
-library source and run `cargo dev gate slice`. Keep all but the first edit formatted.
-
-- Mis-indent a line: exit 1, `failed: fmt`.
-- Add an unused binding: exit 1, `failed: clippy` (compiler warning).
-- Add `let _x = 1u8.clone();`: exit 1, `failed: clippy` (Clippy warning).
-- Add a unit test with `assert_eq!(std::process::id(), 0);`: exit 1, `failed: test` alone.
-- Create an empty `scenarios/x-y/z/`: `cargo scenarios` exits 1 naming the directory, `cargo dev gate full`
-  exits 1 with `failed: scenarios`, and `cargo dev gate slice` exits 0.
-
-**Success.** Each exit and summary matches, every later step still runs, and `git status` shows only the injected
-edit (nothing for the empty directory).
+Every manual method but `workspace:manual-gates`, which runs the gates in a scratch copy of the checkout, drives the
+built binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
+run; the setup of `workspace:manual` is the baseline the others build on.
 
 ### `workspace:manual`
 
@@ -83,30 +79,30 @@ run's process group survives. Started with SIGINT ignored, the binary does not r
 ### `workspace:manual-dashboard`
 
 Use `dashboard` on a real terminal. Use it when changing the dashboard's session loop, screens, keys, footer, keymap,
-plugin sources, grants, the plugin inventory or plugin keys, plugin observers, the terminal handoff of a `terminal` plugin action
-(`crates/core/src/dashboard/action.rs`, the program adapter's terminal launch), `crates/cli/src/terminal.rs`, or the
-dashboard topic. Its unit tests drive the loop over a scripted terminal; only a real one shows rendering, raw mode, the
-foreground group, and the terminal being restored.
+plugin sources, grants, the plugin inventory or plugin keys, plugin observers, the terminal handoff of a `terminal`
+plugin action (`crates/core/src/dashboard/action.rs`, the program adapter's terminal launch),
+`crates/cli/src/terminal.rs`, or the dashboard topic. Its unit tests drive the loop over a scripted terminal; only a
+real one shows rendering, raw mode, the foreground group, and the terminal being restored.
 
 **Setup.** The scratch workspace of `workspace:manual`, with two environments and a tmux service so the screens have
 something to show. Run the dashboard in a pane of a private tmux server: set `TMUX_TMPDIR` inside the scratch directory,
 unset `TMUX`, and start the server with `-L <name> -f /dev/null`. Drive it with `send-keys`, `resize-window`, and
 `paste-buffer -p`; observe it with `capture-pane -p`, `#{alternate_on}`, `#{mouse_any_flag}`, and `stty -g` in the pane
 before and after. A person can `attach` to that server to click and look. Set `HOME` inside the scratch directory, so
-personal plugins and grants come from it. To check a background child, install a personal plugin under that `HOME`
-whose `/bin/sh` stand-in appends its session id (`ps -o sid=` of its own pid) and whether `/dev/tty` opens to an evidence
-file in the scratch directory, and record the dashboard's own session id (pane pid → `ps -o sid=`) first.
+personal plugins and grants come from it. To check a background child, install a personal plugin under that `HOME` whose
+`/bin/sh` stand-in appends its session id (`ps -o sid=` of its own pid) and whether `/dev/tty` opens to an evidence file
+in the scratch directory, and record the dashboard's own session id (pane pid → `ps -o sid=`) first.
 
-To check a terminal action, give that plugin `terminal` actions whose `/bin/sh` stand-in takes a variant as its
-argument and an evidence directory from the environment the pane's shell started with. The stand-in writes to the
-evidence directory, in this order: `ps -o pid=,pgid=,sid=,tpgid= -p $$`, `ls -l /proc/$$/fd`, `stty -g`, and fd 3
-(`cat <&3`); then a readiness line to a file; then it reads one line from the terminal and writes it to the evidence
-directory. The variants then exit 0, exit 3, stop itself (`kill -STOP $$`), or name a command that does not exist. Give
-each action a workspace-scope key no native binding or plugin shares, since a conflict leaves it unbound. Record the
-pane shell's `stty -g`, `#{alternate_on}` and `#{cursor_x},#{cursor_y}`, then start the dashboard with stdout redirected
-to a file, and record its own pid, pgid, sid and tpgid by `ps`. Fire an action, wait for its readiness line, then
-`send-keys` a line and Enter. For the interrupt checks, `send-keys C-c` while the program waits, and, in a separate run,
-`kill -INT` the dashboard's pid alone.
+To check a terminal action, give that plugin `terminal` actions whose `/bin/sh` stand-in takes a variant as its argument
+and an evidence directory from the environment the pane's shell started with. The stand-in writes to the evidence
+directory, in this order: `ps -o pid=,pgid=,sid=,tpgid= -p $$`, `ls -l /proc/$$/fd`, `stty -g`, and fd 3 (`cat <&3`);
+then a readiness line to a file; then it reads one line from the terminal and writes it to the evidence directory. The
+variants then exit 0, exit 3, stop itself (`kill -STOP $$`), or name a command that does not exist. Give each action a
+workspace-scope key no native binding or plugin shares, since a conflict leaves it unbound. Record the pane shell's
+`stty -g`, `#{alternate_on}` and `#{cursor_x},#{cursor_y}`, then start the dashboard with stdout redirected to a file,
+and record its own pid, pgid, sid and tpgid by `ps`. Fire an action, wait for its readiness line, then `send-keys` a
+line and Enter. For the interrupt checks, `send-keys C-c` while the program waits, and, in a separate run, `kill -INT`
+the dashboard's pid alone.
 
 **Success.** Each screen and key does what the footer and `context dashboard` say, quitting or Ctrl-C leaves the pane's
 terminal modes as they were, and no process of the run remains once the servers are killed. A background child's
@@ -190,6 +186,27 @@ Keep the scratch path short: the daemon's socket path must fit in 107 bytes.
 **Success.** Services start in dependency order, a second `up` updates the running daemon, `restart` and `logs --follow`
 behave as the topic says, a killed daemon is recovered on the next command, and no daemon or service process remains
 after `down`.
+
+### `workspace:manual-gates`
+
+Inject failures into a checkout that has no release tools and watch the gates report them. Use it when changing the
+gates, the driver, the workflow, or the tool bootstrap, to show the ordinary gates still stand on the pinned toolchain
+alone.
+
+**Setup.** A scratch copy of the checkout in a fresh directory under the system temporary directory, made with `git
+worktree add --detach` or a copy without `target/` and `.tools/`, so no `cargo-about` is present. Inject one failure per
+step the gate runs: a misformatted line, a Clippy warning, and a failing `#[test]` in any package.
+
+**Success.** `cargo dev gate slice` in the copy runs every step, prints `gate slice: failed: fmt, clippy, test` last on
+stderr and exits 1, and no output names `cargo-about` or `.tools`. With the injected failures removed it prints `gate
+slice: ok`.
+
+Also exercise each fault separately in the scratch copy. Restore the source between cases. A mis-indented line,
+an unused binding, `let _x = 1u8.clone();` and a unit test with `assert_eq!(std::process::id(), 0);` each yield
+exit 1 from `cargo dev gate slice`, naming only `fmt`, `clippy`, `clippy` and `test` respectively. An empty
+`scenarios/x-y/z/` makes `cargo scenarios` exit 1 naming the directory and `cargo dev gate full` exit 1 naming
+`scenarios`; the slice gate still passes. Later steps run after failures. Git status shows only the injected edit
+(nothing for the empty directory). Remove the copy when done.
 
 ## Tools
 

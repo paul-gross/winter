@@ -13,3 +13,16 @@ jobs:
       - run: cargo dev gate full
       - run: cargo dev notes check
         if: ${{ !cancelled() }}
+  # The release tools stay out of the gate: this job alone bootstraps the pinned cargo-about, renders the
+  # dependency fixture with it, and compares a fresh rendering to the committed notices. It writes nothing back.
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install          # reads rust-toolchain.toml
+      - run: cargo fetch --locked
+      - run: ./scripts/bootstrap-tools.sh       # checksum-verified against dev-tools.env
+      - run: cargo dev notices check

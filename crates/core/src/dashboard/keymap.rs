@@ -252,6 +252,7 @@ pub(crate) fn y_and_yp_keymap() -> Keymap {
             Scope::Worktree,
             Scope::Standalone,
         ],
+        dependency_valid: false,
         requires: None,
         mode: plugin_manifest::Mode::Background,
         command: plugin_manifest::Command::of(&["true"]),
@@ -331,6 +332,7 @@ impl KeyDispatch for Keymap {
         }
         if let Some(held) = self.held.take() {
             let mut result: Vec<Fed> = self.complete(screen, &held.keys).into_iter().collect();
+            result.push(Fed::Restart);
             result.extend(self.feed(screen, key, now));
             return result;
         }
@@ -553,6 +555,7 @@ mod tests {
             map.feed(screen, r, ms(10)),
             [
                 Fed::Action(ActionId("workspace.cycle_layout")),
+                Fed::Restart,
                 Fed::Key {
                     key: r,
                     native: Some(ActionId("workspace.refresh"))
@@ -562,7 +565,10 @@ mod tests {
         map.feed(screen, g, ms(0));
         assert_eq!(
             map.feed(screen, g, ms(10)),
-            [Fed::Action(ActionId("workspace.cycle_layout"))]
+            [
+                Fed::Action(ActionId("workspace.cycle_layout")),
+                Fed::Restart
+            ]
         );
         assert_eq!(map.deadline(), Some(ms(1010)));
     }
@@ -597,6 +603,7 @@ mod tests {
                     map.feed(screen, r, ms(4200)),
                     [
                         Fed::Action(ActionId("workspace.open_log")),
+                        Fed::Restart,
                         Fed::Key {
                             key: r,
                             native: Some(ActionId("workspace.refresh"))
@@ -622,10 +629,13 @@ mod tests {
         let x = keys("x")[0];
         assert_eq!(
             map.feed(ScreenKind::Workspace, x, now),
-            [Fed::Key {
-                key: x,
-                native: None
-            }]
+            [
+                Fed::Restart,
+                Fed::Key {
+                    key: x,
+                    native: None
+                }
+            ]
         );
         let q = keys("q")[0];
         assert!(map.feed(ScreenKind::Agents, q, now).is_empty());
@@ -684,10 +694,13 @@ mod tests {
         };
         assert_eq!(
             map.feed(ScreenKind::Workspace, tab, now),
-            [Fed::Key {
-                key: keys("<S-tab>")[0],
-                native: Some(ActionId("workspace.refresh"))
-            }]
+            [
+                Fed::Restart,
+                Fed::Key {
+                    key: keys("<S-tab>")[0],
+                    native: Some(ActionId("workspace.refresh"))
+                }
+            ]
         );
         for key in [keys("r")[0], tab] {
             let normalized = spec::normalize(key);

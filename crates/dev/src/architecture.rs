@@ -32,7 +32,7 @@ const ALLOWED_EDGES: [(&str, &str, EdgeKind); 4] = [
 ];
 
 /// The packages that are never published.
-const UNPUBLISHED: [&str; 2] = [DEV, TEST_SUPPORT];
+const UNPUBLISHED: [&str; 4] = MEMBERS;
 
 /// What no library source may name. The library returns values: streams, the process environment, and the exit
 /// belong to the binary, and so does handing the terminal's foreground to a process group.
@@ -169,16 +169,24 @@ const TOPIC_FILES: [&str; 2] = [
 /// What a topic file names besides [`COMMAND_FILE_NAMES`].
 const TOPIC_FILE_EXTRA_NAMES: [&str; 2] = ["std::fs", "std::env"];
 
-/// The values of the workflow's `run:` lines, in order.
-const WORKFLOW_RUNS: [&str; 4] = [
+/// The values of the workflow's `run:` lines, in order: the gate job, which needs no release tool, then the
+/// notices job, which bootstraps the pinned renderer and checks the notices with it.
+const WORKFLOW_RUNS: [&str; 8] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev gate full",
     "cargo dev notes check",
+    "rustup toolchain install",
+    "cargo fetch --locked",
+    "./scripts/bootstrap-tools.sh",
+    "cargo dev notices check",
 ];
 
-/// The values of the workflow's `uses:` lines, in order: one action, at a full commit id.
-const WORKFLOW_USES: [&str; 1] = ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"];
+/// The values of the workflow's `uses:` lines, in order: the checkout action of each job, at a full commit id.
+const WORKFLOW_USES: [&str; 2] = [
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+];
 
 /// The aliases `.cargo/config.toml` defines.
 const ALIASES: [&str; 2] = ["dev", "scenarios"];
@@ -194,11 +202,14 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 7] = [
-    "cargo dev notes check",
+const DOCUMENTED_COMMANDS: [&str; 10] = [
     "cargo dev gate slice",
     "cargo dev gate full",
+    "cargo dev notes check",
     "cargo dev fmt",
+    "cargo dev notices",
+    "cargo dev notices check",
+    "./scripts/bootstrap-tools.sh",
     "cargo dev bless",
     "cargo scenarios",
     "cargo fetch --locked",
@@ -519,6 +530,80 @@ pub fn unpublished(packages: &[Package]) -> Vec<Violation> {
         .collect()
 }
 
+/// Checks the source manifests of the release packages and the static launcher handoff.
+pub fn release_declaration(root: &str, manifests: &[(&str, &str)], component: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let parse = |text: &str| {
+        toml::from_str::<toml::Table>(text)
+            .ok()
+            .map(toml::Value::Table)
+    };
+    let root = parse(root);
+    let workspace = root
+        .as_ref()
+        .and_then(|v| v.get("workspace"))
+        .and_then(|v| v.get("package"));
+    if workspace
+        .and_then(|v| v.get("repository"))
+        .and_then(toml::Value::as_str)
+        .is_none_or(str::is_empty)
+        || workspace
+            .and_then(|v| v.get("publish"))
+            .and_then(toml::Value::as_bool)
+            != Some(false)
+        || workspace
+            .and_then(|v| v.get("version"))
+            .and_then(toml::Value::as_str)
+            .is_none()
+    {
+        errors.push("workspace package metadata is invalid".into());
+    }
+    if root
+        .as_ref()
+        .and_then(|v| v.get("profile"))
+        .and_then(|v| v.get("dist"))
+        .and_then(|v| v.get("inherits"))
+        .and_then(toml::Value::as_str)
+        != Some("release")
+    {
+        errors.push("dist profile must inherit release".into());
+    }
+    for (name, text) in manifests {
+        let manifest = parse(text);
+        let package = manifest.as_ref().and_then(|v| v.get("package"));
+        for field in ["version", "repository", "publish"] {
+            if package
+                .and_then(|v| v.get(field))
+                .and_then(|v| v.get("workspace"))
+                .and_then(toml::Value::as_bool)
+                != Some(true)
+            {
+                errors.push(format!("{name}: {field} must inherit from workspace"));
+            }
+        }
+        if package
+            .and_then(|v| v.get("metadata"))
+            .and_then(|v| v.get("dist"))
+            .and_then(|v| v.get("dist"))
+            .and_then(toml::Value::as_bool)
+            != Some(*name == CLI)
+        {
+            errors.push(format!("{name}: incorrect distribution eligibility"));
+        }
+    }
+    let declaration = parse(component);
+    let table = declaration.as_ref().and_then(toml::Value::as_table);
+    if !table.is_some_and(|t| {
+        t.len() == 2
+            && t.get("handoff").and_then(toml::Value::as_integer) == Some(1)
+            && t.get("executable").and_then(toml::Value::as_str) == Some(CLI)
+    }) {
+        errors
+            .push("component.toml must contain only handoff 1 and the workspace executable".into());
+    }
+    errors
+}
+
 /// The forbidden tokens of one library source. `file` is its path from the repository root, with `/` between
 /// components, and `source` its text.
 ///
@@ -643,8 +728,8 @@ pub fn module_file(file: &str) -> Vec<Violation> {
     }
 }
 
-/// The `run:` lines are the bootstrap, full gate and note check, in order, and the one `uses:` line
-/// is the checkout action at its full commit id. `workflow` is the text of the workflow file.
+/// The `run:` lines of the CI workflow are the bootstrap, full gate and note check, then the notices job's bootstrap,
+/// tool bootstrap and notices check, in order, and its `uses:` lines are the checkout action at its full commit id. `workflow` is the text of the workflow file.
 ///
 /// The text is read by lines, not as YAML: a `run:` or `uses:` line is one that starts with that key after its
 /// leading spaces and an optional `- `, and its value ends before a ` #` comment.
@@ -1014,6 +1099,111 @@ pub fn documented_commands(file: &str, commands: &[(usize, String)]) -> Vec<Viol
 mod tests {
     use super::*;
 
+    #[test]
+    fn release_rules_reject_invalid_metadata_and_component_fields() {
+        let root = r#"
+[workspace.package]
+version = "1.2.3-rc.1"
+repository = "https://github.com/c5xlabs/winter-workspace"
+publish = false
+[profile.dist]
+inherits = "release"
+"#;
+        let cli = "[package]\nversion.workspace = true\nrepository.workspace = true\npublish.workspace = true\n[package.metadata.dist]\ndist = true\n";
+        let core = cli.replace("dist = true", "dist = false");
+        let component = "handoff = 1\nexecutable = \"winter-workspace\"\n";
+        let manifests = [(CLI, cli), (CORE, core.as_str())];
+        assert_eq!(
+            release_declaration(root, &manifests, component),
+            Vec::<String>::new()
+        );
+        let fork = root.replace(
+            "https://github.com/c5xlabs/winter-workspace",
+            "https://github.com/example/fork",
+        );
+        assert_eq!(
+            release_declaration(&fork, &manifests, component),
+            Vec::<String>::new()
+        );
+        for field in ["version", "repository", "publish"] {
+            let changed = cli.replace(
+                &format!("{field}.workspace = true"),
+                &format!("{field}.workspace = false"),
+            );
+            assert_eq!(
+                release_declaration(root, &[(CLI, &changed)], component),
+                [format!("{CLI}: {field} must inherit from workspace")]
+            );
+        }
+        assert_eq!(
+            release_declaration(root, &[(CLI, &core)], component),
+            [format!("{CLI}: incorrect distribution eligibility")]
+        );
+        assert_eq!(
+            release_declaration(root, &[(CORE, cli)], component),
+            [format!("{CORE}: incorrect distribution eligibility")]
+        );
+        assert_eq!(
+            release_declaration(
+                &root.replace("inherits = \"release\"", "inherits = \"dev\""),
+                &manifests,
+                component
+            ),
+            ["dist profile must inherit release"]
+        );
+        for changed in [
+            root.replace("version = \"1.2.3-rc.1\"", ""),
+            root.replace(
+                "repository = \"https://github.com/c5xlabs/winter-workspace\"",
+                "",
+            ),
+            root.replace("publish = false", "publish = true"),
+        ] {
+            assert_eq!(
+                release_declaration(&changed, &manifests, component),
+                ["workspace package metadata is invalid"]
+            );
+        }
+        for field in [
+            "role = \"workspace\"",
+            "version = \"1\"",
+            "target = \"x\"",
+            "executables = []",
+        ] {
+            assert!(
+                !release_declaration(root, &manifests, &format!("{component}{field}\n")).is_empty()
+            );
+        }
+        assert!(
+            !release_declaration(
+                root,
+                &[(
+                    CLI,
+                    &cli.replace("repository.workspace = true", "repository = \"wrong\"")
+                )],
+                component
+            )
+            .is_empty()
+        );
+        assert!(!release_declaration(root, &[(CORE, cli)], component).is_empty());
+        assert!(
+            !release_declaration(
+                &root.replace("publish = false", "publish = true"),
+                &manifests,
+                component
+            )
+            .is_empty()
+        );
+        assert!(
+            !release_declaration(
+                root,
+                &manifests,
+                "handoff = 2\nexecutable = \"winter-workspace\"\n"
+            )
+            .is_empty()
+        );
+    }
+
     fn package(name: &str, publishable: bool, edges: &[(&str, EdgeKind)]) -> Package {
         Package {
             name: name.to_owned(),
@@ -1033,10 +1223,10 @@ mod tests {
         vec![
             package(
                 CLI,
-                true,
+                false,
                 &[(CORE, EdgeKind::Normal), (TEST_SUPPORT, EdgeKind::Dev)],
             ),
-            package(CORE, true, &[(TEST_SUPPORT, EdgeKind::Dev)]),
+            package(CORE, false, &[(TEST_SUPPORT, EdgeKind::Dev)]),
             package(DEV, false, &[(TEST_SUPPORT, EdgeKind::Normal)]),
             package(TEST_SUPPORT, false, &[]),
         ]
@@ -1058,6 +1248,16 @@ jobs:
       - run: cargo fetch --locked
       - run: cargo dev gate full
       - run: cargo dev notes check
+  notices:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fetch --locked
+      - run: ./scripts/bootstrap-tools.sh
+      - run: cargo dev notices check
 ";
 
     #[test]
@@ -1180,8 +1380,12 @@ jobs:
     }
 
     #[test]
-    fn the_product_packages_may_be_publishable() {
-        assert_eq!(unpublished(&layout()), []);
+    fn every_package_must_be_private() {
+        for index in 0..4 {
+            let mut packages = layout();
+            packages[index].publishable = true;
+            assert_eq!(unpublished(&packages).len(), 1);
+        }
     }
 
     #[test]
@@ -1927,14 +2131,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
             violations,
             [Violation::WorkflowLine {
                 key: "run:",
-                line: 12,
+                line: 22,
                 found: "cargo publish".to_owned(),
                 expected: None,
             }]
         );
         assert_eq!(
             rendered(&violations),
-            ["workflow line 12: `run: cargo publish` where no further `run:` line is expected"]
+            ["workflow line 22: `run: cargo publish` where no further `run:` line is expected"]
         );
     }
 
@@ -1942,26 +2146,20 @@ fn run(cx: &mut Context<'_>) -> Termination {
     fn a_changed_and_a_missing_run_line_are_named() {
         let text = WORKFLOW
             .replace("cargo dev gate full", "cargo dev gate slice")
-            .replace("      - run: cargo fetch --locked\n", "");
+            .replace("      - run: cargo dev notices check\n", "");
 
         assert_eq!(
             workflow(&text),
             [
                 Violation::WorkflowLine {
                     key: "run:",
-                    line: 9,
-                    found: "cargo dev gate slice".to_owned(),
-                    expected: Some("cargo fetch --locked"),
-                },
-                Violation::WorkflowLine {
-                    key: "run:",
                     line: 10,
-                    found: "cargo dev notes check".to_owned(),
+                    found: "cargo dev gate slice".to_owned(),
                     expected: Some("cargo dev gate full"),
                 },
                 Violation::MissingWorkflowLine {
                     key: "run:",
-                    expected: "cargo dev notes check",
+                    expected: "cargo dev notices check",
                 },
             ]
         );
@@ -1969,9 +2167,10 @@ fn run(cx: &mut Context<'_>) -> Termination {
 
     #[test]
     fn a_uses_line_that_names_a_tag_is_named() {
-        let text = WORKFLOW.replace(
+        let text = WORKFLOW.replacen(
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
             "actions/checkout@v7",
+            1,
         );
 
         let violations = workflow(&text);
@@ -1989,14 +2188,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
     }
 
     #[test]
-    fn a_second_uses_line_is_named() {
+    fn a_third_uses_line_is_named() {
         let text = format!("{WORKFLOW}      - uses: actions/cache@v5\n");
 
         assert_eq!(
             workflow(&text),
             [Violation::WorkflowLine {
                 key: "uses:",
-                line: 12,
+                line: 22,
                 found: "actions/cache@v5".to_owned(),
                 expected: None,
             }]
@@ -2013,10 +2212,10 @@ fn run(cx: &mut Context<'_>) -> Termination {
 
         assert_eq!(
             workflow(&text),
-            [Violation::MissingWorkflowLine {
+            [WORKFLOW_USES[0], WORKFLOW_USES[1]].map(|expected| Violation::MissingWorkflowLine {
                 key: "uses:",
-                expected: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-            }]
+                expected,
+            })
         );
     }
 
@@ -2031,6 +2230,12 @@ steps:
   - run: cargo fetch --locked
   - run: cargo dev gate full
   - run: cargo dev notes check
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+  - run: rustup toolchain install
+  - run: cargo fetch --locked
+  - run: ./scripts/bootstrap-tools.sh
+  - name: notices
+    run: cargo dev notices check
 ";
 
         assert_eq!(workflow(text), []);
@@ -2324,7 +2529,11 @@ Runs in a scratch copy of the checkout.
         for command in [
             "cargo dev gate slice",
             "cargo dev gate full",
+            "cargo dev notes check",
             "cargo dev fmt",
+            "cargo dev notices",
+            "cargo dev notices check",
+            "./scripts/bootstrap-tools.sh",
             "cargo dev bless",
             "cargo scenarios",
             "cargo scenarios some-filter",

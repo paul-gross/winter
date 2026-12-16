@@ -43,6 +43,7 @@ use workspace::WorkspaceScreen;
 mod action;
 pub(crate) mod agents;
 pub(crate) mod collect;
+mod decorate;
 pub(crate) mod detail;
 pub(crate) mod history;
 pub(crate) mod keymap;
@@ -62,6 +63,8 @@ mod winter;
 pub(crate) mod work;
 pub(crate) mod workspace;
 
+#[cfg(test)]
+mod observation_fixtures;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
@@ -307,7 +310,24 @@ impl Dashboard<'_, '_, '_> {
                 dirty |= top.needs_redraw(last_draw, start);
                 let refresh = self.refresh(start);
                 if dirty || refresh != last_refresh {
-                    ui.draw(|frame| self.draw(frame, refresh.clone()))?;
+                    let mut visible = Default::default();
+                    let previous = ui.get_frame().area();
+                    ui.draw(|frame| {
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            // Ratatui can detect a resize before the event arrives.
+                            if frame.area() != previous {
+                                observers.presented(&Default::default());
+                            }
+                            observers.begin_frame();
+                        }
+                        self.draw(frame, refresh.clone());
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            visible = observers.finish_frame(frame.buffer_mut());
+                        }
+                    })?;
+                    if let Some(observers) = self.stack[self.active].observers() {
+                        observers.presented(&visible);
+                    }
                     last_refresh = refresh;
                     last_draw = start;
                 }
@@ -332,7 +352,12 @@ impl Dashboard<'_, '_, '_> {
                     self.press(key);
                     dirty = true;
                 }
-                Some(TerminalEvent::Resize) => dirty = true,
+                Some(TerminalEvent::Resize) => {
+                    if let Some(observers) = self.stack[self.active].observers() {
+                        observers.presented(&Default::default());
+                    }
+                    dirty = true;
+                }
                 None => {}
             }
             if interrupts.pending() {
@@ -342,6 +367,7 @@ impl Dashboard<'_, '_, '_> {
         Ok(())
     }
 
+    /// Consumes linked permissions at the live viewport and releases workers for the final native check.
     /// Runs each terminal-mode program a worker has handed over, on the terminal lent to it. The terminal is taken
     /// back, a held key sequence dropped and the next frame drawn in full before anything else is read; a program
     /// handed over after the loop is quitting is dropped, and its worker told nothing. An error is the terminal's
@@ -356,8 +382,24 @@ impl Dashboard<'_, '_, '_> {
             if self.quit {
                 continue;
             }
+            let (launch, reply) = match handoff {
+                work::Handoff::Authorize { permission, reply } => {
+                    // Handoffs drain before events. A resize may already have changed
+                    // the live terminal without its event reaching the loop yet.
+                    let current = ui.size()? == ui.get_frame().area().as_size()
+                        && ui.backend_mut().viewport_current()?;
+                    if !current {
+                        if let Some(observers) = self.stack[self.active].observers() {
+                            observers.presented(&Default::default());
+                        }
+                        handed = true;
+                    }
+                    let _ = reply.send(current && permission.consume());
+                    continue;
+                }
+                work::Handoff::Terminal { launch, reply } => (launch, reply),
+            };
             handed = true;
-            let launch = &handoff.launch;
             let outcome = match ui.backend_mut().lend(&launch.request) {
                 Err(error) => Exchange::LaunchError(error.kind()),
                 Ok(loan) => {
@@ -379,7 +421,7 @@ impl Dashboard<'_, '_, '_> {
                     drop(loan);
                     let back = ui.backend_mut().reclaim();
                     if let Err(error) = back {
-                        handoff.answer(outcome);
+                        let _ = reply.send(outcome);
                         return Err(error);
                     }
                     outcome
@@ -389,7 +431,7 @@ impl Dashboard<'_, '_, '_> {
             // Resizing to the size the terminal has now clears it and forgets the frame ratatui last drew.
             let size = ui.size()?;
             ui.resize(size.into())?;
-            handoff.answer(outcome);
+            let _ = reply.send(outcome);
             if interrupts.pending() {
                 self.quit = true;
             }
@@ -490,11 +532,11 @@ impl Dashboard<'_, '_, '_> {
                         &mut self.work,
                         handle,
                         &focus,
-                        top.snapshot(),
+                        top.as_mut(),
                     );
                     Transition::Stay
                 }
-                Fed::Key { .. } => Transition::Stay,
+                Fed::Restart | Fed::Key { .. } => Transition::Stay,
             };
             moved |= !matches!(transition, Transition::Stay);
             self.apply(transition);
@@ -535,6 +577,11 @@ impl Dashboard<'_, '_, '_> {
         };
         let focus = Focus::of(top.as_ref());
         self.keys.focus(&focus);
+        if self.keys.deadline().is_none()
+            && let Some(observers) = top.observers()
+        {
+            observers.begin_key();
+        }
         let fed = self
             .keys
             .feed(top.kind(), key, self.session.clock.monotonic());
@@ -548,6 +595,12 @@ impl Dashboard<'_, '_, '_> {
                 return;
             };
             let transition = match item {
+                Fed::Restart => {
+                    if let Some(observers) = top.observers() {
+                        observers.begin_key();
+                    }
+                    continue;
+                }
                 Fed::Action(_) | Fed::Plugin(_) if moved => continue,
                 Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
                 Fed::Plugin(handle) => {
@@ -558,7 +611,7 @@ impl Dashboard<'_, '_, '_> {
                             &mut self.work,
                             handle,
                             &focus,
-                            top.snapshot(),
+                            top.as_mut(),
                         );
                     }
                     Transition::Stay
@@ -603,7 +656,9 @@ impl Dashboard<'_, '_, '_> {
                     matches!(screen.kind(), ScreenKind::Standalone | ScreenKind::Worktree)
                 }) =>
             {
-                self.stack.remove(self.active);
+                // A closed screen cancels its reads as a hidden one does.
+                let now = self.session.clock.monotonic();
+                self.stack.remove(self.active).hidden(now, &mut self.work);
                 self.select(Tab::Dashboard);
             }
             Transition::Pop | Transition::Quit => self.quit = true,
@@ -871,6 +926,11 @@ pub(crate) trait Screen {
     /// The scopes the focused area applies to, most specific first.
     fn focus_scopes(&self) -> Vec<plugin_manifest::Scope> {
         self.focus_identity().scopes(true)
+    }
+
+    /// The observations owned by this screen instance.
+    fn observers(&mut self) -> Option<&mut observers::Observers> {
+        None
     }
 
     /// The accepted snapshot the focus was read from, or none while the screen shows none.
