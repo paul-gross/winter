@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::programs::{
-    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Pacing, RunPrograms, Stdin,
-    StreamError,
+    Call, Ended, Exchange, ExchangeLimits, Exchanged, Exit, Finished, Outcome, Pacing, RunPrograms,
+    Stdin, StreamError, TerminalLaunch,
 };
 
 /// The bounds of a background action or observation batch: 10 s from spawn, a request and a reply of at most
@@ -81,6 +81,10 @@ impl RunPrograms for NonInteractive<'_> {
     /// An exchange already has piped input and no terminal; it passes through unchanged.
     fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
         self.0.exchange(exchange)
+    }
+    /// A terminal launch is the one dashboard call that is given the terminal; it passes through unchanged.
+    fn terminal(&self, launch: &TerminalLaunch<'_>) -> Outcome {
+        self.0.terminal(launch)
     }
 }
 
@@ -192,6 +196,83 @@ mod tests {
         ));
         assert_eq!(lines, b"onetwo");
         assert_eq!(*inner.methods.lock().unwrap(), ["run", "stream", "until"]);
+    }
+
+    mod terminal {
+        use super::super::*;
+        use crate::process::Interrupts;
+        use crate::programs::{Refusal, TerminalLoan};
+        use std::sync::Mutex;
+
+        /// Answers one scripted outcome and records what the launch was handed.
+        struct Scripted(Mutex<Vec<(Vec<String>, usize, Duration)>>);
+        impl RunPrograms for Scripted {
+            fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+                unreachable!("a terminal launch runs nothing else")
+            }
+            fn terminal(&self, launch: &TerminalLaunch<'_>) -> Outcome {
+                self.0.lock().unwrap().push((
+                    launch
+                        .args
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect(),
+                    std::ptr::from_ref(launch.loan) as usize,
+                    launch.grace,
+                ));
+                Outcome::Exit(Exit::Code(5))
+            }
+        }
+
+        #[test]
+        fn a_terminal_launch_passes_through_unchanged_without_a_null_stdin() {
+            let inner = Scripted(Mutex::default());
+            let port = NonInteractive(&inner);
+            let loan = TerminalLoan::empty();
+            let launch = TerminalLaunch {
+                args: &[OsStr::new("./plugin"), OsStr::new("x")],
+                cwd: Path::new("/ws"),
+                env: &[],
+                remove: &[],
+                loan: &loan,
+                interrupts: &Interrupts::new(),
+                grace: Duration::from_millis(500),
+            };
+
+            assert_eq!(port.terminal(&launch), Outcome::Exit(Exit::Code(5)));
+
+            assert_eq!(
+                *inner.0.lock().unwrap(),
+                [(
+                    vec!["./plugin".to_owned(), "x".to_owned()],
+                    std::ptr::from_ref(&loan) as usize,
+                    Duration::from_millis(500)
+                )]
+            );
+        }
+
+        #[test]
+        fn a_bare_port_refuses_a_terminal_launch_as_unsupported() {
+            struct Bare;
+            impl RunPrograms for Bare {
+                fn run(&self, _: &Call<'_>) -> io::Result<Finished> {
+                    unreachable!()
+                }
+            }
+            let loan = TerminalLoan::empty();
+
+            let outcome = NonInteractive(&Bare).terminal(&TerminalLaunch {
+                args: &[OsStr::new("./plugin")],
+                cwd: Path::new("/ws"),
+                env: &[],
+                remove: &[],
+                loan: &loan,
+                interrupts: &Interrupts::new(),
+                grace: Duration::ZERO,
+            });
+
+            assert_eq!(outcome, Outcome::Refused(Refusal::Unsupported));
+        }
     }
 
     mod exchange {

@@ -15,6 +15,7 @@ included, and fails on any of these tokens, naming the file, the line, and the t
 | Printing         | `println!`, `eprintln!`, `print!`, `eprint!`, `dbg!`                         |                                    |
 | Process exit     | `std::process::exit`, `process::exit(`                                       |                                    |
 | Environment      | `std::env::var`, `std::env::vars`, `std::env::args`, `std::env::current_dir` |                                    |
+| Foreground       | `tcsetpgrp`, `tcgetpgrp`                                                     |                                    |
 | File system      | `std::fs`                                                                    | `files.rs`, the file port          |
 | Process start    | `process::Command`                                                           | `programs.rs`, the program port    |
 | Monotonic clock  | `Instant::now`                                                               | `programs.rs`                      |
@@ -30,8 +31,19 @@ What that means for a module:
 - Time comes from the program port. Service modules take their clock and sleep from the `ProviderHost` of
   `crates/core/src/services/host.rs`, and a provider takes them through `call.host`; provider and domain tests use
   scripted time. No other library code reads a clock or sleeps.
+- Handing the terminal's foreground to a process group is the binary's alone: the library names neither call, the
+  program port included. The port starts a terminal child and runs the claim the binary supplies; it never makes the
+  claim itself.
 - The library opens no socket and names or starts no async runtime. Which binary sources may,
   [binary.md](../architecture/binary.md) owns. This is checked in review.
+
+## The binary starts no child
+
+The program port starts, waits on, and signals every child, so the binary names none of those calls. The architecture
+test scans every source under `crates/cli/src/` as text, test modules and comments included, and fails on `process::Command`,
+`libc::fork`, `libc::posix_spawn`, `libc::waitpid`, `libc::waitid`, `libc::kill`, `libc::killpg`, and the `rustix`
+process calls that fork, wait, or kill, naming the file, the line, and the token. A signal a process raises on itself is
+no such call. A test of the binary starts its children through `invoke` of test-support.
 
 ## Diagnostics
 
@@ -92,7 +104,9 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
 - `crates/cli/src/trace.rs` — removing the generic exporter variables while the process has one thread, and a SIGINT
   test fixture.
 - `crates/core/src/files.rs` — the macOS `renamex_np` call.
-- `crates/core/src/programs.rs` — the `pre_exec` hook that makes an exchange's child the leader of a new session.
+- `crates/core/src/programs.rs` — the `pre_exec` hooks of the two children it starts for a caller that supplies the
+  descriptors: the one that makes an exchange's child the leader of a new session, and the terminal launch's, which
+  maps the request descriptor to 3 and calls the binary's foreground claim.
 
 A new location is a design decision for review, not a local fix.
 

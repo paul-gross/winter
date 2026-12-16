@@ -35,8 +35,8 @@ const ALLOWED_EDGES: [(&str, &str, EdgeKind); 4] = [
 const UNPUBLISHED: [&str; 2] = [DEV, TEST_SUPPORT];
 
 /// What no library source may name. The library returns values: streams, the process environment, and the exit
-/// belong to the binary.
-const FORBIDDEN_TOKENS: [&str; 15] = [
+/// belong to the binary, and so does handing the terminal's foreground to a process group.
+const FORBIDDEN_TOKENS: [&str; 17] = [
     "std::io::stdout",
     "std::io::stderr",
     "io::stdout(",
@@ -52,6 +52,23 @@ const FORBIDDEN_TOKENS: [&str; 15] = [
     "std::env::vars",
     "std::env::args",
     "std::env::current_dir",
+    "tcsetpgrp",
+    "tcgetpgrp",
+];
+
+/// What no binary source may name: the start of a child, the wait on one, and a signal to one belong to the program
+/// port of the library. A signal to the process itself is no such call.
+const BINARY_SPAWN_TOKENS: [&str; 10] = [
+    "process::Command",
+    "libc::fork",
+    "libc::posix_spawn",
+    "libc::waitpid",
+    "libc::waitid",
+    "libc::kill",
+    "libc::killpg",
+    "rustix::process::kill",
+    "rustix::process::wait",
+    "rustix::runtime::fork",
 ];
 
 /// The tokens each forbidden in every library source but the ones named beside it: the file system, the start of
@@ -252,6 +269,12 @@ pub enum Violation {
         line: usize,
         token: &'static str,
     },
+    /// A binary source names what only the program port may name. `line` counts from 1.
+    BinarySpawnToken {
+        file: String,
+        line: usize,
+        token: &'static str,
+    },
     /// A command file names what only a domain module may name. `line` counts from 1.
     CommandFileName {
         file: String,
@@ -326,6 +349,12 @@ impl fmt::Display for Violation {
             }
             Self::ForbiddenToken { file, line, token } => {
                 write!(f, "{file}:{line}: `{token}` is forbidden in the library")
+            }
+            Self::BinarySpawnToken { file, line, token } => {
+                write!(
+                    f,
+                    "{file}:{line}: `{token}` is forbidden in the binary; only the program port starts, waits on, or signals a child"
+                )
             }
             Self::CommandFileName { file, line, name } => {
                 write!(
@@ -499,14 +528,42 @@ pub fn forbidden_tokens(file: &str, source: &str) -> Vec<Violation> {
         .into_iter()
         .filter(|(_, allowed)| !allowed.contains(&file))
         .map(|(token, _)| token);
-    let mut violations = Vec::new();
+    let tokens: Vec<&'static str> = FORBIDDEN_TOKENS.into_iter().chain(ports).collect();
+    token_hits(source, &tokens)
+        .into_iter()
+        .map(|(line, token)| Violation::ForbiddenToken {
+            file: file.to_owned(),
+            line,
+            token,
+        })
+        .collect()
+}
+
+/// The spawn-boundary tokens of one binary source: the start of a child, the wait on one, and a signal to one,
+/// which only the program port of the library does. `file` and `source` are as [`forbidden_tokens`] takes them,
+/// and the scan is as literal: a test module and a comment are checked like the rest.
+pub fn binary_spawn_tokens(file: &str, source: &str) -> Vec<Violation> {
+    token_hits(source, &BINARY_SPAWN_TOKENS)
+        .into_iter()
+        .map(|(line, token)| Violation::BinarySpawnToken {
+            file: file.to_owned(),
+            line,
+            token,
+        })
+        .collect()
+}
+
+/// Each place a token of `tokens` starts in `source`, as its line, counted from 1, and the token. A token that
+/// overlaps one reported before it on its line is not reported again; of two that start at the same place the
+/// longer is the one reported.
+fn token_hits(source: &str, tokens: &[&'static str]) -> Vec<(usize, &'static str)> {
+    let mut hits = Vec::new();
     for (index, text) in source.lines().enumerate() {
-        let mut found: Vec<(usize, &'static str)> = FORBIDDEN_TOKENS
-            .into_iter()
-            .chain(ports.clone())
+        let mut found: Vec<(usize, &'static str)> = tokens
+            .iter()
             .flat_map(|token| {
                 text.match_indices(token)
-                    .map(move |(start, _)| (start, token))
+                    .map(move |(start, _)| (start, *token))
             })
             .collect();
         found.sort_by_key(|(start, token)| (*start, std::cmp::Reverse(token.len())));
@@ -515,16 +572,12 @@ pub fn forbidden_tokens(file: &str, source: &str) -> Vec<Violation> {
         for (start, token) in found {
             let end = start + token.len();
             if start >= covered {
-                violations.push(Violation::ForbiddenToken {
-                    file: file.to_owned(),
-                    line: index + 1,
-                    token,
-                });
+                hits.push((index + 1, token));
             }
             covered = covered.max(end);
         }
     }
-    violations
+    hits
 }
 
 /// The names of [`COMMAND_FILE_NAMES`] that one command file holds: one violation for each line and each name
@@ -1278,6 +1331,67 @@ jobs:
             forbidden_tokens("crates/core/src/git.rs", "use process::Command;\n").len(),
             1,
             "the name is found however it is reached"
+        );
+    }
+
+    #[test]
+    fn the_foreground_transfer_is_named_in_every_library_source_the_program_port_included() {
+        for file in [
+            "crates/core/src/dashboard/terminal.rs",
+            "crates/core/src/programs.rs",
+        ] {
+            for token in ["tcsetpgrp", "tcgetpgrp"] {
+                let source = format!("fn claim() {{ let _ = {token}(fd, pgrp); }}\n");
+
+                assert_eq!(
+                    forbidden_tokens(file, &source),
+                    [Violation::ForbiddenToken {
+                        file: file.to_owned(),
+                        line: 1,
+                        token,
+                    }]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_started_waited_on_or_signalled_in_a_binary_source_is_named() {
+        let file = "crates/cli/src/terminal.rs";
+        for token in BINARY_SPAWN_TOKENS {
+            let source = format!("fn go() {{\n    let _ = {token}(1);\n}}\n");
+
+            assert_eq!(
+                binary_spawn_tokens(file, &source),
+                [Violation::BinarySpawnToken {
+                    file: file.to_owned(),
+                    line: 2,
+                    token,
+                }],
+                "{token}"
+            );
+        }
+        assert_eq!(
+            binary_spawn_tokens(file, "use std::process::Command;\n").len(),
+            1
+        );
+        assert_eq!(
+            rendered(&binary_spawn_tokens(file, "let _ = libc::waitpid(1);\n")),
+            [
+                "crates/cli/src/terminal.rs:1: `libc::waitpid` is forbidden in the binary; only the program port starts, waits on, or signals a child"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_signal_to_the_process_itself_and_a_test_module_of_the_binary_are_judged_as_written() {
+        let own = "let _ = libc::raise(libc::SIGINT);\n";
+
+        assert_eq!(binary_spawn_tokens("crates/cli/src/interrupt.rs", own), []);
+        let in_test = "#[cfg(test)]\nmod tests {\n    fn spawn() { let _ = process::Command::new(\"x\"); }\n}\n";
+        assert_eq!(
+            binary_spawn_tokens("crates/cli/src/main.rs", in_test).len(),
+            1
         );
     }
 

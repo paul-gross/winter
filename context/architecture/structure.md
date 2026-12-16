@@ -116,6 +116,19 @@ up to a cap and stderr only counted. Once the child ends or is stopped, its grou
 grace, and the leader is reaped; pipes held outside the group are not waited for. The dashboard's ordinary calls stay
 behind `NonInteractive`, which passes an exchange through unchanged.
 
+`terminal` runs a literal argument vector on the controlling terminal, for a dashboard action that needs the user. The
+binary prepares and lends the descriptors (the terminal as stdio and the request as a read-only descriptor 3) and a
+claim that makes the child's group the terminal's foreground; the port maps them to descriptors 0 through 3, and
+nothing else of the dashboard's reaches the child. The child leads a new group in the dashboard's session, and the claim
+runs in it after it leads that group and before it executes, so the plugin never runs outside the foreground; a failed
+claim fails the spawn and answers a launch error. There is no deadline. The wait sees exit, signal and stop, and polls
+the session's `Interrupts` at least every 50 ms: an interrupt pending before the start starts nothing, and one noted
+during the wait, like a stop, sends the group SIGTERM, then SIGKILL after the grace, and the leader is reaped. An
+interrupt answers cancelled and a stop a signal exit, both through the exchange's typed outcome. This is the one
+dashboard call that is not behind `NonInteractive`'s null stdin, and `NonInteractive` passes it through unchanged.
+Taking the foreground and restoring the terminal are the binary's; [rust.md](../standards/rust.md) holds the rule that
+the binary starts no child and the library never transfers the foreground.
+
 Streaming uses one shared pipe for stdout and stderr, preserving write order, and enforces the deadline without a reader
 thread; EOF alone is not child exit.
 
