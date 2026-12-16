@@ -439,6 +439,21 @@ impl WorkspaceScreen {
         }
     }
 
+    /// Shows `o` as the current snapshot. Its generation advances only when it differs from the one shown, so an
+    /// idle refresh keeps a held key sequence.
+    fn show(&mut self, o: Overview) {
+        if self
+            .overview()
+            .is_none_or(|shown| !same_snapshot(shown, &o))
+        {
+            self.generation += 1;
+        }
+        self.view = View::Shown {
+            overview: o,
+            stale: None,
+        };
+    }
+
     /// What the cursor names, from the snapshot shown: logical identities only, never the row or column offsets
     /// they were found at.
     fn focused(&self) -> FocusIdentity {
@@ -527,6 +542,15 @@ fn workspace_refresh_status(poll: &Poll, now: Duration) -> Line<'static> {
         format!("{}s", POLL.as_secs().saturating_sub(elapsed)),
         dim(),
     ))
+}
+
+/// Whether two snapshots name and show the same targets.
+fn same_snapshot(a: &Overview, b: &Overview) -> bool {
+    *a.workspace == *b.workspace
+        && a.table == b.table
+        && a.projects == b.projects
+        && a.environments == b.environments
+        && a.auto == b.auto
 }
 
 fn env_cell(env: &Environment, index: usize) -> &Read<Probed> {
@@ -1255,11 +1279,7 @@ impl Screen for WorkspaceScreen {
                 if matches!(self.view, View::Loading) {
                     self.focus = Focus::Table;
                 }
-                self.generation += 1;
-                self.view = View::Shown {
-                    overview: o,
-                    stale: None,
-                };
+                self.show(o);
             }
             Err(cause) => {
                 capture(

@@ -236,6 +236,52 @@ impl Keymap {
     }
 }
 
+/// A keymap binding the plugin action `y` and the longer `yp` in every scope, for tests that hold `y`.
+#[cfg(test)]
+pub(crate) fn y_and_yp_keymap() -> Keymap {
+    use crate::dashboard::plugin_manifest::Scope;
+    use plugin_keys::PluginEntry;
+    let entry = |action: &str, key: &str| PluginEntry {
+        plugin: "yank".into(),
+        action: action.into(),
+        title: action.into(),
+        key: key.into(),
+        scopes: vec![
+            Scope::Workspace,
+            Scope::Environment,
+            Scope::Worktree,
+            Scope::Standalone,
+        ],
+        requires: None,
+    };
+    let keybindings = Keybindings {
+        leader: "\\".into(),
+        timeoutlen: 1000,
+        bindings: Vec::new(),
+    };
+    let actions = PluginActions::from_entries(vec![entry("path", "y"), entry("pr", "yp")]);
+    Keymap::build_with(&keybindings, &actions).expect("a keymap")
+}
+
+/// Holds `y` in the focus of `screen`, lets `change` act on the screen, refocuses, and answers what is due at the
+/// deadline: `y`'s action when the hold survived, nothing when it was dropped.
+#[cfg(test)]
+pub(crate) fn held_y_after<S: crate::dashboard::Screen>(
+    screen: &mut S,
+    change: impl FnOnce(&mut S),
+) -> Vec<Fed> {
+    let mut map = y_and_yp_keymap();
+    let y = spec::parse("y", &[]).expect("y").keys[0];
+    map.focus(&Focus::of(screen));
+    assert!(
+        map.feed(screen.kind(), y, Duration::ZERO).is_empty(),
+        "y is held"
+    );
+    change(screen);
+    map.focus(&Focus::of(screen));
+    map.fire_due(screen.kind(), Duration::from_secs(1))
+}
+
 impl KeyDispatch for Keymap {
     fn feed(&mut self, screen: ScreenKind, key: Key, now: Duration) -> Vec<Fed> {
         let key = spec::normalize(key);
