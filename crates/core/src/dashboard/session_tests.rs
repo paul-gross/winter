@@ -432,6 +432,7 @@ struct Events {
     pending_input: Mutex<VecDeque<TerminalEvent>>,
     smaller_viewport: AtomicBool,
     branch_changed: AtomicBool,
+    checkout_at_viewport_check: AtomicBool,
     reply_for: Option<fn(&Exchange<'_>) -> Vec<u8>>,
     hold_action: bool,
     noted: Mutex<Vec<String>>,
@@ -830,6 +831,19 @@ impl Terminal for Scripted<'_, '_> {
 
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<TerminalEvent>> {
         if timeout.is_zero() {
+            // This poll is inside dispatch, after worker preflight and before
+            // the UI consumes the permission. No refresh or resize is involved.
+            if self
+                .opener
+                .events
+                .checkout_at_viewport_check
+                .swap(false, Ordering::SeqCst)
+            {
+                self.opener
+                    .events
+                    .branch_changed
+                    .store(true, Ordering::SeqCst);
+            }
             return Ok(locked(&self.opener.events.pending_input).pop_front());
         }
         locked(&self.opener.seen).timeouts.push(timeout);

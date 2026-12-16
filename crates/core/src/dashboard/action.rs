@@ -18,7 +18,7 @@ use super::plugins::{PluginRegistry, PluginSource, Recheck, RestartReason};
 use super::programs::{self, NonInteractive, exchange_reason, restart_reason};
 use super::selection::{self, Captured, Refusal};
 use super::text::safe;
-use super::work::{self, Decision, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
+use super::work::{self, Handoff, Launch, Outcome, SESSION, WorkKind, WorkerPorts};
 use super::{Focus, Notice, PluginHandle, Session, Severity, Work};
 use crate::programs::Outcome as Exchange;
 use crate::trace::{
@@ -241,39 +241,60 @@ fn dispatch(
     ready: &mpsc::Sender<Handoff>,
     context: Option<(String, Option<String>)>,
 ) -> Ended {
-    if let Recheck::Restart(reason) = job.registry.recheck(ports.files, &job.source) {
-        return Ended::Restart(reason);
-    }
     let programs = NonInteractive(ports.programs);
-    if let Err(refusal) = selection::confirm(
-        ports.files,
-        &programs,
-        ports.tracer,
-        ports.start,
-        &job.captured,
-    ) {
-        return Ended::Refused(refusal);
-    }
-    if job.mode == Mode::Terminal || job.permission.is_some() {
-        let terminal = (job.mode == Mode::Terminal).then(|| {
-            let mut env: Vec<(OsString, OsString)> = Vec::new();
-            let mut remove: Vec<OsString> = Vec::new();
-            trace::lay_context(context.clone(), &mut env, &mut remove);
-            Launch {
-                args: job.argv.iter().map(OsString::from).collect(),
-                cwd: job.source.directory.clone(),
-                env,
-                remove,
-                request: std::mem::take(&mut job.request),
-            }
-        });
-        match work::hand_over(ready, job.permission.take(), terminal, ports.cancelled) {
-            Some(Decision::Revoked) => return Ended::Revoked,
-            Some(Decision::Terminal(Exchange::Success)) => return Ended::Succeeded,
-            Some(Decision::Terminal(Exchange::Cancelled)) | None => return Ended::Cancelled,
-            Some(Decision::Terminal(other)) => return Ended::Failed(other),
-            Some(Decision::Background) => {}
+    let confirm = || {
+        if let Recheck::Restart(reason) = job.registry.recheck(ports.files, &job.source) {
+            return Err(Ended::Restart(reason));
         }
+        selection::confirm(
+            ports.files,
+            &programs,
+            ports.tracer,
+            ports.start,
+            &job.captured,
+        )
+        .map_err(Ended::Refused)
+    };
+    if let Err(ended) = confirm() {
+        return ended;
+    }
+    if let Some(permission) = job.permission.take() {
+        // Bracket consumption with native identity checks. A checkout during
+        // the UI round trip need not have caused a dashboard refresh. Keep
+        // the immutable request here until both checks agree; never re-observe.
+        match work::hand_over(
+            ready,
+            |reply| Handoff::Authorize { permission, reply },
+            ports.cancelled,
+        ) {
+            Some(true) => {}
+            Some(false) => return Ended::Revoked,
+            None => return Ended::Cancelled,
+        }
+        if let Err(ended) = confirm() {
+            return ended;
+        }
+    }
+    if job.mode == Mode::Terminal {
+        let mut env: Vec<(OsString, OsString)> = Vec::new();
+        let mut remove: Vec<OsString> = Vec::new();
+        trace::lay_context(context, &mut env, &mut remove);
+        let launch = Launch {
+            args: job.argv.iter().map(OsString::from).collect(),
+            cwd: job.source.directory.clone(),
+            env,
+            remove,
+            request: std::mem::take(&mut job.request),
+        };
+        return match work::hand_over(
+            ready,
+            |reply| Handoff::Terminal { launch, reply },
+            ports.cancelled,
+        ) {
+            Some(Exchange::Success) => Ended::Succeeded,
+            Some(Exchange::Cancelled) | None => Ended::Cancelled,
+            Some(other) => Ended::Failed(other),
+        };
     }
     let exchanged = programs::background(
         &programs,
