@@ -138,9 +138,8 @@ back to 60 when absent or invalid.
 ## Plugins
 
 A plugin is a directory with a `winter-plugin.toml` that declares actions. The dashboard finds every declaration once,
-at launch, and lists them in the plugin inventory (`p` in Diagnostics). **Plugin actions are bound but not yet run:** a
-plugin key shows a notice naming the action and its scope, and the dashboard starts no plugin program. See
-[Plugin action keys](#plugin-action-keys).
+at launch, and lists them in the plugin inventory (`p` in Diagnostics). A key bound to a `background` action runs its
+program; a `terminal` action is not supported yet and starts nothing. See [Plugin action keys](#plugin-action-keys).
 
 Sources, each a directory holding `winter-plugin.toml`:
 
@@ -318,9 +317,31 @@ While a plugin sequence is pending, the footer shows its continuations. A key th
 longer one waits `timeoutlen` before it runs. Moving the cursor, switching screens, or a refresh that changes what the
 screen shows drops a pending sequence; it never runs against a new selection.
 
-Plugin actions are not run yet: a bound key posts a notice and starts nothing. An action that `requires` an
-observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin inventory lists the
-effective keys by area and every key conflict.
+### Running an action
+
+A `background` action runs when its key completes. The dashboard captures the selection the screen showed, as a JSON
+request: the workspace and the selection of the action's scope, plus `"kind": "action"` and the action's `id`. It
+checks that the plugin directory and the selected checkouts are still what they were, then runs the declared `command`
+once, literally and without a shell, with the plugin directory as its working directory. The request is its only
+input, on stdin, then end of input. The program runs in a session of its own with no controlling terminal, with the
+dashboard's environment and, when tracing is on, the action's own `TRACEPARENT` (and `TRACESTATE`, or none). Its
+output is never read into a notice, Diagnostics, or a trace. It has 10 seconds; quitting the dashboard stops it.
+
+Moving the cursor, switching screens, or closing the screen after the key never changes what the action receives, and
+a key never runs an action twice.
+
+One workspace operation, agent setup, service action, or plugin action runs at a time. A plugin key pressed meanwhile
+posts a notice, `Wait for the current workspace operation to finish`, and starts nothing; it is not queued. The action
+counts as running until the dashboard has finished with its program.
+
+When it ends, a notice names the plugin and the action, whatever screen is open: `<title> succeeded` for exit status 0,
+or an error saying why not: the plugin moved and the dashboard must be restarted, the selection changed since it was
+captured, the program could not start, timed out, wrote too much, or exited nonzero. A failure is also recorded in
+Diagnostics under `Plugin <id>: <title>`, without the command, request, paths, or output. The focus does not move.
+
+A `terminal` action posts a notice that terminal actions are not supported and starts nothing. An action that
+`requires` an observation is never bound. Reports appear as notices when a screen opens, and Diagnostics' plugin
+inventory lists the effective keys by area and every key conflict.
 
 ## Layouts
 

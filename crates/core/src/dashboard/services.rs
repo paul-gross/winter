@@ -567,7 +567,7 @@ impl Screen for Services {
                     'R' => actions::Action::Restart,
                     _ => actions::Action::Start,
                 };
-                let busy = session.init.is_running() || work.mutation_running();
+                let busy = session.busy(work);
                 if self.action().is_some_and(|a| a.permits(action))
                     && now < self.due
                     && !busy

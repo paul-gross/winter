@@ -38,6 +38,7 @@ use widgets::wrapped_height;
 use work::{Done, SESSION, SharedPorts, Work, WorkKind};
 use workspace::WorkspaceScreen;
 
+mod action;
 pub(crate) mod agents;
 pub(crate) mod collect;
 pub(crate) mod detail;
@@ -373,6 +374,12 @@ impl Dashboard<'_, '_, '_> {
                     agents::init::finish(end, &mut self.session);
                 }
                 Transition::Stay
+            } else if action::is_action(&done.ticket) {
+                if let work::Outcome::PluginAction(report) = done.outcome {
+                    action::finish(*report, &mut self.session);
+                }
+                dirty = true;
+                Transition::Stay
             } else if let Some(screen) = self.stack.iter_mut().find(|screen| screen.id() == id) {
                 screen.on_done(done, &mut self.session, &mut self.work)
             } else {
@@ -417,7 +424,13 @@ impl Dashboard<'_, '_, '_> {
                 _ if moved => continue,
                 Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
                 Fed::Plugin(handle) => {
-                    self.session.plugin_action(handle, &focus);
+                    action::start(
+                        &mut self.session,
+                        &mut self.work,
+                        handle,
+                        &focus,
+                        top.snapshot(),
+                    );
                     Transition::Stay
                 }
                 Fed::Key { .. } => Transition::Stay,
@@ -475,7 +488,13 @@ impl Dashboard<'_, '_, '_> {
                 Fed::Plugin(handle) => {
                     // A plugin action follows no cursor: it resolves against the focus the key was fed in.
                     if Focus::of(top.as_ref()) == focus {
-                        self.session.plugin_action(handle, &focus);
+                        action::start(
+                            &mut self.session,
+                            &mut self.work,
+                            handle,
+                            &focus,
+                            top.snapshot(),
+                        );
                     }
                     Transition::Stay
                 }
@@ -775,6 +794,11 @@ pub(crate) trait Screen {
         self.focus_identity().scopes(true)
     }
 
+    /// The accepted snapshot the focus was read from, or none while the screen shows none.
+    fn snapshot(&self) -> Option<selection::Snapshot<'_>> {
+        None
+    }
+
     /// The generation of the snapshot the focus was read from; it changes whenever the screen accepts a new one.
     fn focus_generation(&self) -> u64 {
         0
@@ -930,28 +954,10 @@ impl Session<'_> {
         Some(safe(&format!("{}: {}", entry.plugin, entry.title)).replace('\n', " "))
     }
 
-    /// Answers a resolved plugin action in `focus`. Actions cannot be dispatched yet, so this starts nothing: it
-    /// says which action the key named, in which scope, and that it did not run.
-    fn plugin_action(&mut self, handle: PluginHandle, focus: &Focus) {
-        let Some(entry) = self.plugin_bindings.actions.get(handle) else {
-            return;
-        };
-        let Some(scope) = selection::resolve_scope(&entry.scopes, &focus.scopes) else {
-            return;
-        };
-        let notice = Notice {
-            hidden_on: None,
-            batch: None,
-            severity: Severity::Warning,
-            title: Some(entry.plugin.clone()),
-            text: format!(
-                "{} ({} scope): plugin actions cannot run in this version; nothing was started",
-                entry.title,
-                scope.name()
-            ),
-        };
-        let now = self.clock.monotonic();
-        self.notices.notify(now, notice, Duration::from_secs(5));
+    /// Whether a workspace operation, agent setup, a service action, or a plugin action holds the session's one
+    /// mutation slot, through the reap of its worker. Every admission of a mutation asks this one question.
+    pub(crate) fn busy(&self, work: &Work<'_, '_>) -> bool {
+        self.init.is_running() || work.mutation_running()
     }
 
     fn header(&self) -> Line<'_> {

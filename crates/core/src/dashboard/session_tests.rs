@@ -1,5 +1,7 @@
 //! The dashboard's session, run over a context of in-memory ports and a terminal that answers a script.
 
+#[path = "action_session_tests.rs"]
+mod action_session_tests;
 #[path = "agent_session_extra_tests.rs"]
 mod agent_session_extra_tests;
 
@@ -25,7 +27,7 @@ use crate::context::{Invoked, RootOptions};
 use crate::files::{MemoryFiles, OsFiles, OsLogFiles, SessionFiles};
 use crate::logging::{Level, Log};
 use crate::process::{HoldPanics, Homes, Identity, ProcessEnv};
-use crate::programs::{Call, Exit, Finished, Program, RunPrograms};
+use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, Program, RunPrograms};
 use crate::services::host::MemoryHost;
 use crate::termination::Usage;
 use crate::trace::{CommandTracer, OperationSpan, RootSpan, TraceLog, roots};
@@ -137,6 +139,8 @@ fn cancelled_matrix_task_reads_nothing_and_reports_no_effects() {
         behaviour: Behaviour::Clean,
         gate: &rig.gate,
         events: &rig.events,
+        answer: crate::programs::Outcome::Success,
+        hold_exchange: false,
     };
     let tracer = Tracer {
         events: &rig.events,
@@ -418,6 +422,18 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Events {
     noted: Mutex<Vec<String>>,
     started: Mutex<Vec<Program>>,
+    /// Every exchange a plugin program was handed, in order.
+    exchanged: Mutex<Vec<Sent>>,
+}
+
+/// What one exchange was handed.
+#[derive(Clone, Debug)]
+struct Sent {
+    argv: Vec<String>,
+    cwd: PathBuf,
+    request: String,
+    env: Vec<(String, String)>,
+    remove: Vec<String>,
 }
 
 impl Events {
@@ -497,6 +513,9 @@ struct Git<'r> {
     behaviour: Behaviour,
     gate: &'r Gate,
     events: &'r Events,
+    /// What a plugin program's exchange answers, and whether it first waits at the gate.
+    answer: crate::programs::Outcome,
+    hold_exchange: bool,
 }
 
 fn assert_isolated(call: &Call<'_>) {
@@ -508,6 +527,38 @@ fn assert_isolated(call: &Call<'_>) {
     );
 }
 impl RunPrograms for Git<'_> {
+    fn exchange(&self, exchange: &Exchange<'_>) -> Exchanged {
+        let text = |word: &std::ffi::OsStr| word.to_string_lossy().into_owned();
+        locked(&self.events.exchanged).push(Sent {
+            argv: exchange.args.iter().map(|word| text(word)).collect(),
+            cwd: exchange.cwd.to_path_buf(),
+            request: String::from_utf8(exchange.request.to_vec()).expect("a JSON request"),
+            env: exchange
+                .env
+                .iter()
+                .map(|(name, value)| (text(name), text(value)))
+                .collect(),
+            remove: exchange.remove.iter().map(|name| text(name)).collect(),
+        });
+        let mut outcome = self.answer;
+        if self.hold_exchange {
+            self.gate.pass();
+            if (exchange.cancel)() {
+                outcome = crate::programs::Outcome::Cancelled;
+            }
+        }
+        Exchanged {
+            outcome,
+            reply: if outcome == crate::programs::Outcome::Success {
+                b"{\"path\":\"/secret/reply\"}".to_vec()
+            } else {
+                Vec::new()
+            },
+            stdout_bytes: 3,
+            stderr_bytes: 5,
+        }
+    }
+
     fn stream(
         &self,
         call: &Call<'_>,
@@ -799,7 +850,10 @@ impl CommandTracer for Tracer<'_> {
         _: &[(&'static str, &str)],
     ) -> Box<dyn OperationSpan + '_> {
         locked(&self.roots.outside).push(name);
-        Box::new(Operation)
+        Box::new(Operation {
+            record: None,
+            context: None,
+        })
     }
 
     fn root(&self, name: &'static str) -> Option<Box<dyn RootSpan + '_>> {
@@ -814,6 +868,8 @@ struct RootRecord {
     ended: bool,
     /// The names of the operations opened through the tracer of this root.
     operations: Vec<&'static str>,
+    /// The attributes given to those operations, as opened or set afterwards, in order.
+    attributes: Vec<(&'static str, String)>,
 }
 
 /// The root spans of a session, in the order they opened.
@@ -822,6 +878,8 @@ struct Roots {
     opened: Mutex<Vec<RootRecord>>,
     /// The names of the operations opened through the session's tracer, under no root.
     outside: Mutex<Vec<&'static str>>,
+    /// The trace context every operation of a root answers as its `child_context`.
+    context: Option<(String, Option<String>)>,
 }
 
 impl Roots {
@@ -832,6 +890,7 @@ impl Roots {
             opened_on: thread::current().id(),
             ended: false,
             operations: Vec::new(),
+            attributes: Vec::new(),
         });
         RecordedRoot {
             at: held.len() - 1,
@@ -869,10 +928,19 @@ impl CommandTracer for RecordedRoot<'_> {
     fn operation(
         &self,
         name: &'static str,
-        _: &[(&'static str, &str)],
+        attributes: &[(&'static str, &str)],
     ) -> Box<dyn OperationSpan + '_> {
-        locked(&self.roots.opened)[self.at].operations.push(name);
-        Box::new(Operation)
+        let mut opened = locked(&self.roots.opened);
+        opened[self.at].operations.push(name);
+        opened[self.at].attributes.extend(
+            attributes
+                .iter()
+                .map(|(key, value)| (*key, (*value).to_owned())),
+        );
+        Box::new(Operation {
+            record: Some((self.roots, self.at)),
+            context: self.roots.context.clone(),
+        })
     }
 }
 
@@ -882,10 +950,28 @@ impl Drop for RecordedRoot<'_> {
     }
 }
 
-struct Operation;
+/// An operation span: it records the attributes set on it under its root, and answers the scripted context.
+struct Operation<'r> {
+    record: Option<(&'r Roots, usize)>,
+    context: Option<(String, Option<String>)>,
+}
 
-impl OperationSpan for Operation {
-    fn failed(&mut self, _: &'static str) {}
+impl OperationSpan for Operation<'_> {
+    fn failed(&mut self, error_type: &'static str) {
+        self.set_attribute("error.type", error_type);
+    }
+
+    fn set_attribute(&mut self, key: &'static str, value: &str) {
+        if let Some((roots, at)) = self.record {
+            locked(&roots.opened)[at]
+                .attributes
+                .push((key, value.to_owned()));
+        }
+    }
+
+    fn child_context(&self) -> Option<(String, Option<String>)> {
+        self.context.clone()
+    }
 }
 
 /// A stderr handle that records when it is written.
@@ -924,6 +1010,9 @@ struct Rig {
     behaviour: Behaviour,
     fault: Fault,
     release_file_on_terminal_drop: Option<&'static str>,
+    /// What a plugin program's exchange answers; it first waits at the gate when `hold_exchange`.
+    answer: crate::programs::Outcome,
+    hold_exchange: bool,
 }
 
 /// What a session ended with and left behind.
@@ -986,6 +1075,8 @@ impl Rig {
             behaviour: Behaviour::Clean,
             fault: Fault::None,
             release_file_on_terminal_drop: None,
+            answer: crate::programs::Outcome::Success,
+            hold_exchange: false,
         }
     }
 
@@ -1024,6 +1115,8 @@ impl Rig {
             behaviour: self.behaviour,
             gate: &self.gate,
             events: &self.events,
+            answer: self.answer,
+            hold_exchange: self.hold_exchange,
         };
         let holder = Holder(&self.events);
         let tracer = Tracer {
@@ -2419,38 +2512,4 @@ fn a_plugin_added_after_launch_is_absent_after_refreshes_and_no_program_is_start
     }
     assert!(!ran.programs.is_empty());
     assert!(ran.programs.iter().all(|program| *program == Program::Git));
-}
-
-#[test]
-fn a_plugin_key_posts_a_notice_starts_no_program_and_leaves_navigation_and_quit_working() {
-    let mut rig = Rig::new();
-    rig.home = Some(PathBuf::from(HOME));
-    rig.files.put(
-        "/home/me/.config/winter/plugins/nvim/winter-plugin.toml",
-        declaration("nvim", "touch").as_bytes(),
-    );
-    let ran = rig.run(vec![
-        Step::Wait(WORKSPACE),
-        Step::Snap,
-        press('o'),
-        Step::Wait("cannot run"),
-        Step::Snap,
-        press('j'),
-        Step::Snap,
-        press('q'),
-    ]);
-    ran.success();
-    let [before, notice, moved] = ran.seen.snaps.as_slice() else {
-        panic!("{:?}", ran.seen.snaps);
-    };
-    assert!(last_row(before).contains("o nvim: Open nvim"), "{before}");
-    assert!(notice.contains("Open nvim (workspace scope)"), "{notice}");
-    assert_ne!(notice, moved, "j still moves the cursor");
-    assert!(ran.programs.iter().all(|program| *program == Program::Git));
-    for screen in &ran.seen.screens {
-        assert!(
-            !screen.contains("touch") && !screen.contains("/marker"),
-            "{screen}"
-        );
-    }
 }

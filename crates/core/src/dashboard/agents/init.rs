@@ -58,24 +58,13 @@ fn notify(session: &mut Session<'_>, severity: Severity, title: &str, text: &str
 }
 
 pub(super) fn start(session: &mut Session<'_>, work: &mut Work<'_, '_>) {
-    if session.init.is_running() {
-        notify(
-            session,
-            Severity::Warning,
-            "setup",
-            "winter-workspace setup is still running",
-            5,
-        );
-        return;
-    }
-    if work.mutation_running() {
-        notify(
-            session,
-            Severity::Warning,
-            "setup",
-            "Wait for the current workspace operation to finish",
-            5,
-        );
+    if session.busy(work) {
+        let text = if session.init.is_running() {
+            "winter-workspace setup is still running"
+        } else {
+            "Wait for the current workspace operation to finish"
+        };
+        notify(session, Severity::Warning, "setup", text, 5);
         return;
     }
     session.init.running = Some(Running {

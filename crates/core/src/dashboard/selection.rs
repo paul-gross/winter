@@ -26,6 +26,13 @@ use crate::workspace_files::standalone_location;
 #[path = "selection_tests.rs"]
 mod tests;
 
+/// The accepted snapshot a screen's focus was read from: the configuration it was read under and the environment
+/// reads it holds. A request is projected from this, never from disk.
+pub(crate) struct Snapshot<'a> {
+    pub workspace: &'a Loaded,
+    pub environments: &'a [EnvironmentRead],
+}
+
 /// What a focused area of a screen names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusIdentity {

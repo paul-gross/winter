@@ -239,7 +239,7 @@ impl Keymap {
 /// A keymap binding the plugin action `y` and the longer `yp` in every scope, for tests that hold `y`.
 #[cfg(test)]
 pub(crate) fn y_and_yp_keymap() -> Keymap {
-    use crate::dashboard::plugin_manifest::Scope;
+    use crate::dashboard::plugin_manifest::{self, Scope};
     use plugin_keys::PluginEntry;
     let entry = |action: &str, key: &str| PluginEntry {
         plugin: "yank".into(),
@@ -253,6 +253,8 @@ pub(crate) fn y_and_yp_keymap() -> Keymap {
             Scope::Standalone,
         ],
         requires: None,
+        mode: plugin_manifest::Mode::Background,
+        command: plugin_manifest::Command::of(&["true"]),
     };
     let keybindings = Keybindings {
         leader: "\\".into(),

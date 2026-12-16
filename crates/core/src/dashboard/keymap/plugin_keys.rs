@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::config_model::Keybindings;
 use crate::dashboard::keys::{ActionId, PluginHandle};
-use crate::dashboard::plugin_manifest::Scope;
+use crate::dashboard::plugin_manifest::{Command, Mode, Scope};
 use crate::dashboard::plugins::{MIGRATION_GUIDE, PluginRegistry};
 use crate::dashboard::selection::resolve_scope;
 use crate::dashboard::tabs::Tab;
@@ -32,6 +32,8 @@ pub(crate) struct PluginEntry {
     pub scopes: Vec<Scope>,
     /// The observation it requires; such an action cannot be dispatched and is never bound.
     pub requires: Option<String>,
+    pub mode: Mode,
+    pub command: Command,
 }
 
 impl PluginEntry {
@@ -62,6 +64,8 @@ impl PluginActions {
                     key: action.key.clone(),
                     scopes: action.scopes.clone(),
                     requires: action.requires.clone(),
+                    mode: action.mode,
+                    command: action.command.clone(),
                 })
             })
             .collect();

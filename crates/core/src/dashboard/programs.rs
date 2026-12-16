@@ -20,25 +20,23 @@ pub(super) const BACKGROUND: ExchangeLimits = ExchangeLimits {
 };
 
 /// Hands `request` once to the plugin program `argv`, run literally in `cwd` with the invocation's environment, in
-/// a session of its own. Whatever the outcome, it is never retried here; its output is never copied into
-/// diagnostics.
-#[allow(
-    dead_code,
-    reason = "the program exchange precedes the background dispatch that calls it"
-)]
+/// a session of its own. `remove` is taken out of that environment and `env` laid over it, for this call alone.
+/// Whatever the outcome, it is never retried here; its output is never copied into diagnostics.
 pub(super) fn background(
     programs: &dyn RunPrograms,
     argv: &[String],
     cwd: &Path,
     request: &[u8],
+    env: &[(&OsStr, &OsStr)],
+    remove: &[&OsStr],
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Exchanged {
     let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
     programs.exchange(&Exchange {
         args: &args,
         cwd,
-        env: &[],
-        remove: &[],
+        env,
+        remove,
         request,
         limits: BACKGROUND,
         cancel,
@@ -263,6 +261,8 @@ mod tests {
                     &argv,
                     Path::new("/plugins/p"),
                     b"{\"version\":1}",
+                    &[],
+                    &[],
                     &|| false,
                 );
                 assert_eq!(got.outcome, outcome);
