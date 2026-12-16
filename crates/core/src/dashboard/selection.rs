@@ -171,7 +171,7 @@ fn repository_json(repository: &Repository) -> Value {
     })
 }
 
-fn worktree_json(worktree: &Worktree) -> Value {
+pub(super) fn worktree_json(worktree: &Worktree) -> Value {
     let mut value = repository_json(&worktree.repository);
     value["branch"] = json!(worktree.branch);
     value["upstream"] = json!(worktree.upstream);
@@ -179,7 +179,7 @@ fn worktree_json(worktree: &Worktree) -> Value {
     value
 }
 
-fn environment_json(environment: &EnvironmentInfo) -> Value {
+pub(super) fn environment_json(environment: &EnvironmentInfo) -> Value {
     json!({
         "name": environment.name,
         "path": environment.path,
@@ -207,7 +207,7 @@ pub enum Refusal {
     Unavailable { what: String },
 }
 
-fn utf8(path: &Path) -> Result<String, Refusal> {
+pub(super) fn utf8(path: &Path) -> Result<String, Refusal> {
     path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| Refusal::Unavailable {
@@ -249,7 +249,7 @@ fn repository(workspace: &Loaded, name: &str, path: &Path) -> Result<Repository,
     })
 }
 
-fn worktree(
+pub(super) fn worktree(
     workspace: &Loaded,
     environment: &str,
     name: &str,
@@ -265,7 +265,10 @@ fn worktree(
 }
 
 /// The environment of `read`, listing every present worktree in configuration order.
-fn environment(workspace: &Loaded, read: &EnvironmentRead) -> Result<EnvironmentInfo, Refusal> {
+pub(super) fn environment(
+    workspace: &Loaded,
+    read: &EnvironmentRead,
+) -> Result<EnvironmentInfo, Refusal> {
     let incomplete = || Refusal::IncompleteInventory {
         environment: read.name.clone(),
     };

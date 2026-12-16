@@ -135,8 +135,8 @@ pub use dashboard::plugin_manifest::{
 };
 pub use dashboard::plugins::{
     AdoptionRefusal, GrantFault, GrantStatus, MIGRATION_GUIDE, PluginAction, PluginLegacy,
-    PluginRegistry, PluginSource, Recheck, RecordProblem, RestartReason, SourceKind, SourceState,
-    Unusable, resolve_plugins,
+    PluginObservation, PluginRegistry, PluginSource, Recheck, RecordProblem, RestartReason,
+    SourceKind, SourceState, Unusable, resolve_plugins,
 };
 pub use dashboard::selection::{
     Captured as CapturedSelection, Context as SelectionContext, EnvironmentInfo, FocusIdentity,

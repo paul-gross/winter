@@ -89,6 +89,15 @@ pub struct PluginAction {
     pub(crate) command: Command,
 }
 
+/// An observer of an enabled plugin, as declared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginObservation {
+    pub id: String,
+    /// The subjects it observes: environment headers, worktrees, or both.
+    pub scopes: Vec<Scope>,
+    pub(crate) command: Command,
+}
+
 /// One declaration found at launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSource {
@@ -104,6 +113,8 @@ pub struct PluginSource {
     pub state: SourceState,
     /// The actions of an enabled source; empty otherwise.
     pub actions: Vec<PluginAction>,
+    /// The observers of an enabled source, in declaration order; empty otherwise.
+    pub observations: Vec<PluginObservation>,
 }
 
 impl PluginSource {
@@ -332,6 +343,7 @@ fn examine(
         id: basename.map(str::to_owned),
         state: SourceState::NotGranted,
         actions: Vec::new(),
+        observations: Vec::new(),
     };
     if let Some(refusal) = refusal {
         source.state = SourceState::Refused(refusal);
@@ -361,23 +373,31 @@ fn examine(
         (true, Some(problem)) => SourceState::Invalid(problem),
         (true, None) => SourceState::Enabled,
     };
-    if source.is_enabled() {
-        source.actions = decoded.map_or_else(Vec::new, |decoded| {
-            decoded
-                .manifest
-                .actions
-                .into_iter()
-                .map(|action| PluginAction {
-                    id: action.id,
-                    title: action.title,
-                    key: action.key,
-                    scopes: action.scopes,
-                    requires: action.requires,
-                    mode: action.mode,
-                    command: action.command,
-                })
-                .collect()
-        });
+    if source.is_enabled()
+        && let Some(Decoded { manifest, .. }) = decoded
+    {
+        source.actions = manifest
+            .actions
+            .into_iter()
+            .map(|action| PluginAction {
+                id: action.id,
+                title: action.title,
+                key: action.key,
+                scopes: action.scopes,
+                requires: action.requires,
+                mode: action.mode,
+                command: action.command,
+            })
+            .collect();
+        source.observations = manifest
+            .observations
+            .into_iter()
+            .map(|observation| PluginObservation {
+                id: observation.id,
+                scopes: observation.scopes,
+                command: observation.command,
+            })
+            .collect();
     }
     Pending { source, trusted }
 }
@@ -412,6 +432,7 @@ fn settle_duplicates(pending: &mut [Pending]) {
             let source = &mut pending[*index].source;
             source.state = SourceState::Duplicate { others };
             source.actions.clear();
+            source.observations.clear();
         }
     }
 }
