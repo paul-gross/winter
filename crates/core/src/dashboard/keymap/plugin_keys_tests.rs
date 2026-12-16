@@ -6,6 +6,7 @@ use crate::dashboard::detail::TableTarget;
 use crate::dashboard::plugin_manifest::Scope::{
     self, Environment, Standalone, Workspace, Worktree,
 };
+use crate::dashboard::plugin_manifest::{Command, Mode};
 use crate::dashboard::selection::FocusIdentity;
 use crate::termination::{ConfigValue, ValueType};
 
@@ -37,6 +38,8 @@ fn entry(id: &str, key: &str, scopes: &[Scope]) -> PluginEntry {
         key: key.into(),
         scopes: scopes.to_vec(),
         requires: None,
+        mode: Mode::Background,
+        command: Command::of(&["true"]),
     }
 }
 

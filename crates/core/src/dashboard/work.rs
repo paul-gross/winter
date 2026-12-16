@@ -101,6 +101,8 @@ pub(crate) enum Outcome {
     /// A matrix load, or `None` when cancelled before reading.
     Matrix(Option<Result<crate::agent_cells::Tables, crate::termination::ConfigError>>),
     Services(super::services::Update),
+    /// How a background plugin action ended.
+    PluginAction(Box<super::action::Report>),
     #[cfg(test)]
     Test(u32),
 }
@@ -112,7 +114,7 @@ impl Outcome {
             Outcome::Matrix(Some(Err(error))) => {
                 super::history::record(session, super::agents::failure(error))
             }
-            Outcome::Matrix(_) | Outcome::Services(_) => {}
+            Outcome::Matrix(_) | Outcome::Services(_) | Outcome::PluginAction(_) => {}
             Outcome::Init(_)
             | Outcome::Repository(_)
             | Outcome::Overview(_)
@@ -395,7 +397,6 @@ impl<'scope, 'env> Work<'scope, 'env> {
     /// Starts a deliberate action, which has a slot of its own however many reads run. Answers false, starting
     /// nothing, when an action already holds it. The ticket is of `SESSION`, so its `Done` is accepted after the
     /// screen that asked has popped.
-    #[cfg_attr(not(test), allow(dead_code, reason = "plugin dispatch starts actions"))]
     pub(crate) fn start_action(
         &mut self,
         root: &'static str,
@@ -722,6 +723,7 @@ mod tests {
             | Outcome::Standalone(_)
             | Outcome::Matrix(_)
             | Outcome::Repository(_)
+            | Outcome::PluginAction(_)
             | Outcome::Services(_) => 0,
         }
     }

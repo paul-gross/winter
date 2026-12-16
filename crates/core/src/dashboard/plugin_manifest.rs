@@ -57,9 +57,13 @@ pub(crate) enum Mode {
 pub(crate) struct Command(Vec<String>);
 
 impl Command {
-    #[allow(dead_code, reason = "program exchange reads it")]
     pub(crate) fn argv(&self) -> &[String] {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(argv: &[&str]) -> Self {
+        Self(argv.iter().map(|word| (*word).to_owned()).collect())
     }
 }
 
@@ -71,7 +75,7 @@ impl fmt::Debug for Command {
 
 /// What lets an action run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "program exchange reads it")]
+#[allow(dead_code, reason = "observer requirements read it")]
 pub(crate) enum Readiness {
     Ready,
     /// The action requires an observer this host cannot resolve; it stays inert.
@@ -91,7 +95,7 @@ pub(crate) struct Action {
 
 impl Action {
     /// Observers are not supported yet, so any prerequisite leaves the action inert.
-    #[allow(dead_code, reason = "program exchange reads it")]
+    #[allow(dead_code, reason = "observer requirements read it")]
     pub(crate) fn readiness(&self) -> Readiness {
         match &self.requires {
             None => Readiness::Ready,

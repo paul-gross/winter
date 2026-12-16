@@ -138,7 +138,7 @@ impl WorkspaceScreen {
             Operation::Pull => "dashboard pull --all",
             Operation::Merge => "dashboard merge */* {main} --all",
         };
-        if self.operation.is_some() || session.init.is_running() || work.mutation_running() {
+        if self.operation.is_some() || session.busy(work) {
             operation.notify(
                 session,
                 Severity::Warning,

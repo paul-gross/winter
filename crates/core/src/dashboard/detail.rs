@@ -16,7 +16,7 @@ use ratatui_widgets::table::TableState;
 use super::collect::{self, EnvState, Environment, Read, TargetFailure, cause, environment};
 use super::history::{self, Cause, Failure, capture};
 use super::keys::ActionId;
-use super::selection::FocusIdentity;
+use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
 use super::widgets::{draw_scrollbar, reserve_scrollbar};
@@ -159,6 +159,13 @@ impl Screen for StandaloneDetail {
             name: self.name.clone(),
             kind: self.target,
         }
+    }
+
+    fn snapshot(&self) -> Option<Snapshot<'_>> {
+        self.detail.as_ref().map(|_| Snapshot {
+            workspace: &self.launch,
+            environments: &[],
+        })
     }
 
     fn focus_generation(&self) -> u64 {
@@ -916,6 +923,13 @@ impl Screen for WorktreeDetail {
                 environment: self.env.clone(),
             },
         }
+    }
+
+    fn snapshot(&self) -> Option<Snapshot<'_>> {
+        self.header.as_ref().map(|header| Snapshot {
+            workspace: &self.launch,
+            environments: std::slice::from_ref(header),
+        })
     }
 
     fn focus_generation(&self) -> u64 {

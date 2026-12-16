@@ -23,7 +23,7 @@ use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
 use super::plugin_manifest::Scope;
-use super::selection::FocusIdentity;
+use super::selection::{FocusIdentity, Snapshot};
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
 use super::work::{Done, Outcome, Work, WorkKind};
@@ -819,6 +819,13 @@ impl Screen for WorkspaceScreen {
             _ => true,
         };
         identity.scopes(present)
+    }
+
+    fn snapshot(&self) -> Option<Snapshot<'_>> {
+        self.overview().map(|o| Snapshot {
+            workspace: &o.workspace,
+            environments: &o.environments,
+        })
     }
 
     fn focus_generation(&self) -> u64 {
