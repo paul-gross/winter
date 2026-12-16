@@ -20,7 +20,7 @@ use crate::dashboard::observers::State;
 use crate::dashboard::plugins::resolve_plugins;
 use crate::dashboard::work::{Done, NO_HOMES, SharedPorts, Work, WorkKind};
 use crate::dashboard::{Clock, Notices};
-use crate::files::{MemoryFiles, SessionFiles};
+use crate::files::{MemoryFiles, SessionFiles, WriteFiles};
 use crate::logging::{Level, Log};
 use crate::process::{Homes, ProcessEnv};
 use crate::programs::{Call, Exchange, Exchanged, Exit, Finished, Outcome as Answer, RunPrograms};
@@ -510,12 +510,37 @@ fn a_failed_native_refresh_leaves_entries_waiting_and_a_return_observes_nothing(
         run.rig.files.put(STATE, b"[[broken");
         run.refresh();
         run.settle();
+        assert_eq!(run.marks(FIRST), ["waiting #1", "waiting #2", "waiting #3"]);
         run.screen.hidden(Duration::ZERO, &mut run.work);
         run.screen.shown(Duration::ZERO, &mut run.work);
         run.settle();
 
         assert_eq!(run.marks(FIRST), ["waiting #1", "waiting #2", "waiting #3"]);
         assert_eq!(locked(&run.rig.programs.calls).len(), calls);
+    });
+}
+
+#[test]
+fn a_plugin_that_moved_fails_its_observer_and_launches_nothing() {
+    let rig = Rig::new();
+    run(&rig, |run| {
+        let declaration = format!("/home/me/.config/winter/plugins/{FIRST}/winter-plugin.toml");
+        run.rig
+            .files
+            .remove(Path::new(&declaration))
+            .expect("removed");
+        run.open();
+        run.settle();
+
+        assert!(run.rig.programs.calls_of(FIRST).is_empty());
+        assert_eq!(run.marks(FIRST), ["Failed"; 3]);
+        assert_eq!(run.rig.programs.calls_of(SECOND), one_each());
+        let entry = &run.session.history.entries()[0];
+        assert_eq!(entry.location, "Plugin alpha-p: observer mr");
+        assert_eq!(
+            entry.message,
+            "the plugin's declaration is gone; restart the dashboard"
+        );
     });
 }
 
