@@ -100,7 +100,8 @@ A module `x` is `x.rs`, with its children in `x/`. The architecture test fails o
 
 - `crates/cli/src/interrupt.rs` — the SIGINT disposition, the handler, and its tests.
 - `crates/cli/src/main.rs` — the `getpwnam_r` home lookup and the calling thread's id for a held panic report.
-- `crates/cli/src/terminal.rs` — the `dup2` that points descriptor 1 at the terminal for one query.
+- `crates/cli/src/terminal.rs` — the `dup2` that points descriptor 1 at the terminal for one query, and the
+  foreground, termios, and signal-mask calls that lend the terminal to a program and take it back.
 - `crates/cli/src/trace.rs` — removing the generic exporter variables while the process has one thread, and a SIGINT
   test fixture.
 - `crates/core/src/files.rs` — the macOS `renamex_np` call.

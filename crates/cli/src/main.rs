@@ -70,6 +70,13 @@ impl winter_workspace_core::OpenTerminal for NoTerminal {
     }
 }
 
+/// The directory scratch files are made in: `TMPDIR`, or `/tmp` when it is unset or empty.
+fn temp_directory(env: &ProcessEnv) -> PathBuf {
+    env.get("TMPDIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
+}
+
 fn main() -> ExitCode {
     interrupt::install(&interrupt::INTERRUPTS);
     install_panic_hook();
@@ -99,6 +106,9 @@ fn main() -> ExitCode {
     // tracer below starts one.
     let local_offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
     let tracer = trace::Tracer::new(trace_settings);
+    let tty_terminal = terminal::TtyTerminal {
+        temp: temp_directory(&env),
+    };
 
     let code = conclude(
         || {
@@ -124,7 +134,7 @@ fn main() -> ExitCode {
                 interrupts: &interrupt::INTERRUPTS,
                 tracer: &tracer,
                 http: &http::Http,
-                terminal: &terminal::TtyTerminal,
+                terminal: &tty_terminal,
                 panics: &PanicHold,
                 homes,
                 local_offset,
