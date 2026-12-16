@@ -910,35 +910,22 @@ mode = "background"
 
     #[test]
     fn the_dashboard_topic_gitlab_example_is_a_valid_linked_plugin() {
-        let topic = crate::topics::find("dashboard").unwrap().text;
-        let example = topic
-            .split("### A GitLab-style observer and action")
-            .nth(1)
-            .unwrap();
-        let declaration = example
-            .split("```toml\n")
-            .nth(1)
-            .unwrap()
-            .split("```")
-            .next()
-            .unwrap();
+        let declaration = crate::topics::dashboard_gitlab_example("toml");
         let decoded = decode(declaration, Some("gitlab")).unwrap();
         assert!(decoded.rejections.is_empty(), "{:?}", decoded.rejections);
         assert_eq!(decoded.manifest.observations.len(), 1);
         assert_eq!(decoded.manifest.actions.len(), 1);
         assert_eq!(decoded.manifest.observations[0].id, "mr");
         assert_eq!(decoded.manifest.actions[0].requires.as_deref(), Some("mr"));
-        let reply = example
-            .split("```json\n")
-            .nth(1)
-            .unwrap()
-            .split("```")
-            .next()
-            .unwrap();
-        let reply: serde_json::Value = serde_json::from_str(reply).unwrap();
-        assert_eq!(
-            reply["items"][1]["target"]["url"],
-            "https://gitlab.example/team/api/-/merge_requests/482"
+        let observer = &decoded.manifest.observations[0];
+        let action = &decoded.manifest.actions[0];
+        assert_eq!(observer.scopes, [Scope::Environment, Scope::Worktree]);
+        assert_eq!(action.scopes, [Scope::Worktree]);
+        assert!(
+            action
+                .scopes
+                .iter()
+                .all(|scope| observer.scopes.contains(scope))
         );
     }
 }
