@@ -294,7 +294,7 @@ impl Description {
             rules.push("empty body".into());
             return;
         }
-        if !self.inline_name && !self.prose.split_whitespace().any(user_name) {
+        if !self.inline_name && !names_interface(&self.prose) {
             rules.push("description must name a command, flag or file".into());
         }
         // Markdown paragraph boundaries always separate independent runs of prose.
@@ -332,9 +332,9 @@ fn sentence_count(paragraph: &str) -> usize {
     sentences + usize::from(unfinished)
 }
 
-// After initials, a capital followed by lowercase text may still be a noun phrase
-// ("U.S. English locale names"). Look for a new clause, not just a change in case.
-// Paragraph boundaries are handled separately and never depend on these hints.
+// After dotted initials, ordinary capitalized words start a sentence, regardless
+// of the verb that follows. Allow title-case names and locale qualifiers within
+// a sentence ("U.S. Virgin Islands", "U.S. English locale names").
 fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: bool) -> bool {
     let Some(next) = rest.next() else {
         return false;
@@ -343,53 +343,14 @@ fn continues_abbreviation(mut rest: std::str::SplitWhitespace<'_>, initials: boo
     if ENGLISH.next_word_is_sentence_starter(next) || next.starts_with('\u{fffc}') {
         return false;
     }
-    if !initials {
-        return true;
-    }
-    if !next.starts_with(char::is_uppercase) {
-        return next.starts_with(char::is_lowercase);
-    }
-    if next.ends_with(['.', ',', ';', ':', '!', '?']) {
-        return true;
-    }
-    let Some(following) = rest.next() else {
-        return true;
-    };
-    if following.starts_with(char::is_uppercase) {
-        return true;
-    }
-    // A noun followed by an auxiliary or a third-person verb can start
-    // a clause even without a conventional opener ("Configuration is ...").
-    let verb = following.trim_end_matches(['.', '?', '!']);
-    let auxiliary = |word: &str| {
-        matches!(
-            word,
-            "am" | "is"
-                | "are"
-                | "was"
-                | "were"
-                | "be"
-                | "has"
-                | "have"
-                | "had"
-                | "do"
-                | "does"
-                | "did"
-                | "can"
-                | "could"
-                | "will"
-                | "would"
-                | "should"
-                | "must"
-                | "may"
-                | "now"
-        )
-    };
-    // A plural object can also end in s ("English locales." or "English
-    // settings are ..."). Do not infer a verb from the suffix alone there.
-    let predicate = auxiliary(verb)
-        || (following.ends_with('s') && rest.next().is_some_and(|word| !auxiliary(word)));
-    !predicate
+    !initials
+        || next.starts_with(char::is_lowercase)
+        || (next.starts_with(char::is_uppercase)
+            && (next.ends_with(['.', ',', ';', ':', '!', '?'])
+                || isolang::Language::from_name(next).is_some()
+                || rest
+                    .next()
+                    .is_some_and(|word| word.starts_with(char::is_uppercase))))
 }
 
 // Dotted initials like U.S., e.g. and i.e. are not filenames or necessarily sentence endings.
@@ -403,31 +364,83 @@ fn dotted_initials(word: &str) -> bool {
             .all(|part| part.len() == 1 && part.starts_with(char::is_alphabetic))
 }
 
-// A bare subcommand in code can be a command name, but in prose words like “help” and
-// “status” are ambiguous. Full invocations, flags and filenames need no Markdown styling.
+const WORKSPACE_COMMANDS: &[&str] = &[
+    "env",
+    "repo",
+    "service",
+    "standalone",
+    "inspect",
+    "provision",
+    "init",
+    "context",
+    "dashboard",
+    "status",
+    "doctor",
+    "help",
+    "setup",
+    "lint",
+    "workspace",
+    "ws",
+];
+
+// Bare command names are unambiguous in code. In prose require invocation
+// syntax or explicit executable context: "the winter release" is not a command.
 fn inline_interface(code: &str) -> bool {
-    const COMMANDS: &[&str] = &[
-        "cargo",
-        "git",
-        "env",
-        "repo",
-        "service",
-        "standalone",
-        "inspect",
-        "provision",
-        "init",
-        "context",
-        "dashboard",
-        "status",
-        "doctor",
-        "help",
-        "setup",
-        "lint",
-    ];
-    code.split_whitespace()
-        .next()
-        .is_some_and(|first| COMMANDS.contains(&first))
-        || code.split_whitespace().any(user_name)
+    code.trim() == "winter"
+        || code.split_whitespace().next().is_some_and(|first| {
+            matches!(first, "cargo" | "git") || WORKSPACE_COMMANDS.contains(&first)
+        })
+        || names_interface(code)
+}
+
+// Also accept the program as the subject of a CLI action ("winter now
+// reads ..."), but not a season as the subject of arbitrary prose.
+fn cli_action<'a>(mut words: impl Iterator<Item = &'a str>) -> bool {
+    matches!(
+        words.find(|word| !matches!(*word, "now" | "also" | "still")),
+        Some(
+            "reads"
+                | "writes"
+                | "prints"
+                | "shows"
+                | "accepts"
+                | "reports"
+                | "returns"
+                | "exits"
+                | "loads"
+                | "validates"
+                | "supports"
+                | "recognizes"
+                | "rejects"
+        )
+    )
+}
+
+fn names_interface(prose: &str) -> bool {
+    let mut words = prose
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?', '.'])
+        })
+        .peekable();
+    let mut previous = None;
+    while let Some(word) = words.next() {
+        if word == "winter"
+            && (previous.is_some_and(|prev: &str| {
+                matches!(
+                    prev.to_ascii_lowercase().as_str(),
+                    "run" | "running" | "invoke" | "invoking" | "executable" | "command" | "binary"
+                )
+            }) || words.peek().is_some_and(|next| {
+                WORKSPACE_COMMANDS.contains(next)
+                    || matches!(*next, "command" | "executable" | "binary" | "CLI")
+            }) || cli_action(words.clone()))
+        {
+            return true;
+        }
+        previous = Some(word);
+    }
+    prose.split_whitespace().any(user_name)
 }
 
 fn user_name(word: &str) -> bool {
@@ -454,7 +467,7 @@ fn user_name(word: &str) -> bool {
         name.strip_prefix(prefix)
             .is_some_and(|rest| !rest.is_empty())
     });
-    matches!(name, "winter" | "winter-workspace")
+    name == "winter-workspace"
         || FILES.contains(&name)
         || path
         || name
@@ -483,6 +496,18 @@ fn file_name(name: &str) -> bool {
             "md" | "rs" | "sh" | "py" | "js" | "ts" | "go" | "java" | "zip"
         )
         || !psl::suffix(lower.as_bytes()).is_some_and(|suffix| suffix.is_known())
+}
+
+// Examples and markup can accompany migration prose, but cannot replace it.
+fn has_instructions(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.contains(char::is_alphabetic)
+            && !matches!(
+                word.to_ascii_lowercase().as_str(),
+                "todo" | "tbd" | "fixme" | "xxx" | "placeholder" | "none" | "n/a"
+            )
+    })
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
@@ -527,7 +552,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                 preamble.inline_name |= inline_interface(&name);
                 preamble.prose.push('\u{fffc}');
             }
-            Event::Text(text) | Event::Code(text) if !open && !text.trim().is_empty() => {
+            Event::Text(text) if !open && !code_block && has_instructions(&text) => {
                 if let Some(section) = sections.last_mut() {
                     section.content = true;
                 }
@@ -745,6 +770,9 @@ mod tests {
     #[test]
     fn dotted_initials_can_continue_a_name_or_end_a_sentence() {
         for body in [
+            "`winter` supports the U.S. Logs remain available. Existing profiles still work.",
+            "`winter` supports the U.S. Files retain their timestamps. Existing profiles still work.",
+            "`winter` supports U.S. Spanish locale names. It validates entries. It reports errors.",
             "`winter` now recognizes Dr. Smith in profile names. Existing names still work. Exit codes stay the same.",
             "`winter` accepts Prof. Jones in profile names. Existing names still work. Exit codes stay the same.",
             "`winter` supports the U.S. All data remains available. Old profiles still work.",
@@ -808,6 +836,29 @@ mod tests {
     }
 
     #[test]
+    fn only_written_instructions_satisfy_an_upgrade() {
+        for example in [
+            "```text\nTODO\n```",
+            "```sh\nwinter env export\n```",
+            "...",
+            "…",
+            "TODO",
+            "**TBD**",
+            "`TODO`",
+            "N/A",
+        ] {
+            let note =
+                format!("---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\n{example}");
+            assert_eq!(
+                run(&[(PENDING, &note)], 1),
+                format!("notes: {PENDING}: empty `## Upgrade` section\n")
+            );
+        }
+        let written = "---\nkind: removed\n---\n`--old` is gone.\n\n## Upgrade\n\nUse `--new` instead:\n\n```sh\nwinter env --new\n```";
+        assert_eq!(run(&[(PENDING, written)], 0), "");
+    }
+
+    #[test]
     fn only_the_description_counts_towards_the_sentence_and_name_rules() {
         let example = "---\nkind: added\n---\n`winter --help`";
         assert_eq!(
@@ -816,6 +867,9 @@ mod tests {
         );
         for body in [
             "Things changed.",
+            "The winter release is faster.",
+            "The winter season is shorter.",
+            "winter now feels warmer.",
             "Things are `better`.",
             "The U.S. and Canada have improved results.",
             "Things changed. <!-- `winter` -->\n\n## Upgrade\nRun `winter`.",
@@ -834,6 +888,10 @@ mod tests {
         );
         for body in [
             "winter now reads a new setting.",
+            "The winter executable now reads a new setting.",
+            "Run winter to see the new defaults.",
+            "The winter env command shows the active workspace.",
+            "winter env prints the current environment.",
             "Use --verbose to see details.",
             "The format of config.toml changed.",
             "The Makefile now checks that the toolchain is installed.",
