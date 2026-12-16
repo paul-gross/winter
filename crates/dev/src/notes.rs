@@ -459,7 +459,9 @@ fn inline_interface(code: &str) -> bool {
             | (Some("provision"), Some("clean"))
             | (Some("cargo" | "git"), Some(_))
     );
-    invocation || names_interface(code)
+    invocation
+        || names_interface(code)
+        || (!code.contains(char::is_whitespace) && user_name(code, true))
 }
 
 // Also accept the program as the subject of a CLI action ("winter now
@@ -509,10 +511,28 @@ fn names_interface(prose: &str) -> bool {
         }
         previous = Some(word);
     }
-    prose.split_whitespace().any(user_name)
+    let mut previous = "";
+    prose.split_whitespace().any(|word| {
+        let path_context = matches!(
+            previous.to_ascii_lowercase().as_str(),
+            "to" | "from"
+                | "at"
+                | "in"
+                | "under"
+                | "file"
+                | "path"
+                | "open"
+                | "delete"
+                | "run"
+                | "writes"
+                | "reads"
+        );
+        previous = word;
+        user_name(word, path_context)
+    })
 }
 
-fn user_name(word: &str) -> bool {
+fn user_name(word: &str, path_context: bool) -> bool {
     const FILES: &[&str] = &[
         "README",
         "LICENSE",
@@ -534,7 +554,7 @@ fn user_name(word: &str) -> bool {
     let name = word.trim_end_matches('.');
     name == "winter-workspace"
         || FILES.contains(&name)
-        || file_path(name)
+        || file_path(name, path_context)
         || name
             .strip_prefix("--")
             .is_some_and(|flag| flag.starts_with(char::is_alphanumeric))
@@ -544,7 +564,7 @@ fn user_name(word: &str) -> bool {
         || file_name(name)
 }
 
-fn file_path(name: &str) -> bool {
+fn file_path(name: &str, path_context: bool) -> bool {
     let Some((first, rest)) = name.split_once('/') else {
         return false;
     };
@@ -554,11 +574,23 @@ fn file_path(name: &str) -> bool {
     if matches!(first, "" | "." | ".." | "~") {
         return true;
     }
+    // Two plain words also describe alternatives (yes/no answers).
+    // Require file context or code formatting for ambiguous pairs.
+    if !path_context
+        && !matches!(
+            first,
+            "build" | "target" | "bin" | "src" | "dist" | "var" | "etc"
+        )
+        && first.chars().all(char::is_alphabetic)
+        && rest.chars().all(char::is_alphabetic)
+    {
+        return false;
+    }
     // A relative path needs no ./ prefix. Exclude bare hosts with a URL
     // path and common slash-separated prose.
     !matches!(
         name.to_ascii_lowercase().as_str(),
-        "and/or" | "n/a" | "i/o" | "a/b"
+        "and/or" | "n/a" | "i/o" | "a/b" | "yes/no" | "true/false" | "on/off"
     ) && first.contains(char::is_alphanumeric)
         && rest.contains(char::is_alphabetic)
         && (!first.contains('.') || file_name(first))
@@ -641,7 +673,7 @@ fn has_instructions(text: &str) -> bool {
                 let directive = index == 0
                     || matches!(
                         words[index - 1],
-                        "please" | "must" | "should" | "to" | "not" | "can" | "then"
+                        "please" | "must" | "should" | "to" | "not" | "then"
                     );
                 directive
                     && imperative(verb)
@@ -694,7 +726,9 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             Event::End(TagEnd::Heading(_)) => open = false,
             Event::Start(Tag::CodeBlock(_)) => code_block = true,
             Event::End(TagEnd::CodeBlock) => code_block = false,
-            Event::End(TagEnd::Paragraph) if sections.is_empty() => preamble.prose.push('\n'),
+            Event::End(TagEnd::Paragraph | TagEnd::Item) if sections.is_empty() => {
+                preamble.prose.push('\n')
+            }
             Event::SoftBreak | Event::HardBreak if sections.is_empty() => {
                 preamble.prose.push(' ');
             }
@@ -714,7 +748,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             | Event::Code(_)
             | Event::SoftBreak
             | Event::HardBreak
-            | Event::End(TagEnd::Paragraph)
+            | Event::End(TagEnd::Paragraph | TagEnd::Item)
                 if !open
                     && !code_block
                     && let Some(section) = sections.last_mut()
@@ -734,7 +768,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                             },
                         );
                     }
-                    Event::End(TagEnd::Paragraph) => section.prose.push('\n'),
+                    Event::End(TagEnd::Paragraph | TagEnd::Item) => section.prose.push('\n'),
                     _ => section.prose.push(' '),
                 }
             }
@@ -955,6 +989,21 @@ mod tests {
     }
 
     #[test]
+    fn list_items_separate_sentences_even_without_paragraph_events() {
+        for gap in ["\n", "\n\n"] {
+            let note = format!(
+                "---\nkind: fixed\n---\n- `winter` prints JSON.{gap}- It exits zero.{gap}- It preserves overrides."
+            );
+            assert_eq!(run(&[(PENDING, &note)], 0), "");
+            let four = format!("{note}{gap}- It respects profiles.");
+            assert_eq!(
+                run(&[(PENDING, &four)], 1),
+                format!("notes: {PENDING}: description must be one to three sentences\n")
+            );
+        }
+    }
+
+    #[test]
     fn abbreviations_can_end_a_sentence_or_continue_inside_it() {
         for body in [
             "`winter` accepts CSV, JSON, etc. Custom formats are also supported. Errors include a path.",
@@ -1047,6 +1096,7 @@ mod tests {
             "If your scripts pass `--old`, replace it with `--new`.",
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
+            "You should replace `--old` with `--new`.",
             "Bump the minimum version to `2.0.0`.",
             "Reconfigure your environment.",
             "When upgrading from version 1,\nuse `--new` instead.",
@@ -1106,6 +1156,8 @@ mod tests {
             "TODO",
             "**TBD**",
             "`TODO`",
+            "You can still use `--old`.",
+            "Users can use `--old`.",
             "N/A",
             "Instructions forthcoming.",
             "Coming soon.",
@@ -1152,6 +1204,8 @@ mod tests {
             "The winter release is faster.",
             "The winter season is shorter.",
             "winter now feels warmer.",
+            "Read yes/no answers more quickly.",
+            "Accept pass/fail results.",
             "Read and/or write operations are faster.",
             "The service at example.com/status is faster.",
             "Things are `better`.",
@@ -1189,6 +1243,7 @@ mod tests {
             "`env export` prints secrets only when requested.",
             "Run ./tools/check before committing.",
             "The default output is written to build/report.",
+            "build/report now includes timings.",
             "The log is written to `var/log/workspace`.",
             "`Dockerfile` uses a new base image.",
             "`winter` now shows results for the U.S. and Canada. It also prints totals. It keeps the same exit code.",
