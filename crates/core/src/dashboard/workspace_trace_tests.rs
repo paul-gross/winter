@@ -72,6 +72,7 @@ fn workspace_refresh_uses_the_dashboard_workspace_root() {
         history: History::default(),
         notices: Notices::default(),
         plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+        plugin_bindings: Default::default(),
         clock: Clock::new(&host, UtcOffset::UTC),
     };
     let ports = SharedPorts {

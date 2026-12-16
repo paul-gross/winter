@@ -23,7 +23,7 @@ use crate::files::ReadFiles;
 use crate::process::Homes;
 use crate::workspace_files::standalone_location;
 
-use super::plugin_manifest::{self, Decoded, Failure};
+use super::plugin_manifest::{self, Decoded, Failure, Scope};
 
 pub use grants::{GrantFault, GrantStatus, RecordProblem};
 pub use legacy::{MIGRATION_GUIDE, PluginLegacy};
@@ -81,6 +81,10 @@ pub struct PluginAction {
     pub id: String,
     pub title: String,
     pub key: String,
+    /// The scopes it applies to, as declared.
+    pub scopes: Vec<Scope>,
+    /// The observation it requires, if any.
+    pub requires: Option<String>,
 }
 
 /// One declaration found at launch.
@@ -365,6 +369,8 @@ fn examine(
                     id: action.id,
                     title: action.title,
                     key: action.key,
+                    scopes: action.scopes,
+                    requires: action.requires,
                 })
                 .collect()
         });

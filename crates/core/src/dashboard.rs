@@ -29,7 +29,8 @@ use crate::termination::{CommandError, DashboardError, InternalError, Terminatio
 
 use history::History;
 use keymap::Keymap;
-use keys::{ActionId, Fed, KeyDispatch, Native};
+use keymap::plugin_keys::{PluginActions, PluginBindings};
+use keys::{ActionId, Fed, Focus, KeyDispatch, Native, PluginHandle};
 use tabs::Tab;
 use terminal::{Key, KeyCode, Modifiers, OpenError, PortBackend, Terminal, TerminalEvent};
 use text::safe;
@@ -141,11 +142,13 @@ fn open_session(
         Ok(launch) => launch,
         Err(error) => return Termination::Config(Box::new(error)).into(),
     };
-    let mut keymap = match Keymap::build(&launch.config.keybindings) {
+    let plugins = plugins::resolve_plugins(cx.files, cx.homes, &launch);
+    let actions = PluginActions::from_registry(&plugins);
+    let mut keymap = match Keymap::build_with(&launch.config.keybindings, &actions) {
         Ok(map) => map,
         Err(error) => return Termination::Config(Box::new(error)).into(),
     };
-    let plugins = plugins::resolve_plugins(cx.files, cx.homes, &launch);
+    let plugin_bindings = PluginBindings::new(actions, keymap.plugin_keys());
     cx.panics.hold();
     let terminal = match cx.terminal.open() {
         Ok(terminal) => terminal,
@@ -164,6 +167,7 @@ fn open_session(
         history: History::default(),
         notices: Notices::default(),
         plugins,
+        plugin_bindings,
         clock: Clock::new(cx.host, cx.local_offset),
     };
     if session.launch.config.debug_logger_test {
@@ -398,18 +402,30 @@ impl Dashboard<'_, '_, '_> {
         let Some(top) = self.stack.get(self.active) else {
             return false;
         };
-        let actions = self
+        let focus = Focus::of(top.as_ref());
+        self.keys.focus(&focus);
+        let fired = self
             .keys
-            .fire_due(top.kind(), self.session.clock.monotonic());
-        let fired = !actions.is_empty();
-        for action in actions {
+            .fire_due(focus.kind, self.session.clock.monotonic());
+        let any = !fired.is_empty();
+        let mut moved = false;
+        for item in fired {
             let Some(top) = self.stack.get_mut(self.active) else {
                 break;
             };
-            let transition = top.on_action(action, &mut self.session, &mut self.work);
+            let transition = match item {
+                _ if moved => continue,
+                Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
+                Fed::Plugin(handle) => {
+                    self.session.plugin_action(handle, &focus);
+                    Transition::Stay
+                }
+                Fed::Key { .. } => Transition::Stay,
+            };
+            moved |= !matches!(transition, Transition::Stay);
             self.apply(transition);
         }
-        fired
+        any
     }
 
     /// Keep polling the dashboard and its drilldown while another tab is visible.
@@ -439,6 +455,8 @@ impl Dashboard<'_, '_, '_> {
         let Some(top) = self.stack.get_mut(self.active) else {
             return;
         };
+        let focus = Focus::of(top.as_ref());
+        self.keys.focus(&focus);
         let fed = self
             .keys
             .feed(top.kind(), key, self.session.clock.monotonic());
@@ -452,8 +470,15 @@ impl Dashboard<'_, '_, '_> {
                 return;
             };
             let transition = match item {
-                Fed::Action(_) if moved => continue,
+                Fed::Action(_) | Fed::Plugin(_) if moved => continue,
                 Fed::Action(action) => top.on_action(action, &mut self.session, &mut self.work),
+                Fed::Plugin(handle) => {
+                    // A plugin action follows no cursor: it resolves against the focus the key was fed in.
+                    if Focus::of(top.as_ref()) == focus {
+                        self.session.plugin_action(handle, &focus);
+                    }
+                    Transition::Stay
+                }
                 Fed::Key { key, native } => {
                     // The dispatch resolved `native` for the screen that was on top then.
                     let native = if moved {
@@ -536,10 +561,16 @@ impl Dashboard<'_, '_, '_> {
         };
         top.render(frame, &self.session);
         if top.kind() == ScreenKind::Winter {
-            draw_footer(frame, &footer(top.as_ref(), &[]), None);
+            draw_footer(frame, &owned(footer(top.as_ref(), &[])), None);
             return;
         }
-        let entries = footer(top.as_ref(), &self.keys.natives(top.kind()));
+        let mut entries = owned(footer(top.as_ref(), &self.keys.natives(top.kind())));
+        entries.extend(
+            self.keys
+                .plugin_footer(top.kind())
+                .into_iter()
+                .filter_map(|(text, handle)| Some((text, self.session.plugin_label(handle)?))),
+        );
         let now = self.session.clock.monotonic();
         let open = self.session.notices.open(now);
         draw_notices(
@@ -632,9 +663,17 @@ impl Palette {
     }
 }
 
+/// Footer entries with owned labels.
+fn owned(entries: Vec<(String, &'static str)>) -> Vec<(String, String)> {
+    entries
+        .into_iter()
+        .map(|(key, label)| (key, label.to_owned()))
+        .collect()
+}
+
 fn draw_footer(
     frame: &mut Frame<'_>,
-    entries: &[(String, &'static str)],
+    entries: &[(String, String)],
     refresh: Option<(Line<'_>, &'static str)>,
 ) {
     let area = frame.area();
@@ -727,9 +766,18 @@ pub(crate) trait Screen {
     fn kind(&self) -> ScreenKind;
 
     /// What the focused area of the screen names, from the snapshot the screen shows; none while it has none.
-    #[allow(dead_code, reason = "focus bindings read it")]
     fn focus_identity(&self) -> selection::FocusIdentity {
         selection::FocusIdentity::None
+    }
+
+    /// The scopes the focused area applies to, most specific first.
+    fn focus_scopes(&self) -> Vec<plugin_manifest::Scope> {
+        self.focus_identity().scopes(true)
+    }
+
+    /// The generation of the snapshot the focus was read from; it changes whenever the screen accepts a new one.
+    fn focus_generation(&self) -> u64 {
+        0
     }
 
     /// Changes in the visible body independent of input, completions and the footer.
@@ -833,6 +881,19 @@ fn quits(key: Key) -> bool {
         && matches!(key.code, KeyCode::Char('c' | 'q'))
 }
 
+impl Focus {
+    /// The focused area of `screen` now.
+    fn of(screen: &dyn Screen) -> Self {
+        Self {
+            screen: screen.id(),
+            kind: screen.kind(),
+            identity: screen.focus_identity(),
+            scopes: screen.focus_scopes(),
+            generation: screen.focus_generation(),
+        }
+    }
+}
+
 /// Which screen a [`Screen`] is, for the keymap's per-screen bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ScreenKind {
@@ -863,6 +924,36 @@ pub(crate) enum Transition {
 }
 
 impl Session<'_> {
+    /// The footer label of a plugin binding: its owner and title, as the host supplies them.
+    fn plugin_label(&self, handle: PluginHandle) -> Option<String> {
+        let entry = self.plugin_bindings.actions.get(handle)?;
+        Some(safe(&format!("{}: {}", entry.plugin, entry.title)).replace('\n', " "))
+    }
+
+    /// Answers a resolved plugin action in `focus`. Actions cannot be dispatched yet, so this starts nothing: it
+    /// says which action the key named, in which scope, and that it did not run.
+    fn plugin_action(&mut self, handle: PluginHandle, focus: &Focus) {
+        let Some(entry) = self.plugin_bindings.actions.get(handle) else {
+            return;
+        };
+        let Some(scope) = selection::resolve_scope(&entry.scopes, &focus.scopes) else {
+            return;
+        };
+        let notice = Notice {
+            hidden_on: None,
+            batch: None,
+            severity: Severity::Warning,
+            title: Some(entry.plugin.clone()),
+            text: format!(
+                "{} ({} scope): plugin actions cannot run in this version; nothing was started",
+                entry.title,
+                scope.name()
+            ),
+        };
+        let now = self.clock.monotonic();
+        self.notices.notify(now, notice, Duration::from_secs(5));
+    }
+
     fn header(&self) -> Line<'_> {
         Line::styled(safe(&self.title).replace('\n', " "), PALETTE.accent()).centered()
     }
@@ -880,6 +971,8 @@ pub(crate) struct Session<'h> {
     pub notices: Notices,
     /// The plugin sources found at launch. Nothing rebuilds it.
     pub plugins: plugins::PluginRegistry,
+    /// The enabled plugin actions the keymap's handles name, and their compiled bindings.
+    pub plugin_bindings: PluginBindings,
     pub clock: Clock<'h>,
 }
 

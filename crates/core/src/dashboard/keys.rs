@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use super::plugin_manifest::Scope;
+use super::selection::FocusIdentity;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::{Notices, ScreenKind};
 
@@ -25,10 +27,28 @@ impl ActionId {
     }
 }
 
+/// An opaque reference to one enabled plugin action of the session. The session resolves its labels; the keymap
+/// only hands it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PluginHandle(pub(crate) u32);
+
+/// The focused area keys are resolved in: the screen instance, what its focus names, the scopes that focus applies
+/// to (most specific first), and the generation of the snapshot it was read from. Any change drops a held sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Focus {
+    pub screen: u64,
+    pub kind: ScreenKind,
+    pub identity: FocusIdentity,
+    pub scopes: Vec<Scope>,
+    pub generation: u64,
+}
+
 /// What a fed key completes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Fed {
     Action(ActionId),
+    /// A plugin action bound in the focused area.
+    Plugin(PluginHandle),
     /// A key no sequence or single binding consumed, with the action natively bound to it on that screen, if any.
     Key {
         key: Key,
@@ -43,7 +63,15 @@ pub(crate) trait KeyDispatch {
     fn opened(&mut self, screen: ScreenKind, now: Duration, notices: &mut Notices);
     /// The instant a held sequence fires on its own; `None` when nothing is held.
     fn deadline(&self) -> Option<Duration>;
-    fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<ActionId>;
+    /// The actions of a held sequence that is due: only `Fed::Action` and `Fed::Plugin`.
+    fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<Fed>;
+    /// The focused area the next keys are resolved in; a change drops a held sequence.
+    fn focus(&mut self, _focus: &Focus) {}
+    /// The plugin bindings the footer shows for `screen`: while a sequence is held, the plugin continuations of it;
+    /// otherwise every plugin binding of the focused area. Each with its key text, in registry order.
+    fn plugin_footer(&self, _screen: ScreenKind) -> Vec<(String, PluginHandle)> {
+        Vec::new()
+    }
     /// The footer's natives of `screen`, in footer order.
     fn natives(&self, screen: ScreenKind) -> Vec<Native>;
     /// The action natively bound to `key` on `screen`, read without feeding.

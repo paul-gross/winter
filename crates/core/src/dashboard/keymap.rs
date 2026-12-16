@@ -1,7 +1,12 @@
 //! The keymap of `[keybindings]`: the keys that run the dashboard's actions.
 
 pub(crate) mod actions;
+pub(crate) mod plugin_keys;
 pub(crate) mod spec;
+
+#[cfg(test)]
+#[path = "keymap/plugin_keys_tests.rs"]
+mod plugin_keys_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -9,17 +14,20 @@ use std::time::Duration;
 use crate::config_model::Keybindings;
 use crate::dashboard::{
     Notice, Notices, ScreenKind, Severity,
-    keys::{ActionId, Fed, KeyDispatch, Native},
+    keys::{ActionId, Fed, Focus, KeyDispatch, Native, PluginHandle},
     terminal::Key,
 };
 use crate::termination::{ConfigError, repr};
 use actions::{ACTIONS, EXTENSION_PREFIX};
+use plugin_keys::{Area, PluginActions, PluginKeys};
 
 pub(crate) struct Keymap {
     timeout: Duration,
     bound: Vec<(ScreenKind, Bound)>,
     reports: Vec<(ScreenKind, Vec<String>)>,
     held: Option<Held>,
+    plugins: PluginKeys,
+    focus: Option<Focus>,
 }
 
 struct Bound {
@@ -42,6 +50,35 @@ impl Keymap {
             .map(|(_, bound)| bound)
     }
 
+    /// The plugin bindings of the focused area of `screen`; none when the focus is elsewhere or names nothing.
+    fn plugin_area(&self, screen: ScreenKind) -> &[(Vec<Key>, PluginHandle)] {
+        let Some(focus) = self.focus.as_ref().filter(|focus| focus.kind == screen) else {
+            return &[];
+        };
+        match focus.scopes.first() {
+            Some(scope) => self.plugins.area(Area {
+                screen,
+                scope: *scope,
+            }),
+            None => &[],
+        }
+    }
+
+    /// What `keys` completes on `screen` once nothing longer is awaited: a native, then a plugin binding.
+    fn complete(&self, screen: ScreenKind, keys: &[Key]) -> Option<Fed> {
+        self.resolve(screen, keys).map(Fed::Action).or_else(|| {
+            self.plugin_area(screen)
+                .iter()
+                .find(|(bound, _)| bound == keys)
+                .map(|(_, handle)| Fed::Plugin(*handle))
+        })
+    }
+
+    /// The compiled plugin bindings and their reports.
+    pub(crate) fn plugin_keys(&self) -> &PluginKeys {
+        &self.plugins
+    }
+
     fn resolve(&self, screen: ScreenKind, keys: &[Key]) -> Option<ActionId> {
         let bound = self.bindings(screen)?;
         if keys.len() == 1 {
@@ -51,7 +88,16 @@ impl Keymap {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn build(keybindings: &Keybindings) -> Result<Self, ConfigError> {
+        Self::build_with(keybindings, &PluginActions::default())
+    }
+
+    /// The keymap of `keybindings` with the plugin bindings of `actions` compiled against its natives.
+    pub(crate) fn build_with(
+        keybindings: &Keybindings,
+        actions: &PluginActions,
+    ) -> Result<Self, ConfigError> {
         let leader =
             spec::parse_leader(&keybindings.leader).map_err(|reason| ConfigError::Leader {
                 leader: keybindings.leader.clone(),
@@ -167,11 +213,25 @@ impl Keymap {
             bound.push((screen, bindings));
             reports.push((screen, messages));
         }
+        let natives = |screen: ScreenKind| -> Vec<(Vec<Key>, ActionId)> {
+            let Some((_, b)) = bound.iter().find(|(kind, _)| *kind == screen) else {
+                return Vec::new();
+            };
+            b.natives
+                .iter()
+                .map(|(key, id)| (vec![*key], *id))
+                .chain(b.singles.iter().map(|(key, id)| (vec![*key], *id)))
+                .chain(b.sequences.iter().map(|(keys, id)| (keys.clone(), *id)))
+                .collect()
+        };
+        let plugins = plugin_keys::compile(keybindings, &leader, &natives, actions);
         Ok(Self {
             timeout: Duration::from_millis(keybindings.timeoutlen.max(0) as u64),
             bound,
             reports,
             held: None,
+            plugins,
+            focus: None,
         })
     }
 }
@@ -187,11 +247,16 @@ impl KeyDispatch for Keymap {
             .as_ref()
             .map_or_else(Vec::new, |held| held.keys.clone());
         candidate.push(key);
+        let plugin_longer = self
+            .plugin_area(screen)
+            .iter()
+            .any(|(seq, _)| seq.len() > candidate.len() && seq.starts_with(&candidate));
         if let Some(bound) = self.bindings(screen) {
-            let longer = bound
-                .sequences
-                .keys()
-                .any(|seq| seq.len() > candidate.len() && seq.starts_with(&candidate));
+            let longer = plugin_longer
+                || bound
+                    .sequences
+                    .keys()
+                    .any(|seq| seq.len() > candidate.len() && seq.starts_with(&candidate));
             if longer {
                 self.held = Some(Held {
                     screen,
@@ -206,17 +271,23 @@ impl KeyDispatch for Keymap {
                 return vec![Fed::Action(action)];
             }
         }
+        if candidate.len() > 1
+            && let Some(handle) = self
+                .plugin_area(screen)
+                .iter()
+                .find(|(seq, _)| *seq == candidate)
+                .map(|(_, handle)| *handle)
+        {
+            self.held = None;
+            return vec![Fed::Plugin(handle)];
+        }
         if let Some(held) = self.held.take() {
-            let mut result: Vec<Fed> = self
-                .resolve(screen, &held.keys)
-                .into_iter()
-                .map(Fed::Action)
-                .collect();
+            let mut result: Vec<Fed> = self.complete(screen, &held.keys).into_iter().collect();
             result.extend(self.feed(screen, key, now));
             return result;
         }
-        if let Some(action) = self.resolve(screen, &[key]) {
-            return vec![Fed::Action(action)];
+        if let Some(fed) = self.complete(screen, &[key]) {
+            return vec![fed];
         }
         vec![Fed::Key {
             key,
@@ -225,20 +296,25 @@ impl KeyDispatch for Keymap {
     }
 
     fn opened(&mut self, screen: ScreenKind, now: Duration, notices: &mut Notices) {
-        if let Some((_, reports)) = self.reports.iter().find(|(kind, _)| *kind == screen) {
-            for text in reports {
-                notices.notify(
-                    now,
-                    Notice {
-                        hidden_on: Some(ScreenKind::History),
-                        batch: None,
-                        severity: Severity::Error,
-                        title: Some("keybindings".into()),
-                        text: text.clone(),
-                    },
-                    Duration::from_secs(8),
-                );
-            }
+        let native = self
+            .reports
+            .iter()
+            .find(|(kind, _)| *kind == screen)
+            .map(|(_, reports)| reports.as_slice())
+            .unwrap_or_default();
+        let plugin = self.plugins.reports(screen).map(str::to_owned);
+        for text in native.iter().cloned().chain(plugin) {
+            notices.notify(
+                now,
+                Notice {
+                    hidden_on: Some(ScreenKind::History),
+                    batch: None,
+                    severity: Severity::Error,
+                    title: Some("keybindings".into()),
+                    text,
+                },
+                Duration::from_secs(8),
+            );
         }
     }
 
@@ -246,15 +322,46 @@ impl KeyDispatch for Keymap {
         self.held.as_ref().map(|held| held.deadline)
     }
 
-    fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<ActionId> {
+    fn fire_due(&mut self, screen: ScreenKind, now: Duration) -> Vec<Fed> {
         if self.held.as_ref().is_some_and(|held| held.screen != screen) {
             self.held = None;
         }
-        if self.held.as_ref().is_some_and(|held| now >= held.deadline) {
-            let held = self.held.take().unwrap();
-            return self.resolve(screen, &held.keys).into_iter().collect();
+        match self.held.take() {
+            Some(held) if now >= held.deadline => {
+                self.complete(screen, &held.keys).into_iter().collect()
+            }
+            kept => {
+                self.held = kept;
+                Vec::new()
+            }
         }
-        Vec::new()
+    }
+
+    fn focus(&mut self, focus: &Focus) {
+        if self.focus.as_ref() != Some(focus) {
+            self.held = None;
+            self.focus = Some(focus.clone());
+        }
+    }
+
+    fn plugin_footer(&self, screen: ScreenKind) -> Vec<(String, PluginHandle)> {
+        let bound = self.plugin_area(screen);
+        let held = self
+            .held
+            .as_ref()
+            .filter(|held| held.screen == screen)
+            .map(|held| held.keys.as_slice());
+        match held {
+            Some(prefix) => bound
+                .iter()
+                .filter(|(seq, _)| seq.len() > prefix.len() && seq.starts_with(prefix))
+                .map(|(seq, handle)| (plugin_keys::keys_text(seq), *handle))
+                .collect(),
+            None => bound
+                .iter()
+                .map(|(seq, handle)| (plugin_keys::keys_text(seq), *handle))
+                .collect(),
+        }
     }
 
     fn natives(&self, screen: ScreenKind) -> Vec<Native> {
@@ -386,7 +493,7 @@ mod tests {
         assert!(map.fire_due(screen, ms(999)).is_empty());
         assert_eq!(
             map.fire_due(screen, ms(1000)),
-            [ActionId("workspace.cycle_layout")]
+            [Fed::Action(ActionId("workspace.cycle_layout"))]
         );
         assert_eq!(map.deadline(), None);
         map.feed(screen, g, ms(0));
@@ -431,7 +538,7 @@ mod tests {
                     assert!(map.fire_due(screen, ms(3099)).is_empty());
                     assert_eq!(
                         map.fire_due(screen, ms(3100)),
-                        [ActionId("workspace.open_log")]
+                        [Fed::Action(ActionId("workspace.open_log"))]
                     );
                 }
                 _ => assert_eq!(

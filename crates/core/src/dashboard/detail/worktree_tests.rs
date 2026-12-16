@@ -225,6 +225,7 @@ impl Rig {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&self.host, UtcOffset::UTC),
         }
     }

@@ -39,6 +39,8 @@ pub(crate) const HEAD_GRAPH: usize = 30;
 
 /// Detail of a repository in the workspace table, using the launch configuration.
 pub(crate) struct StandaloneDetail {
+    /// Counts the snapshots shown.
+    generation: u64,
     id: u64,
     name: String,
     target: TableTarget,
@@ -64,6 +66,7 @@ impl StandaloneDetail {
             target,
             launch,
             detail: None,
+            generation: 0,
             scroll: 0,
             page: 1,
             poll: Poll::new(),
@@ -146,6 +149,10 @@ impl Screen for StandaloneDetail {
         }
     }
 
+    fn focus_generation(&self) -> u64 {
+        self.generation
+    }
+
     fn refresh_countdown(&self, now: Duration) -> Option<Line<'static>> {
         Some(refresh_status(&self.poll, now))
     }
@@ -224,6 +231,7 @@ impl Screen for StandaloneDetail {
                 Some(Ok(detail)) => {
                     self.detail = Some(detail);
                     self.scroll = self.scroll.min(self.max_scroll());
+                    self.generation += 1;
                 }
                 Some(Err(cause)) => history::capture(
                     session,
@@ -496,6 +504,8 @@ enum Pane {
 ///
 /// Git reads use the launch configuration; service badges follow the shared inventory.
 pub(crate) struct WorktreeDetail {
+    /// Counts the snapshots shown.
+    generation: u64,
     id: u64,
     env: String,
     launch: Arc<Workspace>,
@@ -576,6 +586,7 @@ impl WorktreeDetail {
             launch,
             rows: Vec::new(),
             header: None,
+            generation: 0,
             focused: Some(repo.to_owned()),
             cursor: 0,
             pane: Pane::Table,
@@ -674,6 +685,7 @@ impl WorktreeDetail {
             name: self.env.clone(),
             state,
         });
+        self.generation += 1;
         self.poll.finished(session.clock.monotonic());
         if load {
             self.load_detail(work);
@@ -892,6 +904,10 @@ impl Screen for WorktreeDetail {
                 environment: self.env.clone(),
             },
         }
+    }
+
+    fn focus_generation(&self) -> u64 {
+        self.generation
     }
 
     fn badges_changed(
@@ -1155,6 +1171,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1210,6 +1227,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
@@ -1298,6 +1316,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut stack: Vec<Box<dyn Screen>> = vec![Box::new(StandaloneDetail::for_target(
@@ -1395,6 +1414,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1551,6 +1571,7 @@ mod tests {
             history: History::default(),
             notices: Notices::default(),
             plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+            plugin_bindings: Default::default(),
             clock: Clock::new(&host, UtcOffset::UTC),
         };
         let mut screen =
@@ -1669,6 +1690,7 @@ mod tests {
                 history: History::default(),
                 notices: Notices::default(),
                 plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+                plugin_bindings: Default::default(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
             let kind = match name {
@@ -1739,6 +1761,7 @@ mod tests {
                 history: History::default(),
                 notices: Notices::default(),
                 plugins: crate::dashboard::plugins::PluginRegistry::empty(),
+                plugin_bindings: Default::default(),
                 clock: Clock::new(&host, UtcOffset::UTC),
             };
             let mut screen = StandaloneDetail::for_target(

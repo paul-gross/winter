@@ -22,6 +22,7 @@ use super::collect::{self, EnvState, Environment, Following, Overview, Project, 
 use super::detail::{StandaloneDetail, WorktreeDetail};
 use super::history::{Cause, Failure, capture};
 use super::keys::ActionId;
+use super::plugin_manifest::Scope;
 use super::selection::FocusIdentity;
 use super::terminal::{Key, KeyCode, Modifiers};
 use super::text::safe;
@@ -289,6 +290,8 @@ pub(crate) struct WorkspaceScreen {
     grid_page: usize,
     poll: Poll,
     operation: Option<operations::Running>,
+    /// Counts the snapshots shown.
+    generation: u64,
 }
 
 enum View {
@@ -326,6 +329,7 @@ impl WorkspaceScreen {
             grid_page: 1,
             poll: Poll::new(),
             operation: None,
+            generation: 0,
         }
     }
 
@@ -769,6 +773,32 @@ impl Screen for WorkspaceScreen {
 
     fn focus_identity(&self) -> FocusIdentity {
         self.focused()
+    }
+
+    fn focus_scopes(&self) -> Vec<Scope> {
+        let identity = self.focused();
+        let present = match (&identity, self.overview()) {
+            (
+                FocusIdentity::Worktree {
+                    environment,
+                    repository,
+                },
+                Some(o),
+            ) => {
+                let env = o.environments.iter().find(|env| env.name == *environment);
+                let index = o.projects.iter().position(|p| p.name == *repository);
+                match (env, index) {
+                    (Some(env), Some(index)) => *env_cell(env, index) != Read::Absent,
+                    _ => false,
+                }
+            }
+            _ => true,
+        };
+        identity.scopes(present)
+    }
+
+    fn focus_generation(&self) -> u64 {
+        self.generation
     }
 
     fn needs_redraw(&mut self, _: Duration, _: Duration) -> bool {
@@ -1225,6 +1255,7 @@ impl Screen for WorkspaceScreen {
                 if matches!(self.view, View::Loading) {
                     self.focus = Focus::Table;
                 }
+                self.generation += 1;
                 self.view = View::Shown {
                     overview: o,
                     stale: None,
@@ -1244,6 +1275,7 @@ impl Screen for WorkspaceScreen {
                 match &mut self.view {
                     View::Shown { stale, .. } => *stale = Some(now),
                     View::Loading => {
+                        self.generation += 1;
                         self.view = View::Shown {
                             overview: Overview {
                                 workspace: Arc::clone(&self.last_good),
