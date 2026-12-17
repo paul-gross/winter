@@ -774,7 +774,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
                         !subject.iter().any(|word| {
                             matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && directed_migration(subject, verb, &words[index + 1..])
+                        }) && directed_migration(subject, &words[prefix.len()..])
                     }
                     _ => false,
                 };
@@ -920,7 +920,7 @@ fn stated_migration(words: &[&str]) -> bool {
             targets @ ..,
         ] = &words[index + 1..]
     {
-        return directed_migration(&words[..index], action, targets)
+        return directed_migration(&words[..index], &words[index + 1..])
             && current_requirement(targets)
             && moult::verb_readings(action).any(|reading| {
                 reading.forms.contains(VerbForm::PresentParticiple)
@@ -962,7 +962,7 @@ fn stated_migration(words: &[&str]) -> bool {
             action,
             targets @ ..,
         ] => {
-            (subject == ["it"] || directed_migration(subject, action, targets))
+            (subject == ["it"] || directed_migration(subject, predicate))
                 && migration_action(action)
                 && imperative(action)
                 && concrete_target(action, targets)
@@ -1085,43 +1085,41 @@ fn requirement_bound(scope: &[&str]) -> bool {
     }
 }
 
-// Timing describes when a step happens, not who is responsible for it.
-// Scripts and CI are consumer-controlled. A deployed component performing
-// its own file I/O does not by itself ask the consumer to change anything.
-fn directed_migration(subject: &[&str], action: &str, targets: &[&str]) -> bool {
+// Preserve the whole predicate: a modifier can qualify the action on
+// either side of the verb. File operations are not inherently manual or
+// automatic. Distinguish reader-owned automation from runtime behavior.
+fn directed_migration(subject: &[&str], predicate: &[&str]) -> bool {
     if migration_subject(subject) {
         return true;
     }
-    if subject.contains(&"bundled")
+    if !predicate.contains(&"argument")
+        || subject.contains(&"bundled")
         || subject.contains(&"internal")
-        || targets.contains(&"internal")
+        || predicate.contains(&"internal")
     {
         return false;
     }
-    targets.contains(&"argument")
-        && !moult::verb_readings(action).any(|reading| {
+    let Some(noun) = subject.last() else {
+        return false;
+    };
+    let manual =
+        predicate.contains(&"manually") || predicate.windows(2).any(|pair| pair == ["by", "hand"]);
+    let runtime = predicate.contains(&"automatically")
+        || predicate.contains(&"its")
+        || predicate.windows(2).any(|pair| {
             matches!(
-                reading.lemma,
-                "read" | "write" | "create" | "load" | "save" | "open" | "generate" | "store"
+                pair,
+                ["at" | "on" | "during", "startup" | "runtime" | "shutdown"]
             )
-        })
-        && subject.last().is_some_and(|noun| {
-            matches!(
-                moult::singularize(noun).as_ref(),
-                "installation"
-                    | "client"
-                    | "application"
-                    | "plugin"
-                    | "deployment"
-                    | "agent"
-                    | "environment"
-                    | "workspace"
-                    | "project"
-                    | "repository"
-                    | "instance"
-                    | "cluster"
-            )
-        })
+        });
+    match moult::singularize(noun).as_ref() {
+        "application" | "plugin" | "client" => {
+            manual || (!runtime && subject.contains(&"existing"))
+        }
+        "installation" | "deployment" | "agent" | "environment" | "workspace" | "project"
+        | "repository" | "instance" | "cluster" => manual || !runtime,
+        _ => false,
+    }
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1539,6 +1537,26 @@ mod tests {
                 (
                     "Your application must create `config.toml` before launch.",
                     true,
+                ),
+                (
+                    "The application must automatically delete its temporary `cache.json` after exiting.",
+                    false,
+                ),
+                (
+                    "Existing installations must create `config.toml` manually before upgrading.",
+                    true,
+                ),
+                (
+                    "Existing deployments must manually create `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must automatically delete `cache.json`.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json` automatically.",
+                    false,
                 ),
                 ("Existing installations must use `--new`.", true),
                 (
