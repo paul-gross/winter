@@ -705,7 +705,12 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         .flat_map(|sentence| sentence.split(';'))
         .filter(|instruction| destination_applies(instruction))
         .flat_map(|instruction| instruction.split([',', ':', '—']));
-    actionable_clauses(clauses).any(|clause| {
+    let releases: std::collections::HashSet<_> = operands
+        .iter()
+        .filter(|(value, _)| release_label(value))
+        .map(|(_, id)| format!("codeid{id}"))
+        .collect();
+    actionable_clauses(clauses, &releases).any(|clause| {
         let mut words: Vec<_> = clause
             .split_whitespace()
             .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
@@ -781,17 +786,39 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
     })
 }
 
+// Short display versions and product-qualified versions still identify
+// the release, even when they aren't complete semantic versions.
+fn release_label(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let version = lower
+        .strip_prefix("winter ")
+        .unwrap_or(&lower)
+        .trim_start_matches('v');
+    Version::parse(version).is_ok()
+        || version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 // Resolve disclaimers over the upgrade section, independent of punctuation.
 // Keep operand identities until after matching scoped exceptions. A named
 // task ("for cleanup") likewise doesn't cancel an unrelated instruction.
 fn actionable_clauses<'a>(
     clauses: impl Iterator<Item = &'a str> + Clone,
+    releases: &std::collections::HashSet<String>,
 ) -> impl Iterator<Item = &'a str> {
     let mut excluded = std::collections::HashSet::new();
     let mut global = false;
     for clause in clauses.clone() {
         let words: Vec<_> = clause
             .split(|c: char| !c.is_alphanumeric())
+            .map(|word| {
+                if releases.contains(word) || release_label(word) {
+                    "version"
+                } else {
+                    word
+                }
+            })
             .filter(|word| !word.is_empty())
             .collect();
         if disclaims_intervention(&words) {
@@ -839,7 +866,7 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
     let object = object.strip_prefix(&["to"]).unwrap_or(object);
-    let task = object
+    let mut terms = object
         .iter()
         .copied()
         .take_while(|word| {
@@ -848,9 +875,29 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
                 "is" | "are" | "was" | "will" | "of" | "during" | "to" | "before" | "after"
             )
         })
-        .filter(|word| !matches!(*word, "a" | "an" | "the" | "any"))
-        .last()
-        .unwrap_or(first);
+        .filter(|word| {
+            !matches!(
+                *word,
+                "a" | "an"
+                    | "the"
+                    | "any"
+                    | "argument"
+                    | "current"
+                    | "numbered"
+                    | "future"
+                    | "prior"
+                    | "new"
+                    | "latest"
+                    | "winter"
+            )
+        });
+    // A qualified migration names its subject (e.g. cache migration).
+    let mut task = terms.next().unwrap_or(first);
+    for term in terms {
+        if !matches!(term, "migration" | "update" | "upgrade" | "change") {
+            task = term;
+        }
+    }
     let general = |word: &str| {
         matches!(
             word,
@@ -1773,6 +1820,26 @@ mod tests {
                 ),
                 (
                     "Existing installations must delete `cache.json`. No user action is required for migrating to this release.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to perform the cache migration.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required for the database update.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to switch to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move to `winter 2.0`.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move to `2.0.0`.",
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
