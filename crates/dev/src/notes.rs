@@ -821,12 +821,45 @@ fn stated_migration(words: &[&str]) -> bool {
     }
 }
 
+// The version normalizer records each endpoint relative to the destination.
+// Match a complete range before interpreting a standalone preposition.
+fn bounded_requirement(scope: &[&str]) -> Option<bool> {
+    let mut endpoints = scope
+        .windows(3)
+        .enumerate()
+        .filter_map(|(index, words)| match words {
+            [
+                age @ ("prior" | "current" | "future" | "numbered"),
+                "version",
+                "argument",
+            ] => Some((index, *age)),
+            _ => None,
+        });
+    let (start, lower) = endpoints.next()?;
+    let (end, upper) = endpoints.next()?;
+    let prefix = &scope[..start];
+    let between = prefix.contains(&"between");
+    let connector = scope.get(start + 3..end)?.first()?;
+    let inclusive = match *connector {
+        "and" if between => true,
+        "through" | "to" | "-" | "–" => true,
+        "until" | "before" => false,
+        _ => return None,
+    };
+    let lower_ok = lower == "prior" || (lower == "current" && !prefix.contains(&"after"));
+    let upper_ok = upper == "future" || (upper == "current" && inclusive);
+    Some(lower_ok && upper_ok)
+}
+
 // An explicit agent overrides the implied reader of a passive requirement.
 fn current_requirement(scope: &[&str]) -> bool {
     // Only a restriction on the obligation itself limits its applicability.
     // A migration source or the age of affected scripts does not.
     let only = scope.iter().position(|word| *word == "only");
     let scope = only.map_or(scope, |index| &scope[index + 1..]);
+    if let Some(applies) = bounded_requirement(scope) {
+        return applies;
+    }
     match scope {
         ["by", agent @ ..] => migration_subject(agent),
         [relation @ "as", "of", context @ ..]
@@ -1167,6 +1200,54 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn bounded_upgrade_requirements_check_both_endpoints() {
+        for path in [PENDING, "changes/1.2.3/probe.md"] {
+            for (lower, upper, inclusive, exclusive) in [
+                ("1.2.0", "1.2.2", false, false),
+                ("1.2.0", "1.2.3", true, false),
+                ("1.2.3", "2.0.0", true, true),
+                ("1.2.4", "2.0.0", false, false),
+            ] {
+                let flag = if inclusive { "--new" } else { "--old" };
+                for (action, valid) in [
+                    (
+                        format!(
+                            "Using `{flag}` is required only from version {lower} through version {upper}."
+                        ),
+                        inclusive,
+                    ),
+                    (
+                        format!("Use `{flag}` only between versions {lower} and {upper}."),
+                        inclusive,
+                    ),
+                    (
+                        format!(
+                            "Passing `--new` is required from version `{lower}` until version `{upper}`."
+                        ),
+                        exclusive,
+                    ),
+                ] {
+                    let note = format!(
+                        "---\nkind: removed\n---\nVersion 1.2.3 removes `--old`.\n\n## Upgrade\n\n{action}"
+                    );
+                    let report = run(
+                        &[(path, &note), (CHANGELOG, "## 1.2.3\n")],
+                        u8::from(!valid),
+                    );
+                    if valid {
+                        assert_eq!(report, "");
+                    } else {
+                        assert_eq!(
+                            report,
+                            format!("notes: {path}: empty `## Upgrade` section\n")
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
