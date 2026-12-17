@@ -678,7 +678,9 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| matches!(word, "todo" | "tbd" | "fixme" | "placeholder"))
         })
-        .flat_map(|sentence| sentence.split([';', ',', ':', '—']))
+        .flat_map(|sentence| sentence.split(';'))
+        .filter(|instruction| destination_applies(instruction))
+        .flat_map(|instruction| instruction.split([',', ':', '—']))
         .any(|clause| {
             let words: Vec<_> = clause
                 .split_whitespace()
@@ -769,6 +771,36 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                         .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
+}
+
+// Keep the guard attached to its action until we have checked the destination.
+// In "upgrading from A through B to C" only C is the destination.
+fn destination_applies(instruction: &str) -> bool {
+    let guard = instruction
+        .split([',', ':', '—'])
+        .next()
+        .unwrap_or_default();
+    let words: Vec<_> = guard
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut upgrading = false;
+    for (index, word) in words.iter().enumerate() {
+        match *word {
+            "upgrading" | "migrating" | "updating" => upgrading = true,
+            "upgrade" | "migrate" | "update" if index > 0 => upgrading = true,
+            "to" if upgrading => match &words[index + 1..] {
+                [age, "version", "argument", ..]
+                | ["version" | "release", age, "version", "argument", ..] => {
+                    return matches!(*age, "current" | "numbered");
+                }
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+    true
 }
 
 // Perceiving a result is not a migration step, regardless of verb form.
@@ -1218,6 +1250,22 @@ mod tests {
     fn version_conditions_preserve_actions_and_require_all_bounds() {
         for path in [PENDING, "changes/1.2.3/probe.md"] {
             for (action, valid) in [
+                (
+                    "When upgrading to 2.0.0, replace `--old` with `--new`.",
+                    false,
+                ),
+                (
+                    "When upgrading to 1.2.2, replace `--old` with `--new`.",
+                    false,
+                ),
+                (
+                    "When upgrading from 1.2.0 to version `2.0.0`, replace `--old` with `--new`.",
+                    false,
+                ),
+                (
+                    "When upgrading to 2.0.0, use `--later`. When upgrading to 1.2.3, use `--new`.",
+                    true,
+                ),
                 (
                     "When upgrading to 1.2.3, replace `--old` with `--new`.",
                     true,
