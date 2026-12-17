@@ -632,7 +632,7 @@ fn file_name(name: &str) -> bool {
 // Require a direction and its target, rather than accepting arbitrary prose
 // that happens not to include a known placeholder. Inline examples supply
 // targets but never supply the instruction itself.
-fn has_instructions(text: &str) -> bool {
+fn has_instructions(text: &str, release: Option<&Version>) -> bool {
     const FUNCTION_WORDS: &str =
         "a an the your their this these those it to from into for of on in with by
         at and or as instead now please not only something anything stuff things
@@ -645,7 +645,17 @@ fn has_instructions(text: &str) -> bool {
     let mut sentences = String::with_capacity(lower.len());
     for line in lower.lines() {
         for word in line.split_whitespace() {
-            sentences.push_str(word);
+            // A pending migration cannot be confined to an already numbered
+            // release. Preserve its role as a possible source or target too.
+            let token = word.trim_matches(|c: char| !c.is_alphanumeric());
+            if let Ok(version) = Version::parse(token.trim_start_matches('v')) {
+                if release.is_none_or(|current| &version < current) {
+                    sentences.push_str("prior version ");
+                }
+                sentences.push_str("argument");
+            } else {
+                sentences.push_str(word);
+            }
             sentences.push(if word.ends_with(['.', '!', '?']) {
                 '\n'
             } else {
@@ -819,6 +829,10 @@ fn current_requirement(scope: &[&str]) -> bool {
         ["by", agent @ ..] => migration_subject(agent),
         ["on" | "in" | "for" | "under", context @ ..] => {
             let context = context.strip_prefix(&["the"]).unwrap_or(context);
+            let context = match context {
+                ["release" | "version", rest @ ..] => rest,
+                _ => context,
+            };
             !matches!(
                 context,
                 [
@@ -877,7 +891,7 @@ fn imperative(word: &str) -> bool {
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
-fn outline<'a>(markdown: &'a str, release: Option<&Version>) -> (Description, Vec<Section<'a>>) {
+fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
     let mut preamble = Description::default();
     let mut sections = Vec::new();
     let mut open = false;
@@ -936,6 +950,13 @@ fn outline<'a>(markdown: &'a str, release: Option<&Version>) -> (Description, Ve
             {
                 match event {
                     Event::Text(text) => section.prose.push_str(&text),
+                    Event::Code(code)
+                        if Version::parse(code.trim().trim_start_matches('v')).is_ok() =>
+                    {
+                        section.prose.push(' ');
+                        section.prose.push_str(code.trim());
+                        section.prose.push(' ');
+                    }
                     Event::Code(code) if code.contains(char::is_alphanumeric) => {
                         section.prose.push_str(
                             if (code.trim().starts_with('<') && code.trim().ends_with('>'))
@@ -945,10 +966,6 @@ fn outline<'a>(markdown: &'a str, release: Option<&Version>) -> (Description, Ve
                                 )
                             {
                                 " TODO "
-                            } else if Version::parse(code.trim().trim_start_matches('v')).is_ok_and(
-                                |version| release.is_some_and(|current| &version < current),
-                            ) {
-                                " prior version argument "
                             } else {
                                 " argument "
                             },
@@ -998,7 +1015,7 @@ struct Body {
 }
 impl Body {
     fn parse(markdown: &str, release: Option<&Version>) -> Self {
-        let (description, sections) = outline(markdown, release);
+        let (description, sections) = outline(markdown);
         let mut body = Body {
             description,
             upgrade: None,
@@ -1007,7 +1024,7 @@ impl Body {
         for section in sections {
             let is_upgrade = !section.nested && section.heading == "## Upgrade";
             if is_upgrade && body.upgrade.is_none() {
-                body.upgrade = Some(has_instructions(&section.prose));
+                body.upgrade = Some(has_instructions(&section.prose, release));
             } else {
                 body.other_headings.push(section.heading.to_owned());
             }
@@ -1030,7 +1047,7 @@ fn check_sections(root: &Path, released: &[Entry], report: &mut Report) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return report.add(CHANGELOG, format!("cannot read the changelog: {e}")),
     };
-    let (_, sections) = outline(&changelog, None);
+    let (_, sections) = outline(&changelog);
     for dir in released {
         let expected = format!("## {}", dir.name);
         let present = sections
@@ -1104,6 +1121,24 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn numbered_release_limits_are_not_migration_sources() {
+        for path in [PENDING, "changes/1.2.3/test.md"] {
+            for version in ["1.2.2", "`1.2.2`", "version `1.2.2`"] {
+                let prefix = "---\nkind: removed\n---\n`--old` is no longer accepted in 1.2.3.\n\n## Upgrade\n\n";
+                let limited = format!("{prefix}Using `--old` is required only in {version}.");
+                let source =
+                    format!("{prefix}Passing `--new` is required when upgrading from {version}.");
+                let changelog = (CHANGELOG, "## 1.2.3\n");
+                assert_eq!(
+                    run(&[(path, &limited), changelog], 1),
+                    format!("notes: {path}: empty `## Upgrade` section\n")
+                );
+                assert_eq!(run(&[(path, &source), changelog], 0), "");
+            }
+        }
     }
 
     #[test]
