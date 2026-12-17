@@ -785,15 +785,22 @@ fn destination_applies(instruction: &str) -> bool {
         .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
         .filter(|word| !word.is_empty())
         .collect();
+    // Negate the destination comparison, not the action that follows it.
+    // An outer "unless" and a negated predicate cancel each other.
+    let mut negated = words.first() == Some(&"unless");
     let mut upgrading = false;
     for (index, word) in words.iter().enumerate() {
         match *word {
+            "not" if words.get(index + 1) != Some(&"only") => negated = !negated,
+            auxiliary if auxiliary.ends_with("n't") || auxiliary.ends_with("n’t") => {
+                negated = !negated;
+            }
             "upgrading" | "migrating" | "updating" => upgrading = true,
             "upgrade" | "migrate" | "update" if index > 0 => upgrading = true,
             "to" if upgrading => match &words[index + 1..] {
                 [age, "version", "argument", ..]
                 | ["version" | "release", age, "version", "argument", ..] => {
-                    return matches!(*age, "current" | "numbered");
+                    return *age == "numbered" || (*age == "current") != negated;
                 }
                 _ => (),
             },
@@ -1244,6 +1251,38 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn negated_destination_guards_reverse_the_version_match() {
+        for path in [PENDING, "changes/1.2.3/probe.md"] {
+            for (guard, negated) in [
+                ("When you are", false),
+                ("Unless you are", true),
+                ("If you are not", true),
+                ("If you aren't", true),
+                ("Unless you are not", false),
+            ] {
+                for version in ["1.2.2", "1.2.3", "2.0.0"] {
+                    let valid = (version == "1.2.3") != negated;
+                    let note = format!(
+                        "---\nkind: removed\n---\n\nVersion 1.2.3 removes `--old`.\n\n## Upgrade\n\n{guard} upgrading to {version}, replace `--old` with `--new`."
+                    );
+                    let report = run(
+                        &[(path, &note), (CHANGELOG, "## 1.2.3\n")],
+                        u8::from(!valid),
+                    );
+                    if valid {
+                        assert_eq!(report, "");
+                    } else {
+                        assert_eq!(
+                            report,
+                            format!("notes: {path}: empty `## Upgrade` section\n")
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
