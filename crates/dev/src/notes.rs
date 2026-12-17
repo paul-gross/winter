@@ -695,106 +695,101 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         }
         sentences.push('\n');
     }
-    sentences
+    let clauses = sentences
         .lines()
         .filter(|sentence| {
             !sentence
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| matches!(word, "todo" | "tbd" | "fixme" | "placeholder"))
         })
-        .flat_map(actionable_clauses)
+        .flat_map(|sentence| sentence.split(';'))
         .filter(|instruction| destination_applies(instruction))
-        .flat_map(|instruction| instruction.split([',', ':', '—']))
-        .any(|clause| {
-            let mut words: Vec<_> = clause
-                .split_whitespace()
-                .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
-                .filter(|word| !word.is_empty())
-                .collect();
-            if unchanged_substitution(&words) {
+        .flat_map(|instruction| instruction.split([',', ':', '—']));
+    actionable_clauses(clauses).any(|clause| {
+        let mut words: Vec<_> = clause
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        if unchanged_substitution(&words) {
+            return false;
+        }
+        for word in &mut words {
+            if inline_operand(word) {
+                *word = "argument";
+            }
+        }
+        // A conditional describes who is affected, not what to do.
+        // Test the independent clause following its comma separately.
+        if matches!(
+            words.first(),
+            Some(
+                &"if"
+                    | &"unless"
+                    | &"when"
+                    | &"whenever"
+                    | &"while"
+                    | &"before"
+                    | &"after"
+                    | &"where"
+            )
+        ) {
+            return false;
+        }
+        // A concrete requirement or old-to-new mapping can state the
+        // migration directly without an imperative verb.
+        if stated_migration(&words) {
+            return true;
+        }
+        let modifier = |word: &str| {
+            matches!(
+                word,
+                "not" | "first" | "then" | "now" | "also" | "always" | "never" | "still" | "next"
+            ) || (word.ends_with("ly") && !imperative(word))
+        };
+        words.iter().enumerate().any(|(index, &verb)| {
+            if modifier(verb) {
                 return false;
             }
-            for word in &mut words {
-                if inline_operand(word) {
-                    *word = "argument";
+            let mut prefix = &words[..index];
+            while let [rest @ .., last] = prefix {
+                if !modifier(last) {
+                    break;
                 }
+                prefix = rest;
             }
-            // A conditional describes who is affected, not what to do.
-            // Test the independent clause following its comma separately.
-            if matches!(
-                words.first(),
-                Some(
-                    &"if"
-                        | &"unless"
-                        | &"when"
-                        | &"whenever"
-                        | &"while"
-                        | &"before"
-                        | &"after"
-                        | &"where"
-                )
-            ) {
-                return false;
-            }
-            // A concrete requirement or old-to-new mapping can state the
-            // migration directly without an imperative verb.
-            if stated_migration(&words) {
-                return true;
-            }
-            let modifier = |word: &str| {
-                matches!(
-                    word,
-                    "not"
-                        | "first"
-                        | "then"
-                        | "now"
-                        | "also"
-                        | "always"
-                        | "never"
-                        | "still"
-                        | "next"
-                ) || (word.ends_with("ly") && !imperative(word))
+            // An infinitive alone expresses neither obligation nor advice.
+            let directive = match prefix {
+                [] | ["please"] => true,
+                ["do"] => words.get(1) == Some(&"not"),
+                [subject @ .., "must" | "should"]
+                | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
+                    !subject
+                        .iter()
+                        .any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't"))
+                        && directed_migration(subject, &words[prefix.len()..])
+                }
+                _ => false,
             };
-            words.iter().enumerate().any(|(index, &verb)| {
-                if modifier(verb) {
-                    return false;
-                }
-                let mut prefix = &words[..index];
-                while let [rest @ .., last] = prefix {
-                    if !modifier(last) {
-                        break;
-                    }
-                    prefix = rest;
-                }
-                // An infinitive alone expresses neither obligation nor advice.
-                let directive = match prefix {
-                    [] | ["please"] => true,
-                    ["do"] => words.get(1) == Some(&"not"),
-                    [subject @ .., "must" | "should"]
-                    | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
-                        !subject.iter().any(|word| {
-                            matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && directed_migration(subject, &words[prefix.len()..])
-                    }
-                    _ => false,
-                };
-                directive
-                    && current_requirement(&words[index + 1..])
-                    && migration_action(verb)
-                    && imperative(verb)
-                    && verb != "be"
-                    && concrete_target(verb, &words[index + 1..])
-            })
+            directive
+                && current_requirement(&words[index + 1..])
+                && migration_action(verb)
+                && imperative(verb)
+                && verb != "be"
+                && concrete_target(verb, &words[index + 1..])
         })
+    })
 }
 
-// An unqualified disclaimer applies to the sentence. A disclaimer about
-// a named interface applies only to clauses concerning that interface.
-// Keep operand identities until after resolving this scope.
-fn actionable_clauses(sentence: &str) -> impl Iterator<Item = &str> {
+// Resolve disclaimers over the upgrade section, independent of punctuation.
+// Keep operand identities until after matching scoped exceptions. A named
+// task ("for cleanup") likewise doesn't cancel an unrelated instruction.
+fn actionable_clauses<'a>(
+    clauses: impl Iterator<Item = &'a str> + Clone,
+) -> impl Iterator<Item = &'a str> {
     let mut excluded = std::collections::HashSet::new();
     let mut global = false;
-    for clause in sentence.split(';') {
+    for clause in clauses.clone() {
         let words: Vec<_> = clause
             .split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
@@ -805,11 +800,25 @@ fn actionable_clauses(sentence: &str) -> impl Iterator<Item = &str> {
                 .copied()
                 .filter(|word| inline_operand(word))
                 .peekable();
-            global |= operands.peek().is_none();
+            if operands.peek().is_none() {
+                if let Some(task) = words
+                    .windows(2)
+                    .find(|pair| pair[0] == "for")
+                    .map(|pair| pair[1])
+                    && !matches!(
+                        task,
+                        "you" | "users" | "operators" | "anyone" | "this" | "the"
+                    )
+                {
+                    excluded.insert(task);
+                } else {
+                    global = true;
+                }
+            }
             excluded.extend(operands);
         }
     }
-    sentence.split(';').filter(move |clause| {
+    clauses.filter(move |clause| {
         !global
             && !clause
                 .split(|c: char| !c.is_alphanumeric())
@@ -1671,6 +1680,22 @@ mod tests {
                 (
                     "Existing installations must delete cache.json; no action is required for `cache.json`.",
                     false,
+                ),
+                (
+                    "Pass `--new` when starting the dashboard, but nothing needs to be changed in `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required.",
+                    false,
+                ),
+                (
+                    "No user action is required. Existing installations must delete `cache.json`.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required for `config.toml`.",
+                    true,
                 ),
                 ("Existing installations must use `--new`.", true),
                 (
