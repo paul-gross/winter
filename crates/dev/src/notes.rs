@@ -790,7 +790,15 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
 // the release, even when they aren't complete semantic versions.
 fn release_label(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
-    let product = ["winter workspace", "winter-workspace", "winter"];
+    let product = [
+        "winter workspace",
+        "winter-workspace",
+        "winter cli",
+        "winter",
+        "cli",
+        "command-line interface",
+        "command line interface",
+    ];
     if product.contains(&lower.as_str()) {
         return true;
     }
@@ -871,6 +879,30 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
     let object = object.strip_prefix(&["to"]).unwrap_or(object);
+    // A source, destination or timing qualifier describes the transfer,
+    // not the object being transferred. Bound the phrase before looking
+    // for nested objects so a qualifier cannot replace the direct object.
+    let boundary = object.iter().position(|word| {
+        matches!(
+            *word,
+            "is" | "are"
+                | "was"
+                | "will"
+                | "during"
+                | "to"
+                | "from"
+                | "into"
+                | "before"
+                | "after"
+                | "between"
+                | "across"
+                | "under"
+                | "on"
+                | "in"
+                | "with"
+        )
+    });
+    let object = &object[..boundary.unwrap_or(object.len())];
     // A nominalized activity can name its object on either side:
     // "cache update" and "update of the cache" have the same scope.
     let object = object
@@ -885,12 +917,7 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
     let mut terms = object
         .iter()
         .copied()
-        .take_while(|word| {
-            !matches!(
-                *word,
-                "is" | "are" | "was" | "will" | "of" | "during" | "to" | "before" | "after"
-            )
-        })
+        .take_while(|word| *word != "of")
         .filter(|word| {
             !matches!(
                 *word,
@@ -926,6 +953,12 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
                 | "anything"
                 | "action"
                 | "version"
+                | "interface"
+                | "executable"
+                | "binary"
+                | "product"
+                | "software"
+                | "application"
                 | "this"
                 | "that"
                 | "it"
@@ -1860,6 +1893,26 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for the CLI upgrade.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to upgrade the command-line interface.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to move the cache from the old version.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required to move the cache between versions.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required for the cache migration during the upgrade of the CLI.",
+                    true,
+                ),
                 (
                     "Pass `--new`. No user action is required for the update of the cache.",
                     true,
