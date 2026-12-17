@@ -702,6 +702,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| matches!(word, "todo" | "tbd" | "fixme" | "placeholder"))
         })
+        .filter(|sentence| !disclaims_intervention(sentence))
         .flat_map(|sentence| sentence.split(';'))
         .filter(|instruction| destination_applies(instruction))
         .flat_map(|instruction| instruction.split([',', ':', '—']))
@@ -786,6 +787,43 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     && concrete_target(verb, &words[index + 1..])
             })
         })
+}
+
+// Evaluate explicit disclaimers before punctuation separates them from
+// the action they qualify. Other sentences may still supply a real step.
+fn disclaims_intervention(sentence: &str) -> bool {
+    let words: Vec<_> = sentence
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(index, word)| {
+        matches!(*word, "without" | "no" | "zero")
+            && words[index + 1..]
+                .iter()
+                .copied()
+                .find(|word| {
+                    !matches!(
+                        *word,
+                        "any"
+                            | "further"
+                            | "additional"
+                            | "requiring"
+                            | "needing"
+                            | "manual"
+                            | "human"
+                            | "user"
+                            | "operator"
+                            | "administrator"
+                            | "your"
+                    )
+                })
+                .is_some_and(|noun| {
+                    matches!(
+                        noun,
+                        "intervention" | "action" | "interaction" | "input" | "involvement"
+                    )
+                })
+    })
 }
 
 fn inline_operand(word: &str) -> bool {
@@ -1104,14 +1142,20 @@ fn directed_migration(subject: &[&str], predicate: &[&str]) -> bool {
     };
     let manual =
         predicate.contains(&"manually") || predicate.windows(2).any(|pair| pair == ["by", "hand"]);
-    let runtime = predicate.contains(&"automatically")
-        || predicate.contains(&"its")
-        || predicate.windows(2).any(|pair| {
-            matches!(
-                pair,
-                ["at" | "on" | "during", "startup" | "runtime" | "shutdown"]
-            )
-        });
+    // Launch timing can qualify an invocation just as it can qualify
+    // runtime I/O. It is not itself evidence of automatic behavior.
+    let runtime_io = predicate.iter().any(|word| {
+        matches!(
+            *word,
+            "write" | "read" | "load" | "save" | "generate" | "fetch" | "store"
+        )
+    }) && predicate.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["at" | "on" | "during", "startup" | "runtime" | "shutdown"]
+        )
+    });
+    let runtime = runtime_io || predicate.contains(&"automatically") || predicate.contains(&"its");
     match moult::singularize(noun).as_ref() {
         "application" | "plugin" | "client" => {
             manual || (!runtime && subject.contains(&"existing"))
@@ -1559,6 +1603,23 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                ("Existing installations must pass `--new` at startup.", true),
+                (
+                    "Existing installations must delete `cache.json` without user intervention.",
+                    false,
+                ),
+                (
+                    "Deployment scripts must delete `cache.json`, without any manual intervention.",
+                    false,
+                ),
+                (
+                    "Existing installations must switch to `--new`; no user action is required.",
+                    false,
+                ),
+                (
+                    "No user intervention is required for cleanup. Pass `--new` at startup.",
+                    true,
+                ),
                 (
                     "Existing repositories must set `new.toml` as the configuration file.",
                     true,
