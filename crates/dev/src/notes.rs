@@ -152,7 +152,11 @@ fn check_file(root: &Path, file: &Entry, ids: &mut BTreeMap<String, String>, rep
     }
     match fs::read_to_string(root.join(&file.path)) {
         Ok(text) => {
-            for rule in note_rules(&text) {
+            let release = Path::new(&file.path)
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| Version::parse(name.to_str()?).ok());
+            for rule in note_rules(&text, release.as_ref()) {
                 report.add(&file.path, rule);
             }
         }
@@ -230,7 +234,7 @@ fn frontmatter<'a>(lines: &[&'a str], rules: &mut Vec<String>) -> Frontmatter<'a
 }
 
 /// Every rule the text of one note breaks.
-fn note_rules(text: &str) -> Vec<String> {
+fn note_rules(text: &str, release: Option<&Version>) -> Vec<String> {
     let Some((lines, body)) = split(text) else {
         return vec!["missing frontmatter between `---` lines".into()];
     };
@@ -260,7 +264,7 @@ fn note_rules(text: &str) -> Vec<String> {
             "HTML heading `<{tag}>` is not allowed; the only heading is one `## {UPGRADE}`"
         ));
     }
-    let body = Body::parse(body);
+    let body = Body::parse(body, release);
     body.description.validate(&mut rules);
     for heading in &body.other_headings {
         rules.push(format!(
@@ -805,21 +809,25 @@ fn stated_migration(words: &[&str]) -> bool {
 
 // An explicit agent overrides the implied reader of a passive requirement.
 fn current_requirement(scope: &[&str]) -> bool {
-    if scope.contains(&"internal")
-        || scope.windows(2).any(|pair| {
-            matches!(
-                pair,
+    // Only a restriction on the obligation itself limits its applicability.
+    // A migration source or the age of affected scripts does not.
+    let scope = scope
+        .iter()
+        .position(|word| *word == "only")
+        .map_or(scope, |index| &scope[index + 1..]);
+    match scope {
+        ["by", agent @ ..] => migration_subject(agent),
+        ["on" | "in" | "for" | "under", context @ ..] => {
+            let context = context.strip_prefix(&["the"]).unwrap_or(context);
+            !matches!(
+                context,
                 [
                     "old" | "previous" | "older" | "earlier" | "legacy" | "prior",
-                    "release" | "releases" | "version" | "versions"
+                    "release" | "releases" | "version" | "versions",
+                    ..
                 ]
             )
-        })
-    {
-        return false;
-    }
-    match scope.strip_prefix(&["only"]).unwrap_or(scope) {
-        ["by", agent @ ..] => migration_subject(agent),
+        }
         _ => true,
     }
 }
@@ -869,7 +877,7 @@ fn imperative(word: &str) -> bool {
 }
 
 /// Collect visible description prose before the first heading and track content under each heading.
-fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
+fn outline<'a>(markdown: &'a str, release: Option<&Version>) -> (Description, Vec<Section<'a>>) {
     let mut preamble = Description::default();
     let mut sections = Vec::new();
     let mut open = false;
@@ -937,6 +945,10 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                                 )
                             {
                                 " TODO "
+                            } else if Version::parse(code.trim().trim_start_matches('v')).is_ok_and(
+                                |version| release.is_some_and(|current| &version < current),
+                            ) {
+                                " prior version argument "
                             } else {
                                 " argument "
                             },
@@ -985,8 +997,8 @@ struct Body {
     other_headings: Vec<String>,
 }
 impl Body {
-    fn parse(markdown: &str) -> Self {
-        let (description, sections) = outline(markdown);
+    fn parse(markdown: &str, release: Option<&Version>) -> Self {
+        let (description, sections) = outline(markdown, release);
         let mut body = Body {
             description,
             upgrade: None,
@@ -1018,7 +1030,7 @@ fn check_sections(root: &Path, released: &[Entry], report: &mut Report) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return report.add(CHANGELOG, format!("cannot read the changelog: {e}")),
     };
-    let (_, sections) = outline(&changelog);
+    let (_, sections) = outline(&changelog, None);
     for dir in released {
         let expected = format!("## {}", dir.name);
         let present = sections
@@ -1114,6 +1126,20 @@ mod tests {
             ("It is now required to pass `--new`.", 0),
             ("It is now mandatory to pass `--new`.", 0),
             ("Passing `--new` is required by CI jobs.", 0),
+            (
+                "Passing `--new` is required when migrating from the previous release.",
+                0,
+            ),
+            (
+                "It is required to replace `--old` with `--new` in scripts written for earlier versions.",
+                0,
+            ),
+            (
+                "It is now required to add `--new` to your internal CI scripts.",
+                0,
+            ),
+            ("Using `--old` is required only in `1.2.2`.", 1),
+            ("Using `--new` is required only in `1.2.3`.", 0),
             ("Passing `--new` is now required.", 0),
             ("Users are required to pass `--new`.", 0),
         ] {
