@@ -702,8 +702,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| matches!(word, "todo" | "tbd" | "fixme" | "placeholder"))
         })
-        .filter(|sentence| !disclaims_intervention(sentence))
-        .flat_map(|sentence| sentence.split(';'))
+        .flat_map(actionable_clauses)
         .filter(|instruction| destination_applies(instruction))
         .flat_map(|instruction| instruction.split([',', ':', '—']))
         .any(|clause| {
@@ -789,13 +788,36 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         })
 }
 
-// Evaluate explicit disclaimers before punctuation separates them from
-// the action they qualify. Other sentences may still supply a real step.
-fn disclaims_intervention(sentence: &str) -> bool {
-    let words: Vec<_> = sentence
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
+// An unqualified disclaimer applies to the sentence. A disclaimer about
+// a named interface applies only to clauses concerning that interface.
+// Keep operand identities until after resolving this scope.
+fn actionable_clauses(sentence: &str) -> impl Iterator<Item = &str> {
+    let mut excluded = std::collections::HashSet::new();
+    let mut global = false;
+    for clause in sentence.split(';') {
+        let words: Vec<_> = clause
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        if disclaims_intervention(&words) {
+            let mut operands = words
+                .iter()
+                .copied()
+                .filter(|word| inline_operand(word))
+                .peekable();
+            global |= operands.peek().is_none();
+            excluded.extend(operands);
+        }
+    }
+    sentence.split(';').filter(move |clause| {
+        !global
+            && !clause
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| excluded.contains(word))
+    })
+}
+
+fn disclaims_intervention(words: &[&str]) -> bool {
     words.iter().enumerate().any(|(index, word)| {
         // "No further action" limits the remaining work; it doesn't
         // cancel the step just given. The same applies to "nothing else".
@@ -810,9 +832,16 @@ fn disclaims_intervention(sentence: &str) -> bool {
                     ..
                 ]
                 | ["no", "users" | "operators", "need" | "have" | "must", ..]
-                | ["you", "need", "not", "do", "anything"]
-                | ["you", "don", "t", "need" | "have", "to", "do", "anything"]
         ) {
+            return true;
+        }
+        if let ["need", "not", task @ ..]
+        | ["not" | "t", "need" | "have" | "required", "to", task @ ..] = rest
+            && matches!(
+                task,
+                ["do", "anything", ..] | ["take", "action", ..] | ["take", "any", "action", ..]
+            )
+        {
             return true;
         }
         matches!(*word, "without" | "no" | "zero")
@@ -1621,6 +1650,26 @@ mod tests {
                 ),
                 (
                     "Existing installations must delete `cache.json` automatically.",
+                    false,
+                ),
+                (
+                    "Pass `--new` when starting the dashboard; nothing needs to be changed in `config.toml`.",
+                    true,
+                ),
+                (
+                    "Nothing needs to be changed in config.toml; pass --new at startup.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`; users do not need to take any action.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete cache.json; you don't have to do anything.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete cache.json; no action is required for `cache.json`.",
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
