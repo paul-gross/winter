@@ -285,6 +285,7 @@ struct Section<'a> {
     heading: &'a str,
     nested: bool,
     prose: String,
+    operands: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -632,14 +633,36 @@ fn file_name(name: &str) -> bool {
 // Require a direction and its target, rather than accepting arbitrary prose
 // that happens not to include a known placeholder. Inline examples supply
 // targets but never supply the instruction itself.
-fn has_instructions(text: &str, release: Option<&Version>) -> bool {
+fn operand_id(operands: &mut BTreeMap<String, usize>, value: &str) -> usize {
+    let next = operands.len();
+    *operands.entry(value.to_owned()).or_insert(next)
+}
+
+fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
     // Split only at the ends of words: a period inside a filename or
     // version is part of the target. Check for unresolved placeholders
     // before a parenthetical colon can separate them from the action.
-    let lower = text.to_ascii_lowercase();
-    let mut sentences = String::with_capacity(lower.len());
-    for line in lower.lines() {
+    let mut operands = section.operands;
+    let mut sentences = String::with_capacity(section.prose.len());
+    for line in section.prose.lines() {
         for word in line.split_whitespace() {
+            // Intern plain flags alongside code spans before folding prose
+            // case: short options such as -v and -V are distinct.
+            let flag =
+                word.trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?', '.']);
+            if flag.starts_with('-') && user_name(flag, false) {
+                let (before, after) = word.split_once(flag).unwrap();
+                let id = operand_id(&mut operands, flag);
+                sentences.push_str(&format!("{before}codeid{id}{after}"));
+                sentences.push(if word.ends_with(['.', '!', '?']) {
+                    '\n'
+                } else {
+                    ' '
+                });
+                continue;
+            }
+            let lower = word.to_ascii_lowercase();
+            let word = lower.as_str();
             // Keep the version's relation to the destination until the
             // clause tells us whether it is a source, limit or target.
             let token = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -790,7 +813,16 @@ fn unchanged_substitution(words: &[&str]) -> bool {
     let Some(index) = words.iter().position(|word| {
         matches!(
             *word,
-            "replace" | "replaced" | "replacement" | "rename" | "renamed" | "swap" | "swapped"
+            "replace"
+                | "replaced"
+                | "replacing"
+                | "replacement"
+                | "rename"
+                | "renamed"
+                | "renaming"
+                | "swap"
+                | "swapped"
+                | "swapping"
         )
     }) else {
         return false;
@@ -892,6 +924,24 @@ fn migration_action(verb: &str) -> bool {
 }
 
 fn stated_migration(words: &[&str]) -> bool {
+    // An available migration must describe the means, not just assert
+    // that the user can migrate.
+    if let Some(index) = words.iter().position(|word| *word == "can")
+        && let [
+            "migrate" | "upgrade" | "transition" | "switch",
+            "by",
+            action,
+            targets @ ..,
+        ] = &words[index + 1..]
+    {
+        return migration_subject(&words[..index])
+            && current_requirement(targets)
+            && moult::verb_readings(action).any(|reading| {
+                reading.forms.contains(VerbForm::PresentParticiple)
+                    && migration_action(reading.lemma)
+                    && concrete_target(reading.lemma, targets)
+            });
+    }
     if let Some(index) = words
         .iter()
         .position(|word| matches!(*word, "must" | "should"))
@@ -1096,7 +1146,6 @@ fn imperative(word: &str) -> bool {
 /// Collect visible description prose before the first heading and track content under each heading.
 fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
     let mut preamble = Description::default();
-    let mut operands = BTreeMap::new();
     let mut sections = Vec::new();
     let mut open = false;
     let mut code_block = false;
@@ -1119,6 +1168,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                     heading: markdown[range].trim(),
                     nested: containers != 0,
                     prose: String::new(),
+                    operands: BTreeMap::new(),
                 });
             }
             Event::End(TagEnd::Heading(_)) => open = false,
@@ -1172,8 +1222,7 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                         {
                             section.prose.push_str(" TODO ");
                         } else {
-                            let next = operands.len();
-                            let id = operands.entry(code.trim().to_owned()).or_insert(next);
+                            let id = operand_id(&mut section.operands, code.trim());
                             section.prose.push_str(&format!(" codeid{id} "));
                         }
                     }
@@ -1248,7 +1297,7 @@ impl Body {
         for section in sections {
             let is_upgrade = !section.nested && section.heading == "## Upgrade";
             if is_upgrade && body.upgrade.is_none() {
-                body.upgrade = Some(has_instructions(&section.prose, release));
+                body.upgrade = Some(has_instructions(section, release));
             } else {
                 body.other_headings.push(section.heading.to_owned());
             }
@@ -1363,6 +1412,16 @@ mod tests {
                 ("The `--old` flag must be replaced with `--new`.", true),
                 ("Replace `--old` with the new flag.", false),
                 ("Replace `--old` with `--old`.", false),
+                ("Replace --old with --old.", false),
+                ("Replace `--old` with --old.", false),
+                ("Replace --old with `--old`.", false),
+                ("Replace --old with --new.", true),
+                ("Replace -v with -V.", true),
+                ("Users can migrate by running `winter doctor`.", true),
+                ("Users can migrate by replacing --old with --new.", true),
+                ("Users can migrate by replacing --old with --old.", false),
+                ("Users can migrate by running a command.", false),
+                ("Users can migrate.", false),
                 ("The `--old` flag must be replaced with `--old`.", false),
                 ("Rename `old.toml` to `old.toml`.", false),
                 ("Run: `winter doctor`.", true),
