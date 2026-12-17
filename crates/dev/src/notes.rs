@@ -498,10 +498,31 @@ fn names_interface(prose: &str) -> bool {
     while let Some(word) = words.next() {
         if (word == "winter" || WORKSPACE_COMMANDS.contains(&word))
             && (previous.is_some_and(|prev: &str| {
-                matches!(
-                    prev.to_ascii_lowercase().as_str(),
-                    "run" | "running" | "invoke" | "invoking" | "executable" | "command" | "binary"
-                )
+                match prev.to_ascii_lowercase().as_str() {
+                    "executable" | "command" | "binary" => true,
+                    // A bare subcommand can instead modify a noun ("run status checks").
+                    "run" | "running" | "invoke" | "invoking" => {
+                        word == "winter"
+                            || words.peek().is_none_or(|next| {
+                                matches!(
+                                    *next,
+                                    "to" | "with"
+                                        | "without"
+                                        | "before"
+                                        | "after"
+                                        | "from"
+                                        | "in"
+                                        | "on"
+                                        | "for"
+                                        | "again"
+                                        | "now"
+                                        | "and"
+                                        | "or"
+                                )
+                            })
+                    }
+                    _ => false,
+                }
             }) || words.peek().is_some_and(|next| {
                 (word == "winter" && WORKSPACE_COMMANDS.contains(next))
                     || matches!(*next, "command" | "executable" | "binary" | "CLI")
@@ -564,15 +585,15 @@ fn file_path(name: &str, path_context: bool) -> bool {
     if matches!(first, "" | "." | ".." | "~") {
         return true;
     }
-    // Two plain words also describe alternatives (yes/no answers).
-    // Require file context or code formatting for ambiguous pairs.
+    // Plain words can describe alternatives even across several slashes.
     if !path_context
         && !matches!(
             first,
             "build" | "target" | "bin" | "src" | "dist" | "var" | "etc"
         )
-        && first.chars().all(char::is_alphabetic)
-        && rest.chars().all(char::is_alphabetic)
+        && name
+            .split('/')
+            .all(|part| part.chars().all(char::is_alphabetic))
     {
         return false;
     }
@@ -659,11 +680,36 @@ fn has_instructions(text: &str) -> bool {
             ) {
                 return false;
             }
+            let modifier = |word: &str| {
+                matches!(
+                    word,
+                    "not"
+                        | "first"
+                        | "then"
+                        | "now"
+                        | "also"
+                        | "always"
+                        | "never"
+                        | "still"
+                        | "next"
+                ) || (word.ends_with("ly") && !imperative(word))
+            };
             words.iter().enumerate().any(|(index, &verb)| {
+                if modifier(verb) {
+                    return false;
+                }
+                let mut prefix = &words[..index];
+                while let [rest @ .., last] = prefix {
+                    if !modifier(last) {
+                        break;
+                    }
+                    prefix = rest;
+                }
                 // An infinitive alone expresses neither obligation nor advice.
-                let directive = match &words[..index] {
-                    [] | ["please" | "then"] | ["do", "not"] => true,
-                    [.., "must" | "should"] | [.., "must" | "should", "not"] => true,
+                let directive = match prefix {
+                    [] | ["please"] => true,
+                    ["do"] => words.get(1) == Some(&"not"),
+                    [subject @ .., "must" | "should"] => migration_subject(subject),
                     [subject @ .., "need" | "needs" | "have" | "has", "to"] => !subject
                         .iter()
                         .any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")),
@@ -676,6 +722,37 @@ fn has_instructions(text: &str) -> bool {
                         .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
+}
+
+// Modal predictions about the release are not instructions. Look for the
+// reader or something they maintain, including qualified script subjects.
+fn migration_subject(subject: &[&str]) -> bool {
+    subject.iter().any(|word| {
+        matches!(
+            *word,
+            "you"
+                | "your"
+                | "users"
+                | "operators"
+                | "admins"
+                | "administrators"
+                | "maintainers"
+                | "developers"
+                | "callers"
+                | "consumers"
+                | "clients"
+                | "scripts"
+                | "script"
+                | "automation"
+                | "integrations"
+                | "workflows"
+                | "pipelines"
+                | "applications"
+                | "plugins"
+                | "tools"
+                | "configurations"
+        )
+    })
 }
 
 // Use base-form readings rather than a closed list of migration verbs.
@@ -1091,6 +1168,8 @@ mod tests {
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
             "You should replace `--old` with `--new`.",
+            "You must first update your scripts to use `--new`.",
+            "Users should carefully migrate existing profiles.",
             "Migrate existing profiles with `--new`.",
             "You need to migrate existing profiles with `--new`.",
             "Bump the minimum version to `2.0.0`.",
@@ -1154,6 +1233,8 @@ mod tests {
             "`TODO`",
             "You can still use `--old`.",
             "Users can use `--old`.",
+            "This change should improve performance.",
+            "The release should now reduce latency.",
             "There is no way to migrate existing profiles.",
             "It is impossible to migrate existing profiles.",
             "You do not need to migrate existing profiles.",
@@ -1204,6 +1285,8 @@ mod tests {
             "The winter season is shorter.",
             "winter now feels warmer.",
             "Read yes/no answers more quickly.",
+            "Run status checks more often.",
+            "The tool supports input/output/error streams.",
             "The tool reports errors in read/write operations.",
             "The tool reports errors from pass/fail checks.",
             "Accept pass/fail results.",
@@ -1231,6 +1314,7 @@ mod tests {
             "winter now reads a new setting.",
             "The winter executable now reads a new setting.",
             "Run winter to see the new defaults.",
+            "Run winter status more often.",
             "The winter env command shows the active workspace.",
             "winter env prints the current environment.",
             "`winter status` shows the current workspace.",
