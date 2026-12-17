@@ -736,6 +736,25 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
             ) {
                 return false;
             }
+            // Automatic behavior isn't a step for the reader. Distinguish
+            // the main action from a requested configuration's purpose
+            // ("Configure the plugin to automatically write ...").
+            if let Some(modal) = words.iter().position(|word| {
+                matches!(
+                    *word,
+                    "must" | "should" | "needs" | "need" | "required" | "can" | "have" | "has"
+                )
+            }) {
+                let predicate = &words[modal + 1..];
+                let predicate = predicate.strip_prefix(&["to"]).unwrap_or(predicate);
+                let purpose = predicate.windows(2).position(|pair| {
+                    pair[0] == "to" && (pair[1] == "automatically" || imperative(pair[1]))
+                });
+                let main_action = &predicate[..purpose.unwrap_or(predicate.len())];
+                if main_action.contains(&"automatically") {
+                    return false;
+                }
+            }
             // A concrete requirement or old-to-new mapping can state the
             // migration directly without an imperative verb.
             if stated_migration(&words) {
@@ -1100,6 +1119,7 @@ fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
                         | "environment"
                         | "workspace"
                         | "project"
+                        | "repository"
                         | "instance"
                         | "cluster"
                 )
@@ -1487,6 +1507,26 @@ mod tests {
                 ("Existing installations must switch to `--new`.", true),
                 ("A deployment must switch to --new.", true),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing repositories must set `new.toml` as the configuration file.",
+                    true,
+                ),
+                (
+                    "The bundled plugin must automatically write `cache.json` at startup.",
+                    false,
+                ),
+                (
+                    "Existing installations must automatically write `cache.json` at startup.",
+                    false,
+                ),
+                (
+                    "Existing installations must write `cache.json` automatically.",
+                    false,
+                ),
+                (
+                    "You must configure the plugin to automatically write `cache.json`.",
+                    true,
+                ),
                 ("Existing deployments need to pass --new.", true),
                 (
                     "The daemon must switch to `cache.json` automatically.",
