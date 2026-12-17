@@ -795,21 +795,18 @@ fn actionable_clauses<'a>(
             .filter(|word| !word.is_empty())
             .collect();
         if disclaims_intervention(&words) {
+            // An exemption in the other branch does not negate the
+            // instruction, even when both branches name the same flag.
+            if words.contains(&"otherwise") || words.starts_with(&["else"]) {
+                continue;
+            }
             let mut operands = words
                 .iter()
                 .copied()
                 .filter(|word| inline_operand(word))
                 .peekable();
             if operands.peek().is_none() {
-                if let Some(task) = words
-                    .windows(2)
-                    .find(|pair| pair[0] == "for")
-                    .map(|pair| pair[1])
-                    && !matches!(
-                        task,
-                        "you" | "users" | "operators" | "anyone" | "this" | "the"
-                    )
-                {
+                if let Some(task) = exempt_task(&words) {
                     excluded.insert(task);
                 } else {
                     global = true;
@@ -824,6 +821,34 @@ fn actionable_clauses<'a>(
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| excluded.contains(word))
     })
+}
+
+// Use the head of the task phrase, not its article or first modifier.
+// A reference to the audience or the upgrade as a whole is not a task.
+fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
+    let start = words.iter().position(|word| *word == "for")?;
+    words[start + 1..]
+        .iter()
+        .copied()
+        .take_while(|word| !matches!(*word, "is" | "are" | "was" | "will" | "of" | "during"))
+        .last()
+        .filter(|word| {
+            !matches!(
+                *word,
+                "you"
+                    | "users"
+                    | "operators"
+                    | "anyone"
+                    | "everyone"
+                    | "this"
+                    | "that"
+                    | "it"
+                    | "upgrade"
+                    | "migration"
+                    | "change"
+                    | "release"
+            )
+        })
 }
 
 fn disclaims_intervention(words: &[&str]) -> bool {
@@ -1698,6 +1723,26 @@ mod tests {
                     true,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Pass `--new`. No user action is required for the cache cleanup.",
+                    true,
+                ),
+                (
+                    "No action for the automatic cache cleanup is needed. Pass `--new`.",
+                    true,
+                ),
+                (
+                    "If your deployment uses a wrapper script, add `--new` to that script. No user action is required otherwise.",
+                    true,
+                ),
+                (
+                    "If you use the dashboard, pass `--new`; otherwise no user action is required.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No action is required for this upgrade.",
+                    false,
+                ),
                 (
                     "Add `--new` to your deployment script; no further action is required.",
                     true,
