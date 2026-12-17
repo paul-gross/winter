@@ -585,15 +585,14 @@ fn file_path(name: &str, path_context: bool) -> bool {
     if matches!(first, "" | "." | ".." | "~") {
         return true;
     }
-    // Plain words can describe alternatives even across several slashes.
+    // Digits and punctuation also occur in alternatives such as UTF-8/UTF-16.
+    // Require a filename, recognizable directory, or explicit path context.
     if !path_context
         && !matches!(
             first,
             "build" | "target" | "bin" | "src" | "dist" | "var" | "etc"
         )
-        && name
-            .split('/')
-            .all(|part| part.chars().all(char::is_alphabetic))
+        && !file_name(rest.rsplit('/').next().unwrap_or_default())
     {
         return false;
     }
@@ -716,6 +715,8 @@ fn has_instructions(text: &str) -> bool {
                     _ => false,
                 };
                 directive
+                    // Perceiving or benefiting from a result is not a migration step.
+                    && !matches!(verb, "see" | "notice" | "experience" | "enjoy" | "benefit" | "feel" | "expect" | "observe" | "encounter")
                     && imperative(verb)
                     && words[index + 1..]
                         .iter()
@@ -729,28 +730,27 @@ fn has_instructions(text: &str) -> bool {
 fn migration_subject(subject: &[&str]) -> bool {
     subject.iter().any(|word| {
         matches!(
-            *word,
+            moult::singularize(word).as_ref(),
             "you"
                 | "your"
-                | "users"
-                | "operators"
-                | "admins"
-                | "administrators"
-                | "maintainers"
-                | "developers"
-                | "callers"
-                | "consumers"
-                | "clients"
-                | "scripts"
+                | "user"
+                | "operator"
+                | "admin"
+                | "administrator"
+                | "maintainer"
+                | "developer"
+                | "caller"
+                | "consumer"
+                | "client"
                 | "script"
                 | "automation"
-                | "integrations"
-                | "workflows"
-                | "pipelines"
-                | "applications"
-                | "plugins"
-                | "tools"
-                | "configurations"
+                | "integration"
+                | "workflow"
+                | "pipeline"
+                | "application"
+                | "plugin"
+                | "tool"
+                | "configuration"
         )
     })
 }
@@ -1167,6 +1167,9 @@ mod tests {
             "If your scripts pass `--old`, replace it with `--new`.",
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
+            "Each caller must replace `--old` with `--new`.",
+            "Callers must replace `--old` with `--new`.",
+            "An administrator should update the configuration.",
             "You should replace `--old` with `--new`.",
             "You must first update your scripts to use `--new`.",
             "Users should carefully migrate existing profiles.",
@@ -1233,6 +1236,9 @@ mod tests {
             "`TODO`",
             "You can still use `--old`.",
             "Users can use `--old`.",
+            "You should see faster startup.",
+            "Users should notice lower latency.",
+            "You should experience fewer errors.",
             "This change should improve performance.",
             "The release should now reduce latency.",
             "There is no way to migrate existing profiles.",
@@ -1285,6 +1291,8 @@ mod tests {
             "The winter season is shorter.",
             "winter now feels warmer.",
             "Read yes/no answers more quickly.",
+            "The tool supports UTF-8/UTF-16 text.",
+            "The tool supports IPv4/IPv6 connections.",
             "Run status checks more often.",
             "The tool supports input/output/error streams.",
             "The tool reports errors in read/write operations.",
@@ -1314,6 +1322,8 @@ mod tests {
             "winter now reads a new setting.",
             "The winter executable now reads a new setting.",
             "Run winter to see the new defaults.",
+            "The tool supports UTF-8/UTF-16 text in config.toml.",
+            "The tool reads profiles/v2/settings.toml.",
             "Run winter status more often.",
             "The winter env command shows the active workspace.",
             "winter env prints the current environment.",
