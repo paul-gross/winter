@@ -774,7 +774,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
                         !subject.iter().any(|word| {
                             matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && directed_migration(subject, &words[index + 1..])
+                        }) && directed_migration(subject, verb, &words[index + 1..])
                     }
                     _ => false,
                 };
@@ -920,7 +920,7 @@ fn stated_migration(words: &[&str]) -> bool {
             targets @ ..,
         ] = &words[index + 1..]
     {
-        return directed_migration(&words[..index], targets)
+        return directed_migration(&words[..index], words[index + 1], targets)
             && current_requirement(targets)
             && moult::verb_readings(action).any(|reading| {
                 reading.forms.contains(VerbForm::PresentParticiple)
@@ -962,7 +962,7 @@ fn stated_migration(words: &[&str]) -> bool {
             action,
             targets @ ..,
         ] => {
-            (subject == ["it"] || directed_migration(subject, targets))
+            (subject == ["it"] || directed_migration(subject, action, targets))
                 && migration_action(action)
                 && imperative(action)
                 && concrete_target(action, targets)
@@ -1085,14 +1085,39 @@ fn requirement_bound(scope: &[&str]) -> bool {
     }
 }
 
-// A named operand can establish a concrete direction even for an unfamiliar
-// consumer. Keep the subject check for prose-only or internal requirements.
-fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
-    migration_subject(subject)
-        || (!subject.is_empty()
-            && targets.contains(&"argument")
-            && !targets.contains(&"internal")
-            && !subject.contains(&"internal"))
+// An unfamiliar consumer can still be directed to make a concrete
+// transition. A file operand alone also occurs in software requirements.
+fn directed_migration(subject: &[&str], action: &str, targets: &[&str]) -> bool {
+    if migration_subject(subject) {
+        return true;
+    }
+    !subject.is_empty()
+        && !subject.iter().any(|word| {
+            matches!(
+                *word,
+                "cli"
+                    | "binary"
+                    | "executable"
+                    | "version"
+                    | "release"
+                    | "implementation"
+                    | "internal"
+            )
+        })
+        && matches!(
+            action,
+            "switch"
+                | "replace"
+                | "rename"
+                | "swap"
+                | "move"
+                | "convert"
+                | "migrate"
+                | "upgrade"
+                | "transition"
+        )
+        && targets.contains(&"argument")
+        && !targets.contains(&"internal")
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1423,6 +1448,32 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn implementation_requirements_are_not_consumer_directions() {
+        for (action, valid) in [
+            ("The CLI must read `cache.json`.", false),
+            ("The next version must write `cache.json`.", false),
+            ("The parser needs to read cache.json.", false),
+            ("The CLI must switch to `--new`.", false),
+            ("Existing installations must switch to `--new`.", true),
+            ("Your scripts must read `cache.json`.", true),
+            ("Switch to `--new`.", true),
+        ] {
+            let note = format!(
+                "---\nkind: changed\nbreaking: true\n---\n\n`winter status` uses `--new`.\n\n## Upgrade\n\n{action}"
+            );
+            let report = run(&[(PENDING, &note)], u8::from(!valid));
+            if valid {
+                assert_eq!(report, "");
+            } else {
+                assert_eq!(
+                    report,
+                    format!("notes: {PENDING}: empty `## Upgrade` section\n")
+                );
             }
         }
     }
