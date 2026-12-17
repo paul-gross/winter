@@ -655,6 +655,10 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                 });
                 sentences.push_str("argument");
                 sentences.push_str(after);
+            } else if let Some(label) = word.strip_suffix(':')
+                && (imperative(label) || matches!(label, "with" | "to" | "into"))
+            {
+                sentences.push_str(label);
             } else {
                 sentences.push_str(word);
             }
@@ -677,11 +681,19 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
         .filter(|instruction| destination_applies(instruction))
         .flat_map(|instruction| instruction.split([',', ':', '—']))
         .any(|clause| {
-            let words: Vec<_> = clause
+            let mut words: Vec<_> = clause
                 .split_whitespace()
                 .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
                 .filter(|word| !word.is_empty())
                 .collect();
+            if unchanged_substitution(&words) {
+                return false;
+            }
+            for word in &mut words {
+                if inline_operand(word) {
+                    *word = "argument";
+                }
+            }
             // A conditional describes who is affected, not what to do.
             // Test the independent clause following its comma separately.
             if matches!(
@@ -765,6 +777,40 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                     && concrete_target(verb, &words[index + 1..])
             })
         })
+}
+
+fn inline_operand(word: &str) -> bool {
+    word.strip_prefix("codeid")
+        .is_some_and(|id| id.parse::<usize>().is_ok())
+}
+
+// Compare operands before reducing them to their grammatical role. In a
+// passive replacement the source precedes the verb rather than following it.
+fn unchanged_substitution(words: &[&str]) -> bool {
+    let Some(index) = words.iter().position(|word| {
+        matches!(
+            *word,
+            "replace" | "replaced" | "replacement" | "rename" | "renamed" | "swap" | "swapped"
+        )
+    }) else {
+        return false;
+    };
+    let Some(separator) = words
+        .iter()
+        .enumerate()
+        .skip(index + 1)
+        .find_map(|(i, word)| matches!(*word, "with" | "by" | "to" | "as" | "is").then_some(i))
+    else {
+        return false;
+    };
+    let source = words[..separator]
+        .iter()
+        .rev()
+        .find(|word| inline_operand(word));
+    let target = words[separator + 1..]
+        .iter()
+        .find(|word| inline_operand(word));
+    source.is_some() && source == target
 }
 
 // For substitutions the source cannot stand in for the destination.
@@ -1050,6 +1096,7 @@ fn imperative(word: &str) -> bool {
 /// Collect visible description prose before the first heading and track content under each heading.
 fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
     let mut preamble = Description::default();
+    let mut operands = BTreeMap::new();
     let mut sections = Vec::new();
     let mut open = false;
     let mut code_block = false;
@@ -1117,18 +1164,18 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                         section.prose.push(' ');
                     }
                     Event::Code(code) if code.contains(char::is_alphanumeric) => {
-                        section.prose.push_str(
-                            if (code.trim().starts_with('<') && code.trim().ends_with('>'))
-                                || matches!(
-                                    code.trim().to_ascii_lowercase().as_str(),
-                                    "todo" | "tbd" | "fixme" | "placeholder"
-                                )
-                            {
-                                " TODO "
-                            } else {
-                                " argument "
-                            },
-                        );
+                        if (code.trim().starts_with('<') && code.trim().ends_with('>'))
+                            || matches!(
+                                code.trim().to_ascii_lowercase().as_str(),
+                                "todo" | "tbd" | "fixme" | "placeholder"
+                            )
+                        {
+                            section.prose.push_str(" TODO ");
+                        } else {
+                            let next = operands.len();
+                            let id = operands.entry(code.trim().to_owned()).or_insert(next);
+                            section.prose.push_str(&format!(" codeid{id} "));
+                        }
                     }
                     Event::End(TagEnd::Paragraph | TagEnd::Item) => section.prose.push('\n'),
                     _ => section.prose.push(' '),
@@ -1315,6 +1362,13 @@ mod tests {
                 ),
                 ("The `--old` flag must be replaced with `--new`.", true),
                 ("Replace `--old` with the new flag.", false),
+                ("Replace `--old` with `--old`.", false),
+                ("The `--old` flag must be replaced with `--old`.", false),
+                ("Rename `old.toml` to `old.toml`.", false),
+                ("Run: `winter doctor`.", true),
+                ("Run `winter doctor`.", true),
+                ("Remove: `--old` from your scripts.", true),
+                ("Remove `--old` from your scripts.", true),
                 ("Replace `--old` with `--new`.", true),
                 (
                     "Existing profiles must be converted to `profiles.toml`.",
