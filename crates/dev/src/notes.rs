@@ -736,29 +736,6 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
             ) {
                 return false;
             }
-            // A reader can be asked to automate a step. For a software
-            // subject, runtime behavior alone is not a consumer obligation.
-            if let Some(modal) = words.iter().position(|word| {
-                matches!(
-                    *word,
-                    "must" | "should" | "needs" | "need" | "required" | "can" | "have" | "has"
-                )
-            }) && !reader_subject(&words[..modal])
-            {
-                let predicate = &words[modal + 1..];
-                if predicate.contains(&"automatically")
-                    || (predicate.contains(&"internal") && !predicate.contains(&"your"))
-                    || predicate.windows(2).any(|pair| {
-                        matches!(
-                            pair,
-                            ["its" | "their", "own"]
-                                | ["at" | "on" | "during", "startup" | "runtime" | "launch"]
-                        )
-                    })
-                {
-                    return false;
-                }
-            }
             // A concrete requirement or old-to-new mapping can state the
             // migration directly without an imperative verb.
             if stated_migration(&words) {
@@ -797,7 +774,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
                         !subject.iter().any(|word| {
                             matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && directed_migration(subject, &words[index + 1..])
+                        }) && directed_migration(subject, verb, &words[index + 1..])
                     }
                     _ => false,
                 };
@@ -943,7 +920,7 @@ fn stated_migration(words: &[&str]) -> bool {
             targets @ ..,
         ] = &words[index + 1..]
     {
-        return directed_migration(&words[..index], targets)
+        return directed_migration(&words[..index], action, targets)
             && current_requirement(targets)
             && moult::verb_readings(action).any(|reading| {
                 reading.forms.contains(VerbForm::PresentParticiple)
@@ -985,7 +962,7 @@ fn stated_migration(words: &[&str]) -> bool {
             action,
             targets @ ..,
         ] => {
-            (subject == ["it"] || directed_migration(subject, targets))
+            (subject == ["it"] || directed_migration(subject, action, targets))
                 && migration_action(action)
                 && imperative(action)
                 && concrete_target(action, targets)
@@ -1108,26 +1085,43 @@ fn requirement_bound(scope: &[&str]) -> bool {
     }
 }
 
-// A migration verb and an operand alone do not identify who acts. For
-// deployed assets require an explicit target, regardless of the verb.
-fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
-    migration_subject(subject)
-        || (targets.contains(&"argument")
-            && !targets.contains(&"internal")
-            && subject.last().is_some_and(|noun| {
-                matches!(
-                    moult::singularize(noun).as_ref(),
-                    "installation"
-                        | "deployment"
-                        | "agent"
-                        | "environment"
-                        | "workspace"
-                        | "project"
-                        | "repository"
-                        | "instance"
-                        | "cluster"
-                )
-            }))
+// Timing describes when a step happens, not who is responsible for it.
+// Scripts and CI are consumer-controlled. A deployed component performing
+// its own file I/O does not by itself ask the consumer to change anything.
+fn directed_migration(subject: &[&str], action: &str, targets: &[&str]) -> bool {
+    if migration_subject(subject) {
+        return true;
+    }
+    if subject.contains(&"bundled")
+        || subject.contains(&"internal")
+        || targets.contains(&"internal")
+    {
+        return false;
+    }
+    targets.contains(&"argument")
+        && !moult::verb_readings(action).any(|reading| {
+            matches!(
+                reading.lemma,
+                "read" | "write" | "create" | "load" | "save" | "open" | "generate" | "store"
+            )
+        })
+        && subject.last().is_some_and(|noun| {
+            matches!(
+                moult::singularize(noun).as_ref(),
+                "installation"
+                    | "client"
+                    | "application"
+                    | "plugin"
+                    | "deployment"
+                    | "agent"
+                    | "environment"
+                    | "workspace"
+                    | "project"
+                    | "repository"
+                    | "instance"
+                    | "cluster"
+            )
+        })
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1157,16 +1151,13 @@ fn migration_subject(subject: &[&str]) -> bool {
             && subject.iter().any(|word| {
                 matches!(
                     moult::singularize(word).as_ref(),
-                    "client"
-                        | "script"
+                    "script"
                         | "automation"
                         | "integration"
                         | "workflow"
                         | "pipeline"
                         | "job"
                         | "runner"
-                        | "application"
-                        | "plugin"
                         | "configuration"
                 )
             }))
@@ -1536,6 +1527,17 @@ mod tests {
                 ),
                 (
                     "Operators must automatically pass `--new` in scripts.",
+                    true,
+                ),
+                ("Deployment scripts must pass `--new` at launch.", true),
+                ("CI jobs must automatically pass `--new` on startup.", true),
+                (
+                    "The application must create `cache.json` before opening the dashboard.",
+                    false,
+                ),
+                ("The plugin must write `cache.json`.", false),
+                (
+                    "Your application must create `config.toml` before launch.",
                     true,
                 ),
                 ("Existing installations must use `--new`.", true),
