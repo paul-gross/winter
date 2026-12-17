@@ -646,13 +646,15 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
     let mut sentences = String::with_capacity(section.prose.len());
     for line in section.prose.lines() {
         for word in line.split_whitespace() {
-            // Intern plain flags alongside code spans before folding prose
-            // case: short options such as -v and -V are distinct.
-            let flag =
-                word.trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?', '.']);
-            if flag.starts_with('-') && user_name(flag, false) {
-                let (before, after) = word.split_once(flag).unwrap();
-                let id = operand_id(&mut operands, flag);
+            // Plain interface names and code spans share identity. Preserve
+            // case and leading dots in paths, but not sentence punctuation.
+            let name = word
+                .trim_end_matches('.')
+                .trim_matches(['"', '\'', '(', ')', '[', ']', ',', ':', ';', '!', '?'])
+                .trim_end_matches('.');
+            if user_name(name, true) && Version::parse(name.trim_start_matches('v')).is_err() {
+                let (before, after) = word.split_once(name).unwrap();
+                let id = operand_id(&mut operands, name);
                 sentences.push_str(&format!("{before}codeid{id}{after}"));
                 sentences.push(if word.ends_with(['.', '!', '?']) {
                     '\n'
@@ -1394,6 +1396,41 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn file_migrations_do_not_depend_on_code_formatting() {
+        for path in [PENDING, "changes/1.3.0/probe.md"] {
+            for source in ["old.toml", "`old.toml`"] {
+                for (target, valid) in [
+                    ("old.toml", false),
+                    ("`old.toml`", false),
+                    ("new.toml", true),
+                    ("`new.toml`", true),
+                ] {
+                    for action in [
+                        format!("Replace {source} with {target}."),
+                        format!("The {source} file must be renamed to {target}."),
+                    ] {
+                        let note = format!(
+                            "---\nkind: removed\n---\n`winter env` no longer reads `old.toml`.\n\n## Upgrade\n\n{action}"
+                        );
+                        let report = run(
+                            &[(path, &note), (CHANGELOG, "## 1.3.0\n")],
+                            u8::from(!valid),
+                        );
+                        if valid {
+                            assert_eq!(report, "");
+                        } else {
+                            assert_eq!(
+                                report,
+                                format!("notes: {path}: empty `## Upgrade` section\n")
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
