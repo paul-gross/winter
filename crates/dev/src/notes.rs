@@ -757,6 +757,7 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                     _ => false,
                 };
                 directive
+                    && current_requirement(&words[index + 1..])
                     && migration_action(verb)
                     && imperative(verb)
                     && words[index + 1..]
@@ -828,8 +829,15 @@ fn current_requirement(scope: &[&str]) -> bool {
     let scope = only.map_or(scope, |index| &scope[index + 1..]);
     match scope {
         ["by", agent @ ..] => migration_subject(agent),
-        [
-            relation @ ("on" | "in" | "for" | "under" | "before" | "until" | "after" | "since"),
+        [relation @ "as", "of", context @ ..]
+        | [
+            relation @ ("starting" | "beginning"),
+            "in" | "with" | "from",
+            context @ ..,
+        ]
+        | [
+            relation @ ("on" | "in" | "for" | "under" | "before" | "until" | "after" | "since"
+            | "from" | "through" | "starting" | "beginning"),
             context @ ..,
         ] => {
             let context = context.strip_prefix(&["the"]).unwrap_or(context);
@@ -844,11 +852,20 @@ fn current_requirement(scope: &[&str]) -> bool {
                 *age,
                 "old" | "previous" | "older" | "earlier" | "legacy" | "prior"
             );
+            // Compare the destination with the interval, not just its past
+            // boundary. "Until" excludes the endpoint; "from" includes it.
             match *relation {
                 "before" | "until" => *age == "future",
+                "through" => matches!(*age, "current" | "future"),
                 "after" => past,
-                "since" => past || *age == "current",
-                _ => !past && !(only.is_some() && *age == "numbered"),
+                "since" | "from" | "as" | "starting" | "beginning" => past || *age == "current",
+                _ if context
+                    .iter()
+                    .any(|word| matches!(*word, "onward" | "onwards" | "later" | "newer")) =>
+                {
+                    past || *age == "current"
+                }
+                _ => !past && *age != "future" && !(only.is_some() && *age == "numbered"),
             }
         }
         _ => true,
@@ -1031,13 +1048,18 @@ impl Body {
         // Do not treat an upgrade source ("from 1.2.2") as that release.
         let mut destination = None;
         let mut cue = false;
+        let mut sentence_start = true;
         for word in description.prose.split_whitespace() {
-            let token = word.trim_matches(|c: char| !c.is_alphanumeric());
-            if cue && let Ok(version) = Version::parse(token.trim_start_matches('v')) {
+            let lower = word.to_ascii_lowercase();
+            let token = lower.trim_matches(|c: char| !c.is_alphanumeric());
+            if (cue || sentence_start)
+                && let Ok(version) = Version::parse(token.trim_start_matches('v'))
+            {
                 destination = Some(version);
             }
             cue = matches!(token, "in" | "since" | "to" | "starting")
-                || (cue && matches!(token, "version" | "release" | "with"));
+                || ((cue || sentence_start) && matches!(token, "version" | "release" | "with"));
+            sentence_start = word.ends_with(['.', '!', '?']);
         }
         let release = release.or(destination.as_ref());
         let mut body = Body {
@@ -1145,6 +1167,40 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn upgrade_intervals_include_the_destination_before_and_after_cutting() {
+        for path in [PENDING, "changes/1.2.3/extra.md"] {
+            for (relation, applies) in [
+                ("until version", [false, false, true]),
+                ("only in version", [false, true, false]),
+                ("only from version", [true, true, false]),
+            ] {
+                for (version, valid) in ["1.2.2", "1.2.3", "2.0.0"].into_iter().zip(applies) {
+                    let suffix = if relation.contains("from") {
+                        " onward"
+                    } else {
+                        ""
+                    };
+                    let note = format!(
+                        "---\nkind: removed\n---\nVersion 1.2.3 removes `--old`.\n\n## Upgrade\n\nPassing `--new` is required {relation} {version}{suffix}."
+                    );
+                    let report = run(
+                        &[(path, &note), (CHANGELOG, "## 1.2.3\n")],
+                        u8::from(!valid),
+                    );
+                    if valid {
+                        assert_eq!(report, "");
+                    } else {
+                        assert_eq!(
+                            report,
+                            format!("notes: {path}: empty `## Upgrade` section\n")
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
