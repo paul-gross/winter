@@ -774,7 +774,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
                         !subject.iter().any(|word| {
                             matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && directed_migration(subject, verb, &words[index + 1..])
+                        }) && directed_migration(subject, &words[index + 1..])
                     }
                     _ => false,
                 };
@@ -920,7 +920,7 @@ fn stated_migration(words: &[&str]) -> bool {
             targets @ ..,
         ] = &words[index + 1..]
     {
-        return directed_migration(&words[..index], words[index + 1], targets)
+        return directed_migration(&words[..index], targets)
             && current_requirement(targets)
             && moult::verb_readings(action).any(|reading| {
                 reading.forms.contains(VerbForm::PresentParticiple)
@@ -962,7 +962,7 @@ fn stated_migration(words: &[&str]) -> bool {
             action,
             targets @ ..,
         ] => {
-            (subject == ["it"] || directed_migration(subject, action, targets))
+            (subject == ["it"] || directed_migration(subject, targets))
                 && migration_action(action)
                 && imperative(action)
                 && concrete_target(action, targets)
@@ -1085,39 +1085,25 @@ fn requirement_bound(scope: &[&str]) -> bool {
     }
 }
 
-// An unfamiliar consumer can still be directed to make a concrete
-// transition. A file operand alone also occurs in software requirements.
-fn directed_migration(subject: &[&str], action: &str, targets: &[&str]) -> bool {
-    if migration_subject(subject) {
-        return true;
-    }
-    !subject.is_empty()
-        && !subject.iter().any(|word| {
-            matches!(
-                *word,
-                "cli"
-                    | "binary"
-                    | "executable"
-                    | "version"
-                    | "release"
-                    | "implementation"
-                    | "internal"
-            )
-        })
-        && matches!(
-            action,
-            "switch"
-                | "replace"
-                | "rename"
-                | "swap"
-                | "move"
-                | "convert"
-                | "migrate"
-                | "upgrade"
-                | "transition"
-        )
-        && targets.contains(&"argument")
-        && !targets.contains(&"internal")
+// A migration verb and an operand alone do not identify who acts. For
+// deployed assets require an explicit target, regardless of the verb.
+fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
+    migration_subject(subject)
+        || (targets.contains(&"argument")
+            && !targets.contains(&"internal")
+            && subject.last().is_some_and(|noun| {
+                matches!(
+                    moult::singularize(noun).as_ref(),
+                    "installation"
+                        | "deployment"
+                        | "agent"
+                        | "environment"
+                        | "workspace"
+                        | "project"
+                        | "instance"
+                        | "cluster"
+                )
+            }))
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1146,7 +1132,6 @@ fn migration_subject(subject: &[&str]) -> bool {
                 | "runner"
                 | "application"
                 | "plugin"
-                | "tool"
                 | "configuration"
         )
     })
@@ -1501,6 +1486,15 @@ mod tests {
                 ("Replace -v with -V.", true),
                 ("Existing installations must switch to `--new`.", true),
                 ("A deployment must switch to --new.", true),
+                ("Existing installations must use `--new`.", true),
+                ("Existing deployments need to pass --new.", true),
+                (
+                    "The daemon must switch to `cache.json` automatically.",
+                    false,
+                ),
+                ("The parser must switch to `cache.json`.", false),
+                ("The tool must automatically switch to `cache.json`.", false),
+                ("The parser can migrate by reading `cache.json`.", false),
                 ("Existing installations need to switch to `--new`.", true),
                 ("Existing installations must switch to the new flag.", false),
                 ("Existing installations should see `--new` in help.", false),
