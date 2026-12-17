@@ -645,13 +645,16 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
     let mut sentences = String::with_capacity(lower.len());
     for line in lower.lines() {
         for word in line.split_whitespace() {
-            // A pending migration cannot be confined to an already numbered
-            // release. Preserve its role as a possible source or target too.
+            // Keep the version's relation to the destination until the
+            // clause tells us whether it is a source, limit or target.
             let token = word.trim_matches(|c: char| !c.is_alphanumeric());
             if let Ok(version) = Version::parse(token.trim_start_matches('v')) {
-                if release.is_none_or(|current| &version < current) {
-                    sentences.push_str("prior version ");
-                }
+                sentences.push_str(match release {
+                    Some(current) if &version < current => "prior version ",
+                    Some(current) if &version > current => "future version ",
+                    Some(_) => "current version ",
+                    None => "numbered version ",
+                });
                 sentences.push_str("argument");
             } else {
                 sentences.push_str(word);
@@ -821,26 +824,32 @@ fn stated_migration(words: &[&str]) -> bool {
 fn current_requirement(scope: &[&str]) -> bool {
     // Only a restriction on the obligation itself limits its applicability.
     // A migration source or the age of affected scripts does not.
-    let scope = scope
-        .iter()
-        .position(|word| *word == "only")
-        .map_or(scope, |index| &scope[index + 1..]);
+    let only = scope.iter().position(|word| *word == "only");
+    let scope = only.map_or(scope, |index| &scope[index + 1..]);
     match scope {
         ["by", agent @ ..] => migration_subject(agent),
-        ["on" | "in" | "for" | "under", context @ ..] => {
+        [
+            relation @ ("on" | "in" | "for" | "under" | "before" | "until" | "after" | "since"),
+            context @ ..,
+        ] => {
             let context = context.strip_prefix(&["the"]).unwrap_or(context);
             let context = match context {
                 ["release" | "version", rest @ ..] => rest,
                 _ => context,
             };
-            !matches!(
-                context,
-                [
-                    "old" | "previous" | "older" | "earlier" | "legacy" | "prior",
-                    "release" | "releases" | "version" | "versions",
-                    ..
-                ]
-            )
+            let [age, "release" | "releases" | "version" | "versions", ..] = context else {
+                return true;
+            };
+            let past = matches!(
+                *age,
+                "old" | "previous" | "older" | "earlier" | "legacy" | "prior"
+            );
+            match *relation {
+                "before" | "until" => *age == "future",
+                "after" => past,
+                "since" => past || *age == "current",
+                _ => !past && !(only.is_some() && *age == "numbered"),
+            }
         }
         _ => true,
     }
@@ -932,7 +941,9 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
             Event::Code(name) if sections.is_empty() => {
                 // Preserve the boundary without counting an example alone as a sentence.
                 preamble.inline_name |= inline_interface(&name);
-                if WORKSPACE_COMMANDS.contains(&name.as_ref()) {
+                if WORKSPACE_COMMANDS.contains(&name.as_ref())
+                    || Version::parse(name.trim_start_matches('v')).is_ok()
+                {
                     preamble.prose.push_str(&name);
                 } else {
                     preamble.prose.push('\u{fffc}');
@@ -1016,6 +1027,19 @@ struct Body {
 impl Body {
     fn parse(markdown: &str, release: Option<&Version>) -> Self {
         let (description, sections) = outline(markdown);
+        // Pending notes can state their destination before they are cut.
+        // Do not treat an upgrade source ("from 1.2.2") as that release.
+        let mut destination = None;
+        let mut cue = false;
+        for word in description.prose.split_whitespace() {
+            let token = word.trim_matches(|c: char| !c.is_alphanumeric());
+            if cue && let Ok(version) = Version::parse(token.trim_start_matches('v')) {
+                destination = Some(version);
+            }
+            cue = matches!(token, "in" | "since" | "to" | "starting")
+                || (cue && matches!(token, "version" | "release" | "with"));
+        }
+        let release = release.or(destination.as_ref());
         let mut body = Body {
             description,
             upgrade: None,
@@ -1126,6 +1150,17 @@ mod tests {
     #[test]
     fn numbered_release_limits_are_not_migration_sources() {
         for path in [PENDING, "changes/1.2.3/test.md"] {
+            for version in ["1.2.3", "version `1.2.3`"] {
+                let prefix = "---\nkind: removed\n---\n`--old` is no longer accepted in 1.2.3.\n\n## Upgrade\n\n";
+                let current = format!("{prefix}Passing `--new` is required in {version}.");
+                let expired = format!("{prefix}Using `--old` is required only before {version}.");
+                let changelog = (CHANGELOG, "## 1.2.3\n");
+                assert_eq!(run(&[(path, &current), changelog], 0), "");
+                assert_eq!(
+                    run(&[(path, &expired), changelog], 1),
+                    format!("notes: {path}: empty `## Upgrade` section\n")
+                );
+            }
             for version in ["1.2.2", "`1.2.2`", "version `1.2.2`"] {
                 let prefix = "---\nkind: removed\n---\n`--old` is no longer accepted in 1.2.3.\n\n## Upgrade\n\n";
                 let limited = format!("{prefix}Using `--old` is required only in {version}.");
