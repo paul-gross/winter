@@ -736,22 +736,26 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
             ) {
                 return false;
             }
-            // Automatic behavior isn't a step for the reader. Distinguish
-            // the main action from a requested configuration's purpose
-            // ("Configure the plugin to automatically write ...").
+            // A reader can be asked to automate a step. For a software
+            // subject, runtime behavior alone is not a consumer obligation.
             if let Some(modal) = words.iter().position(|word| {
                 matches!(
                     *word,
                     "must" | "should" | "needs" | "need" | "required" | "can" | "have" | "has"
                 )
-            }) {
+            }) && !reader_subject(&words[..modal])
+            {
                 let predicate = &words[modal + 1..];
-                let predicate = predicate.strip_prefix(&["to"]).unwrap_or(predicate);
-                let purpose = predicate.windows(2).position(|pair| {
-                    pair[0] == "to" && (pair[1] == "automatically" || imperative(pair[1]))
-                });
-                let main_action = &predicate[..purpose.unwrap_or(predicate.len())];
-                if main_action.contains(&"automatically") {
+                if predicate.contains(&"automatically")
+                    || (predicate.contains(&"internal") && !predicate.contains(&"your"))
+                    || predicate.windows(2).any(|pair| {
+                        matches!(
+                            pair,
+                            ["its" | "their", "own"]
+                                | ["at" | "on" | "during", "startup" | "runtime" | "launch"]
+                        )
+                    })
+                {
                     return false;
                 }
             }
@@ -1128,7 +1132,7 @@ fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
 
 // Modal predictions about the release are not instructions. Look for the
 // reader or something they maintain, including qualified script subjects.
-fn migration_subject(subject: &[&str]) -> bool {
+fn reader_subject(subject: &[&str]) -> bool {
     subject.iter().any(|word| {
         matches!(
             moult::singularize(word).as_ref(),
@@ -1142,19 +1146,30 @@ fn migration_subject(subject: &[&str]) -> bool {
                 | "developer"
                 | "caller"
                 | "consumer"
-                | "client"
-                | "script"
-                | "automation"
-                | "integration"
-                | "workflow"
-                | "pipeline"
-                | "job"
-                | "runner"
-                | "application"
-                | "plugin"
-                | "configuration"
         )
     })
+}
+
+fn migration_subject(subject: &[&str]) -> bool {
+    reader_subject(subject)
+        || (!subject.contains(&"bundled")
+            && !subject.contains(&"internal")
+            && subject.iter().any(|word| {
+                matches!(
+                    moult::singularize(word).as_ref(),
+                    "client"
+                        | "script"
+                        | "automation"
+                        | "integration"
+                        | "workflow"
+                        | "pipeline"
+                        | "job"
+                        | "runner"
+                        | "application"
+                        | "plugin"
+                        | "configuration"
+                )
+            }))
 }
 
 // Use base-form readings rather than a closed list of migration verbs.
@@ -1506,6 +1521,23 @@ mod tests {
                 ("Replace -v with -V.", true),
                 ("Existing installations must switch to `--new`.", true),
                 ("A deployment must switch to --new.", true),
+                (
+                    "The bundled plugin must write its own `cache.json` at startup.",
+                    false,
+                ),
+                ("The bundled application must write `cache.json`.", false),
+                (
+                    "Existing installations must write `cache.json` at startup.",
+                    false,
+                ),
+                (
+                    "You must automatically pass `--new` from your deployment script.",
+                    true,
+                ),
+                (
+                    "Operators must automatically pass `--new` in scripts.",
+                    true,
+                ),
                 ("Existing installations must use `--new`.", true),
                 (
                     "Existing repositories must set `new.toml` as the configuration file.",
