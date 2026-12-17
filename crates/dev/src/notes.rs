@@ -826,29 +826,53 @@ fn actionable_clauses<'a>(
 // Use the head of the task phrase, not its article or first modifier.
 // A reference to the audience or the upgrade as a whole is not a task.
 fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
-    let start = words.iter().position(|word| *word == "for")?;
-    words[start + 1..]
+    let start = words
         .iter()
-        .copied()
-        .take_while(|word| !matches!(*word, "is" | "are" | "was" | "will" | "of" | "during"))
-        .last()
-        .filter(|word| {
-            !matches!(
-                *word,
-                "you"
-                    | "users"
-                    | "operators"
-                    | "anyone"
-                    | "everyone"
-                    | "this"
-                    | "that"
-                    | "it"
-                    | "upgrade"
-                    | "migration"
-                    | "change"
-                    | "release"
-            )
-        })
+        .position(|word| matches!(*word, "for" | "to"))?;
+    let scope = &words[start + 1..];
+    let first = *scope.first()?;
+    // Infinitives and gerunds name an activity by its verb. Normalize
+    // them before deciding whether the exemption covers the whole upgrade.
+    let activity = words[start] == "to"
+        || moult::verb_readings(first)
+            .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
+    let task = if activity {
+        first
+    } else {
+        scope
+            .iter()
+            .copied()
+            .take_while(|word| !matches!(*word, "is" | "are" | "was" | "will" | "of" | "during"))
+            .last()?
+    };
+    let general = |word: &str| {
+        matches!(
+            word,
+            "you"
+                | "user"
+                | "operator"
+                | "anyone"
+                | "everyone"
+                | "this"
+                | "that"
+                | "it"
+                | "upgrade"
+                | "migrate"
+                | "migration"
+                | "update"
+                | "change"
+                | "release"
+                | "do"
+                | "take"
+                | "be"
+        )
+    };
+    if general(moult::singularize(task).as_ref())
+        || moult::verb_readings(task).any(|reading| general(reading.lemma))
+    {
+        return None;
+    }
+    Some(task)
 }
 
 fn disclaims_intervention(words: &[&str]) -> bool {
@@ -1721,6 +1745,26 @@ mod tests {
                 (
                     "Pass `--new`. No user action is required for `config.toml`.",
                     true,
+                ),
+                (
+                    "Pass `--new`. No user action is required to clean the cache.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required for cleaning the cache.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for upgrading.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to upgrade.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for migrating to this release.",
+                    false,
                 ),
                 ("Existing installations must use `--new`.", true),
                 (
