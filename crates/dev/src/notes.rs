@@ -427,6 +427,7 @@ const WORKSPACE_COMMANDS: &[&str] = &[
     "context",
     "dashboard",
     "status",
+    "pull",
     "doctor",
     "help",
     "setup",
@@ -441,7 +442,7 @@ fn inline_interface(code: &str) -> bool {
     let mut words = code.split_whitespace();
     let invocation = matches!(
         (words.next(), words.next()),
-        (Some("winter" | "winter-workspace"), None)
+        (Some("winter" | "winter-workspace"), _)
             | (
                 Some("env"),
                 Some("clean" | "create" | "destroy" | "export" | "list" | "reset" | "show"),
@@ -708,10 +709,14 @@ fn has_instructions(text: &str) -> bool {
                 let directive = match prefix {
                     [] | ["please"] => true,
                     ["do"] => words.get(1) == Some(&"not"),
-                    [subject @ .., "must" | "should"] => migration_subject(subject),
-                    [subject @ .., "need" | "needs" | "have" | "has", "to"] => !subject
-                        .iter()
-                        .any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")),
+                    [subject @ .., "must" | "should"]
+                    | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
+                        !subject.iter().any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't"))
+                            && (migration_subject(subject)
+                                || matches!(&words[index..],
+                                    ["replace" | "swap", "argument", "with" | "for", "argument", ..]
+                                    | ["rename" | "move" | "convert", "argument", "to", "argument", ..]))
+                    }
                     _ => false,
                 };
                 directive
@@ -747,6 +752,8 @@ fn migration_subject(subject: &[&str]) -> bool {
                 | "integration"
                 | "workflow"
                 | "pipeline"
+                | "job"
+                | "runner"
                 | "application"
                 | "plugin"
                 | "tool"
@@ -829,10 +836,12 @@ fn outline(markdown: &str) -> (Description, Vec<Section<'_>>) {
                     Event::Text(text) => section.prose.push_str(&text),
                     Event::Code(code) if code.contains(char::is_alphanumeric) => {
                         section.prose.push_str(
-                            if matches!(
-                                code.trim().to_ascii_lowercase().as_str(),
-                                "todo" | "tbd" | "fixme" | "placeholder"
-                            ) {
+                            if (code.trim().starts_with('<') && code.trim().ends_with('>'))
+                                || matches!(
+                                    code.trim().to_ascii_lowercase().as_str(),
+                                    "todo" | "tbd" | "fixme" | "placeholder"
+                                )
+                            {
                                 " TODO "
                             } else {
                                 " argument "
@@ -1168,6 +1177,9 @@ mod tests {
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
             "Each caller must replace `--old` with `--new`.",
+            "CI jobs must replace `--old` with `--new`.",
+            "CI jobs need to use `--new`.",
+            "Build agents must replace `--old` with `--new`.",
             "Callers must replace `--old` with `--new`.",
             "An administrator should update the configuration.",
             "You should replace `--old` with `--new`.",
@@ -1237,6 +1249,10 @@ mod tests {
             "You can still use `--old`.",
             "Users can use `--old`.",
             "You should see faster startup.",
+            "The CLI now needs to read its internal metadata.",
+            "The parser has to read its internal metadata.",
+            "Switch to `<replacement>`.",
+            "Replace `--old` with `<new-flag>`.",
             "Users should notice lower latency.",
             "You should experience fewer errors.",
             "This change should improve performance.",
@@ -1328,6 +1344,8 @@ mod tests {
             "The winter env command shows the active workspace.",
             "winter env prints the current environment.",
             "`winter status` shows the current workspace.",
+            "`winter pull` now preserves local commits.",
+            "`winter-workspace pull` now preserves local commits.",
             "`cargo fetch` now downloads the locked dependencies.",
             "`cargo metadata` lists all workspace packages.",
             "`git restore` no longer changes the index.",
