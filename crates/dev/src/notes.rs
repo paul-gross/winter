@@ -679,7 +679,7 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
         .any(|clause| {
             let words: Vec<_> = clause
                 .split_whitespace()
-                .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+                .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
                 .filter(|word| !word.is_empty())
                 .collect();
             // A conditional describes who is affected, not what to do.
@@ -852,12 +852,19 @@ fn stated_migration(words: &[&str]) -> bool {
         && index > 0
         && let ["be", participle, targets @ ..] = &words[index + 1..]
     {
+        let subject = &words[..index];
         return current_requirement(targets)
-            && targets.contains(&"argument")
             && moult::verb_readings(participle).any(|reading| {
                 reading.forms.contains(VerbForm::PastParticiple)
                     && migration_action(reading.lemma)
-                    && concrete_target(reading.lemma, targets)
+                    // In a passive removal the subject is the entire object.
+                    // A transformation still needs a distinct destination.
+                    && match reading.lemma {
+                        "remove" | "delete" | "drop" | "omit" | "disable" | "uninstall" => {
+                            subject.contains(&"argument") || subject.iter().any(|word| user_name(word, false))
+                        }
+                        _ => targets.contains(&"argument") && concrete_target(reading.lemma, targets),
+                    }
             });
     }
     let Some(index) = words.iter().position(|word| matches!(*word, "is" | "are")) else {
@@ -1297,6 +1304,16 @@ mod tests {
     fn migration_targets_and_open_ended_guards_survive_cutting() {
         for path in [PENDING, "changes/1.3.0/probe.md"] {
             for (action, valid) in [
+                ("The `--old` flag must be removed.", true),
+                ("The --old flag should be removed.", true),
+                ("The `legacy.toml` file must be deleted.", true),
+                ("The flag must be removed.", false),
+                ("The `--old` flag must be replaced.", false),
+                (
+                    "The `--old` flag must be replaced with the new flag.",
+                    false,
+                ),
+                ("The `--old` flag must be replaced with `--new`.", true),
                 ("Replace `--old` with the new flag.", false),
                 ("Replace `--old` with `--new`.", true),
                 (
