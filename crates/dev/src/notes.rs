@@ -633,11 +633,6 @@ fn file_name(name: &str) -> bool {
 // that happens not to include a known placeholder. Inline examples supply
 // targets but never supply the instruction itself.
 fn has_instructions(text: &str, release: Option<&Version>) -> bool {
-    const FUNCTION_WORDS: &str =
-        "a an the your their this these those it to from into for of on in with by
-        at and or as instead now please not only something anything stuff things
-        some another new different command commands flag flags option options step steps";
-    let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
     // Split only at the ends of words: a period inside a filename or
     // version is part of the target. Check for unresolved placeholders
     // before a parenthetical colon can separate them from the action.
@@ -766,11 +761,35 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                     && current_requirement(&words[index + 1..])
                     && migration_action(verb)
                     && imperative(verb)
-                    && words[index + 1..]
-                        .iter()
-                        .any(|word| !contains(FUNCTION_WORDS, word))
+                    && verb != "be"
+                    && concrete_target(verb, &words[index + 1..])
             })
         })
+}
+
+// For substitutions the source cannot stand in for the destination.
+fn concrete_target(verb: &str, targets: &[&str]) -> bool {
+    const FUNCTION_WORDS: &str =
+        "a an the your their this these those it to from into for of on in with by
+        at and or as instead now please not only something anything stuff things
+        some another new different command commands flag flags option options step steps";
+    let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
+    let destination = match verb {
+        "replace" | "swap" | "rename" | "convert" => {
+            let Some(index) = targets.iter().position(|word| match verb {
+                "replace" => matches!(*word, "with" | "by"),
+                "swap" => matches!(*word, "with" | "for"),
+                _ => matches!(*word, "to" | "into" | "as"),
+            }) else {
+                return false;
+            };
+            &targets[index + 1..]
+        }
+        _ => targets,
+    };
+    destination
+        .iter()
+        .any(|word| !contains(FUNCTION_WORDS, word))
 }
 
 // Keep the guard attached to its action until we have checked the destination.
@@ -800,7 +819,7 @@ fn destination_applies(instruction: &str) -> bool {
             "to" if upgrading => match &words[index + 1..] {
                 [age, "version", "argument", ..]
                 | ["version" | "release", age, "version", "argument", ..] => {
-                    return *age == "numbered" || (*age == "current") != negated;
+                    return *age == "numbered" || requirement_bound(&words[index..]) != negated;
                 }
                 _ => (),
             },
@@ -827,6 +846,20 @@ fn migration_action(verb: &str) -> bool {
 }
 
 fn stated_migration(words: &[&str]) -> bool {
+    if let Some(index) = words
+        .iter()
+        .position(|word| matches!(*word, "must" | "should"))
+        && index > 0
+        && let ["be", participle, targets @ ..] = &words[index + 1..]
+    {
+        return current_requirement(targets)
+            && targets.contains(&"argument")
+            && moult::verb_readings(participle).any(|reading| {
+                reading.forms.contains(VerbForm::PastParticiple)
+                    && migration_action(reading.lemma)
+                    && concrete_target(reading.lemma, targets)
+            });
+    }
     let Some(index) = words.iter().position(|word| matches!(*word, "is" | "are")) else {
         return false;
     };
@@ -843,6 +876,7 @@ fn stated_migration(words: &[&str]) -> bool {
             (subject == ["it"] || migration_subject(subject))
                 && migration_action(action)
                 && imperative(action)
+                && concrete_target(action, targets)
                 && targets.contains(&"argument")
                 && current_requirement(targets)
         }
@@ -920,8 +954,8 @@ fn requirement_bound(scope: &[&str]) -> bool {
             context @ ..,
         ]
         | [
-            relation @ ("on" | "in" | "for" | "under" | "before" | "until" | "after" | "since"
-            | "from" | "through" | "starting" | "beginning"),
+            relation @ ("to" | "on" | "in" | "for" | "under" | "before" | "until" | "after"
+            | "since" | "from" | "through" | "starting" | "beginning"),
             context @ ..,
         ] => {
             let context = context.strip_prefix(&["the"]).unwrap_or(context);
@@ -943,6 +977,12 @@ fn requirement_bound(scope: &[&str]) -> bool {
                 "through" => matches!(*age, "current" | "future"),
                 "after" => past,
                 "since" | "from" | "as" | "starting" | "beginning" => past || *age == "current",
+                _ if context
+                    .iter()
+                    .any(|word| matches!(*word, "earlier" | "older" | "below")) =>
+                {
+                    matches!(*age, "current" | "future")
+                }
                 _ if context
                     .iter()
                     .any(|word| matches!(*word, "onward" | "onwards" | "later" | "newer")) =>
@@ -1251,6 +1291,39 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn migration_targets_and_open_ended_guards_survive_cutting() {
+        for path in [PENDING, "changes/1.3.0/probe.md"] {
+            for (action, valid) in [
+                ("Replace `--old` with the new flag.", false),
+                ("Replace `--old` with `--new`.", true),
+                (
+                    "Existing profiles must be converted to `profiles.toml`.",
+                    true,
+                ),
+                ("Existing profiles must be converted to.", false),
+                ("When upgrading to `1.2.0` or later, use `--new`.", true),
+                ("When upgrading to `2.0.0` or earlier, use `--new`.", true),
+            ] {
+                let note = format!(
+                    "---\nkind: removed\n---\n`winter env` no longer accepts `--old`.\n\n## Upgrade\n\n{action}"
+                );
+                let report = run(
+                    &[(path, &note), (CHANGELOG, "## 1.3.0\n")],
+                    u8::from(!valid),
+                );
+                if valid {
+                    assert_eq!(report, "");
+                } else {
+                    assert_eq!(
+                        report,
+                        format!("notes: {path}: empty `## Upgrade` section\n")
+                    );
+                }
+            }
+        }
     }
 
     #[test]
