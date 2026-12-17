@@ -774,23 +774,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
                         !subject.iter().any(|word| {
                             matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
-                        }) && (migration_subject(subject)
-                            || matches!(
-                                &words[index..],
-                                [
-                                    "replace" | "swap",
-                                    "argument",
-                                    "with" | "for",
-                                    "argument",
-                                    ..
-                                ] | [
-                                    "rename" | "move" | "convert",
-                                    "argument",
-                                    "to",
-                                    "argument",
-                                    ..
-                                ]
-                            ))
+                        }) && directed_migration(subject, &words[index + 1..])
                     }
                     _ => false,
                 };
@@ -936,7 +920,7 @@ fn stated_migration(words: &[&str]) -> bool {
             targets @ ..,
         ] = &words[index + 1..]
     {
-        return migration_subject(&words[..index])
+        return directed_migration(&words[..index], targets)
             && current_requirement(targets)
             && moult::verb_readings(action).any(|reading| {
                 reading.forms.contains(VerbForm::PresentParticiple)
@@ -978,7 +962,7 @@ fn stated_migration(words: &[&str]) -> bool {
             action,
             targets @ ..,
         ] => {
-            (subject == ["it"] || migration_subject(subject))
+            (subject == ["it"] || directed_migration(subject, targets))
                 && migration_action(action)
                 && imperative(action)
                 && concrete_target(action, targets)
@@ -1099,6 +1083,16 @@ fn requirement_bound(scope: &[&str]) -> bool {
         }
         _ => true,
     }
+}
+
+// A named operand can establish a concrete direction even for an unfamiliar
+// consumer. Keep the subject check for prose-only or internal requirements.
+fn directed_migration(subject: &[&str], targets: &[&str]) -> bool {
+    migration_subject(subject)
+        || (!subject.is_empty()
+            && targets.contains(&"argument")
+            && !targets.contains(&"internal")
+            && !subject.contains(&"internal"))
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1454,6 +1448,12 @@ mod tests {
                 ("Replace --old with `--old`.", false),
                 ("Replace --old with --new.", true),
                 ("Replace -v with -V.", true),
+                ("Existing installations must switch to `--new`.", true),
+                ("A deployment must switch to --new.", true),
+                ("Existing installations need to switch to `--new`.", true),
+                ("Existing installations must switch to the new flag.", false),
+                ("Existing installations should see `--new` in help.", false),
+                ("The CLI needs to read its internal `cache.json`.", false),
                 ("Users can migrate by running `winter doctor`.", true),
                 ("Users can migrate by replacing --old with --new.", true),
                 ("Users can migrate by replacing --old with --old.", false),
