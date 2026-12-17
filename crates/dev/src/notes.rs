@@ -790,8 +790,13 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
 // the release, even when they aren't complete semantic versions.
 fn release_label(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
-    let version = lower
-        .strip_prefix("winter ")
+    let product = ["winter workspace", "winter-workspace", "winter"];
+    if product.contains(&lower.as_str()) {
+        return true;
+    }
+    let version = product
+        .iter()
+        .find_map(|name| lower.strip_prefix(name)?.strip_prefix(' '))
         .unwrap_or(&lower)
         .trim_start_matches('v');
     Version::parse(version).is_ok()
@@ -866,6 +871,17 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
     let object = object.strip_prefix(&["to"]).unwrap_or(object);
+    // A nominalized activity can name its object on either side:
+    // "cache update" and "update of the cache" have the same scope.
+    let object = object
+        .windows(2)
+        .position(|pair| {
+            matches!(
+                pair[0],
+                "migration" | "update" | "upgrade" | "change" | "installation"
+            ) && pair[1] == "of"
+        })
+        .map_or(object, |index| &object[index + 2..]);
     let mut terms = object
         .iter()
         .copied()
@@ -889,6 +905,7 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
                     | "new"
                     | "latest"
                     | "winter"
+                    | "workspace"
             )
         });
     // A qualified migration names its subject (e.g. cache migration).
@@ -1843,6 +1860,26 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Pass `--new`. No user action is required for the update of the cache.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required for migration of the local database.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for the Winter Workspace upgrade.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for the upgrade of `winter-workspace`.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move to `Winter Workspace v2`.",
+                    false,
+                ),
                 (
                     "Pass `--new`. No user action is required to update the cache.",
                     true,
