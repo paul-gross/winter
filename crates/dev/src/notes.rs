@@ -831,20 +831,26 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
         .position(|word| matches!(*word, "for" | "to"))?;
     let scope = &words[start + 1..];
     let first = *scope.first()?;
-    // Infinitives and gerunds name an activity by its verb. Normalize
-    // them before deciding whether the exemption covers the whole upgrade.
+    // Prefer the affected object ("update the cache") or, for an
+    // intransitive transition, its destination ("move to this release").
+    // Only a bare activity like "upgrading" needs the verb as its scope.
     let activity = words[start] == "to"
         || moult::verb_readings(first)
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
-    let task = if activity {
-        first
-    } else {
-        scope
-            .iter()
-            .copied()
-            .take_while(|word| !matches!(*word, "is" | "are" | "was" | "will" | "of" | "during"))
-            .last()?
-    };
+    let object = if activity { &scope[1..] } else { scope };
+    let object = object.strip_prefix(&["to"]).unwrap_or(object);
+    let task = object
+        .iter()
+        .copied()
+        .take_while(|word| {
+            !matches!(
+                *word,
+                "is" | "are" | "was" | "will" | "of" | "during" | "to" | "before" | "after"
+            )
+        })
+        .filter(|word| !matches!(*word, "a" | "an" | "the" | "any"))
+        .last()
+        .unwrap_or(first);
     let general = |word: &str| {
         matches!(
             word,
@@ -853,6 +859,9 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
                 | "operator"
                 | "anyone"
                 | "everyone"
+                | "anything"
+                | "action"
+                | "version"
                 | "this"
                 | "that"
                 | "it"
@@ -1767,6 +1776,26 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Pass `--new`. No user action is required to update the cache.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required for updating the local cache.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required to migrate the cache to this release.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move to this release.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for switching to the new version.",
+                    false,
+                ),
                 (
                     "Pass `--new`. No user action is required for the cache cleanup.",
                     true,
