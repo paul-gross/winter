@@ -744,7 +744,18 @@ fn stated_migration(words: &[&str]) -> bool {
     let predicate = &words[index + 1..];
     let predicate = predicate.strip_prefix(&["now"]).unwrap_or(predicate);
     match predicate {
-        ["required" | "mandatory" | "necessary", ..] => subject.contains(&"argument"),
+        ["required", "to", action, targets @ ..] => {
+            migration_subject(subject) && imperative(action) && targets.contains(&"argument")
+        }
+        ["required" | "mandatory" | "necessary", ..] => {
+            // "Passing --new" names an action; an implementation dependency
+            // can also be required but tells the reader nothing to do.
+            subject.contains(&"argument")
+                && subject.first().is_some_and(|action| {
+                    moult::verb_readings(action)
+                        .any(|reading| reading.forms.contains(VerbForm::PresentParticiple))
+                })
+        }
         ["argument"] => subject.contains(&"replacement") && subject.contains(&"argument"),
         ["replaced" | "superseded", "by" | "with", "argument"] => subject.contains(&"argument"),
         _ => false,
@@ -1019,6 +1030,33 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn released_requirements_must_identify_a_migration_action() {
+        let path = "changes/1.2.3/released.md";
+        for (text, exit) in [
+            (
+                "The internal `cache.json` file is required for the new implementation.",
+                1,
+            ),
+            ("The `--old` flag is required only by the old release.", 1),
+            ("Passing `--new` is now required.", 0),
+            ("Users are required to pass `--new`.", 0),
+        ] {
+            let note = format!(
+                "---\nkind: removed\n---\n`--old` is no longer accepted.\n\n## Upgrade\n\n{text}"
+            );
+            let report = run(&[(path, &note), (CHANGELOG, "## 1.2.3\n")], exit);
+            if exit == 0 {
+                assert_eq!(report, "");
+            } else {
+                assert_eq!(
+                    report,
+                    format!("notes: {path}: empty `## Upgrade` section\n")
+                );
+            }
+        }
     }
 
     #[test]
