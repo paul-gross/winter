@@ -797,6 +797,24 @@ fn disclaims_intervention(sentence: &str) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     words.iter().enumerate().any(|(index, word)| {
+        // "No further action" limits the remaining work; it doesn't
+        // cancel the step just given. The same applies to "nothing else".
+        let rest = &words[index..];
+        if matches!(
+            rest,
+            ["nobody" | "nothing", "needs" | "has" | "must" | "is", ..]
+                | [
+                    "no",
+                    "one" | "user" | "operator",
+                    "needs" | "has" | "must",
+                    ..
+                ]
+                | ["no", "users" | "operators", "need" | "have" | "must", ..]
+                | ["you", "need", "not", "do", "anything"]
+                | ["you", "don", "t", "need" | "have", "to", "do", "anything"]
+        ) {
+            return true;
+        }
         matches!(*word, "without" | "no" | "zero")
             && words[index + 1..]
                 .iter()
@@ -805,8 +823,6 @@ fn disclaims_intervention(sentence: &str) -> bool {
                     !matches!(
                         *word,
                         "any"
-                            | "further"
-                            | "additional"
                             | "requiring"
                             | "needing"
                             | "manual"
@@ -820,7 +836,12 @@ fn disclaims_intervention(sentence: &str) -> bool {
                 .is_some_and(|noun| {
                     matches!(
                         noun,
-                        "intervention" | "action" | "interaction" | "input" | "involvement"
+                        "intervention"
+                            | "action"
+                            | "actions"
+                            | "interaction"
+                            | "input"
+                            | "involvement"
                     )
                 })
     })
@@ -1603,6 +1624,30 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Add `--new` to your deployment script; no further action is required.",
+                    true,
+                ),
+                (
+                    "Add `--new` to your deployment script; no additional user action is needed.",
+                    true,
+                ),
+                (
+                    "Add `--new` to your deployment script; nothing else is required.",
+                    true,
+                ),
+                (
+                    "Existing installations must delete `cache.json`; nobody needs to do anything.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`; no one has to do anything.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`; nothing is required of you.",
+                    false,
+                ),
                 ("Existing installations must pass `--new` at startup.", true),
                 (
                     "Existing installations must delete `cache.json` without user intervention.",
