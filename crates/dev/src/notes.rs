@@ -631,7 +631,8 @@ fn file_name(name: &str) -> bool {
 fn has_instructions(text: &str) -> bool {
     const FUNCTION_WORDS: &str =
         "a an the your their this these those it to from into for of on in with by
-        at and or as instead now please not only";
+        at and or as instead now please not only something anything stuff things
+        some another new different command commands flag flags option options step steps";
     let contains = |list: &str, word: &str| list.split_whitespace().any(|entry| entry == word);
     // Split only at the ends of words: a period inside a filename or
     // version is part of the target. Check for unresolved placeholders
@@ -679,6 +680,11 @@ fn has_instructions(text: &str) -> bool {
                 )
             ) {
                 return false;
+            }
+            // A concrete requirement or old-to-new mapping can state the
+            // migration directly without an imperative verb.
+            if stated_migration(&words) {
+                return true;
             }
             let modifier = |word: &str| {
                 matches!(
@@ -728,6 +734,21 @@ fn has_instructions(text: &str) -> bool {
                         .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
+}
+
+fn stated_migration(words: &[&str]) -> bool {
+    let Some(index) = words.iter().position(|word| matches!(*word, "is" | "are")) else {
+        return false;
+    };
+    let subject = &words[..index];
+    let predicate = &words[index + 1..];
+    let predicate = predicate.strip_prefix(&["now"]).unwrap_or(predicate);
+    match predicate {
+        ["required" | "mandatory" | "necessary", ..] => subject.contains(&"argument"),
+        ["argument"] => subject.contains(&"replacement") && subject.contains(&"argument"),
+        ["replaced" | "superseded", "by" | "with", "argument"] => subject.contains(&"argument"),
+        _ => false,
+    }
 }
 
 // Modal predictions about the release are not instructions. Look for the
@@ -1177,6 +1198,9 @@ mod tests {
             "If your scripts can use `--old`, replace it with `--new`.",
             "If your scripts use `--old`, replace it with `--new`.",
             "Each caller must replace `--old` with `--new`.",
+            "Passing `--new` is now required.",
+            "The replacement for `--old` is `--new`.",
+            "`--old` is replaced by `--new`.",
             "CI jobs must replace `--old` with `--new`.",
             "CI jobs need to use `--new`.",
             "Build agents must replace `--old` with `--new`.",
@@ -1249,6 +1273,10 @@ mod tests {
             "You can still use `--old`.",
             "Users can use `--old`.",
             "You should see faster startup.",
+            "Run a command.",
+            "Do something.",
+            "Use another flag.",
+            "Passing `--new` is not required.",
             "The CLI now needs to read its internal metadata.",
             "The parser has to read its internal metadata.",
             "Switch to `<replacement>`.",
