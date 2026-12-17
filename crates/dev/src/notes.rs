@@ -717,23 +717,52 @@ fn has_instructions(text: &str) -> bool {
                     ["do"] => words.get(1) == Some(&"not"),
                     [subject @ .., "must" | "should"]
                     | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
-                        !subject.iter().any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't"))
-                            && (migration_subject(subject)
-                                || matches!(&words[index..],
-                                    ["replace" | "swap", "argument", "with" | "for", "argument", ..]
-                                    | ["rename" | "move" | "convert", "argument", "to", "argument", ..]))
+                        !subject.iter().any(|word| {
+                            matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
+                        }) && (migration_subject(subject)
+                            || matches!(
+                                &words[index..],
+                                [
+                                    "replace" | "swap",
+                                    "argument",
+                                    "with" | "for",
+                                    "argument",
+                                    ..
+                                ] | [
+                                    "rename" | "move" | "convert",
+                                    "argument",
+                                    "to",
+                                    "argument",
+                                    ..
+                                ]
+                            ))
                     }
                     _ => false,
                 };
                 directive
-                    // Perceiving or benefiting from a result is not a migration step.
-                    && !matches!(verb, "see" | "notice" | "experience" | "enjoy" | "benefit" | "feel" | "expect" | "observe" | "encounter")
+                    && migration_action(verb)
                     && imperative(verb)
                     && words[index + 1..]
                         .iter()
                         .any(|word| !contains(FUNCTION_WORDS, word))
             })
         })
+}
+
+// Perceiving a result is not a migration step, regardless of verb form.
+fn migration_action(verb: &str) -> bool {
+    !matches!(
+        verb,
+        "see"
+            | "notice"
+            | "experience"
+            | "enjoy"
+            | "benefit"
+            | "feel"
+            | "expect"
+            | "observe"
+            | "encounter"
+    )
 }
 
 fn stated_migration(words: &[&str]) -> bool {
@@ -744,21 +773,54 @@ fn stated_migration(words: &[&str]) -> bool {
     let predicate = &words[index + 1..];
     let predicate = predicate.strip_prefix(&["now"]).unwrap_or(predicate);
     match predicate {
-        ["required", "to", action, targets @ ..] => {
-            migration_subject(subject) && imperative(action) && targets.contains(&"argument")
+        [
+            "required" | "mandatory" | "necessary",
+            "to",
+            action,
+            targets @ ..,
+        ] => {
+            (subject == ["it"] || migration_subject(subject))
+                && migration_action(action)
+                && imperative(action)
+                && targets.contains(&"argument")
+                && current_requirement(targets)
         }
-        ["required" | "mandatory" | "necessary", ..] => {
+        ["required" | "mandatory" | "necessary", scope @ ..] => {
             // "Passing --new" names an action; an implementation dependency
             // can also be required but tells the reader nothing to do.
-            subject.contains(&"argument")
+            current_requirement(scope)
+                && subject.contains(&"argument")
                 && subject.first().is_some_and(|action| {
-                    moult::verb_readings(action)
-                        .any(|reading| reading.forms.contains(VerbForm::PresentParticiple))
+                    moult::verb_readings(action).any(|reading| {
+                        reading.forms.contains(VerbForm::PresentParticiple)
+                            && migration_action(reading.lemma)
+                    })
                 })
         }
         ["argument"] => subject.contains(&"replacement") && subject.contains(&"argument"),
         ["replaced" | "superseded", "by" | "with", "argument"] => subject.contains(&"argument"),
         _ => false,
+    }
+}
+
+// An explicit agent overrides the implied reader of a passive requirement.
+fn current_requirement(scope: &[&str]) -> bool {
+    if scope.contains(&"internal")
+        || scope.windows(2).any(|pair| {
+            matches!(
+                pair,
+                [
+                    "old" | "previous" | "older" | "earlier" | "legacy" | "prior",
+                    "release" | "releases" | "version" | "versions"
+                ]
+            )
+        })
+    {
+        return false;
+    }
+    match scope.strip_prefix(&["only"]).unwrap_or(scope) {
+        ["by", agent @ ..] => migration_subject(agent),
+        _ => true,
     }
 }
 
@@ -1041,6 +1103,17 @@ mod tests {
                 1,
             ),
             ("The `--old` flag is required only by the old release.", 1),
+            ("Using `--old` is required only on the old release.", 1),
+            (
+                "Parsing `cache.json` is required by the new internal loader.",
+                1,
+            ),
+            ("Parsing `cache.json` is required by the loader.", 1),
+            ("Users are required to see `--new` in the help output.", 1),
+            ("Seeing `--new` is mandatory.", 1),
+            ("It is now required to pass `--new`.", 0),
+            ("It is now mandatory to pass `--new`.", 0),
+            ("Passing `--new` is required by CI jobs.", 0),
             ("Passing `--new` is now required.", 0),
             ("Users are required to pass `--new`.", 0),
         ] {
