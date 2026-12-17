@@ -649,6 +649,9 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
             // clause tells us whether it is a source, limit or target.
             let token = word.trim_matches(|c: char| !c.is_alphanumeric());
             if let Ok(version) = Version::parse(token.trim_start_matches('v')) {
+                // Replace only the version, preserving clause delimiters.
+                let (before, after) = word.split_once(token).unwrap();
+                sentences.push_str(before);
                 sentences.push_str(match release {
                     Some(current) if &version < current => "prior version ",
                     Some(current) if &version > current => "future version ",
@@ -656,6 +659,7 @@ fn has_instructions(text: &str, release: Option<&Version>) -> bool {
                     None => "numbered version ",
                 });
                 sentences.push_str("argument");
+                sentences.push_str(after);
             } else {
                 sentences.push_str(word);
             }
@@ -856,10 +860,18 @@ fn current_requirement(scope: &[&str]) -> bool {
     // Only a restriction on the obligation itself limits its applicability.
     // A migration source or the age of affected scripts does not.
     let only = scope.iter().position(|word| *word == "only");
-    let scope = only.map_or(scope, |index| &scope[index + 1..]);
+    let scope = only.map_or(scope, |index| &scope[index..]);
     if let Some(applies) = bounded_requirement(scope) {
         return applies;
     }
+    // "Between A and B" was handled as one range above. Independent
+    // comparisons joined by "and" must all hold, in either order.
+    scope.split(|word| *word == "and").all(requirement_bound)
+}
+
+fn requirement_bound(scope: &[&str]) -> bool {
+    let only = scope.first() == Some(&"only");
+    let scope = scope.strip_prefix(&["only"]).unwrap_or(scope);
     match scope {
         ["by", agent @ ..] => migration_subject(agent),
         [relation @ "as", "of", context @ ..]
@@ -898,7 +910,7 @@ fn current_requirement(scope: &[&str]) -> bool {
                 {
                     past || *age == "current"
                 }
-                _ => !past && *age != "future" && !(only.is_some() && *age == "numbered"),
+                _ => !past && *age != "future" && !(only && *age == "numbered"),
             }
         }
         _ => true,
@@ -1200,6 +1212,54 @@ mod tests {
             0,
         );
         assert_eq!(report, "");
+    }
+
+    #[test]
+    fn version_conditions_preserve_actions_and_require_all_bounds() {
+        for path in [PENDING, "changes/1.2.3/probe.md"] {
+            for (action, valid) in [
+                (
+                    "When upgrading to 1.2.3, replace `--old` with `--new`.",
+                    true,
+                ),
+                (
+                    "If you are upgrading from versions 1.0.0 through 1.2.2, replace `--old` with `--new`.",
+                    true,
+                ),
+                (
+                    "When upgrading to `1.2.3`, replace `--old` with `--new`.",
+                    true,
+                ),
+                (
+                    "Passing `--new` is required after version 1.2.2 and before version 1.2.3.",
+                    false,
+                ),
+                (
+                    "Passing `--new` is required before version 2.0.0 and after version 1.2.3.",
+                    false,
+                ),
+                (
+                    "Passing `--new` is required before version 2.0.0 and after version 1.2.2.",
+                    true,
+                ),
+            ] {
+                let note = format!(
+                    "---\nkind: removed\n---\nVersion 1.2.3 removes `--old`.\n\n## Upgrade\n\n{action}"
+                );
+                let report = run(
+                    &[(path, &note), (CHANGELOG, "## 1.2.3\n")],
+                    u8::from(!valid),
+                );
+                if valid {
+                    assert_eq!(report, "");
+                } else {
+                    assert_eq!(
+                        report,
+                        format!("notes: {path}: empty `## Upgrade` section\n")
+                    );
+                }
+            }
+        }
     }
 
     #[test]
