@@ -1,13 +1,27 @@
-# ❄️ winter-workspace
+<h1 align="center">Winter Workspace</h1>
 
-Winter Workspace is an agentic workspace management tool. It lets many agents work in parallel, each in an isolated
-environment of its own, by giving them clean interfaces to create those environments, provision their data, and
-orchestrate their services. The operator gets a high-level dashboard in the terminal to see the whole workspace at once
-and act on it.
+<p align="center">An agentic development workspace</p>
 
-Everything the workspace does is a command an agent can run, so agents run the workspace themselves: they create and
-tear down environments, sync their repositories, and start and stop their services. The operator steers the agents
-instead of the workspace.
+https://github.com/user-attachments/assets/c90d9fbd-3d00-4c13-a20b-eeec48fa6b6d
+
+<p align="center">
+  <b>More demos:</b>
+  <a href="./docs/demos/bug-fix.md">Bug fix</a> |
+  <a href="./docs/demos/dashboard.md">Dashboard</a> |
+  <a href="./docs/demos/provisioning.md">Provisioning</a> |
+  <a href="./docs/demos/services.md">Services</a> |
+  <a href="./docs/demos/sync.md">Sync</a> |
+  <a href="./docs/demos/push.md">Push</a> |
+  <a href="./docs/demos/shared-context.md">Shared context</a>
+</p>
+
+Give your agents everything they need to work, without tying them to an ADE. In a Winter workspace, agents create and
+manage whole environments, not just worktrees. Each one spans your repositories and has its own running services and its
+own data, so many agents can build and test in parallel.
+
+Everything the workspace does is a command an agent can run: creating and tearing down environments, syncing
+repositories, starting and stopping services. You steer the agents, and a dashboard in the terminal shows you the whole
+workspace at once.
 
 ## ✨ Features
 
@@ -21,7 +35,7 @@ instead of the workspace.
   targeted with `<env>/<repo>` patterns; `checkout`, `connect`, `reset`, and `restack` manage environment branches.
 - **Provisioning**: `provision` brings an environment to a working state in three re-runnable stages, `dependency`,
   `resource`, and `data`, and `provision clean` takes it back down.
-- **Services**: `service up`, `down`, `restart`, `status`, and `logs` drive Docker or process-compose through one
+- **Services**: `service up`, `down`, `restart`, `status`, and `logs` drive Docker, process-compose, or tmux through one
   interface, per environment or for the whole workspace.
 - **Extensions and agents**: standalone repositories contribute skills, agents, context, and hooks, projected into
   Claude Code, Codex, and OpenCode without touching your application repositories.
