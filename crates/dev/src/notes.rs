@@ -822,9 +822,10 @@ fn actionable_clauses<'a>(
 ) -> impl Iterator<Item = &'a str> {
     let mut excluded = std::collections::HashSet::new();
     let mut global = false;
+    let separator = |c: char| !c.is_alphanumeric() && c != '-';
     for clause in clauses.clone() {
         let words: Vec<_> = clause
-            .split(|c: char| !c.is_alphanumeric())
+            .split(separator)
             .map(|word| {
                 if releases.contains(word) || release_label(word) {
                     "version"
@@ -856,10 +857,7 @@ fn actionable_clauses<'a>(
         }
     }
     clauses.filter(move |clause| {
-        !global
-            && !clause
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| excluded.contains(word))
+        !global && !clause.split(separator).any(|word| excluded.contains(word))
     })
 }
 
@@ -878,7 +876,16 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
         || moult::verb_readings(first)
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
-    let object = object.strip_prefix(&["to"]).unwrap_or(object);
+    // With no direct object, a leading source introduces a transition,
+    // not a trailing qualifier. Prefer its destination, then its source.
+    let object = match object {
+        ["from", source @ ..] => source
+            .iter()
+            .position(|word| matches!(*word, "to" | "into"))
+            .map_or(source, |index| &source[index + 1..]),
+        ["to" | "into" | "between", destination @ ..] => destination,
+        _ => object,
+    };
     // A source, destination or timing qualifier describes the transfer,
     // not the object being transferred. Bound the phrase before looking
     // for nested objects so a qualifier cannot replace the direct object.
@@ -1893,6 +1900,22 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move from v1 to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to switch from `winter 1.0` to `winter 2.0`.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to update on-disk caches.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. No user action is required to migrate in-memory caches from v1 to v2.",
+                    true,
+                ),
                 (
                     "Existing installations must delete `cache.json`. No user action is required for the CLI upgrade.",
                     false,
