@@ -4,8 +4,11 @@
 //! The release workflow's plan and publish jobs both run it. Every failure is one line, `release-check: <check>:
 //! <detail>`, and what cannot be read or asked is a failure. It reads the checkout and its tags, the push event, and
 //! the event repository's releases and release runs, and writes nothing.
+//!
+//! [`verify`] judges the release once it is published.
 
 mod promotion;
+mod verify;
 
 use std::ffi::OsString;
 use std::fs;
@@ -41,6 +44,8 @@ const REQUIRED_JOBS: [(&str, &[&str]); 3] = [
 
 /// cargo-dist's own publish job that writes the live tap.
 const TAP_JOB: &str = "homebrew";
+
+pub(super) use verify::verify;
 
 type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
@@ -80,14 +85,7 @@ fn tagged(
     root: &Path,
     failures: &mut Vec<(&'static str, String)>,
 ) {
-    let metadata = MetadataCommand::new()
-        .cargo_path(cargo)
-        .current_dir(root)
-        .no_deps()
-        .other_options(["--offline".to_owned()])
-        .exec()
-        .map_err(|e| format!("cannot read the Cargo metadata: {e}"));
-
+    let metadata = cargo_metadata(cargo, root);
     let repository = metadata
         .as_ref()
         .map_err(String::clone)
@@ -127,6 +125,25 @@ fn tagged(
     }
 }
 
+/// The metadata of the checkout's workspace members, read offline.
+fn cargo_metadata(cargo: &Path, root: &Path) -> Result<Metadata, String> {
+    MetadataCommand::new()
+        .cargo_path(cargo)
+        .current_dir(root)
+        .no_deps()
+        .other_options(["--offline".to_owned()])
+        .exec()
+        .map_err(|e| format!("cannot read the Cargo metadata: {e}"))
+}
+
+/// The value of a variable GitHub Actions sets.
+fn variable(env: Env, key: &str) -> Result<String, String> {
+    env(key)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{key} is not set"))
+}
+
 /// The version of a `vX.Y.Z` or `vX.Y.Z-rc.N` tag, N counting from 1.
 fn parse_tag(tag: &str) -> Option<Version> {
     let version = Version::parse(tag.strip_prefix('v')?).ok()?;
@@ -149,18 +166,12 @@ fn release_repository(
     metadata: &Metadata,
     env: Env,
 ) -> Result<String, String> {
-    let variable = |key: &str| {
-        env(key)
-            .and_then(|value| value.into_string().ok())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("{key} is not set"))
-    };
-    let repository = variable("GITHUB_REPOSITORY")?.to_ascii_lowercase();
-    let event_name = variable("GITHUB_EVENT_NAME")?;
+    let repository = variable(env, "GITHUB_REPOSITORY")?.to_ascii_lowercase();
+    let event_name = variable(env, "GITHUB_EVENT_NAME")?;
     if event_name != "push" {
         return Err(format!("expected a push event, not `{event_name}`"));
     }
-    let event = fs::read(variable("GITHUB_EVENT_PATH")?)
+    let event = fs::read(variable(env, "GITHUB_EVENT_PATH")?)
         .map_err(|e| format!("cannot read the push event: {e}"))?;
     let event: Value = serde_json::from_slice(&event)
         .map_err(|e| format!("cannot read the push event as JSON: {e}"))?;

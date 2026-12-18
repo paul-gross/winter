@@ -16,8 +16,9 @@ Fetch the dependencies once per checkout, and again whenever `Cargo.lock` change
 cargo fetch --locked
 ```
 
-Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices) and the
-[release tag check](#release-tag-check) use the network. The gates run offline.
+Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices), the
+[release tag check](#release-tag-check) and [published release check](#published-release-check) use the network. The
+gates run offline.
 
 ## The gates
 
@@ -160,6 +161,35 @@ releases, even when it failed. `promotion` requires:
 
 When any of these fails, cut a new candidate. Only a failed lookup, or a candidate run still in progress, is worth a
 rerun.
+
+## Published release check
+
+```bash
+cargo dev release verify v0.1.0-rc.1
+```
+
+This judges a release once GitHub has published it, from inside the workflow run that announced it. It accepts the same
+tag pushes and repositories as the [release tag check](#release-tag-check), stable tags of the official repository
+included, and also reads `GITHUB_SHA` and `GITHUB_RUN_ID`. It needs `curl` for the public downloads, and `gh` with
+`GH_TOKEN` for the asset list and the attestations.
+
+On success it writes one JSON object to stdout, mapping each target to the SHA-256 digest of its archive. On any failure
+stdout stays empty and the exit is 1. Each failure is one line beginning `release-verify: <check>:`. A check of the
+table below then gives `<repository> <tag>: <asset>: <detail>`, with `release` as the asset when the lookup itself
+failed; `announcement` gives `<tag>: <detail>`, since no repository is accepted yet. A `scratch` or `result` line means
+the command could not write its temporary files or its digests.
+
+| Check          | Requires                                                                                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `announcement` | A tag push that may publish, with its commit and run.                                                                                                          |
+| `inventory`    | GitHub's complete list of uploads is exactly the expected set: an archive and `.sha256` per target, `sha256.sum`, `winter-workspace.rb`, `dist-manifest.json`. |
+| `manifest`     | `dist-manifest.json` lists exactly the same set without itself.                                                                                                |
+| `download`     | Every expected asset downloads from its public URL.                                                                                                            |
+| `checksum`     | Each archive's digest is the one in its `.sha256` file and in `sha256.sum`.                                                                                    |
+| `formula`      | `winter-workspace.rb` names each archive of this repository and tag once, with its digest.                                                                     |
+| `attestation`  | Every asset, the manifest included, has a verified attestation by `release.yml` for this repository, tag, commit and run.                                      |
+
+It only reads. A release that fails stays as published: never overwrite its assets or move its tag; cut a new candidate.
 
 ## Running the built binary
 
