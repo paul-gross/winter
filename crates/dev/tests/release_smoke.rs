@@ -419,6 +419,32 @@ fn a_digest_that_differs_from_a_checksum_file_fails_checksum() {
 }
 
 #[test]
+fn a_sidecar_that_names_another_archive_or_holds_more_than_one_line_fails_checksum() {
+    for (text, needle) in [
+        (
+            "{DIGEST} *other.tar.xz\n".to_owned(),
+            "names `other.tar.xz`",
+        ),
+        ("{DIGEST} *{NAME}\n{DIGEST} *y\n".to_owned(), "2 lines"),
+    ] {
+        let fixture = Fixture::new(LINUX);
+        let name = "winter-workspace-x86_64-unknown-linux-musl.tar.xz";
+        let sidecar = fixture.path("staged").join(format!("{name}.sha256"));
+        let digest = fs::read_to_string(&sidecar).unwrap()[..64].to_owned();
+        fs::write(
+            &sidecar,
+            text.replace("{DIGEST}", &digest).replace("{NAME}", name),
+        )
+        .unwrap();
+
+        assert!(
+            detail(&rejected(&fixture, "checksum")).contains(needle),
+            "{needle}"
+        );
+    }
+}
+
+#[test]
 fn an_aggregate_without_the_targets_line_or_with_two_fails_despite_a_valid_sidecar() {
     let fixture = Fixture::new(LINUX);
     let aggregate = fixture.path("staged/sha256.sum");

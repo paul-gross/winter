@@ -46,8 +46,8 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
 
   # The distribution job: the pinned cargo-dist plans the release assets of a candidate and a stable version,
-  # then builds the native archive, checks its files, and runs the package as the release's smoke job does. musl-tools supplies the C compiler of the musl build.
-  # It writes nothing back and holds no secret.
+  # then builds the native archive, checks its files, and runs the package as the release smoke does. musl-tools
+  # supplies the C compiler of the musl build. It writes nothing back and holds no secret.
   dist:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
