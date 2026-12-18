@@ -710,7 +710,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         .filter(|(value, _)| release_label(value))
         .map(|(_, id)| format!("codeid{id}"))
         .collect();
-    actionable_clauses(clauses, &releases).any(|clause| {
+    actionable_clauses(clauses, &releases).any(|(clause, explicit_only)| {
         let mut words: Vec<_> = clause
             .split_whitespace()
             .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
@@ -743,7 +743,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         }
         // A concrete requirement or old-to-new mapping can state the
         // migration directly without an imperative verb.
-        if stated_migration(&words) {
+        if !explicit_only && stated_migration(&words) {
             return true;
         }
         let modifier = |word: &str| {
@@ -769,9 +769,10 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
                 ["do"] => words.get(1) == Some(&"not"),
                 [subject @ .., "must" | "should"]
                 | [subject @ .., "need" | "needs" | "have" | "has", "to"] => {
-                    !subject
-                        .iter()
-                        .any(|word| matches!(*word, "no" | "not" | "never" | "don't" | "doesn't"))
+                    (!explicit_only || migration_subject(subject))
+                        && !subject.iter().any(|word| {
+                            matches!(*word, "no" | "not" | "never" | "don't" | "doesn't")
+                        })
                         && directed_migration(subject, &words[prefix.len()..])
                 }
                 _ => false,
@@ -819,7 +820,8 @@ fn release_label(value: &str) -> bool {
 fn actionable_clauses<'a>(
     clauses: impl Iterator<Item = &'a str> + Clone,
     releases: &std::collections::HashSet<String>,
-) -> impl Iterator<Item = &'a str> {
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut explicit_only = false;
     let mut excluded = std::collections::HashSet::new();
     let mut global = false;
     let separator = |c: char| !c.is_alphanumeric() && c != '-';
@@ -835,14 +837,14 @@ fn actionable_clauses<'a>(
             })
             .filter(|word| !word.is_empty())
             .collect();
-        // Automation contingent on a consumer step doesn't waive that
-        // step. It also cannot supply the step on its own.
-        if depends_on_instruction(&words) {
-            continue;
-        }
         if let Some(subject) = automatic_subject(&words) {
             if let Some(task) = task_object(subject) {
                 excluded.insert(task);
+            } else if depends_on_instruction(&words) {
+                // A condition may refer to a prerequisite, but isn't itself
+                // evidence of one. Require a directive to the reader or
+                // their automation, not an inferred installation action.
+                explicit_only = true;
             } else {
                 global = true;
             }
@@ -867,9 +869,11 @@ fn actionable_clauses<'a>(
             excluded.extend(operands);
         }
     }
-    clauses.filter(move |clause| {
-        !global && !clause.split(separator).any(|word| excluded.contains(word))
-    })
+    clauses
+        .filter(move |clause| {
+            !global && !clause.split(separator).any(|word| excluded.contains(word))
+        })
+        .map(move |clause| (clause, explicit_only))
 }
 
 fn depends_on_instruction(words: &[&str]) -> bool {
@@ -2026,6 +2030,26 @@ mod tests {
                 (
                     "Existing installations must delete `cache.json`. No user action is required to move to `2.0.0`.",
                     false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. The upgrade is automatic with the default option.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. The upgrade is automatic with this flag.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. Upgrading with `--new` is automatic.",
+                    false,
+                ),
+                (
+                    "You must pass `--new`. Upgrading with this option is automatic.",
+                    true,
+                ),
+                (
+                    "Deployment scripts must pass `--new`. Upgrading with this flag is automatic.",
+                    true,
                 ),
                 ("Existing installations must use `--new`.", true),
                 (
