@@ -171,10 +171,11 @@ const TOPIC_FILE_EXTRA_NAMES: [&str; 2] = ["std::fs", "std::env"];
 
 /// The values of the workflow's `run:` lines, in order: the gate job, which needs no release tool, then the
 /// notices job, which bootstraps the pinned renderer and checks the notices with it.
-const WORKFLOW_RUNS: [&str; 7] = [
+const WORKFLOW_RUNS: [&str; 8] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev gate full",
+    "cargo dev notes check",
     "rustup toolchain install",
     "cargo fetch --locked",
     "./scripts/bootstrap-tools.sh",
@@ -201,9 +202,10 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 9] = [
+const DOCUMENTED_COMMANDS: [&str; 10] = [
     "cargo dev gate slice",
     "cargo dev gate full",
+    "cargo dev notes check",
     "cargo dev fmt",
     "cargo dev notices",
     "cargo dev notices check",
@@ -726,7 +728,7 @@ pub fn module_file(file: &str) -> Vec<Violation> {
     }
 }
 
-/// The `run:` lines of the CI workflow are the bootstrap and the full gate, then the notices job's bootstrap,
+/// The `run:` lines of the CI workflow are the bootstrap, full gate and note check, then the notices job's bootstrap,
 /// tool bootstrap and notices check, in order, and its `uses:` lines are the checkout action at its full commit id. `workflow` is the text of the workflow file.
 ///
 /// The text is read by lines, not as YAML: a `run:` or `uses:` line is one that starts with that key after its
@@ -1245,6 +1247,7 @@ jobs:
       - run: rustup toolchain install          # reads rust-toolchain.toml
       - run: cargo fetch --locked
       - run: cargo dev gate full
+      - run: cargo dev notes check
   notices:
     runs-on: ubuntu-24.04
     steps:
@@ -2119,7 +2122,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
     }
 
     #[test]
-    fn an_eighth_run_line_is_named() {
+    fn an_extra_run_line_is_named() {
         let text = format!("{WORKFLOW}      - run: cargo publish   # never\n");
 
         let violations = workflow(&text);
@@ -2128,14 +2131,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
             violations,
             [Violation::WorkflowLine {
                 key: "run:",
-                line: 21,
+                line: 22,
                 found: "cargo publish".to_owned(),
                 expected: None,
             }]
         );
         assert_eq!(
             rendered(&violations),
-            ["workflow line 21: `run: cargo publish` where no further `run:` line is expected"]
+            ["workflow line 22: `run: cargo publish` where no further `run:` line is expected"]
         );
     }
 
@@ -2192,7 +2195,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
             workflow(&text),
             [Violation::WorkflowLine {
                 key: "uses:",
-                line: 21,
+                line: 22,
                 found: "actions/cache@v5".to_owned(),
                 expected: None,
             }]
@@ -2226,6 +2229,7 @@ steps:
     run: rustup toolchain install
   - run: cargo fetch --locked
   - run: cargo dev gate full
+  - run: cargo dev notes check
   - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
   - run: rustup toolchain install
   - run: cargo fetch --locked
@@ -2525,6 +2529,7 @@ Runs in a scratch copy of the checkout.
         for command in [
             "cargo dev gate slice",
             "cargo dev gate full",
+            "cargo dev notes check",
             "cargo dev fmt",
             "cargo dev notices",
             "cargo dev notices check",

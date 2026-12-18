@@ -12,7 +12,7 @@ is in [extensions.md](./extensions.md).
 | `winter-workspace`              | `crates/cli/`          | The binary and composition root: binds streams, environment, and exit.            |
 | `winter-workspace-core`         | `crates/core/`         | The library: parsing, commands, domain, adapters. Returns values.                 |
 | `winter-workspace-test-support` | `crates/test-support/` | Isolated trees, fixtures, the process runner, the trace collector, scenarios.     |
-| `winter-workspace-dev`          | `crates/dev/`          | The development driver: gates, formatting, architecture rules, scenario recorder. |
+| `winter-workspace-dev`          | `crates/dev/`          | The development driver: gates, formatting, architecture rules, change notes, scenario recorder. |
 
 The allowed edges between them:
 

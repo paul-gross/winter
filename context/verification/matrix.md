@@ -15,11 +15,18 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
 | `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives. |
+| `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
 | `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
 
 [testing.md](../standards/testing.md) says which tier a claim belongs to and how one test file runs alone.
+
+`workspace:architecture` drives the dispatcher on scratch trees. Valid pending and released notes pass unchanged.
+Duplicate ids, misplaced files, invalid fields, an empty description, missing or empty upgrade text and absent stable
+sections each give the path and rule. The wording of a note is not judged: that is left to its reviewer.
+The workflow check requires both the full gate and note validation on pushes and pull requests
+with read-only permissions and no publishing credentials.
 
 `workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
 `winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
@@ -209,7 +216,14 @@ step the gate runs: a misformatted line, a Clippy warning, and a failing `#[test
 
 **Success.** `cargo dev gate slice` in the copy runs every step, prints `gate slice: failed: fmt, clippy, test` last on
 stderr and exits 1, and no output names `cargo-about` or `.tools`. With the injected failures removed it prints `gate
-slice: ok`. Remove the copy when done.
+slice: ok`.
+
+Also exercise each fault separately in the scratch copy. Restore the source between cases. A mis-indented line,
+an unused binding, `let _x = 1u8.clone();` and a unit test with `assert_eq!(std::process::id(), 0);` each yield
+exit 1 from `cargo dev gate slice`, naming only `fmt`, `clippy`, `clippy` and `test` respectively. An empty
+`scenarios/x-y/z/` makes `cargo scenarios` exit 1 naming the directory and `cargo dev gate full` exit 1 naming
+`scenarios`; the slice gate still passes. Later steps run after failures. Git status shows only the injected edit
+(nothing for the empty directory). Remove the copy when done.
 
 ## Tools
 

@@ -11,6 +11,8 @@ jobs:
       - run: rustup toolchain install          # reads rust-toolchain.toml
       - run: cargo fetch --locked
       - run: cargo dev gate full
+      - run: cargo dev notes check
+        if: ${{ !cancelled() }}
   # The release tools stay out of the gate: this job alone bootstraps the pinned cargo-about, renders the
   # dependency fixture with it, and compares a fresh rendering to the committed notices. It writes nothing back.
   notices:

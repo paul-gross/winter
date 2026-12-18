@@ -156,10 +156,41 @@ fn the_binary_sources_start_wait_on_and_signal_no_child() {
 }
 
 #[test]
-fn the_workflow_runs_the_bootstrap_and_the_full_gate() {
+fn pushes_and_pull_requests_run_read_only_gates_notes_and_notices() {
     let workflow = read(".github/workflows/check.yml");
 
     assert_none("workflow", &architecture::workflow(&workflow));
+    assert!(!workflow.to_ascii_lowercase().contains("secrets"));
+    assert!(workflow.contains("      - run: cargo dev gate full\n      - run: cargo dev notes check\n        if: ${{ !cancelled() }}\n"));
+    let envelope: Vec<_> = workflow
+        .lines()
+        .filter(|line| {
+            !line.starts_with("      - run: ")
+                && !line.starts_with("      - uses: ")
+                && !line.trim_start().starts_with('#')
+        })
+        .collect();
+    assert_eq!(
+        envelope,
+        [
+            "name: check",
+            "on: [push, pull_request]",
+            "permissions:",
+            "  contents: read",
+            "jobs:",
+            "  gate:",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 60",
+            "    steps:",
+            "        if: ${{ !cancelled() }}",
+            "  notices:",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 30",
+            "    steps:",
+            "        with:",
+            "          persist-credentials: false",
+        ]
+    );
 }
 
 #[test]
@@ -258,6 +289,7 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
             "workspace:component-test",
             "workspace:executable-test",
             "workspace:architecture",
+            "workspace:notes",
             "workspace:slice-gate",
             "workspace:full-gate",
             "workspace:scenario",
@@ -274,6 +306,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() 
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
     assert!(!methods.is_empty(), "{MATRIX} declares no manual method");
 
+    assert!(methods.iter().any(|(id, _)| id == "workspace:manual-gates"));
     for (id, text) in &methods {
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");

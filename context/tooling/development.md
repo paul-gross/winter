@@ -39,8 +39,12 @@ steps in order, each as one Cargo process:
 
 Every step runs even when an earlier one failed, so one run reports everything that is wrong. A step that runs past 15
 minutes has its process group killed and fails. A gate changes no tracked file and uses no network. CI,
-`.github/workflows/check.yml`, runs the bootstrap and then the full gate in one job, and the
-[notices check](#third-party-notices) in another, and nothing a contributor cannot run locally.
+`.github/workflows/check.yml`, runs the bootstrap, full gate and read-only [change note check](../../changes/README.md)
+on pushes and pull requests. A separate job runs the [notices check](#third-party-notices). To check notes locally:
+
+```bash
+cargo dev notes check
+```
 
 ## Formatting
 

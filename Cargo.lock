@@ -2625,6 +2625,8 @@ version = "0.1.0"
 dependencies = [
  "cargo_metadata",
  "libc",
+ "pulldown-cmark",
+ "semver",
  "tempfile",
  "toml",
  "winter-workspace-test-support",
