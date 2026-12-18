@@ -155,7 +155,7 @@ pub fn plan_faults(manifest: &str, tag: &str, prerelease: bool) -> Vec<String> {
 }
 
 /// The faults of one archive's digest: `digest` is the SHA-256 of its compressed bytes, `sidecar` the text of its
-/// `<archive>.sha256` and `aggregate` the text of `sha256.sum`, each when there is one to judge. The digest is the
+/// `<archive>.sha256` (one line: the digest, then the archive's own name) and `aggregate` the text of `sha256.sum`, each when there is one to judge. The digest is the
 /// one the sidecar starts with and the one on the aggregate's single line for the archive.
 pub fn checksum_faults(
     archive: &str,
@@ -165,11 +165,26 @@ pub fn checksum_faults(
 ) -> Vec<String> {
     let mut faults = Vec::new();
     if let Some(recorded) = sidecar {
-        let recorded = recorded.get(..64).unwrap_or(recorded);
-        if recorded != digest {
+        let lines: Vec<&str> = recorded.lines().filter(|l| !l.trim().is_empty()).collect();
+        let first = lines.first().copied().unwrap_or_default();
+        let recorded_digest = first.get(..64).unwrap_or(first);
+        if recorded_digest != digest {
             faults.push(format!(
-                "its SHA-256 is {digest} but {archive}.sha256 says `{recorded}`"
+                "its SHA-256 is {digest} but {archive}.sha256 says `{recorded_digest}`"
             ));
+        }
+        let named = first
+            .get(64..)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('*');
+        if lines.len() > 1 {
+            faults.push(format!(
+                "{archive}.sha256 holds {} lines, not one",
+                lines.len()
+            ));
+        } else if !named.is_empty() && named != archive {
+            faults.push(format!("{archive}.sha256 names `{named}`, not {archive}"));
         }
     }
     if let Some(aggregate) = aggregate {
