@@ -10,6 +10,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+mod owed;
+pub(super) use owed::owed;
+
 const NOTES: &str = "changes";
 const README: &str = "README.md";
 const UNRELEASED: &str = "unreleased";

@@ -156,7 +156,7 @@ fn the_binary_sources_start_wait_on_and_signal_no_child() {
 }
 
 #[test]
-fn pushes_and_pull_requests_run_read_only_gates_notes_and_notices() {
+fn pushes_run_read_only_gates_notes_and_notices_and_pull_requests_also_the_range() {
     let workflow = read(".github/workflows/check.yml");
 
     assert_none("workflow", &architecture::workflow(&workflow));
@@ -168,6 +168,7 @@ fn pushes_and_pull_requests_run_read_only_gates_notes_and_notices() {
             !line.starts_with("      - run: ")
                 && !line.starts_with("      - uses: ")
                 && !line.trim_start().starts_with('#')
+                && !line.trim().is_empty()
         })
         .collect();
     assert_eq!(
@@ -189,6 +190,17 @@ fn pushes_and_pull_requests_run_read_only_gates_notes_and_notices() {
             "    steps:",
             "        with:",
             "          persist-credentials: false",
+            "  notes-owed:",
+            "    if: ${{ github.event_name == 'pull_request' }}",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 15",
+            "    steps:",
+            "        with:",
+            "          fetch-depth: 0",
+            "          persist-credentials: false",
+            "        env:",
+            "          BASE: ${{ github.event.pull_request.base.sha }}",
+            "          HEAD: ${{ github.event.pull_request.head.sha }}",
         ]
     );
 }

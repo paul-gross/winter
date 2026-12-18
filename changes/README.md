@@ -29,6 +29,14 @@ change or removal, add `## Upgrade` and say what the user must do. No other head
 The check covers the location, id, fields and headings, and that the description and any `## Upgrade` section are not
 empty. It does not judge the wording. Whoever reviews the change does that.
 
+A pull request also owes notes for its commits. `cargo dev notes owed <base> <head>` compares the notes at the merge
+base of the two revisions with those at `head`, so only notes the range adds count. A `feat`, `fix` or `perf` commit
+owes a note unless it carries the trailer `Change-Note: none` in a last paragraph of only `Key: value` lines. A breaking
+commit, marked by `!` in its subject or a `BREAKING CHANGE:` footer, owes a note with `breaking: true`, which the trailer
+cannot waive. Each failure names the offending commit as `notes-owed: <sha> <subject>: <rule>`; the command exits 1 on
+any failure. Only the pull-request job of CI supplies the range.
+
 Released notes live in `changes/X.Y.Z/` with a matching `## X.Y.Z` section in the [changelog](../CHANGELOG.md). Correct
-their prose when necessary, but keep their ids, directories and frontmatter and never delete them. Only this README
+their prose when necessary, but keep their ids, directories and frontmatter and never delete them. `notes owed` fails a
+range that deletes, moves or renames a released note or changes its frontmatter. Only this README
 belongs outside the note directories.

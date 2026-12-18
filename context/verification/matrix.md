@@ -25,8 +25,11 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 `workspace:architecture` drives the dispatcher on scratch trees. Valid pending and released notes pass unchanged.
 Duplicate ids, misplaced files, invalid fields, an empty description, missing or empty upgrade text and absent stable
 sections each give the path and rule. The wording of a note is not judged: that is left to its reviewer.
+It also drives `notes owed` on scratch git histories: a missing note names the offending commit, an ordinary
+`Change-Note: none` exemption passes but cannot excuse a breaking change without a breaking note, and correcting a
+released body passes while deleting, moving or reclassifying the note fails.
 The workflow check requires both the full gate and note validation on pushes and pull requests
-with read-only permissions and no publishing credentials.
+with read-only permissions and no publishing credentials, and that only the pull-request job supplies the range.
 
 `workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
 `winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
