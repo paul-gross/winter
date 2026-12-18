@@ -883,6 +883,44 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
         || moult::verb_readings(first)
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
+    // Directional particles belong to a path ("straight back to v1"),
+    // not its object. Strip them only immediately before a path boundary:
+    // "the cache straight from v1" must retain "the cache".
+    let object = if let Some(path) = object
+        .iter()
+        .position(|word| matches!(*word, "from" | "to" | "into" | "between"))
+    {
+        let mut head = path;
+        while head > 0
+            && matches!(
+                object[head - 1],
+                "straight"
+                    | "right"
+                    | "back"
+                    | "forward"
+                    | "ahead"
+                    | "on"
+                    | "up"
+                    | "down"
+                    | "over"
+                    | "across"
+                    | "through"
+                    | "direct"
+                    | "all"
+                    | "the"
+                    | "way"
+            )
+        {
+            head -= 1;
+        }
+        if head > 0 {
+            &object[..head]
+        } else {
+            &object[path..]
+        }
+    } else {
+        object
+    };
     // With no direct object, a leading source introduces a transition,
     // not a trailing qualifier. Prefer its destination, then its source.
     let object = match object {
@@ -1907,6 +1945,18 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move straight from v1 to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move right up to v2.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to move the cache straight from v1 to v2.",
+                    true,
+                ),
                 (
                     "Existing installations must delete `cache.json`. No user action is required to move directly from v1 to v2.",
                     false,
