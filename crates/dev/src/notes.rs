@@ -848,9 +848,6 @@ fn actionable_clauses<'a>(
                 // operation does not supply a flag merely because it also
                 // has a concrete operand.
                 explicit_only = true;
-                if describes_initial_state(condition) {
-                    continue;
-                }
                 let named = condition
                     .iter()
                     .copied()
@@ -907,34 +904,9 @@ fn actionable_clauses<'a>(
         })
 }
 
-// "Using the existing file" supplies no step. In "after you edit the
-// existing file", existing qualifies the object, not the required edit.
-fn describes_initial_state(condition: &[&str]) -> bool {
-    let Some(index) = condition.iter().position(|word| {
-        matches!(
-            *word,
-            "default"
-                | "existing"
-                | "current"
-                | "built-in"
-                | "bundled"
-                | "preinstalled"
-                | "unchanged"
-        )
-    }) else {
-        return false;
-    };
-    let prefix = &condition[..index];
-    !prefix.iter().enumerate().any(|(i, word)| {
-        moult::verb_readings(word).any(|reading| {
-            migration_action(reading.lemma)
-                && !matches!(reading.lemma, "be" | "have" | "use" | "read" | "exist")
-                && (reading.forms.contains(VerbForm::PresentParticiple)
-                    || reader_subject(&prefix[..i]))
-        })
-    })
-}
-
+// A temporal clause identifies a prerequisite through its actor and
+// action, not through a shared filename. An instrumental phrase can
+// refer directly to a flag, but default inputs require no intervention.
 fn prerequisite_condition<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
     let marker = words.iter().position(|word| {
         matches!(
@@ -942,7 +914,35 @@ fn prerequisite_condition<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]>
             "with" | "using" | "via" | "after" | "once" | "if" | "when" | "provided"
         )
     })?;
-    Some(&words[marker + 1..])
+    let condition = &words[marker + 1..];
+    let action = condition.iter().enumerate().find(|(index, word)| {
+        moult::verb_readings(word).any(|reading| {
+            migration_action(reading.lemma)
+                && !matches!(reading.lemma, "be" | "have" | "exist")
+                && (migration_subject(&condition[..*index])
+                    || (*index == 0 && reading.forms.contains(VerbForm::PresentParticiple)))
+        })
+    });
+    if let Some((index, _)) = action {
+        return Some(&condition[index + 1..]);
+    }
+    if !matches!(words[marker], "using" | "with" | "via")
+        || condition.iter().any(|word| {
+            matches!(
+                *word,
+                "default"
+                    | "existing"
+                    | "current"
+                    | "built-in"
+                    | "bundled"
+                    | "preinstalled"
+                    | "unchanged"
+            )
+        })
+    {
+        return Some(&[]);
+    }
+    Some(condition)
 }
 
 // An automatic upgrade disclaims a consumer step just as explicitly as
@@ -2132,6 +2132,22 @@ mod tests {
                 ),
                 (
                     "Existing installations must read config.toml. The upgrade runs automatically using the default configuration.",
+                    false,
+                ),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically after existing users update `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically once current operators edit the existing `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must read `config.toml`. The upgrade runs automatically after the application reads `config.toml`.",
+                    false,
+                ),
+                (
+                    "Existing installations must read `config.toml`. The upgrade runs automatically when the daemon loads `config.toml`.",
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
