@@ -835,6 +835,11 @@ fn actionable_clauses<'a>(
             })
             .filter(|word| !word.is_empty())
             .collect();
+        // Automation contingent on a consumer step doesn't waive that
+        // step. It also cannot supply the step on its own.
+        if depends_on_instruction(&words) {
+            continue;
+        }
         if let Some(subject) = automatic_subject(&words) {
             if let Some(task) = task_object(subject) {
                 excluded.insert(task);
@@ -867,6 +872,24 @@ fn actionable_clauses<'a>(
     })
 }
 
+fn depends_on_instruction(words: &[&str]) -> bool {
+    words.iter().enumerate().any(|(i, word)| {
+        let condition = &words[i + 1..];
+        match *word {
+            "with" | "using" | "via" | "after" | "once" | "if" | "when" | "provided" => {
+                condition.iter().any(|term| {
+                    inline_operand(term)
+                        || matches!(
+                            *term,
+                            "flag" | "option" | "command" | "argument" | "step" | "you"
+                        )
+                })
+            }
+            _ => false,
+        }
+    })
+}
+
 // An automatic upgrade disclaims a consumer step just as explicitly as
 // "no action required". Scope the assertion to its grammatical subject,
 // so automatic cache maintenance doesn't suppress an unrelated direction.
@@ -874,10 +897,16 @@ fn automatic_subject<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
     let verb = words.iter().position(|word| {
         matches!(
             *word,
-            "is" | "are" | "will" | "happens" | "occurs" | "runs" | "takes"
+            "is" | "are" | "will" | "happens" | "occurs" | "runs" | "takes" | "requires" | "needs"
         )
     })?;
     let predicate = &words[verb + 1..];
+    if verb > 0
+        && matches!(words[verb], "requires" | "needs" | "takes")
+        && disclaims_intervention(predicate)
+    {
+        return Some(&words[..verb]);
+    }
     if verb == 0
         || predicate.iter().any(|word| {
             matches!(
@@ -1132,6 +1161,10 @@ fn disclaims_intervention(words: &[&str]) -> bool {
                     matches!(
                         noun,
                         "intervention"
+                            | "step"
+                            | "steps"
+                            | "work"
+                            | "effort"
                             | "action"
                             | "actions"
                             | "interaction"
@@ -1995,6 +2028,24 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. The upgrade requires no manual steps.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No manual steps are needed.",
+                    false,
+                ),
+                ("Pass `--new`. Upgrading with this flag is automatic.", true),
+                (
+                    "Pass `--new`. The upgrade is automatic once you pass `--new`.",
+                    true,
+                ),
+                (
+                    "Pass `--new`. Cache cleanup requires no manual steps.",
+                    true,
+                ),
+                ("Upgrading with this flag is automatic.", false),
                 (
                     "Existing installations must delete `cache.json`. The upgrade is fully automatic.",
                     false,
