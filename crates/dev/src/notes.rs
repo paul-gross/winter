@@ -842,25 +842,44 @@ fn actionable_clauses<'a>(
         if let Some(subject) = automatic_subject(&words) {
             if let Some(task) = task_object(subject) {
                 excluded.insert(task);
-            } else if depends_on_instruction(&words) {
+            } else if let Some(condition) = prerequisite_condition(&words) {
                 // Match a named prerequisite by identity, or resolve a
                 // reference like "this flag" by interface type. A file
                 // operation does not supply a flag merely because it also
                 // has a concrete operand.
                 explicit_only = true;
-                let named = words.iter().copied().filter(|word| inline_operand(word));
+                // Already-present inputs describe the software's starting
+                // state, even if the preceding sentence names the same file.
+                if condition.iter().any(|word| {
+                    matches!(
+                        *word,
+                        "default"
+                            | "existing"
+                            | "current"
+                            | "built-in"
+                            | "bundled"
+                            | "preinstalled"
+                            | "unchanged"
+                    )
+                }) {
+                    continue;
+                }
+                let named = condition
+                    .iter()
+                    .copied()
+                    .filter(|word| inline_operand(word));
                 if named.clone().next().is_some() {
                     prerequisites.extend(named.map(str::to_owned));
-                } else if !words.contains(&"default") {
+                } else {
                     for (value, id) in interfaces {
                         let kind = if value.starts_with('-') {
-                            &["flag", "option", "argument"][..]
+                            &["flag", "option", "argument", "switch", "parameter"][..]
                         } else if value.starts_with("winter ") {
                             &["command"][..]
                         } else {
                             &["file", "configuration"][..]
                         };
-                        if words.iter().any(|word| kind.contains(word)) {
+                        if condition.iter().any(|word| kind.contains(word)) {
                             prerequisites.insert(format!("codeid{id}"));
                         }
                     }
@@ -901,29 +920,14 @@ fn actionable_clauses<'a>(
         })
 }
 
-fn depends_on_instruction(words: &[&str]) -> bool {
-    words.iter().enumerate().any(|(i, word)| {
-        let condition = &words[i + 1..];
-        match *word {
-            "with" | "using" | "via" | "after" | "once" | "if" | "when" | "provided" => {
-                condition.iter().any(|term| {
-                    inline_operand(term)
-                        || matches!(
-                            *term,
-                            "flag"
-                                | "option"
-                                | "command"
-                                | "argument"
-                                | "step"
-                                | "you"
-                                | "file"
-                                | "configuration"
-                        )
-                })
-            }
-            _ => false,
-        }
-    })
+fn prerequisite_condition<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    let marker = words.iter().position(|word| {
+        matches!(
+            *word,
+            "with" | "using" | "via" | "after" | "once" | "if" | "when" | "provided"
+        )
+    })?;
+    Some(&words[marker + 1..])
 }
 
 // An automatic upgrade disclaims a consumer step just as explicitly as
@@ -2098,6 +2102,22 @@ mod tests {
                 (
                     "Existing installations must run `winter upgrade`. Upgrading with this command is automatic.",
                     true,
+                ),
+                (
+                    "Existing installations must pass `--new`. Upgrading with this switch is automatic.",
+                    true,
+                ),
+                (
+                    "Existing installations must pass --new. Upgrading with this parameter is automatic.",
+                    true,
+                ),
+                (
+                    "Existing installations must read `config.toml`. The upgrade runs automatically using the existing `config.toml`.",
+                    false,
+                ),
+                (
+                    "Existing installations must read config.toml. The upgrade runs automatically using the default configuration.",
+                    false,
                 ),
                 ("Existing installations must use `--new`.", true),
                 (
