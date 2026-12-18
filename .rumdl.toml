@@ -12,3 +12,10 @@ style = "dash"
 line-length = 120
 tables = false
 code-blocks = false
+
+[per-file-ignores]
+# A change note's body has no title.
+"changes/**" = ["MD041"]
+# `cargo dev notes cut` repeats its subheadings in each release, and writes each commit subject on one line in a
+# collapsed block.
+"CHANGELOG.md" = ["MD013", "MD024", "MD033"]

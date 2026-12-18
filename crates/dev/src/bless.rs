@@ -40,27 +40,19 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::File;
 use std::io::{BufReader, Write};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use cargo_metadata::Message;
 
+use crate::git::{Git, Unavailable};
+
 use winter_workspace_test_support::scenario::compare::Dimension;
 use winter_workspace_test_support::scenario::record::{RecordError, RecordOptions, record};
 use winter_workspace_test_support::scenario::runner::{RunFailure, SUPPORTED, refused};
 use winter_workspace_test_support::scenario::{Facility, Malformed, Scenario, State, discover};
-
-/// What every git command is given, beside `PATH` and `HOME`.
-pub const GIT_ENVIRONMENT: [(&str, &str); 4] = [
-    ("GIT_CONFIG_GLOBAL", "/dev/null"),
-    ("GIT_CONFIG_NOSYSTEM", "1"),
-    ("GIT_OPTIONAL_LOCKS", "0"),
-    ("LC_ALL", "C.UTF-8"),
-];
 
 /// The directory of a scenario that holds its record.
 const RECORD: &str = "record";
@@ -168,72 +160,6 @@ pub struct Admission {
     git: Git,
 }
 
-/// The git every command of a run uses, and the environment it is given.
-#[derive(Debug)]
-struct Git {
-    /// The directory of git.
-    directory: PathBuf,
-    /// The `HOME` of every command.
-    home: tempfile::TempDir,
-}
-
-impl Git {
-    /// Git as the first directory of `path` that is absolute and holds an executable `git` has it.
-    fn find(path: Option<&OsStr>) -> Result<Self, Refusal> {
-        let directory = path
-            .and_then(|path| {
-                std::env::split_paths(path).find(|directory| {
-                    directory.is_absolute() && is_executable(&directory.join("git"))
-                })
-            })
-            .ok_or(Refusal::NoGit)?;
-        let home = tempfile::Builder::new()
-            .prefix("winter-workspace-bless-")
-            .tempdir()
-            .map_err(|error| Refusal::Git {
-                command: "git".to_owned(),
-                reason: format!("no temporary directory for its HOME: {error}"),
-            })?;
-        Ok(Self { directory, home })
-    }
-
-    /// `git -C <directory> <args>`, under the cleared environment and `extra`, reading `input` when one is
-    /// given. The error names the command.
-    fn run(
-        &self,
-        directory: &Path,
-        args: &[&str],
-        extra: &[(&str, &Path)],
-        input: Option<&Path>,
-    ) -> Result<Output, (String, String)> {
-        let named = format!("git -C {} {}", directory.display(), args.join(" "));
-        let failed = |error: std::io::Error| (named.clone(), error.to_string());
-        let mut search = self.directory.clone().into_os_string();
-        search.push(":/usr/bin:/bin");
-        let mut command = Command::new(self.directory.join("git"));
-        command
-            .arg("-C")
-            .arg(directory)
-            .args(args)
-            .env_clear()
-            .env("PATH", search)
-            .env("HOME", self.home.path())
-            .envs(GIT_ENVIRONMENT)
-            .envs(extra.iter().copied())
-            .stdin(match input {
-                Some(input) => Stdio::from(File::open(input).map_err(failed)?),
-                None => Stdio::null(),
-            });
-        command.output().map_err(failed)
-    }
-}
-
-/// Whether `path`, every link followed, is a file some permission lets execute.
-fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-}
-
 /// Decides whether a run may start, and what it does with each scenario, starting nothing.
 ///
 /// `path` is the value of the caller's `PATH`, `scenarios_root` the directory that holds the scenarios, and
@@ -244,7 +170,13 @@ pub fn refusals(
     scenarios_root: &Path,
     request: &Request,
 ) -> Result<Admission, Refusal> {
-    let git = Git::find(path)?;
+    let git = Git::find(path).map_err(|unavailable| match unavailable {
+        Unavailable::NotFound => Refusal::NoGit,
+        Unavailable::Home(error) => Refusal::Git {
+            command: "git".to_owned(),
+            reason: format!("no temporary directory for its HOME: {error}"),
+        },
+    })?;
     let scenarios = if request.all_missing {
         let found = discover(scenarios_root).map_err(|error| Refusal::Scenarios {
             path: scenarios_root.to_path_buf(),
@@ -724,8 +656,8 @@ fn unaccepted(git: &Git, dir: &Path) -> Result<Option<(String, &'static str)>, (
         }
     }
     files.sort();
-    let list = git.home.path().join("paths");
-    let index = git.home.path().join("index");
+    let list = git.home().join("paths");
+    let index = git.home().join("index");
     let mut listed = Vec::new();
     for file in &files {
         listed.extend_from_slice(file);

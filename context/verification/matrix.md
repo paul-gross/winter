@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; the release tag check and the two workflows that call it. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
@@ -28,6 +28,10 @@ sections each give the path and rule. The wording of a note is not judged: that 
 It also drives `notes owed` on scratch git histories: a missing note names the offending commit, an ordinary
 `Change-Note: none` exemption passes but cannot excuse a breaking change without a breaking note, and correcting a
 released body passes while deleting, moving or reclassifying the note fails.
+A cut in a scratch repository files the pending notes under the stable version and writes its changelog section, upgrade
+steps first and breaking ones leading. A second cut adds new notes once and keeps the other releases; an empty one
+records no user-visible change. The result passes the validator with no new commit or tag. Invalid notes, a prerelease
+version and unreadable history are refused with the tree unchanged.
 The workflow check requires both the full gate and note validation on pushes and pull requests
 with read-only permissions and no publishing credentials, and that only the pull-request job supplies the range.
 

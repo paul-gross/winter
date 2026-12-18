@@ -4,6 +4,7 @@ pub mod architecture;
 pub mod bless;
 mod fmt;
 mod gate;
+mod git;
 mod notes;
 pub mod notices;
 mod release;
@@ -17,7 +18,7 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev bless <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
 pub(crate) const SCENARIOS: &str = "scenarios";
@@ -30,6 +31,8 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 /// `bless`, with the arguments after it, is [`bless::run`] over the scenarios of the repository.
 /// `notes check` returns 1 for invalid change notes and 0 otherwise. `notes owed <base> <head>` returns 1 for
 /// each change note the commits between the two revisions owe and for any released note they alter, and 0 otherwise.
+/// `notes cut <X.Y.Z>` files the pending notes under that stable version and writes its `CHANGELOG.md` section; it
+/// returns 1, having moved nothing, for another kind of version or invalid notes.
 /// `release check <tag>` returns 1 for a tag that may not be released and 0 otherwise.
 /// Arguments that name no command the driver has are unknown and answer 2.
 pub fn main_with(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>, root: &Path) -> u8 {
@@ -68,6 +71,15 @@ fn main_to(
     let words: Vec<Option<&str>> = args.iter().map(|arg| arg.to_str()).collect();
     let command = match words.as_slice() {
         [Some("notes"), Some("check")] => return notes::check(root, err),
+        [Some("notes"), Some("cut"), Some(version)] => {
+            return match notes::cut(root, version, env("PATH").as_deref()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    let _ = writeln!(err, "{e}");
+                    1
+                }
+            };
+        }
         [Some("gate"), Some("slice")] => Command::Gate(Gate::Slice),
         [Some("gate"), Some("full")] => Command::Gate(Gate::Full),
         [Some("fmt")] => Command::Format,
@@ -191,6 +203,8 @@ mod tests {
             &["notes", "owed"],
             &["notes", "owed", "main"],
             &["notes", "owed", "main", "HEAD", "more"],
+            &["notes", "cut"],
+            &["notes", "cut", "1.2.3", "extra"],
             &["notices", "write"],
             &["notices", "check", "more"],
             &["release", "check"],

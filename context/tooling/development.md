@@ -49,15 +49,17 @@ check notes locally:
 cargo dev notes check
 ```
 
+`cargo dev notes cut X.Y.Z` assembles a release's notes, as the [change note guide](../../changes/README.md) describes.
+
 ## Formatting
 
 ```bash
 cargo dev fmt
 ```
 
-Run it when the `fmt` step fails, then run the gate again. It is the only driver command that changes a tracked file.
-Use it instead of `cargo fmt`, which follows `mod` declarations and so misses the command files, which only generated
-code declares, and the build-script sources under `crates/core/build/`.
+Run it when the `fmt` step fails, then run the gate again. Use it instead of `cargo fmt`, which follows `mod`
+declarations and so misses the command files, which only generated code declares, and the build-script sources under
+`crates/core/build/`.
 
 ## Reading a gate's output
 
