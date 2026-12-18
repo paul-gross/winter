@@ -16,7 +16,8 @@ Fetch the dependencies once per checkout, and again whenever `Cargo.lock` change
 cargo fetch --locked
 ```
 
-The toolchain install and this fetch are the only steps that use the network; everything below runs offline.
+Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices) and the
+[release tag check](#release-tag-check) use the network. The gates run offline.
 
 ## The gates
 
@@ -102,8 +103,8 @@ The renderer is a pinned `cargo-about`, which the gates never need. Install it o
 ```
 
 It downloads the prebuilt release for the host into `.tools/bin` and checks the archive against the SHA-256 digest
-`dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. It is the only step
-here that uses the network. To change the pin, update the version and every target's digest together.
+`dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. To change
+the pin, update the version and every target's digest together.
 
 When a change touches `Cargo.lock`, `about.toml`, or `about.hbs`, rewrite the file and commit it:
 
@@ -123,6 +124,28 @@ lists its musl-only production dependency and omits its private member and its t
 renders agree. It then fails when the committed file differs from a fresh rendering. Each failure is a line beginning
 `notices check:`, and the last line is `notices check: ok` or `notices check: failed`. A renderer that is missing or not
 the pinned one fails both commands with a pointer to the bootstrap.
+
+## Release tag check
+
+```bash
+cargo dev release check v0.1.0-rc.1
+```
+
+This decides whether a pushed tag may be released from the repository that received it.
+`.github/workflows/release-check-plan.yml` and `.github/workflows/release-check.yml` run it before any build and again
+before publication. It reads the push event from the variables GitHub Actions sets, so it fails outside a workflow. It also
+asks GitHub for the repository's releases through `gh`, which needs `GH_TOKEN`. Each failure is a line
+`release-check: <check>: <detail>`:
+
+| Check            | Requires                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `tag-format`     | `vX.Y.Z` or `vX.Y.Z-rc.N`.                                                                                                  |
+| `repository`     | `c5xlabs/winter-workspace` as a non-fork, or a candidate on a public fork; the package's repository URL names the same one. |
+| `version-agrees` | The workspace and every package have the tag's version.                                                                     |
+| `notes-present`  | `CHANGELOG.md` has a filled `## X.Y.Z` section and `changes/unreleased/` holds nothing.                                     |
+| `promotion`      | A candidate tag. Every stable tag fails until the check can prove which candidate it promotes.                              |
+| `not-published`  | The repository has no release of the tag, and GitHub answered the lookup.                                                   |
+| `required-jobs`  | `dist-workspace.toml` lists every release job and no `homebrew` job, which would write the live tap.                        |
 
 ## Running the built binary
 
