@@ -170,8 +170,9 @@ const TOPIC_FILES: [&str; 2] = [
 const TOPIC_FILE_EXTRA_NAMES: [&str; 2] = ["std::fs", "std::env"];
 
 /// The values of the workflow's `run:` lines, in order: the gate job, which needs no release tool, then the
-/// notices job, which bootstraps the pinned renderer and checks the notices with it.
-const WORKFLOW_RUNS: [&str; 8] = [
+/// notices job, which bootstraps the pinned renderer and checks the notices with it, then the pull-request job
+/// that judges the range.
+const WORKFLOW_RUNS: [&str; 11] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev gate full",
@@ -180,10 +181,14 @@ const WORKFLOW_RUNS: [&str; 8] = [
     "cargo fetch --locked",
     "./scripts/bootstrap-tools.sh",
     "cargo dev notices check",
+    "rustup toolchain install",
+    "cargo fetch --locked",
+    "cargo dev notes owed \"$BASE\" \"$HEAD\"",
 ];
 
 /// The values of the workflow's `uses:` lines, in order: the checkout action of each job, at a full commit id.
-const WORKFLOW_USES: [&str; 2] = [
+const WORKFLOW_USES: [&str; 3] = [
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
 ];
@@ -315,6 +320,9 @@ pub enum Violation {
         key: &'static str,
         expected: &'static str,
     },
+    /// A job of the workflow breaks a rule of the pull-request range: `job` is its name, empty when no job
+    /// is concerned.
+    WorkflowRange { job: String, rule: &'static str },
     /// The Cargo configuration defines an alias that is not expected.
     UnlistedAlias { alias: String },
     /// The Cargo configuration lacks an expected alias.
@@ -411,6 +419,12 @@ impl fmt::Display for Violation {
             }
             Self::MissingWorkflowLine { key, expected } => {
                 write!(f, "the workflow has no line `{key} {expected}`")
+            }
+            Self::WorkflowRange { job, rule } if job.is_empty() => {
+                write!(f, "the workflow {rule}")
+            }
+            Self::WorkflowRange { job, rule } => {
+                write!(f, "workflow job `{job}` {rule}")
             }
             Self::UnlistedAlias { alias } => {
                 write!(
@@ -736,7 +750,92 @@ pub fn module_file(file: &str) -> Vec<Violation> {
 pub fn workflow(workflow: &str) -> Vec<Violation> {
     let mut violations = workflow_lines(workflow, "run:", &WORKFLOW_RUNS);
     violations.extend(workflow_lines(workflow, "uses:", &WORKFLOW_USES));
+    violations.extend(workflow_range(workflow));
     violations
+}
+
+/// What a line of the range job holds besides its `run:` line: the pull-request condition, the whole history, and
+/// the two revisions, each a line of the job once the spaces before it and a `${{ }}` wrapper are dropped.
+const RANGE_JOB_LINES: [(&str, &str); 4] = [
+    (
+        "if: github.event_name == 'pull_request'",
+        "does not run only on a pull request",
+    ),
+    ("fetch-depth: 0", "does not fetch the whole history"),
+    (
+        "BASE: github.event.pull_request.base.sha",
+        "does not take BASE from the pull request's base commit",
+    ),
+    (
+        "HEAD: github.event.pull_request.head.sha",
+        "does not take HEAD from the pull request's head commit",
+    ),
+];
+
+/// The name of the one job that supplies the range.
+const RANGE_JOB: &str = "notes-owed";
+
+/// The tokens that supply the pull-request range or consume it.
+const RANGE_TOKENS: [&str; 3] = [
+    "cargo dev notes owed",
+    "github.event.pull_request.base.sha",
+    "github.event.pull_request.head.sha",
+];
+
+/// Only the `notes-owed` job, which runs `cargo dev notes owed`, supplies the range: it runs on a pull request alone, fetches
+/// the whole history and takes both revisions from the pull request. No other job names the command or either
+/// revision, so a branch check validates the tree without a range.
+fn workflow_range(workflow: &str) -> Vec<Violation> {
+    let mut jobs: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        if !line.starts_with(' ') && !line.trim().is_empty() {
+            in_jobs = line.trim_end() == "jobs:";
+        } else if in_jobs && let Some(name) = job_name(line) {
+            jobs.push((name, Vec::new()));
+        } else if in_jobs
+            && let Some((_, lines)) = jobs.last_mut()
+            && !line.trim_start().starts_with('#')
+        {
+            lines.push(line.split(" #").next().unwrap_or(line).trim());
+        }
+    }
+
+    let normalized = |line: &str| line.replace("${{ ", "").replace(" }}", "");
+    let mut violations = Vec::new();
+    let mut supplier = false;
+    for (name, lines) in &jobs {
+        let names = |token: &str| lines.iter().any(|line| line.contains(token));
+        if *name == RANGE_JOB {
+            supplier = names(RANGE_TOKENS[0]);
+            for (expected, rule) in RANGE_JOB_LINES {
+                if !lines.iter().any(|line| normalized(line) == expected) {
+                    violations.push(Violation::WorkflowRange {
+                        job: (*name).to_owned(),
+                        rule,
+                    });
+                }
+            }
+        } else if RANGE_TOKENS.iter().any(|token| names(token)) {
+            violations.push(Violation::WorkflowRange {
+                job: (*name).to_owned(),
+                rule: "supplies the pull-request range; only the `notes-owed` job may",
+            });
+        }
+    }
+    if !supplier {
+        violations.push(Violation::WorkflowRange {
+            job: String::new(),
+            rule: "has no `notes-owed` job that runs `cargo dev notes owed`",
+        });
+    }
+    violations
+}
+
+/// The name of the job a line opens: a key two spaces in, with nothing after its colon.
+fn job_name(line: &str) -> Option<&str> {
+    let name = line.strip_prefix("  ")?.strip_suffix(':')?;
+    (!name.is_empty() && !name.starts_with(' ') && !name.contains([' ', ':'])).then_some(name)
 }
 
 fn workflow_lines(workflow: &str, key: &'static str, expected: &[&'static str]) -> Vec<Violation> {
@@ -1258,6 +1357,20 @@ jobs:
       - run: cargo fetch --locked
       - run: ./scripts/bootstrap-tools.sh
       - run: cargo dev notices check
+  notes-owed:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fetch --locked
+      - run: cargo dev notes owed \"$BASE\" \"$HEAD\"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
 ";
 
     #[test]
@@ -2131,14 +2244,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
             violations,
             [Violation::WorkflowLine {
                 key: "run:",
-                line: 22,
+                line: 36,
                 found: "cargo publish".to_owned(),
                 expected: None,
             }]
         );
         assert_eq!(
             rendered(&violations),
-            ["workflow line 22: `run: cargo publish` where no further `run:` line is expected"]
+            ["workflow line 36: `run: cargo publish` where no further `run:` line is expected"]
         );
     }
 
@@ -2146,10 +2259,13 @@ fn run(cx: &mut Context<'_>) -> Termination {
     fn a_changed_and_a_missing_run_line_are_named() {
         let text = WORKFLOW
             .replace("cargo dev gate full", "cargo dev gate slice")
-            .replace("      - run: cargo dev notices check\n", "");
+            .replace(
+                "      - run: cargo dev notes owed \"$BASE\" \"$HEAD\"\n",
+                "",
+            );
 
         assert_eq!(
-            workflow(&text),
+            workflow_lines(&text, "run:", &WORKFLOW_RUNS),
             [
                 Violation::WorkflowLine {
                     key: "run:",
@@ -2159,7 +2275,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
                 },
                 Violation::MissingWorkflowLine {
                     key: "run:",
-                    expected: "cargo dev notices check",
+                    expected: "cargo dev notes owed \"$BASE\" \"$HEAD\"",
                 },
             ]
         );
@@ -2195,7 +2311,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
             workflow(&text),
             [Violation::WorkflowLine {
                 key: "uses:",
-                line: 22,
+                line: 36,
                 found: "actions/cache@v5".to_owned(),
                 expected: None,
             }]
@@ -2212,7 +2328,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
 
         assert_eq!(
             workflow(&text),
-            [WORKFLOW_USES[0], WORKFLOW_USES[1]].map(|expected| Violation::MissingWorkflowLine {
+            WORKFLOW_USES.map(|expected| Violation::MissingWorkflowLine {
                 key: "uses:",
                 expected,
             })
@@ -2238,7 +2354,74 @@ steps:
     run: cargo dev notices check
 ";
 
-        assert_eq!(workflow(text), []);
+        assert_eq!(workflow_lines(text, "run:", &WORKFLOW_RUNS[..8]), []);
+        assert_eq!(workflow_lines(text, "uses:", &WORKFLOW_USES[..2]), []);
+    }
+
+    fn range_violations(text: &str) -> Vec<String> {
+        rendered(&workflow_range(text))
+    }
+
+    #[test]
+    fn only_the_pull_request_job_supplies_the_range() {
+        assert_eq!(range_violations(WORKFLOW), Vec::<String>::new());
+
+        for (from, to) in [
+            (
+                "      - run: cargo dev notes check\n",
+                "      - run: cargo dev notes check\n        env:\n          BASE: ${{ github.event.pull_request.base.sha }}\n",
+            ),
+            (
+                "      - run: cargo dev notes check\n",
+                "      - run: cargo dev notes owed a b\n",
+            ),
+        ] {
+            assert_eq!(
+                range_violations(&WORKFLOW.replacen(from, to, 1)),
+                [
+                    "workflow job `gate` supplies the pull-request range; only the `notes-owed` job may"
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn the_range_job_runs_on_pull_requests_with_the_whole_history_and_both_revisions() {
+        for (from, rule) in [
+            (
+                "    if: ${{ github.event_name == 'pull_request' }}\n",
+                "does not run only on a pull request",
+            ),
+            (
+                "          fetch-depth: 0\n",
+                "does not fetch the whole history",
+            ),
+            (
+                "          BASE: ${{ github.event.pull_request.base.sha }}\n",
+                "does not take BASE from the pull request's base commit",
+            ),
+            (
+                "          HEAD: ${{ github.event.pull_request.head.sha }}\n",
+                "does not take HEAD from the pull request's head commit",
+            ),
+        ] {
+            assert_eq!(
+                range_violations(&WORKFLOW.replacen(from, "", 1)),
+                [format!("workflow job `notes-owed` {rule}")],
+            );
+        }
+        let pushes = WORKFLOW.replace("github.event_name == 'pull_request'", "true");
+        assert_eq!(range_violations(&pushes).len(), 1);
+    }
+
+    #[test]
+    fn a_workflow_without_the_range_job_is_named() {
+        let text = WORKFLOW.replace("cargo dev notes owed", "cargo dev notes check");
+
+        assert_eq!(
+            range_violations(&text),
+            ["the workflow has no `notes-owed` job that runs `cargo dev notes owed`"]
+        );
     }
 
     #[test]
