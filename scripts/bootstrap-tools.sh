@@ -51,12 +51,15 @@ esac
 target="$arch-$os"
 
 tools="$repo/.tools"
+# The scratch directory of the tool being installed, removed however the script ends.
+work=""
+trap 'rm -rf "$work"' EXIT
 
 # install_tool <name> <pin prefix> <binary name> <archive> <url> <path of the binary inside the archive> <expected --version output>
 # Reuses only a binary whose bytes this script verified: the digest of its archive is recorded beside it.
 install_tool() {
 	local name="$1" prefix="$2" binary="$3" archive="$4" url="$5" member="$6" banner="$7"
-	local version_key="${prefix}_VERSION" version digest_key digest installed work
+	local version_key="${prefix}_VERSION" version digest_key digest installed
 	version="${!version_key}"
 	[[ -n "$version" ]] || die "dev-tools.env: missing key: $version_key"
 	digest_key="${prefix}_SHA256_$(tr 'a-z-' 'A-Z_' <<<"$target")"
@@ -69,19 +72,16 @@ install_tool() {
 		return 0
 	fi
 
+	rm -rf "$work"
 	work="$(mktemp -d)"
 	curl -fsSL -o "$work/$archive" "$url"
 	(cd "$work" && printf '%s  %s\n' "$digest" "$archive" | "${sha_check[@]}") ||
-		{
-			rm -rf "$work"
-			die "checksum mismatch for $archive: expected $digest from dev-tools.env"
-		}
+		die "checksum mismatch for $archive: expected $digest from dev-tools.env"
 	tar -xf "$work/$archive" -C "$work" "$member"
 
 	mkdir -p "$tools/bin"
 	rm -f "$installed.sha256"
 	install -m 0755 "$work/$member" "$installed"
-	rm -rf "$work"
 	[[ "$("$installed" --version)" == "$banner" ]] ||
 		die "installed $name does not report $version"
 	printf '%s\n' "$digest" >"$installed.sha256"
