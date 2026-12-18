@@ -1,9 +1,10 @@
 //! `cargo dev release check`, run as each release workflow runs it, on a scratch checkout with a fixture push event
-//! and a stand-in `gh`. Only the toolchain's own `cargo` is real, reading the scratch manifests offline.
+//! and a stand-in `gh`. Only git, on the scratch history, and the toolchain's own `cargo`, reading the scratch manifests
+//! offline, are real.
 
 use std::path::{Path, PathBuf};
 
-use winter_workspace_test_support::{Exit, TempTree, invoke};
+use winter_workspace_test_support::{CommitSpec, Exit, Git, TempTree, invoke, set_mode};
 
 /// The workflows that call the check: before any build, and before the announcement.
 const BOUNDARIES: [&str; 2] = ["release-check-plan", "release-check"];
@@ -40,6 +41,16 @@ fn driver_arguments(name: &str, tag: &str) -> Vec<String> {
         .collect()
 }
 
+fn releases_path(repository: &str) -> String {
+    format!("repos/{}/releases?per_page=100", repository.to_lowercase())
+}
+
+fn runs_path(repository: &str, tag: &str) -> String {
+    format!(
+        "repos/{repository}/actions/workflows/release.yml/runs?event=push&branch={tag}&per_page=100"
+    )
+}
+
 /// A scratch checkout prepared for one tag, and the event of its push.
 struct Release {
     tree: TempTree,
@@ -68,7 +79,7 @@ impl Release {
             "# Changelog\n\n## 0.1.0\n\n### Added\n\nFirst.\n",
         );
         release.flags(&format!("\"fork\": {fork}, \"private\": false"));
-        release.write("../bin/releases", "v0.0.9\nv0.1.0-rc.10\n");
+        release.releases(&[("v0.0.9", false, false), ("v0.1.0-rc.10", false, true)]);
         let root = release.tree.root().display();
         release
             .tree
@@ -76,8 +87,9 @@ impl Release {
                 &release.tree.root().join("bin/gh"),
                 &format!(
                     "#!/bin/sh\necho \"$*\" >> '{root}/calls/gh'\n\
-                     cat '{root}/bin/releases'\n\
-                     [ ! -f '{root}/bin/failure' ] || {{ cat '{root}/bin/failure' >&2; exit 1; }}\n"
+                     for path; do :; done\n\
+                     [ ! -f '{root}/github/failure' ] || {{ cat '{root}/github/failure' >&2; exit 1; }}\n\
+                     cat \"{root}/github/$path\"\n"
                 ),
             )
             .unwrap();
@@ -92,6 +104,22 @@ impl Release {
         let path = self.path(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    /// What GitHub answers for `path`, already filtered: one JSON value a line. It fails for any other path.
+    fn answers(&self, path: &str, records: &[String]) {
+        self.write(&format!("../github/{path}"), &records.join("\n"));
+    }
+
+    /// The releases of the event repository: tag, draft and prerelease.
+    fn releases(&self, releases: &[(&str, bool, bool)]) {
+        let records: Vec<_> = releases
+            .iter()
+            .map(|(tag, draft, prerelease)| {
+                format!(r#"{{"draft":{draft},"prerelease":{prerelease},"tag_name":"{tag}"}}"#)
+            })
+            .collect();
+        self.answers(&releases_path(&self.repository), &records);
     }
 
     fn remove(&self, file: &str) {
@@ -172,17 +200,20 @@ impl Release {
     }
 
     fn passes(&self) {
+        self.passes_asking(&[]);
+    }
+
+    /// Passes at both boundaries, having asked the event repository for its releases and then made the `further` calls.
+    fn passes_asking(&self, further: &[String]) {
+        let mut expected = vec![format!(
+            "api --hostname github.com --paginate --jq .[] | {{tag_name, draft, prerelease}} {}",
+            releases_path(&self.repository)
+        )];
+        expected.extend_from_slice(further);
         for boundary in BOUNDARIES {
             let (report, calls) = self.run(boundary);
             assert_eq!(report, Vec::<String>::new(), "{boundary}");
-            assert_eq!(
-                calls,
-                format!(
-                    "api --hostname github.com --paginate --jq .[].tag_name repos/{}/releases?per_page=100\n",
-                    self.repository.to_lowercase()
-                ),
-                "only the event repository is asked"
-            );
+            assert_eq!(calls.lines().collect::<Vec<_>>(), expected, "{boundary}");
         }
     }
 
@@ -236,16 +267,340 @@ fn a_repository_that_may_not_publish_is_rejected() {
 }
 
 #[test]
-fn a_stable_tag_passes_nowhere() {
-    let closed = ("promotion", "stable publication is closed");
-    Release::new(OFFICIAL, false, STABLE).fails(&[closed]);
+fn a_stable_tag_of_any_but_the_official_repository_is_rejected() {
     for (repository, detail) in [(OFFICIAL, "is a fork"), (FORK, "candidates only")] {
-        let release = Release::new(repository, true, STABLE);
-        assert!(!release.fails(&[("repository", detail), closed]));
+        Release::new(repository, true, STABLE).rejects_the_repository(detail);
     }
     let unknown = Release::new(OFFICIAL, false, STABLE);
     unknown.flags("\"private\": false");
-    unknown.fails(&[("repository", "repository.fork is missing"), closed]);
+    unknown.rejects_the_repository("repository.fork is missing");
+}
+
+/// The official checkout at a stable tag, and the history that led there.
+struct Promotion {
+    release: Release,
+    /// The commit of each candidate tag, in order.
+    candidates: Vec<(String, String)>,
+}
+
+impl Promotion {
+    /// Candidates 1 to `count`, each one's source different, and an uncommitted promotion of the last one. Every
+    /// candidate is released and verified.
+    fn of(count: usize) -> Self {
+        let mut promotion = Promotion {
+            release: Release::new(OFFICIAL, false, STABLE),
+            candidates: Vec::new(),
+        };
+        let repository = promotion.release.tree.workspace_dir();
+        promotion
+            .git()
+            .run(&repository, &["init", "--quiet", "--initial-branch=main"])
+            .unwrap();
+        for n in 1..=count {
+            let tag = format!("v0.1.0-rc.{n}");
+            promotion.version(&tag[1..]);
+            promotion
+                .release
+                .write("crates/core/src/lib.rs", &format!("// {n}\n"));
+            let commit = promotion.commit(&tag);
+            promotion.candidates.push((tag, commit));
+        }
+        for (tag, commit) in &promotion.candidates {
+            promotion.runs(tag, &[run(tag, commit, "success")]);
+        }
+        let mut releases = vec![("v0.0.9", false, false)];
+        releases.extend(
+            promotion
+                .candidates
+                .iter()
+                .map(|(tag, _)| (tag.as_str(), false, true)),
+        );
+        promotion.release.releases(&releases);
+        promotion.version("0.1.0");
+        promotion
+    }
+
+    fn git(&self) -> Git<'_> {
+        Git::new(&self.release.tree).unwrap()
+    }
+
+    /// Commits the working tree under the annotated tag `tag`, whose object is not the commit, and answers the commit.
+    fn commit(&self, tag: &str) -> String {
+        let repository = self.release.tree.workspace_dir();
+        let spec = CommitSpec {
+            message: tag.to_owned(),
+            ..CommitSpec::default()
+        };
+        let commit = self.git().commit(&repository, &spec).unwrap();
+        self.git()
+            .run(&repository, &["tag", "--annotate", "-m", tag, tag])
+            .unwrap();
+        commit
+    }
+
+    /// Writes `version` to the manifest and the lockfile, and changes nothing else.
+    fn version(&self, version: &str) {
+        let source = self.release.path("crates/core/src/lib.rs");
+        let text = std::fs::read_to_string(&source).unwrap();
+        self.release
+            .manifests(version, &format!("https://github.com/{OFFICIAL}"));
+        std::fs::write(source, text).unwrap();
+        self.release.write("Cargo.lock", &lockfile(version));
+    }
+
+    fn runs(&self, tag: &str, runs: &[String]) {
+        self.release.answers(&runs_path(OFFICIAL, tag), runs);
+    }
+
+    /// Replaces `from` in `file` of the working tree.
+    fn edit(&self, file: &str, from: &str, to: &str) {
+        let text = std::fs::read_to_string(self.release.path(file)).unwrap();
+        assert!(text.contains(from), "{file} lacks {from}");
+        self.release.write(file, &text.replacen(from, to, 1));
+    }
+
+    /// Tags the working tree as the stable release, which then passes both boundaries on the evidence of `candidate`.
+    fn passes(&self, candidate: &str) {
+        self.commit(STABLE);
+        self.release.passes_asking(&[format!(
+            "api --hostname github.com --paginate --jq .workflow_runs[] | {{id, repository: .repository.full_name, \
+             event, head_branch, head_sha, status, conclusion}} {}",
+            runs_path(OFFICIAL, candidate)
+        )]);
+    }
+
+    /// Tags the working tree as the stable release, whose only failure at both boundaries is then its promotion, for
+    /// the reasons `details`.
+    fn fails(&self, details: &[&str]) {
+        self.commit(STABLE);
+        let expected: Vec<_> = details
+            .iter()
+            .map(|detail| ("promotion", *detail))
+            .collect();
+        self.release.fails(&expected);
+    }
+}
+
+/// A lockfile of the two members at `version`, and of a registry package at the candidate's version.
+fn lockfile(version: &str) -> String {
+    format!(
+        "version = 4\n\n\
+         [[package]]\nname = \"other\"\nversion = \"0.1.0-rc.1\"\n\
+         source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"00\"\n\n\
+         [[package]]\nname = \"winter-workspace\"\nversion = \"{version}\"\ndependencies = [\n \"other\",\n]\n\n\
+         [[package]]\nname = \"winter-workspace-core\"\nversion = \"{version}\"\n"
+    )
+}
+
+/// The record of a completed official run for a push of `tag` at `commit`.
+fn run(tag: &str, commit: &str, conclusion: &str) -> String {
+    format!(
+        r#"{{"conclusion":"{conclusion}","event":"push","head_branch":"{tag}","head_sha":"{commit}","id":7,"repository":"{OFFICIAL}","status":"completed"}}"#
+    )
+}
+
+#[test]
+fn a_version_only_promotion_of_the_highest_verified_candidate_passes() {
+    Promotion::of(1).passes(CANDIDATE);
+    // Ten is higher than nine, though its tag sorts before it.
+    Promotion::of(10).passes("v0.1.0-rc.10");
+
+    // Failures of lower candidates do not matter, nor do candidates of other versions.
+    let promotion = Promotion::of(2);
+    let (first, commit) = &promotion.candidates[0];
+    promotion.runs(first, &[run(first, commit, "failure")]);
+    let repository = promotion.release.tree.workspace_dir();
+    for tag in ["v0.1.1-rc.3", "v0.2.0-rc.3", "v1.1.0-rc.3", "v0.1.0-beta.3"] {
+        promotion.git().run(&repository, &["tag", tag]).unwrap();
+    }
+    promotion.passes("v0.1.0-rc.2");
+}
+
+#[test]
+fn an_older_success_does_not_cover_a_newer_failure() {
+    // The source is that of the first candidate, which succeeded, or of the second, which did not.
+    for source in ["// 1\n", "// 2\n"] {
+        let promotion = Promotion::of(2);
+        let (tag, commit) = &promotion.candidates[1];
+        promotion.runs(tag, &[run(tag, commit, "failure")]);
+        promotion.release.write("crates/core/src/lib.rs", source);
+        let failed = "for v0.1.0-rc.2 has conclusion \"failure\", not success";
+        if source == "// 1\n" {
+            promotion.fails(&[failed, "crates/core/src/lib.rs changed between v0.1.0-rc.2"]);
+        } else {
+            promotion.fails(&[failed]);
+        }
+    }
+
+    // A candidate that failed before its release, and one whose tag is gone.
+    let unreleased = Promotion::of(2);
+    let (tag, commit) = &unreleased.candidates[1];
+    unreleased.runs(tag, &[run(tag, commit, "failure")]);
+    unreleased.release.releases(&[(CANDIDATE, false, true)]);
+    unreleased.fails(&[
+        "has no release of v0.1.0-rc.2",
+        "has conclusion \"failure\"",
+    ]);
+
+    let untagged = Promotion::of(2);
+    let repository = untagged.release.tree.workspace_dir();
+    untagged
+        .git()
+        .run(&repository, &["tag", "--delete", "v0.1.0-rc.2"])
+        .unwrap();
+    untagged.fails(&["refs/tags/v0.1.0-rc.2"]);
+
+    // Two runs of one candidate.
+    let promotion = Promotion::of(1);
+    let (tag, commit) = &promotion.candidates[0];
+    for conclusions in [["success", "failure"], ["failure", "success"]] {
+        promotion.runs(tag, &conclusions.map(|c| run(tag, commit, c)));
+        if conclusions[0] == "success" {
+            promotion.fails(&["has conclusion \"failure\""]);
+        } else {
+            promotion
+                .release
+                .fails(&[("promotion", "has conclusion \"failure\"")]);
+        }
+    }
+}
+
+#[test]
+fn a_stable_tag_without_a_published_candidate_is_rejected() {
+    let promotion = Promotion::of(0);
+    promotion.fails(&["has no candidate v0.1.0-rc.N"]);
+
+    for (draft, prerelease) in [(true, true), (false, false)] {
+        let promotion = Promotion::of(1);
+        promotion
+            .release
+            .releases(&[(CANDIDATE, draft, prerelease)]);
+        promotion.fails(&["v0.1.0-rc.1 is not a published prerelease"]);
+    }
+    let promotion = Promotion::of(1);
+    promotion.release.answers(
+        &releases_path(OFFICIAL),
+        &[format!("{{\"tag_name\":\"{CANDIDATE}\"}}")],
+    );
+    promotion.fails(&["v0.1.0-rc.1 is not a published prerelease"]);
+}
+
+#[test]
+fn missing_or_mismatched_run_evidence_is_rejected() {
+    for (from, to, detail) in [
+        (OFFICIAL, "example/workspace-fork", "has repository"),
+        ("\"push\"", "\"workflow_dispatch\"", "has event"),
+        (CANDIDATE, "v0.1.0-rc.2", "has head_branch"),
+        ("\"completed\"", "\"in_progress\"", "has status"),
+        ("\"success\"", "null", "has conclusion null"),
+        ("\"success\"", "\"cancelled\"", "has conclusion"),
+        ("\"success\"", "\"skipped\"", "has conclusion"),
+        ("\"head_sha\":\"", "\"head_sha\":\"0", "has head_sha"),
+        ("{", "[", "cannot tell whether release.yml verified"),
+    ] {
+        let promotion = Promotion::of(1);
+        let (tag, commit) = &promotion.candidates[0];
+        let record = run(tag, commit, "success");
+        assert!(record.contains(from), "{from}");
+        promotion.runs(tag, &[record.replacen(from, to, 1)]);
+        promotion.fails(&[detail]);
+    }
+
+    // A fork verified the same tag at the same commit, and the official repository did not.
+    let promotion = Promotion::of(1);
+    let (tag, commit) = &promotion.candidates[0];
+    let fork = FORK.to_lowercase();
+    promotion.runs(tag, &[]);
+    promotion.release.answers(
+        &runs_path(&fork, tag),
+        &[run(tag, commit, "success").replace(OFFICIAL, &fork)],
+    );
+    promotion.fails(&["has no release.yml run for v0.1.0-rc.1"]);
+
+    // The run lookup alone fails, and then every lookup does.
+    let promotion = Promotion::of(1);
+    promotion
+        .release
+        .remove(&format!("../github/{}", runs_path(OFFICIAL, CANDIDATE)));
+    promotion.fails(&["cannot tell whether release.yml verified v0.1.0-rc.1: gh: "]);
+    promotion.release.write("../github/failure", "HTTP 502");
+    promotion.release.fails(&[
+        ("promotion", "cannot tell the candidates"),
+        ("not-published", "cannot tell whether"),
+    ]);
+}
+
+#[test]
+fn a_promotion_that_changes_more_than_the_version_is_rejected() {
+    let lock = "Cargo.lock of v0.1.0 is not that of v0.1.0-rc.1";
+    let manifest = "Cargo.toml of v0.1.0 is not that of v0.1.0-rc.1";
+    for (file, from, to, detail) in [
+        ("Cargo.lock", "checksum = \"00\"", "checksum = \"01\"", lock),
+        ("Cargo.lock", "0.1.0-rc.1", "0.1.0", lock),
+        ("Cargo.lock", " \"other\",\n", "", lock),
+        ("Cargo.lock", "version = 4", "version = 3", lock),
+        (
+            "Cargo.toml",
+            "[workspace.package]",
+            "# A comment.\n[workspace.package]",
+            manifest,
+        ),
+        ("CHANGELOG.md", "First.", "Second.", "CHANGELOG.md changed"),
+        (
+            "crates/cli/src/lib.rs",
+            "",
+            "// More.\n",
+            "crates/cli/src/lib.rs changed",
+        ),
+        (
+            "dist-workspace.toml",
+            "[dist]",
+            "[dist]\nci = \"github\"",
+            "dist-workspace.toml changed",
+        ),
+    ] {
+        let promotion = Promotion::of(1);
+        promotion.edit(file, from, to);
+        promotion.fails(&[detail]);
+    }
+
+    let stale = Promotion::of(1);
+    stale.release.write("Cargo.lock", &lockfile("0.1.0-rc.1"));
+    stale.fails(&[lock]);
+
+    let added = Promotion::of(1);
+    added.release.write("docs/new file.md", "New.\n");
+    added.fails(&["docs/new file.md changed"]);
+    let removed = Promotion::of(1);
+    removed.release.remove("crates/core/src/lib.rs");
+    removed.release.write("crates/core/src/main.rs", "// 1\n");
+    removed.fails(&[
+        "crates/core/src/lib.rs changed",
+        "crates/core/src/main.rs changed",
+    ]);
+
+    for file in ["CHANGELOG.md", "Cargo.toml", "Cargo.lock"] {
+        let promotion = Promotion::of(1);
+        set_mode(&promotion.release.path(file), 0o755);
+        promotion.fails(&[&format!("{file} changed")]);
+    }
+}
+
+#[test]
+fn a_stable_tag_that_is_not_the_checkout_is_rejected() {
+    let promotion = Promotion::of(1);
+    promotion.commit(STABLE);
+    let repository = promotion.release.tree.workspace_dir();
+    promotion
+        .git()
+        .run(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "Next"],
+        )
+        .unwrap();
+    promotion
+        .release
+        .fails(&[("promotion", "the checkout is at")]);
 }
 
 #[test]
@@ -375,7 +730,7 @@ fn pending_or_missing_notes_are_named() {
 #[test]
 fn an_existing_release_or_an_inconclusive_lookup_is_named() {
     let released = Release::new(FORK, true, CANDIDATE);
-    released.write("../bin/releases", "v0.0.9\nv0.1.0-rc.1\n");
+    released.releases(&[("v0.0.9", false, false), (CANDIDATE, false, true)]);
     released.fails(&[("not-published", "already has a release of v0.1.0-rc.1")]);
 
     // Including the answer GitHub gives for a repository the token cannot read.
@@ -386,7 +741,12 @@ fn an_existing_release_or_an_inconclusive_lookup_is_named() {
         "",
     ] {
         let release = Release::new(FORK, true, CANDIDATE);
-        release.write("../bin/failure", failure);
+        release.write("../github/failure", failure);
+        release.fails(&[("not-published", "cannot tell whether")]);
+    }
+    for answer in ["<html>", "{\"draft\":false}"] {
+        let release = Release::new(FORK, true, CANDIDATE);
+        release.answers(&releases_path(FORK), &[answer.to_owned()]);
         release.fails(&[("not-published", "cannot tell whether")]);
     }
 }
@@ -444,6 +804,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0                      # the promotion check compares candidate tags
           persist-credentials: false
       - run: rustup toolchain install          # reads rust-toolchain.toml
       - run: cargo fetch --locked

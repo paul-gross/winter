@@ -14,6 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0                      # the promotion check compares candidate tags
           persist-credentials: false
       - run: rustup toolchain install          # reads rust-toolchain.toml
       - run: cargo fetch --locked

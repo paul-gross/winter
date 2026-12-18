@@ -2,14 +2,16 @@
 //! is published.
 //!
 //! The release workflow's plan and publish jobs both run it. Every failure is one line, `release-check: <check>:
-//! <detail>`, and what cannot be read or asked is a failure. It reads the checkout, the push event and the event
-//! repository's releases, and writes nothing.
+//! <detail>`, and what cannot be read or asked is a failure. It reads the checkout and its tags, the push event, and
+//! the event repository's releases and release runs, and writes nothing.
+
+mod promotion;
 
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use cargo_metadata::{Metadata, MetadataCommand};
 use semver::Version;
@@ -104,18 +106,24 @@ fn tagged(
     for detail in notes::uncut(root, &stable(version)) {
         failures.push(("notes-present", detail));
     }
-    // No evidence about a candidate is gathered yet, so no stable tag can be shown to promote one.
-    if version.pre.is_empty() {
-        failures.push((
-            "promotion",
-            format!("stable publication is closed: nothing proves {tag} promotes a candidate"),
-        ));
-    }
-    // Only an accepted repository is asked for its releases.
-    if let Ok(repository) = &repository
-        && let Err(detail) = not_published(repository, tag)
-    {
-        failures.push(("not-published", detail));
+    // Only an accepted repository is asked for its releases, and only the official one is accepted for a stable tag.
+    if let (Ok(repository), Ok(metadata)) = (&repository, &metadata) {
+        let releases = releases(repository);
+        if version.pre.is_empty() {
+            let stable = promotion::Stable {
+                root,
+                repository,
+                tag,
+                version,
+                members: metadata.packages.iter().map(|p| p.name.as_str()).collect(),
+            };
+            for detail in stable.failures(&releases) {
+                failures.push(("promotion", detail));
+            }
+        }
+        if let Err(detail) = not_published(repository, tag, &releases) {
+            failures.push(("not-published", detail));
+        }
     }
 }
 
@@ -250,26 +258,67 @@ fn version_mismatches(version: &Version, metadata: &Metadata, root: &Path) -> Ve
     mismatches
 }
 
-/// `repository` holds no release of `tag`. The releases are listed rather than the one looked up, since GitHub
-/// answers an unreadable repository and an absent release alike.
-fn not_published(repository: &str, tag: &str) -> Result<(), String> {
-    let unknown =
-        |why: String| format!("cannot tell whether {repository} has released {tag}: {why}");
+/// One release of a repository. A flag GitHub did not answer as a boolean is `None`.
+struct Release {
+    tag: String,
+    draft: Option<bool>,
+    prerelease: Option<bool>,
+}
+
+/// Every release of `repository`. They are listed rather than one looked up, since GitHub answers an unreadable
+/// repository and an absent release alike.
+fn releases(repository: &str) -> Result<Vec<Release>, String> {
+    gh(
+        ".[] | {tag_name, draft, prerelease}",
+        &format!("repos/{repository}/releases?per_page=100"),
+    )?
+    .iter()
+    .map(|release| {
+        Ok(Release {
+            tag: release["tag_name"]
+                .as_str()
+                .ok_or_else(|| format!("a release without a tag: {release}"))?
+                .to_owned(),
+            draft: release["draft"].as_bool(),
+            prerelease: release["prerelease"].as_bool(),
+        })
+    })
+    .collect()
+}
+
+/// `repository` holds no release of `tag`.
+fn not_published(
+    repository: &str,
+    tag: &str,
+    releases: &Result<Vec<Release>, String>,
+) -> Result<(), String> {
+    match releases {
+        Err(e) => Err(format!(
+            "cannot tell whether {repository} has released {tag}: {e}"
+        )),
+        Ok(releases) if releases.iter().any(|release| release.tag == tag) => {
+            Err(format!("{repository} already has a release of {tag}"))
+        }
+        Ok(_) => Ok(()),
+    }
+}
+
+/// The JSON values that the `filter` of `gh` picks from every page of the GitHub API's answer to `path`.
+fn gh(filter: &str, path: &str) -> Result<Vec<Value>, String> {
     let output = Command::new("gh")
         .args(["api", "--hostname", "github.com", "--paginate"])
-        .args(["--jq", ".[].tag_name"])
-        .arg(format!("repos/{repository}/releases?per_page=100"))
+        .args(["--jq", filter, path])
+        .stdin(Stdio::null())
         .output()
-        .map_err(|e| unknown(format!("cannot run gh: {e}")))?;
+        .map_err(|e| format!("cannot run gh: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(unknown(format!("gh: {}: {}", output.status, stderr.trim())));
+        return Err(format!("gh: {}: {}", output.status, stderr.trim()));
     }
-    let released = String::from_utf8(output.stdout).map_err(|e| unknown(e.to_string()))?;
-    if released.lines().any(|name| name == tag) {
-        return Err(format!("{repository} already has a release of {tag}"));
-    }
-    Ok(())
+    serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("cannot read the answer of gh: {e}"))
 }
 
 /// What [`DIST`] lacks of the whole release workflow, and the tap job it must not have.
