@@ -848,20 +848,7 @@ fn actionable_clauses<'a>(
                 // operation does not supply a flag merely because it also
                 // has a concrete operand.
                 explicit_only = true;
-                // Already-present inputs describe the software's starting
-                // state, even if the preceding sentence names the same file.
-                if condition.iter().any(|word| {
-                    matches!(
-                        *word,
-                        "default"
-                            | "existing"
-                            | "current"
-                            | "built-in"
-                            | "bundled"
-                            | "preinstalled"
-                            | "unchanged"
-                    )
-                }) {
+                if describes_initial_state(condition) {
                     continue;
                 }
                 let named = condition
@@ -918,6 +905,34 @@ fn actionable_clauses<'a>(
                 .any(|word| prerequisites.contains(word));
             (clause, explicit_only && !linked)
         })
+}
+
+// "Using the existing file" supplies no step. In "after you edit the
+// existing file", existing qualifies the object, not the required edit.
+fn describes_initial_state(condition: &[&str]) -> bool {
+    let Some(index) = condition.iter().position(|word| {
+        matches!(
+            *word,
+            "default"
+                | "existing"
+                | "current"
+                | "built-in"
+                | "bundled"
+                | "preinstalled"
+                | "unchanged"
+        )
+    }) else {
+        return false;
+    };
+    let prefix = &condition[..index];
+    !prefix.iter().enumerate().any(|(i, word)| {
+        moult::verb_readings(word).any(|reading| {
+            migration_action(reading.lemma)
+                && !matches!(reading.lemma, "be" | "have" | "use" | "read" | "exist")
+                && (reading.forms.contains(VerbForm::PresentParticiple)
+                    || reader_subject(&prefix[..i]))
+        })
+    })
 }
 
 fn prerequisite_condition<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
@@ -2120,6 +2135,22 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically after you update the existing `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must edit `config.toml`. The upgrade runs automatically after editing the current `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically once operators edit the default `config.toml`.",
+                    true,
+                ),
+                (
+                    "Existing installations must read `config.toml`. The upgrade runs automatically with the current `config.toml`.",
+                    false,
+                ),
                 (
                     "Existing installations must delete `cache.json`. The upgrade requires no manual steps.",
                     false,
