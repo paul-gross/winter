@@ -237,6 +237,7 @@ The tests in `crates/dev/` test the tooling, not the product. Those of the gates
 `/bin/sh` directly, read the checkout, and write only under a scratch directory of their own in the system temporary
 directory. Those of `cargo dev bless` run in an isolated tree holding a stand-in executable and a scenarios root; a test
 that asserts which trees a run made or left runs the command in a child through `invoke`, with `WINTER_TEST_TMPDIR` in
-its tree. Those of `cargo dev release check` and `cargo dev release verify` run the driver through `invoke` in an
-isolated tree, with a stand-in `gh` and the toolchain's own Cargo; the first adds the host's git on a scratch history,
-the second a stand-in `curl`. The driver's step runner may kill the process group of a step it ends.
+its tree. Those of `cargo dev release check`, `cargo dev release verify` and `cargo dev release body` run the driver
+through `invoke` in an isolated tree, with a stand-in `gh` and the toolchain's own Cargo. The first adds the host's git
+on a scratch history, the second a stand-in `curl`, and the third runs the shell blocks it renders through `invoke` with
+`/bin/sh` and a stand-in `winter`. The driver's step runner may kill the process group of a step it ends.

@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
@@ -64,6 +64,14 @@ install, a wrong home, a write to the ordinary cache, an invalid manifest or a d
 stops before any launch; a cache miss, wrong help or version, missing context or provider, changed selection, new user
 default or warning fails. Every case asserts the launcher saw only the probe's homes, `PATH` and locale, and that the
 scratch tree is gone. No test installs a real binary; only the release workflow runs the probe on published packages.
+
+`workspace:architecture` runs the release page edit, as its workflow calls it, against a stand-in `gh` that serves
+one release and records every call. The whole edited page is compared for an official candidate, an official stable
+release and a fork candidate, so the notes, downloads and attestations are shown unchanged; a second run reads and does
+not write. A failed read or write, an unusable answer, a page with neither the hint nor the instructions, and a
+repository that may not publish each fail. The rendered shell blocks are then run, as written, with a recording stand-in
+`winter` of each generation, whose upstream also has the candidate. A failed install or one that reports another
+repository never launches, and a missing rehearsal entry fails with no fetch. No test edits a real release.
 
 A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
 what no test can reach: watching the binary run against real programs and a real terminal.
