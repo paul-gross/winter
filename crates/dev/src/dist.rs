@@ -1,8 +1,8 @@
 //! `cargo dev dist check` and `cargo dev dist build`: the Workspace release assets, planned and built with the
 //! pinned `cargo-dist` that `scripts/bootstrap-tools.sh` installs as `.tools/bin/dist`.
 //!
-//! [`check`] plans a candidate and a stable build of the current version in a scratch copy of the manifests and
-//! compiles nothing. [`build`] builds the host's release target and checks the archive it leaves. The rules
+//! [`check`] compares the generated release workflow with its inputs, plans the current version and a candidate and a
+//! stable build of it in a scratch copy of the manifests, and compiles nothing. [`build`] builds the host's release target and checks the archive it leaves. The rules
 //! that judge a plan and an archive are plain functions of what they are given, so tests reach each of them
 //! without the real tool. Process running, the deadline and interrupts stay in [`crate::step`].
 
@@ -50,6 +50,18 @@ const COMMITTED: [&str; 5] = [
 
 /// Where a build leaves its assets, under the repository root.
 const DISTRIB: &str = "target/distrib";
+
+/// The release workflow the tool generates from `dist-workspace.toml`.
+const WORKFLOW: &str = ".github/workflows/release.yml";
+
+/// The file `release-check-plan.yml` leaves for the release workflow's host job, among the manifests of the builds.
+pub const PLAN_MARKER: &str = "release-check-plan-dist-manifest.json";
+
+/// What [`PLAN_MARKER`] holds until every check of the plan job passed: `dist host` must fail on it.
+pub const PLAN_BLOCKED: &str = "release-check-plan has not passed";
+
+/// What [`PLAN_MARKER`] holds afterwards: `dist host` must ignore it.
+pub const PLAN_CLEARED: &str = "{}";
 
 /// The files a scratch copy takes from the repository root.
 const ROOT_FILES: [&str; 8] = [
@@ -103,6 +115,13 @@ pub fn plan_faults(manifest: &str, tag: &str, prerelease: bool) -> Vec<String> {
         faults.push(format!(
             "the plan for {tag} has the prerelease flag {}, expected {prerelease}",
             value["announcement_is_prerelease"]
+        ));
+    }
+    // Without it the generated workflow skips every publish check of a candidate and still announces it.
+    if value["publish_prereleases"].as_bool() != Some(true) {
+        faults.push(format!(
+            "the plan for {tag} has publish_prereleases {}, expected true",
+            value["publish_prereleases"]
         ));
     }
     let apps: Vec<&str> = value["releases"]
@@ -355,6 +374,11 @@ fn scratch_copy(root: &Path, scratch: &Path, version: &str, current: &str) -> Re
         fs::copy(root.join(file), scratch.join(file)).map_err(|e| io(file, e))?;
     }
 
+    // The tool refuses to plan beside a workflow that is missing or not what it would generate.
+    let workflow = scratch.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().unwrap_or(scratch)).map_err(|e| io(WORKFLOW, e))?;
+    fs::copy(root.join(WORKFLOW), &workflow).map_err(|e| io(WORKFLOW, e))?;
+
     let table: toml::Table = toml::from_str(&manifest).map_err(|e| format!("Cargo.toml: {e}"))?;
     let members = table
         .get("workspace")
@@ -379,45 +403,122 @@ fn scratch_copy(root: &Path, scratch: &Path, version: &str, current: &str) -> Re
     Ok(())
 }
 
+/// Runs the `sh` script `script`, whose last command is the tool, in `directory` with `argument` as its `$3`. Answers
+/// its stdout, or its closing diagnostic when it fails. `what` names the run.
+fn run_tool(
+    (name, script): (&'static str, &str),
+    [directory, tool, argument]: [&Path; 3],
+    what: &str,
+    deadline: Duration,
+    err: &mut dyn std::io::Write,
+) -> Result<String, String> {
+    let outputs =
+        tempfile::tempdir().map_err(|e| format!("cannot create a scratch directory: {e}"))?;
+    let out = outputs.path().join("out");
+    let log = outputs.path().join("log");
+    let step = shell(
+        name,
+        &format!(
+            "cd \"$1\" && export CARGO_NET_OFFLINE=true && exec \"$2\" {script} >\"$4\" 2>\"$5\""
+        ),
+        &[directory, tool, argument, &out, &log],
+    );
+    if let Err(e) = run(&step, what, deadline, err) {
+        let log = fs::read_to_string(&log).unwrap_or_default();
+        let detail: Vec<&str> = log
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let last = detail.len().saturating_sub(4);
+        return Err(format!("{e}: {}", detail[last..].join(" ")));
+    }
+    fs::read_to_string(&out).map_err(|e| format!("{name} wrote no output on {what}: {e}"))
+}
+
+/// The committed release workflow is what the tool generates from its inputs.
+fn drift(
+    tool: &Path,
+    root: &Path,
+    deadline: Duration,
+    err: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    run_tool(
+        ("dist generate", "generate --check"),
+        [root, tool, Path::new("")],
+        &format!("{WORKFLOW}; run {TOOL} generate and commit the result"),
+        deadline,
+        err,
+    )
+    .map(|_| ())
+}
+
 /// Plans `version` in a scratch copy and answers the faults of the plan.
 fn plan_one(
     tool: &Path,
     root: &Path,
     version: &str,
     current: &str,
-    prerelease: bool,
     deadline: Duration,
     err: &mut dyn std::io::Write,
 ) -> Result<Vec<String>, String> {
     let scratch =
         tempfile::tempdir().map_err(|e| format!("cannot create a scratch directory: {e}"))?;
-    let outputs =
-        tempfile::tempdir().map_err(|e| format!("cannot create a scratch directory: {e}"))?;
     scratch_copy(root, scratch.path(), version, current)?;
     let tag = format!("v{version}");
-    let out = outputs.path().join("plan.json");
-    let log = outputs.path().join("plan.log");
-    let plan = shell(
-        "dist plan",
-        "cd \"$1\" && CARGO_NET_OFFLINE=true exec \"$2\" plan --tag \"$3\" --output-format=json >\"$4\" 2>\"$5\"",
-        &[scratch.path(), tool, Path::new(&tag), &out, &log],
-    );
-    if let Err(e) = run(&plan, &format!("the plan for {tag}"), deadline, err) {
-        let log = fs::read_to_string(&log).unwrap_or_default();
-        let detail = log
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("");
-        return Err(format!("{e}: {detail}"));
-    }
-    let manifest = fs::read_to_string(&out)
-        .map_err(|e| format!("dist plan wrote no output for {tag}: {e}"))?;
-    Ok(plan_faults(&manifest, &tag, prerelease))
+    let manifest = run_tool(
+        ("dist plan", "plan --tag \"$3\" --output-format=json"),
+        [scratch.path(), tool, Path::new(&tag)],
+        &format!("the plan for {tag}"),
+        deadline,
+        err,
+    )?;
+    Ok(plan_faults(&manifest, &tag, version.contains('-')))
 }
 
-/// `cargo dev dist check`: the candidate and the stable plan of the current version each list exactly the
-/// expected assets. Answers every failure; the checkout is never changed.
+/// The host step of the release workflow fails while [`PLAN_MARKER`] is blocked and passes once it is cleared.
+fn marker_faults(
+    tool: &Path,
+    root: &Path,
+    current: &str,
+    deadline: Duration,
+    err: &mut dyn std::io::Write,
+) -> Result<Vec<String>, String> {
+    let scratch =
+        tempfile::tempdir().map_err(|e| format!("cannot create a scratch directory: {e}"))?;
+    scratch_copy(root, scratch.path(), current, current)?;
+    let distrib = scratch.path().join(DISTRIB);
+    fs::create_dir_all(&distrib).map_err(|e| format!("cannot create {DISTRIB}: {e}"))?;
+    let tag = format!("v{current}");
+    let mut host = |text: &str, what: &str| {
+        fs::write(distrib.join(PLAN_MARKER), text)
+            .map_err(|e| format!("cannot write {PLAN_MARKER}: {e}"))?;
+        let script = "host --tag \"$3\" --steps=upload --steps=release --output-format=json";
+        let arguments = [scratch.path(), tool, Path::new(&tag)];
+        Ok::<_, String>(run_tool(
+            ("dist host", script),
+            arguments,
+            what,
+            deadline,
+            err,
+        ))
+    };
+    let mut faults = Vec::new();
+    if let Err(e) = host(PLAN_CLEARED, "a cleared plan check")? {
+        faults.push(e);
+    }
+    if host(PLAN_BLOCKED, "a failed plan check, as it must")?.is_ok() {
+        faults.push(format!(
+            "dist host accepts a blocked {PLAN_MARKER}, so a failed plan check could be announced"
+        ));
+    }
+    Ok(faults)
+}
+
+/// `cargo dev dist check`, the checks a commit passes before it is tagged: the generated release workflow matches its
+/// inputs; the plans of the current version, and of a candidate and a stable build of it, each list exactly the
+/// expected assets and publish prereleases; and a failed plan check stops the host job. Answers every failure; the
+/// checkout is never changed.
 pub fn check(root: &Path, deadline: Duration, err: &mut dyn std::io::Write) -> Vec<String> {
     let tool = match pinned_tool(root, TOOL, TOOL_DIGEST, PIN_PREFIX) {
         Ok(tool) => tool,
@@ -434,12 +535,23 @@ pub fn check(root: &Path, deadline: Duration, err: &mut dyn std::io::Write) -> V
     let Some(current) = workspace_version(&manifest) else {
         return vec!["Cargo.toml: no workspace version".to_owned()];
     };
+    // The tool runs nothing else beside a workflow that drifted.
+    if let Err(e) = drift(&tool, root, deadline, err) {
+        return vec![e];
+    }
     let mut faults = Vec::new();
-    for (version, prerelease) in [(candidate, true), (stable, false)] {
-        match plan_one(&tool, root, &version, &current, prerelease, deadline, err) {
+    let mut planned = vec![current.clone(), candidate, stable];
+    planned.sort();
+    planned.dedup();
+    for version in planned {
+        match plan_one(&tool, root, &version, &current, deadline, err) {
             Ok(found) => faults.extend(found),
             Err(e) => faults.push(e),
         }
+    }
+    match marker_faults(&tool, root, &current, deadline, err) {
+        Ok(found) => faults.extend(found),
+        Err(e) => faults.push(e),
     }
     faults
 }
@@ -567,6 +679,7 @@ mod tests {
         }
         json!({
             "announcement_is_prerelease": prerelease,
+            "publish_prereleases": true,
             "releases": [{ "app_name": "winter-workspace" }],
             "artifacts": artifacts,
         })
@@ -623,6 +736,17 @@ mod tests {
     fn a_wrong_prerelease_flag_is_a_fault() {
         assert!(faults(&good_plan(true), false)[0].contains("prerelease flag"));
         assert!(faults(&good_plan(false), true)[0].contains("prerelease flag"));
+    }
+
+    #[test]
+    fn a_plan_that_does_not_publish_prereleases_is_a_fault() {
+        for value in [json!(false), Value::Null] {
+            let mut plan = good_plan(true);
+            plan["publish_prereleases"] = value;
+            let found = faults(&plan, true);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("publish_prereleases"));
+        }
     }
 
     #[test]

@@ -12,6 +12,9 @@ use winter_workspace_dev::dist;
 const DEADLINE: Duration = Duration::from_secs(60);
 const TARGET: &str = "x86_64-unknown-linux-musl";
 const DIGEST: &str = "ab";
+const WORKFLOW: &str = ".github/workflows/release.yml";
+/// What the stand-in generates as the release workflow.
+const GENERATED: &str = "generated";
 const MEMBERS: [&str; 5] = [
     "CHANGELOG.md",
     "LICENSE",
@@ -48,7 +51,7 @@ fn plan(extra: &str) -> String {
         artifacts.push(format!("\"{extra}\":{{\"kind\":\"source-tarball\"}}"));
     }
     format!(
-        "{{\"announcement_is_prerelease\":@PRE@,\"releases\":[{{\"app_name\":\"winter-workspace\"}}],\"artifacts\":{{{}}}}}",
+        "{{\"announcement_is_prerelease\":@PRE@,\"publish_prereleases\":true,\"releases\":[{{\"app_name\":\"winter-workspace\"}}],\"artifacts\":{{{}}}}}",
         artifacts.join(",")
     )
 }
@@ -60,7 +63,7 @@ fn executable(path: &Path, text: &str) {
 }
 
 struct Checkout {
-    _scratch: tempfile::TempDir,
+    scratch: tempfile::TempDir,
     root: PathBuf,
 }
 
@@ -96,11 +99,24 @@ fn checkout(plan: &str, archived_license: &str) -> Checkout {
     )
     .unwrap();
     fs::write(root.join(".tools-plan.json"), plan).unwrap();
+    fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    fs::write(root.join(WORKFLOW), GENERATED).unwrap();
 
     let archive = format!("winter-workspace-{TARGET}");
     let script = format!(
         r#"#!/bin/sh
+echo "$*" >> "{calls}"
 case "$1" in
+generate)
+	[ "$2" = --check ] || exit 2
+	[ "$(cat {WORKFLOW})" = {GENERATED} ] || {{ echo 'release.yml has out of date contents' >&2; exit 1; }}
+	;;
+host)
+	[ -f "{accepts}" ] && exit 0
+	for f in target/distrib/*-dist-manifest.json; do
+		case "$(cat "$f")" in '{{'*) ;; *) echo 'failed to parse JSON' >&2; exit 255 ;; esac
+	done
+	;;
 plan)
 	case "$3" in *-rc.*) pre=true ;; *) pre=false ;; esac
 	sed "s/@PRE@/$pre/" "{plan}"
@@ -118,6 +134,8 @@ build)
 	;;
 esac
 "#,
+        calls = scratch.path().join("calls").display(),
+        accepts = scratch.path().join("host-accepts-anything").display(),
         plan = root.join(".tools-plan.json").display(),
         stage = scratch.path().join("stage").display(),
         members = MEMBERS.join(" "),
@@ -125,10 +143,7 @@ esac
     );
     executable(&root.join(".tools/bin/dist"), &script);
     fs::write(root.join(".tools/bin/dist.sha256"), format!("{DIGEST}\n")).unwrap();
-    Checkout {
-        _scratch: scratch,
-        root,
-    }
+    Checkout { scratch, root }
 }
 
 fn run_check(checkout: &Checkout) -> Vec<String> {
@@ -154,6 +169,91 @@ fn a_plan_of_the_expected_assets_passes_for_the_candidate_and_the_stable_version
         fs::read(checkout.root.join("Cargo.toml")).unwrap(),
         manifest
     );
+}
+
+/// Each tool call of a check, in order.
+fn calls(checkout: &Checkout) -> Vec<String> {
+    fs::read_to_string(checkout.scratch.path().join("calls"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_check_compares_the_workflow_and_plans_the_exact_version_to_tag() {
+    let checkout = checkout(&plan(""), "committed LICENSE");
+    let manifest = fs::read_to_string(checkout.root.join("Cargo.toml")).unwrap();
+    fs::write(
+        checkout.root.join("Cargo.toml"),
+        manifest.replace("1.2.3", "1.2.3-rc.7"),
+    )
+    .unwrap();
+
+    assert_eq!(run_check(&checkout), Vec::<String>::new());
+
+    let host = "host --tag v1.2.3-rc.7 --steps=upload --steps=release --output-format=json";
+    let planned = |tag: &str| format!("plan --tag {tag} --output-format=json");
+    assert_eq!(
+        calls(&checkout),
+        [
+            "generate --check".to_owned(),
+            planned("v1.2.3"),
+            planned("v1.2.3-rc.1"),
+            planned("v1.2.3-rc.7"),
+            host.to_owned(),
+            host.to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_release_workflow_that_drifted_fails_the_check_and_is_left_alone() {
+    let checkout = checkout(&plan(""), "committed LICENSE");
+    fs::write(checkout.root.join(WORKFLOW), "edited").unwrap();
+
+    let faults = run_check(&checkout);
+
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(
+        faults[0].contains(WORKFLOW) && faults[0].contains("out of date"),
+        "{faults:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.root.join(WORKFLOW)).unwrap(),
+        "edited"
+    );
+}
+
+/// The workflow is regenerated, so it has not drifted: the plan alone must refuse the revision.
+#[test]
+fn disabled_prerelease_publishing_fails_the_check_of_an_undrifted_workflow() {
+    let disabled = plan("").replace(
+        "\"publish_prereleases\":true",
+        "\"publish_prereleases\":false",
+    );
+    let checkout = checkout(&disabled, "committed LICENSE");
+
+    let faults = run_check(&checkout);
+
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    assert!(
+        faults
+            .iter()
+            .all(|f| f.contains("publish_prereleases false")),
+        "{faults:?}"
+    );
+}
+
+#[test]
+fn a_tool_whose_host_step_accepts_a_failed_plan_check_fails_the_check() {
+    let checkout = checkout(&plan(""), "committed LICENSE");
+    fs::write(checkout.scratch.path().join("host-accepts-anything"), "").unwrap();
+
+    let faults = run_check(&checkout);
+
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(faults[0].contains(dist::PLAN_MARKER), "{faults:?}");
 }
 
 #[test]

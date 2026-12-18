@@ -2718,6 +2718,7 @@ dependencies = [
  "tempfile",
  "toml",
  "winter-workspace-test-support",
+ "yaml-rust2",
 ]
 
 [[package]]

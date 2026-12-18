@@ -14,9 +14,9 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the package smoke on fixture packages with stand-in tools and its workflow; the distribution configuration against the tool pin and the notices targets. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the package smoke on fixture packages with stand-in tools and its workflow; the distribution configuration against the tool pin and the notices targets; the generated release workflow, its called workflows and the verification handoff. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
-| `workspace:dist-plan`         | `cargo dev dist check`                           | The pinned cargo-dist plans exactly the expected assets for a candidate and a stable version of the current version. |
+| `workspace:dist-plan`         | `cargo dev dist check`                           | The generated release workflow matches its inputs; the pinned cargo-dist plans exactly the expected assets, with prereleases published, for the current version and a candidate and a stable version of it; a failed plan check stops its host step. |
 | `workspace:dist-build`        | `cargo dev dist build`                           | The host's native archive holds exactly the expected files, and the global assets exist in `target/distrib/`.    |
 | `workspace:dist-smoke`        | `cargo dev dist smoke`                           | The host's real package passes the installer's rules and runs natively, with the real tools and both pinned containers. |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
@@ -86,10 +86,25 @@ A failure of any step, a wrong version, and a version cache marker that is remov
 under the step's name. The workflow reads the repository only, holds no credentials and runs each target on its native
 runner. No test runs Homebrew; only the release workflow does.
 
+`workspace:architecture` reads the generated `release.yml` and the six workflows it calls as YAML: the trigger is a tag
+alone, every called job gets exactly its inputs and permissions, every asset is attested before the one command that
+creates the release, and the prerelease flag follows the tag. It then evaluates the generated job conditions under a
+model of GitHub's skip rules, for a candidate and a stable tag. With no failure every job runs; a failure of any job
+before `announce`, the plan check that skips the builds included, leaves `announce` and both later jobs skipped; a
+failure of either later job leaves the release and fails the run. The model is this repository's reading of GitHub's
+rules: no test runs a workflow, which only a maintainer's tag does.
+
+`workspace:architecture` runs `scripts/release-verify-install.sh`, the install side of `release-verify.yml`, with a
+stand-in `curl`, launcher and probe. A launcher that differs from its pin, an archive that differs from the verified
+digest, a missing digest and a failed download each stop the target before the launcher or the probe runs. Official and
+fork releases reach the probe with the right arguments, and success and failure are both in the run summary. The
+workflow test shows that the installs need the digests of the published release check, so its failure skips them.
+
 `workspace:architecture` also runs `scripts/bootstrap-tools.sh` against local archives for both tools: for each, a wrong
 digest is rejected before unpacking or running, a pinned digest installs, and a rerun reuses it. The dist commands run
-against a stand-in `dist` in a scratch checkout: each plan rule (missing, extra or source asset, auxiliary package,
-wrong prerelease flag) and each archive rule (missing, extra or altered file, symlink, non-executable binary, missing
+against a stand-in `dist` in a scratch checkout: a drifted release workflow, a host step that accepts a failed plan
+check, each plan rule (missing, extra or source asset, auxiliary package, wrong prerelease flag, prereleases not
+published) and each archive rule (missing, extra or altered file, symlink, non-executable binary, missing
 tool or compiler) rejects its fault, and the checkout is left unchanged. The configuration test pins the cargo-dist
 version to the pin, the targets to `about.toml`, the forced `15.0` deployment target, and the signing argument to
 x86_64 macOS alone.
@@ -100,10 +115,10 @@ container images. It needs a finished `dist-build`, and on Linux `readelf` and D
 `release-smoke.yml` run on their own runners; here their rules are shown by stand-ins only, as is the driver building on macOS.
 
 `workspace:dist-plan` and `workspace:dist-build` need the bootstrapped tools and are not gate steps. `dist-build` also
-needs `musl-gcc` on Linux; where it is absent, run the command in an `ubuntu:24.04` container with `musl-tools`,
+needs `musl-gcc` on Linux; where it is absent, run the command in an `ubuntu:24.04` container with `gcc`, `libc6-dev`, `musl-tools`,
 `ca-certificates` and `xz-utils` installed, the checkout mounted writable, and the host's Rust toolchain and Cargo home
 mounted read-only. The ARM64 Linux and both macOS builds run only on their own hosts; the plan and configuration checks
-cover them until `release-smoke.yml`, which nothing calls until the generated release workflow does, runs each archive on its own runner.
+cover them until `release-smoke.yml`, which the release workflow calls, runs each archive on its own runner.
 
 A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
 what no test can reach: watching the binary run against real programs and a real terminal.

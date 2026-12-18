@@ -1,0 +1,62 @@
+name: release-verify
+# The generated release.yml calls this after the announcement. One job verifies the published assets from their public
+# URLs; only then does each target's native runner install the release through the pinned `winter` launcher. It writes
+# nothing to the release, so a failure here leaves the release published and the run unsuccessful.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  release-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digests: ${{ steps.verify.outputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install          # reads rust-toolchain.toml
+      - run: cargo fetch --locked
+      # The SHA-256 of each target's archive, as one JSON object. A failure writes no output and skips the installs.
+      - id: verify
+        run: |
+          digests=$(cargo dev release verify "$TAG")
+          echo "digests=$digests" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+
+  release-install:
+    name: release-install (${{ matrix.target }})
+    needs: release-verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/release-verify-install.sh "$TARGET" "$TAG" "$DIGEST"
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ fromJSON(needs.release-verify.outputs.digests)[matrix.target] }}

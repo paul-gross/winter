@@ -45,8 +45,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
 
-  # The distribution job: the pinned cargo-dist plans the release assets of a candidate and a stable version,
-  # then builds the native archive, checks its files, and runs the package as the release smoke does. musl-tools
+  # The distribution job, which must pass on the exact commit before a maintainer tags it: the pinned cargo-dist
+  # compares the generated release.yml with its inputs, plans the release assets of the committed version, then builds the native archive, checks its files, and runs the package as the release smoke does. musl-tools
   # supplies the C compiler of the musl build. It writes nothing back and holds no secret.
   dist:
     runs-on: ubuntu-24.04

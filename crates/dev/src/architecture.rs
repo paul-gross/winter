@@ -216,7 +216,7 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 13] = [
+const DOCUMENTED_COMMANDS: [&str; 14] = [
     "cargo dev gate slice",
     "cargo dev gate full",
     "cargo dev notes check",
@@ -227,6 +227,7 @@ const DOCUMENTED_COMMANDS: [&str; 13] = [
     "cargo dev dist build",
     "cargo dev dist smoke",
     "./scripts/bootstrap-tools.sh",
+    ".tools/bin/dist generate",
     "cargo dev bless",
     "cargo scenarios",
     "cargo fetch --locked",

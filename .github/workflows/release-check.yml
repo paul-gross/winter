@@ -1,6 +1,6 @@
 name: release-check
-# The generated release.yml calls this as a publish job. It repeats the plan job's check, because a failed plan only
-# skips the builds and the announcement accepts skipped builds.
+# The generated release.yml calls this as a publish job. It repeats the plan job's check after the builds, right before the
+# announcement. When the plan job itself fails, this job is skipped and release-check-plan.yml stops the announcement.
 on:
   workflow_call:
     inputs:
