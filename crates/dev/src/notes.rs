@@ -1,7 +1,14 @@
-//! Read-only validation of the shared Platform format documented in `changes/README.md`.
+//! The change notes under `changes/`: `cargo dev notes check` validates the shared Platform format documented in
+//! `changes/README.md`, `cargo dev notes cut` assembles the notes into a release, and `cargo dev notes owed`
+//! finds the notes a range of commits owes.
 //!
-//! It checks structure only. Whether the prose is clear, names the right interface or gives usable upgrade steps is
-//! for the reviewer of the note.
+//! Validation is read-only and checks structure only. Whether the prose is clear, names the right interface or gives
+//! usable upgrade steps is for the reviewer of the note.
+
+mod cut;
+mod owed;
+pub(super) use cut::cut;
+pub(super) use owed::owed;
 
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use semver::Version;
@@ -9,9 +16,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-
-mod owed;
-pub(super) use owed::owed;
 
 const NOTES: &str = "changes";
 const README: &str = "README.md";
@@ -29,16 +33,22 @@ const KINDS: [&str; 6] = [
 const UPGRADE: &str = "Upgrade";
 
 pub(super) fn check(root: &Path, err: &mut dyn Write) -> u8 {
+    let failures = failures(root, None);
+    for failure in &failures {
+        let _ = writeln!(err, "{failure}");
+    }
+    u8::from(!failures.is_empty())
+}
+
+/// One line per broken rule, not asking for the `CHANGELOG.md` section of the release `cutting`.
+fn failures(root: &Path, cutting: Option<&str>) -> Vec<String> {
     let mut report = Report::default();
     match fs::symlink_metadata(root.join(NOTES)) {
         Err(e) => report.add(NOTES, format!("cannot read the directory: {e}")),
         Ok(m) if !m.is_dir() => report.add(NOTES, "not a directory"),
-        Ok(_) => walk(root, &mut report),
+        Ok(_) => walk(root, cutting, &mut report),
     }
-    for failure in &report.0 {
-        let _ = writeln!(err, "{failure}");
-    }
-    u8::from(!report.0.is_empty())
+    report.0
 }
 
 #[derive(Default)]
@@ -87,7 +97,7 @@ fn entries(root: &Path, dir: &str, report: &mut Report) -> Vec<Entry> {
     found
 }
 
-fn walk(root: &Path, report: &mut Report) {
+fn walk(root: &Path, cutting: Option<&str>, report: &mut Report) {
     let mut ids = BTreeMap::new();
     let mut released = Vec::new();
     for entry in entries(root, NOTES, report) {
@@ -99,7 +109,7 @@ fn walk(root: &Path, report: &mut Report) {
             for note in notes {
                 check_file(root, &note, &mut ids, report);
             }
-            if entry.name != UNRELEASED {
+            if entry.name != UNRELEASED && Some(entry.name.as_str()) != cutting {
                 released.push(entry);
             }
         } else if entry.kind.is_dir() {
@@ -264,6 +274,12 @@ fn note_rules(text: &str) -> Vec<String> {
             "HTML heading `<{tag}>` is not allowed; the only heading is one `## {UPGRADE}`"
         ));
     }
+    if runs_on(body) {
+        rules.push(
+            "an unclosed code fence, HTML comment or tag would swallow the text after the note"
+                .into(),
+        );
+    }
     let body = Body::parse(body);
     if !body.description {
         rules.push("empty body".into());
@@ -281,6 +297,13 @@ fn note_rules(text: &str) -> Vec<String> {
         _ => (),
     }
     rules
+}
+
+/// Whether a heading after `markdown` would be read as part of it, as after an unclosed code fence.
+fn runs_on(markdown: &str) -> bool {
+    let followed = format!("{markdown}\n\n## End\n");
+    let (_, sections) = outline(&followed);
+    !sections.iter().any(|section| section.heading == "## End")
 }
 
 struct Section<'a> {
@@ -374,19 +397,25 @@ impl Body {
     }
 }
 
+/// The text of `CHANGELOG.md`, empty when there is none. The error is the rule it breaks.
+fn read_changelog(root: &Path) -> Result<String, String> {
+    let path = root.join(CHANGELOG);
+    if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+        return Err("expected a regular file".into());
+    }
+    match fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|e| format!("cannot read the changelog: {e}")),
+    }
+}
+
 fn check_sections(root: &Path, released: &[Entry], report: &mut Report) {
     if released.is_empty() {
         return;
     }
-    if let Ok(meta) = fs::symlink_metadata(root.join(CHANGELOG))
-        && !meta.is_file()
-    {
-        return report.add(CHANGELOG, "expected a regular file");
-    }
-    let changelog = match fs::read_to_string(root.join(CHANGELOG)) {
+    let changelog = match read_changelog(root) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return report.add(CHANGELOG, format!("cannot read the changelog: {e}")),
+        Err(rule) => return report.add(CHANGELOG, rule),
     };
     let (_, sections) = outline(&changelog);
     for dir in released {
@@ -597,6 +626,13 @@ mod tests {
                 "empty `## Upgrade`",
             ),
             ("kind: removed", "## Upgrade\nAct.", "empty body"),
+            ("kind: fixed", "Text.\n\n```sh\nx", "an unclosed"),
+            ("kind: fixed", "Text.\n\n<!-- TODO", "an unclosed"),
+            (
+                "kind: removed",
+                "Text.\n## Upgrade\n```sh\nx",
+                "an unclosed",
+            ),
         ] {
             let note = format!("---\n{fields}\n---\n{body}");
             let report = run(&[(PENDING, &note)], 1);
