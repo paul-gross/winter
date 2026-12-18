@@ -835,7 +835,13 @@ fn actionable_clauses<'a>(
             })
             .filter(|word| !word.is_empty())
             .collect();
-        if disclaims_intervention(&words) {
+        if let Some(subject) = automatic_subject(&words) {
+            if let Some(task) = task_object(subject) {
+                excluded.insert(task);
+            } else {
+                global = true;
+            }
+        } else if disclaims_intervention(&words) {
             // An exemption in the other branch does not negate the
             // instruction, even when both branches name the same flag.
             if words.contains(&"otherwise") || words.starts_with(&["else"]) {
@@ -861,6 +867,38 @@ fn actionable_clauses<'a>(
     })
 }
 
+// An automatic upgrade disclaims a consumer step just as explicitly as
+// "no action required". Scope the assertion to its grammatical subject,
+// so automatic cache maintenance doesn't suppress an unrelated direction.
+fn automatic_subject<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    let verb = words.iter().position(|word| {
+        matches!(
+            *word,
+            "is" | "are" | "will" | "happens" | "occurs" | "runs" | "takes"
+        )
+    })?;
+    let predicate = &words[verb + 1..];
+    if verb == 0
+        || predicate.iter().any(|word| {
+            matches!(
+                *word,
+                "not" | "never" | "partly" | "partially" | "mostly" | "almost" | "to"
+            )
+        })
+    {
+        return None;
+    }
+    predicate
+        .iter()
+        .any(|word| {
+            matches!(
+                *word,
+                "automatic" | "automated" | "automatically" | "unattended"
+            )
+        })
+        .then_some(&words[..verb])
+}
+
 // Use the head of the task phrase, not its article or first modifier.
 // A reference to the audience or the upgrade as a whole is not a task.
 fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
@@ -883,6 +921,11 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
         || moult::verb_readings(first)
             .any(|reading| reading.forms.contains(VerbForm::PresentParticiple));
     let object = if activity { &scope[1..] } else { scope };
+    task_object(if object.is_empty() { scope } else { object })
+}
+
+fn task_object<'a>(object: &[&'a str]) -> Option<&'a str> {
+    let first = *object.first()?;
     // Directional particles belong to a path ("straight back to v1"),
     // not its object. Strip them only immediately before a path boundary:
     // "the cache straight from v1" must retain "the cache".
@@ -1952,6 +1995,23 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. The upgrade is fully automatic.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. Migration happens automatically.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. The upgrade will be completely automated.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. The cache migration is fully automatic.",
+                    true,
+                ),
+                ("Pass `--new`. The upgrade is not automatic.", true),
                 (
                     "Existing installations must delete `cache.json`. No user action is required to move from v1 to v2 using default settings.",
                     false,
