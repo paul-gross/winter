@@ -867,7 +867,14 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
     let start = words
         .iter()
         .position(|word| matches!(*word, "for" | "to"))?;
-    let scope = &words[start + 1..];
+    // Manner adverbs can precede the verb or follow it. Neither position
+    // supplies a direct object or changes the transition's endpoints.
+    let scope: Vec<_> = words[start + 1..]
+        .iter()
+        .copied()
+        .filter(|word| !word.ends_with("ly") || imperative(word))
+        .collect();
+    let scope = scope.as_slice();
     let first = *scope.first()?;
     // Prefer the affected object ("update the cache") or, for an
     // intransitive transition, its destination ("move to this release").
@@ -1900,6 +1907,22 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move directly from v1 to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to safely move directly to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required for seamlessly migrating from v1 to v2.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to migrate caches directly from v1 to v2.",
+                    true,
+                ),
                 (
                     "Existing installations must delete `cache.json`. No user action is required to move from v1 to v2.",
                     false,
