@@ -216,7 +216,7 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 14] = [
+const DOCUMENTED_COMMANDS: [&str; 15] = [
     "cargo dev gate slice",
     "cargo dev gate full",
     "cargo dev notes check",
@@ -231,6 +231,7 @@ const DOCUMENTED_COMMANDS: [&str; 14] = [
     "cargo dev bless",
     "cargo scenarios",
     "cargo fetch --locked",
+    "cargo update --workspace --offline",
 ];
 
 /// The headings of the three parts of the verifiability matrix.
@@ -1189,7 +1190,8 @@ pub fn matrix_manual_methods(text: &str) -> Vec<(String, String)> {
 
 /// Whether `command` is one a contributor document may tell a reader to run: a gate command, the bless command
 /// without arguments, the release check, verification or body of one tag, the release smoke of one directory, target and tag, `cargo scenarios` with or without one filter,
-/// or a `cargo test -p` call that names a workspace package.
+/// the release notes cut of one stable version, the read-only `gh` lookups of the pre-tag check, or a
+/// `cargo test -p` call that names a workspace package.
 fn is_documented_command(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
     DOCUMENTED_COMMANDS.contains(&words.join(" ").as_str())
@@ -1198,8 +1200,53 @@ fn is_documented_command(command: &str) -> bool {
             ["cargo", "dev", "release", "check" | "verify" | "body", _]
                 | ["cargo", "dev", "release", "smoke", _, _, _]
         )
+        || matches!(words.as_slice(), ["cargo", "dev", "notes", "cut", version] if is_stable_version(version))
+        || is_pre_tag_lookup(&words)
         || matches!(words.as_slice(), ["cargo", "scenarios", filter] if !filter.starts_with('-'))
         || matches!(words.as_slice(), ["cargo", "test", "-p", package, ..] if MEMBERS.contains(package))
+}
+
+/// Whether `text` is `X.Y.Z` with numeric parts.
+fn is_stable_version(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether `words` are one of the two read-only `gh` lookups of the pre-tag check: the push runs of
+/// `check.yml` for one commit of one repository, or the jobs of one run reduced to the `dist` conclusion.
+fn is_pre_tag_lookup(words: &[&str]) -> bool {
+    matches!(
+        words,
+        [
+            "gh",
+            "run",
+            "list",
+            "--repo",
+            _,
+            "--workflow",
+            "check.yml",
+            "--event",
+            "push",
+            "--commit",
+            _,
+            "--json",
+            "databaseId"
+        ] | [
+            "gh",
+            "run",
+            "view",
+            _,
+            "--repo",
+            _,
+            "--json",
+            "jobs",
+            "--jq",
+            r#"'.jobs[]|select(.name=="dist")|.conclusion'"#
+        ]
+    )
 }
 
 /// Every command a contributor document tells a reader to run is a documented one. `commands` are the command
@@ -2751,6 +2798,10 @@ Runs in a scratch copy of the checkout.
             "cargo dev release check v0.1.0-rc.1",
             "cargo dev release verify v0.1.0-rc.1",
             "cargo dev release body v0.1.0-rc.1",
+            "cargo dev notes cut 0.2.0",
+            "cargo update --workspace --offline",
+            "gh run list --repo paul-gross/winter --workflow check.yml --event push --commit 0123abc --json databaseId",
+            r#"gh run view 42 --repo paul-gross/winter --json jobs --jq '.jobs[]|select(.name=="dist")|.conclusion'"#,
             "./scripts/bootstrap-tools.sh",
             "cargo dev bless",
             "cargo scenarios",
@@ -2781,6 +2832,15 @@ Runs in a scratch copy of the checkout.
             "cargo dev fmt --check",
             "cargo scenarios --list",
             "cargo fetch",
+            "cargo dev notes cut",
+            "cargo dev notes cut 0.2.0-rc.1",
+            "cargo dev notes cut v0.2.0",
+            "cargo update",
+            "gh release create v0.2.0",
+            "gh run list --repo paul-gross/winter --workflow check.yml --event pull_request --commit 0123abc --json databaseId",
+            "gh run rerun 42",
+            "git tag v0.2.0",
+            "git push origin v0.2.0",
             "git status",
             "# a comment",
         ] {
