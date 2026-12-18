@@ -710,7 +710,7 @@ fn has_instructions(section: Section<'_>, release: Option<&Version>) -> bool {
         .filter(|(value, _)| release_label(value))
         .map(|(_, id)| format!("codeid{id}"))
         .collect();
-    actionable_clauses(clauses, &releases).any(|(clause, explicit_only)| {
+    actionable_clauses(clauses, &releases, &operands).any(|(clause, explicit_only)| {
         let mut words: Vec<_> = clause
             .split_whitespace()
             .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '-'))
@@ -820,8 +820,10 @@ fn release_label(value: &str) -> bool {
 fn actionable_clauses<'a>(
     clauses: impl Iterator<Item = &'a str> + Clone,
     releases: &std::collections::HashSet<String>,
+    interfaces: &BTreeMap<String, usize>,
 ) -> impl Iterator<Item = (&'a str, bool)> {
     let mut explicit_only = false;
+    let mut prerequisites = std::collections::HashSet::new();
     let mut excluded = std::collections::HashSet::new();
     let mut global = false;
     let separator = |c: char| !c.is_alphanumeric() && c != '-';
@@ -841,10 +843,28 @@ fn actionable_clauses<'a>(
             if let Some(task) = task_object(subject) {
                 excluded.insert(task);
             } else if depends_on_instruction(&words) {
-                // A condition may refer to a prerequisite, but isn't itself
-                // evidence of one. Require a directive to the reader or
-                // their automation, not an inferred installation action.
+                // Match a named prerequisite by identity, or resolve a
+                // reference like "this flag" by interface type. A file
+                // operation does not supply a flag merely because it also
+                // has a concrete operand.
                 explicit_only = true;
+                let named = words.iter().copied().filter(|word| inline_operand(word));
+                if named.clone().next().is_some() {
+                    prerequisites.extend(named.map(str::to_owned));
+                } else if !words.contains(&"default") {
+                    for (value, id) in interfaces {
+                        let kind = if value.starts_with('-') {
+                            &["flag", "option", "argument"][..]
+                        } else if value.starts_with("winter ") {
+                            &["command"][..]
+                        } else {
+                            &["file", "configuration"][..]
+                        };
+                        if words.iter().any(|word| kind.contains(word)) {
+                            prerequisites.insert(format!("codeid{id}"));
+                        }
+                    }
+                }
             } else {
                 global = true;
             }
@@ -873,7 +893,12 @@ fn actionable_clauses<'a>(
         .filter(move |clause| {
             !global && !clause.split(separator).any(|word| excluded.contains(word))
         })
-        .map(move |clause| (clause, explicit_only))
+        .map(move |clause| {
+            let linked = clause
+                .split(separator)
+                .any(|word| prerequisites.contains(word));
+            (clause, explicit_only && !linked)
+        })
 }
 
 fn depends_on_instruction(words: &[&str]) -> bool {
@@ -885,7 +910,14 @@ fn depends_on_instruction(words: &[&str]) -> bool {
                     inline_operand(term)
                         || matches!(
                             *term,
-                            "flag" | "option" | "command" | "argument" | "step" | "you"
+                            "flag"
+                                | "option"
+                                | "command"
+                                | "argument"
+                                | "step"
+                                | "you"
+                                | "file"
+                                | "configuration"
                         )
                 })
             }
@@ -2049,6 +2081,22 @@ mod tests {
                 ),
                 (
                     "Deployment scripts must pass `--new`. Upgrading with this flag is automatic.",
+                    true,
+                ),
+                (
+                    "Existing installations must pass `--new`. Upgrading with this flag is automatic.",
+                    true,
+                ),
+                (
+                    "Existing installations must use --new. Upgrading with `--new` is automatic.",
+                    true,
+                ),
+                (
+                    "Existing installations must pass `--old`. Upgrading with `--new` is automatic.",
+                    false,
+                ),
+                (
+                    "Existing installations must run `winter upgrade`. Upgrading with this command is automatic.",
                     true,
                 ),
                 ("Existing installations must use `--new`.", true),
