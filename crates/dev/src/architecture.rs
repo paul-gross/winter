@@ -1171,12 +1171,15 @@ pub fn matrix_manual_methods(text: &str) -> Vec<(String, String)> {
 }
 
 /// Whether `command` is one a contributor document may tell a reader to run: a gate command, the bless command
-/// without arguments, the release check of one tag, `cargo scenarios` with or without one filter, or a
+/// without arguments, the release check or verification of one tag, `cargo scenarios` with or without one filter, or a
 /// `cargo test -p` call that names a workspace package.
 fn is_documented_command(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
     DOCUMENTED_COMMANDS.contains(&words.join(" ").as_str())
-        || matches!(words.as_slice(), ["cargo", "dev", "release", "check", _])
+        || matches!(
+            words.as_slice(),
+            ["cargo", "dev", "release", "check" | "verify", _]
+        )
         || matches!(words.as_slice(), ["cargo", "scenarios", filter] if !filter.starts_with('-'))
         || matches!(words.as_slice(), ["cargo", "test", "-p", package, ..] if MEMBERS.contains(package))
 }
@@ -2718,6 +2721,7 @@ Runs in a scratch copy of the checkout.
             "cargo dev notices",
             "cargo dev notices check",
             "cargo dev release check v0.1.0-rc.1",
+            "cargo dev release verify v0.1.0-rc.1",
             "./scripts/bootstrap-tools.sh",
             "cargo dev bless",
             "cargo scenarios",

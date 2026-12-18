@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
@@ -48,6 +48,14 @@ highest verified candidate passes, with rc.10 above rc.9. An older candidate's s
 a failure of the latest. Missing, unfinished, failed or mismatched evidence fails, including a fork's success for the
 same tag and commit, and so does a failed run lookup. A changed dependency, note, file mode, manifest comment or source
 file, and a stale lockfile, each fail.
+
+`workspace:architecture` runs the published release check on scratch checkouts with a stand-in `curl` serving local files
+and a stand-in `gh` answering the asset list and the attestations. Complete official and fork releases yield the digest
+of each target's archive. A missing, extra or unfinished upload, an incomplete or failed asset lookup, a manifest that
+omits an upload, a failed download, a digest that differs in either checksum source or the formula and a formula URL
+outside the release each fail under their own name. So does an asset with no attestation, or with one for another
+repository, commit, tag, workflow or run on the same bytes. Every failure leaves stdout empty, and every case asserts
+that the stand-ins got only reads of the event repository.
 
 `workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
 `winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
