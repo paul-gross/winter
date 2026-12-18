@@ -895,6 +895,8 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
             && matches!(
                 object[head - 1],
                 "straight"
+                    | "and"
+                    | "or"
                     | "right"
                     | "back"
                     | "forward"
@@ -915,6 +917,11 @@ fn exempt_task<'a>(words: &[&'a str]) -> Option<&'a str> {
         }
         if head > 0 {
             &object[..head]
+        } else if object[path..].contains(&"version") {
+            // The transfer itself is exempt. Once a version endpoint is
+            // identified, trailing details about the method or environment
+            // cannot turn it into a task on a different object.
+            return None;
         } else {
             &object[path..]
         }
@@ -1945,6 +1952,22 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move from v1 to v2 using default settings.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to move safely and directly from v1 to v2.",
+                    false,
+                ),
+                (
+                    "Existing installations must delete `cache.json`. No user action is required to switch to v2 via the installer.",
+                    false,
+                ),
+                (
+                    "Pass `--new`. No user action is required to move the cache safely and directly from v1 to v2 using default settings.",
+                    true,
+                ),
                 (
                     "Existing installations must delete `cache.json`. No user action is required to move straight from v1 to v2.",
                     false,
