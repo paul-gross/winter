@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs the pinned release tools into .tools/bin: cargo-about, which `cargo dev notices` runs.
+# Installs the pinned release tools into .tools/bin: cargo-about, which `cargo dev notices` runs, and cargo-dist
+# (as `dist`), which `cargo dev dist` runs.
 # Each prebuilt download is checked against the digest dev-tools.env pins before it is unpacked or run.
 # Requires network access. Writes only .tools/ inside the repository. The gates never need it.
 set -euo pipefail
@@ -12,7 +13,7 @@ die() {
 	exit 1
 }
 
-for tool in curl tar; do
+for tool in curl tar xz; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing prerequisite '$tool'"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -25,7 +26,9 @@ fi
 
 # Pins: parsed, never sourced.
 keys=(CARGO_ABOUT_VERSION CARGO_ABOUT_SHA256_X86_64_UNKNOWN_LINUX_MUSL CARGO_ABOUT_SHA256_AARCH64_UNKNOWN_LINUX_MUSL
-	CARGO_ABOUT_SHA256_X86_64_APPLE_DARWIN CARGO_ABOUT_SHA256_AARCH64_APPLE_DARWIN)
+	CARGO_ABOUT_SHA256_X86_64_APPLE_DARWIN CARGO_ABOUT_SHA256_AARCH64_APPLE_DARWIN
+	CARGO_DIST_VERSION CARGO_DIST_SHA256_X86_64_UNKNOWN_LINUX_MUSL CARGO_DIST_SHA256_AARCH64_UNKNOWN_LINUX_MUSL
+	CARGO_DIST_SHA256_X86_64_APPLE_DARWIN CARGO_DIST_SHA256_AARCH64_APPLE_DARWIN)
 for key in "${keys[@]}"; do printf -v "$key" '%s' ""; done
 while IFS= read -r line || [[ -n "$line" ]]; do
 	[[ "$line" =~ ^[A-Z0-9_]+=[^[:space:]]+$ ]] || die "dev-tools.env: invalid line: $line"
@@ -47,34 +50,50 @@ arm64 | aarch64) arch=aarch64 ;;
 esac
 target="$arch-$os"
 
-version="$CARGO_ABOUT_VERSION"
-[[ -n "$version" ]] || die "dev-tools.env: missing key: CARGO_ABOUT_VERSION"
-digest_key="CARGO_ABOUT_SHA256_$(tr 'a-z-' 'A-Z_' <<<"$target")"
-digest="${!digest_key:-}"
-[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "dev-tools.env: missing or malformed key: $digest_key"
-
 tools="$repo/.tools"
-installed="$tools/bin/cargo-about"
-# Reuse only a binary whose bytes this script verified: the digest of its archive is recorded beside it.
-if [[ -x "$installed" && "$(cat "$installed.sha256" 2>/dev/null || true)" == "$digest" ]]; then
-	echo "reusing cargo-about $version"
-	exit 0
-fi
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-release="cargo-about-$version-$target"
-archive="$release.tar.gz"
-curl -fsSL -o "$work/$archive" \
-	"https://github.com/EmbarkStudios/cargo-about/releases/download/$version/$archive"
-(cd "$work" && printf '%s  %s\n' "$digest" "$archive" | "${sha_check[@]}") ||
-	die "checksum mismatch for $archive: expected $digest from dev-tools.env"
-tar -xzf "$work/$archive" -C "$work" "$release/cargo-about"
+# install_tool <name> <pin prefix> <binary name> <archive> <url> <path of the binary inside the archive> <expected --version output>
+# Reuses only a binary whose bytes this script verified: the digest of its archive is recorded beside it.
+install_tool() {
+	local name="$1" prefix="$2" binary="$3" archive="$4" url="$5" member="$6" banner="$7"
+	local version_key="${prefix}_VERSION" version digest_key digest installed work
+	version="${!version_key}"
+	[[ -n "$version" ]] || die "dev-tools.env: missing key: $version_key"
+	digest_key="${prefix}_SHA256_$(tr 'a-z-' 'A-Z_' <<<"$target")"
+	digest="${!digest_key:-}"
+	[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "dev-tools.env: missing or malformed key: $digest_key"
 
-mkdir -p "$tools/bin"
-rm -f "$installed.sha256"
-install -m 0755 "$work/$release/cargo-about" "$installed"
-[[ "$("$installed" --version)" == "cargo-about $version" ]] ||
-	die "installed cargo-about does not report $version"
-printf '%s\n' "$digest" >"$installed.sha256"
-echo "installed cargo-about $version (checksum verified)"
+	installed="$tools/bin/$binary"
+	if [[ -x "$installed" && "$(cat "$installed.sha256" 2>/dev/null || true)" == "$digest" ]]; then
+		echo "reusing $name $version"
+		return 0
+	fi
+
+	work="$(mktemp -d)"
+	curl -fsSL -o "$work/$archive" "$url"
+	(cd "$work" && printf '%s  %s\n' "$digest" "$archive" | "${sha_check[@]}") ||
+		{
+			rm -rf "$work"
+			die "checksum mismatch for $archive: expected $digest from dev-tools.env"
+		}
+	tar -xf "$work/$archive" -C "$work" "$member"
+
+	mkdir -p "$tools/bin"
+	rm -f "$installed.sha256"
+	install -m 0755 "$work/$member" "$installed"
+	rm -rf "$work"
+	[[ "$("$installed" --version)" == "$banner" ]] ||
+		die "installed $name does not report $version"
+	printf '%s\n' "$digest" >"$installed.sha256"
+	echo "installed $name $version (checksum verified)"
+}
+
+about="cargo-about-$CARGO_ABOUT_VERSION-$target"
+install_tool cargo-about CARGO_ABOUT cargo-about "$about.tar.gz" \
+	"https://github.com/EmbarkStudios/cargo-about/releases/download/$CARGO_ABOUT_VERSION/$about.tar.gz" \
+	"$about/cargo-about" "cargo-about $CARGO_ABOUT_VERSION"
+
+dist="cargo-dist-$target"
+install_tool cargo-dist CARGO_DIST dist "$dist.tar.xz" \
+	"https://github.com/axodotdev/cargo-dist/releases/download/v$CARGO_DIST_VERSION/$dist.tar.xz" \
+	"$dist/dist" "cargo-dist $CARGO_DIST_VERSION"

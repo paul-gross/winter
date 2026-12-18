@@ -44,3 +44,20 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+
+  # The distribution job: the pinned cargo-dist plans the release assets of a candidate and a stable version,
+  # then builds the native archive and checks its files. musl-tools supplies the C compiler of the musl build.
+  # It writes nothing back and holds no secret.
+  dist:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install          # reads rust-toolchain.toml
+      - run: sudo apt-get install --yes --no-install-recommends musl-tools
+      - run: cargo fetch --locked
+      - run: ./scripts/bootstrap-tools.sh       # checksum-verified against dev-tools.env
+      - run: cargo dev dist check
+      - run: cargo dev dist build

@@ -14,8 +14,10 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the distribution configuration against the tool pin and the notices targets. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
+| `workspace:dist-plan`         | `cargo dev dist check`                           | The pinned cargo-dist plans exactly the expected assets for a candidate and a stable version of the current version. |
+| `workspace:dist-build`        | `cargo dev dist build`                           | The host's native archive holds exactly the expected files, and the global assets exist in `target/distrib/`.    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
 | `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
@@ -73,13 +75,27 @@ repository that may not publish each fail. The rendered shell blocks are then ru
 `winter` of each generation, whose upstream also has the candidate. A failed install or one that reports another
 repository never launches, and a missing rehearsal entry fails with no fetch. No test edits a real release.
 
+`workspace:architecture` also runs `scripts/bootstrap-tools.sh` against local archives for both tools: for each, a wrong
+digest is rejected before unpacking or running, a pinned digest installs, and a rerun reuses it. The dist commands run
+against a stand-in `dist` in a scratch checkout: each plan rule (missing, extra or source asset, auxiliary package,
+wrong prerelease flag) and each archive rule (missing, extra or altered file, symlink, non-executable binary, missing
+tool or compiler) rejects its fault, and the checkout is left unchanged. The configuration test pins the cargo-dist
+version to the pin, the targets to `about.toml`, the forced `15.0` deployment target, and the signing argument to
+x86_64 macOS alone.
+
+`workspace:dist-plan` and `workspace:dist-build` need the bootstrapped tools and are not gate steps. `dist-build` also
+needs `musl-gcc` on Linux; where it is absent, run the command in an `ubuntu:24.04` container with `musl-tools`,
+`ca-certificates` and `xz-utils` installed, the checkout mounted writable, and the host's Rust toolchain and Cargo home
+mounted read-only. The ARM64 Linux and both macOS builds run only on their own hosts; the plan and configuration checks
+cover them until the release workflow's package smoke runs each archive on its own runner.
+
 A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
 what no test can reach: watching the binary run against real programs and a real terminal.
 
 ## Manual testing
 
 Every manual method but `workspace:manual-gates`, which runs the gates in a scratch copy of the checkout, drives the
-built binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
+built or packaged binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
 run; the setup of `workspace:manual` is the baseline the others build on.
 
 ### `workspace:manual`
@@ -241,6 +257,17 @@ Keep the scratch path short: the daemon's socket path must fit in 107 bytes.
 behave as the topic says, a killed daemon is recovered on the next command, and no daemon or service process remains
 after `down`.
 
+### `workspace:manual-dist`
+
+Use the packaged executable by hand. Use it when changing what the release archive holds or how `cargo dev dist build`
+checks it. No test runs a packaged binary.
+
+**Setup.** Run `cargo dev dist build`, then extract the archive from `target/distrib/` into the scratch workspace of `workspace:manual`.
+Run the extracted binary by its path from there, never installed and never on `PATH`.
+
+**Success.** `winter-workspace --version` prints the package version, `--help` lists `context`, and `context --json`
+returns the root topic; the extracted tree holds no provider or context files. Remove the scratch directory when done.
+
 ### `workspace:manual-gates`
 
 Inject failures into a checkout that has no release tools and watch the gates report them. Use it when changing the
@@ -254,6 +281,10 @@ step the gate runs: a misformatted line, a Clippy warning, and a failing `#[test
 **Success.** `cargo dev gate slice` in the copy runs every step, prints `gate slice: failed: fmt, clippy, test` last on
 stderr and exits 1, and no output names `cargo-about` or `.tools`. With the injected failures removed it prints `gate
 slice: ok`.
+
+In the same copy, `cargo dev dist check` fails and points to `./scripts/bootstrap-tools.sh`; after the bootstrap it
+passes; with one pinned digest altered the bootstrap refuses and installs nothing for that tool. Git status shows only
+the injected edits.
 
 Also exercise each fault separately in the scratch copy. Restore the source between cases. A mis-indented line,
 an unused binding, `let _x = 1u8.clone();` and a unit test with `assert_eq!(std::process::id(), 0);` each yield

@@ -2,6 +2,7 @@
 
 pub mod architecture;
 pub mod bless;
+pub mod dist;
 mod fmt;
 mod gate;
 mod git;
@@ -18,7 +19,7 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev release body <tag> | cargo dev bless <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev release body <tag> | cargo dev dist check | cargo dev dist build | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
 pub(crate) const SCENARIOS: &str = "scenarios";
@@ -26,7 +27,7 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 /// Runs the driver command that `args` names and returns the process exit code.
 ///
 /// `env` looks up one variable of the driver's environment and `root` is the repository root. The commands
-/// are `gate slice`, `gate full`, `fmt`, `notices`, and `notices check`; each answers 0 when every step it ran passed and 1 otherwise.
+/// are `gate slice`, `gate full`, `fmt`, `notices`, `notices check`, `dist check`, and `dist build`; each answers 0 when every step it ran passed and 1 otherwise.
 /// `notices` rewrites `THIRD-PARTY-NOTICES.md` and `notices check` checks it, as [`notices`] describes.
 /// `bless`, with the arguments after it, is [`bless::run`] over the scenarios of the repository.
 /// `notes check` returns 1 for invalid change notes and 0 otherwise. `notes owed <base> <head>` returns 1 for
@@ -91,6 +92,8 @@ fn main_to(
         [Some("release"), Some("check"), Some(tag)] => Command::ReleaseCheck(tag),
         [Some("release"), Some("verify"), Some(tag)] => Command::ReleaseVerify(tag),
         [Some("release"), Some("body"), Some(tag)] => Command::ReleaseBody(tag),
+        [Some("dist"), Some("check")] => Command::DistCheck,
+        [Some("dist"), Some("build")] => Command::DistBuild,
         _ => {
             let _ = writeln!(err, "{USAGE}");
             return 2;
@@ -145,6 +148,32 @@ fn main_to(
             release::verify(tag, &cargo, env, root, &mut std::io::stdout(), err)
         }
         Command::ReleaseBody(tag) => release::body(tag, &cargo, env, root, err),
+        Command::DistCheck => report("dist check", dist::check(root, STEP_DEADLINE, err), err),
+        Command::DistBuild => {
+            let target = match dist::host_target(std::env::consts::OS, std::env::consts::ARCH) {
+                Ok(target) => target,
+                Err(e) => return report("dist build", vec![e], err),
+            };
+            report(
+                "dist build",
+                dist::build(root, target, env, STEP_DEADLINE, err),
+                err,
+            )
+        }
+    }
+}
+
+/// Writes each of `errors` and the closing `<command>: ok` or `<command>: failed` line; answers the exit code.
+fn report(command: &str, errors: Vec<String>, err: &mut dyn Write) -> u8 {
+    for e in &errors {
+        let _ = writeln!(err, "{command}: {e}");
+    }
+    if errors.is_empty() {
+        let _ = writeln!(err, "{command}: ok");
+        0
+    } else {
+        let _ = writeln!(err, "{command}: failed");
+        1
     }
 }
 
@@ -156,6 +185,8 @@ enum Command<'a> {
     ReleaseCheck(&'a str),
     ReleaseVerify(&'a str),
     ReleaseBody(&'a str),
+    DistCheck,
+    DistBuild,
 }
 
 /// Scratch directories for the driver's unit tests.
@@ -224,6 +255,9 @@ mod tests {
             &["release", "verify", "v0.1.0", "more"],
             &["release", "body"],
             &["release", "body", "v0.1.0", "more"],
+            &["dist"],
+            &["dist", "check", "more"],
+            &["dist", "publish"],
             &["blessed"],
         ] {
             let mut err = Vec::new();
@@ -248,6 +282,8 @@ mod tests {
             &["release", "check", "v0.1.0"],
             &["release", "verify", "v0.1.0"],
             &["release", "body", "v0.1.0"],
+            &["dist", "check"],
+            &["dist", "build"],
         ] {
             let mut err = Vec::new();
 

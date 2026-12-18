@@ -62,24 +62,34 @@ pub fn render_step(tool: &Path, root: &Path, manifest: &Path, out: &Path) -> Ste
 
 /// The installed renderer, once its recorded archive digest is one `dev-tools.env` pins.
 fn tool(root: &Path) -> Result<PathBuf, String> {
-    let tool = root.join(TOOL);
-    if !tool.is_file() {
-        return Err(format!("{TOOL} is not installed; {BOOTSTRAP}"));
+    pinned_tool(root, TOOL, TOOL_DIGEST, "CARGO_ABOUT_SHA256_")
+}
+
+/// The tool installed at `tool` under `root`, once the digest recorded in `digest_file` is one of the
+/// `dev-tools.env` pins whose key starts with `pin_prefix`. The rule that tells the pinned tool from a stale one.
+pub(crate) fn pinned_tool(
+    root: &Path,
+    tool: &str,
+    digest_file: &str,
+    pin_prefix: &str,
+) -> Result<PathBuf, String> {
+    let path = root.join(tool);
+    if !path.is_file() {
+        return Err(format!("{tool} is not installed; {BOOTSTRAP}"));
     }
     let pins =
         fs::read_to_string(root.join(PINS)).map_err(|e| format!("cannot read {PINS}: {e}"))?;
-    let recorded = fs::read_to_string(root.join(TOOL_DIGEST)).unwrap_or_default();
+    let recorded = fs::read_to_string(root.join(digest_file)).unwrap_or_default();
     let pinned = pins.lines().any(|line| {
-        line.split_once('=').is_some_and(|(key, digest)| {
-            key.starts_with("CARGO_ABOUT_SHA256_") && digest == recorded.trim()
-        })
+        line.split_once('=')
+            .is_some_and(|(key, digest)| key.starts_with(pin_prefix) && digest == recorded.trim())
     });
     if !pinned {
         return Err(format!(
-            "{TOOL} is not the version {PINS} pins; {BOOTSTRAP}"
+            "{tool} is not the version {PINS} pins; {BOOTSTRAP}"
         ));
     }
-    Ok(tool)
+    Ok(path)
 }
 
 /// Runs `step`, failing with a line that names `what` unless it passes.

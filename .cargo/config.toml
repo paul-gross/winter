@@ -1,3 +1,10 @@
 [alias]
 dev = "run --quiet --locked --offline -p winter-workspace-dev --"
 scenarios = "test --locked --offline -p winter-workspace --features scenarios --test scenarios --"
+
+# Release builds. The deployment target is forced so the environment cannot lower it. The musl C compiler is
+# unforced, so a caller's own `CC_<target>` wins; `musl-gcc` is needed only to build for the musl targets.
+[env]
+MACOSX_DEPLOYMENT_TARGET = { value = "15.0", force = true }
+CC_x86_64_unknown_linux_musl = "musl-gcc"
+CC_aarch64_unknown_linux_musl = "musl-gcc"

@@ -1,0 +1,18 @@
+# cargo-dist's distribution configuration for the Workspace release assets.
+# Workflow settings (`ci`, job lists, runners, prerelease publishing) are absent on purpose: the release workflow
+# owns them and adds them together with the generated `release.yml`. Until then `dist plan` and `dist build` run
+# locally, and the Homebrew publish job being disabled is expected.
+
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.33.1"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+installers = ["homebrew"]
+tap = "c5xlabs/homebrew-tap"
+formula = "winter-workspace"
+source-tarball = false
+# The Homebrew installer cannot be planned without a host for the assets.
+hosting = ["github"]
+include = ["component.toml", "THIRD-PARTY-NOTICES.md"]

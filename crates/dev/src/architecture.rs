@@ -171,8 +171,9 @@ const TOPIC_FILE_EXTRA_NAMES: [&str; 2] = ["std::fs", "std::env"];
 
 /// The values of the workflow's `run:` lines, in order: the gate job, which needs no release tool, then the
 /// notices job, which bootstraps the pinned renderer and checks the notices with it, then the pull-request job
-/// that judges the range.
-const WORKFLOW_RUNS: [&str; 11] = [
+/// that judges the range, then the dist job, which bootstraps the pinned distribution tool, plans the assets and
+/// builds the native archive.
+const WORKFLOW_RUNS: [&str; 17] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev gate full",
@@ -184,10 +185,17 @@ const WORKFLOW_RUNS: [&str; 11] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev notes owed \"$BASE\" \"$HEAD\"",
+    "rustup toolchain install",
+    "sudo apt-get install --yes --no-install-recommends musl-tools",
+    "cargo fetch --locked",
+    "./scripts/bootstrap-tools.sh",
+    "cargo dev dist check",
+    "cargo dev dist build",
 ];
 
 /// The values of the workflow's `uses:` lines, in order: the checkout action of each job, at a full commit id.
-const WORKFLOW_USES: [&str; 3] = [
+const WORKFLOW_USES: [&str; 4] = [
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -207,13 +215,15 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 10] = [
+const DOCUMENTED_COMMANDS: [&str; 12] = [
     "cargo dev gate slice",
     "cargo dev gate full",
     "cargo dev notes check",
     "cargo dev fmt",
     "cargo dev notices",
     "cargo dev notices check",
+    "cargo dev dist check",
+    "cargo dev dist build",
     "./scripts/bootstrap-tools.sh",
     "cargo dev bless",
     "cargo scenarios",
@@ -1375,6 +1385,18 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+  dist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: sudo apt-get install --yes --no-install-recommends musl-tools
+      - run: cargo fetch --locked
+      - run: ./scripts/bootstrap-tools.sh
+      - run: cargo dev dist check
+      - run: cargo dev dist build
 ";
 
     #[test]
@@ -2248,14 +2270,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
             violations,
             [Violation::WorkflowLine {
                 key: "run:",
-                line: 36,
+                line: 48,
                 found: "cargo publish".to_owned(),
                 expected: None,
             }]
         );
         assert_eq!(
             rendered(&violations),
-            ["workflow line 36: `run: cargo publish` where no further `run:` line is expected"]
+            ["workflow line 48: `run: cargo publish` where no further `run:` line is expected"]
         );
     }
 
@@ -2263,10 +2285,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
     fn a_changed_and_a_missing_run_line_are_named() {
         let text = WORKFLOW
             .replace("cargo dev gate full", "cargo dev gate slice")
-            .replace(
-                "      - run: cargo dev notes owed \"$BASE\" \"$HEAD\"\n",
-                "",
-            );
+            .replace("      - run: cargo dev dist build\n", "");
 
         assert_eq!(
             workflow_lines(&text, "run:", &WORKFLOW_RUNS),
@@ -2279,7 +2298,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
                 },
                 Violation::MissingWorkflowLine {
                     key: "run:",
-                    expected: "cargo dev notes owed \"$BASE\" \"$HEAD\"",
+                    expected: "cargo dev dist build",
                 },
             ]
         );
@@ -2315,7 +2334,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
             workflow(&text),
             [Violation::WorkflowLine {
                 key: "uses:",
-                line: 36,
+                line: 48,
                 found: "actions/cache@v5".to_owned(),
                 expected: None,
             }]
