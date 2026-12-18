@@ -6,6 +6,10 @@ thread, signal, socket, and terminal the library is not allowed to touch. The li
 
 ## What belongs where
 
+`crates/cli/build.rs` does one thing: it passes the ad-hoc signing link argument for `x86_64-apple-darwin`. It sits in the
+build script, not in config `rustflags`, because the release tool sets `RUSTFLAGS`, which replaces them. It names no
+stream, reads no file besides Cargo's own variables, and sets no other output.
+
 Outside their test modules:
 
 - `main.rs` alone names the process streams, reads the process environment, reads the password database (for a named

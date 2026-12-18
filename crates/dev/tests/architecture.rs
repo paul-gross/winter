@@ -201,8 +201,78 @@ fn pushes_run_read_only_gates_notes_and_notices_and_pull_requests_also_the_range
             "        env:",
             "          BASE: ${{ github.event.pull_request.base.sha }}",
             "          HEAD: ${{ github.event.pull_request.head.sha }}",
+            "  dist:",
+            "    runs-on: ubuntu-24.04",
+            "    timeout-minutes: 60",
+            "    steps:",
+            "        with:",
+            "          persist-credentials: false",
         ]
     );
+}
+
+/// The `KEY=value` lines of `dev-tools.env`.
+fn pins() -> Vec<(String, String)> {
+    read("dev-tools.env")
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_distribution_configuration_matches_the_pin_the_targets_and_the_build_settings() {
+    let config: toml::Table = read("dist-workspace.toml").parse().unwrap();
+    let dist = config["dist"].as_table().unwrap();
+    let pinned = pins()
+        .into_iter()
+        .find(|(k, _)| k == "CARGO_DIST_VERSION")
+        .map(|(_, v)| v);
+    assert_eq!(
+        dist["cargo-dist-version"].as_str().map(str::to_owned),
+        pinned
+    );
+
+    let list = |value: &toml::Value| -> Vec<String> {
+        let mut names: Vec<String> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let about: toml::Table = read("about.toml").parse().unwrap();
+    assert_eq!(list(&dist["targets"]), list(&about["targets"]));
+    assert_eq!(dist["source-tarball"].as_bool(), Some(false));
+    for key in ["ci", "pr-run-mode", "publish-prereleases", "publish-jobs"] {
+        assert!(
+            !dist.contains_key(key),
+            "{key} belongs to the release workflow"
+        );
+    }
+
+    for target in list(&dist["targets"]) {
+        let key = format!(
+            "CARGO_DIST_SHA256_{}",
+            target.to_uppercase().replace('-', "_")
+        );
+        let digest = pins().into_iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+        assert!(
+            digest.is_some_and(|d| d.len() == 64),
+            "dev-tools.env pins no digest for {target}"
+        );
+    }
+
+    let cargo: toml::Table = read(".cargo/config.toml").parse().unwrap();
+    let deployment = cargo["env"]["MACOSX_DEPLOYMENT_TARGET"].as_table().unwrap();
+    assert_eq!(deployment["value"].as_str(), Some("15.0"));
+    assert_eq!(deployment["force"].as_bool(), Some(true));
+
+    let build = read("crates/cli/build.rs");
+    assert_eq!(build.matches("-Wl,-adhoc_codesign").count(), 1);
+    assert!(build.contains("if target == \"x86_64-apple-darwin\" {"));
 }
 
 #[test]
@@ -302,6 +372,8 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
             "workspace:executable-test",
             "workspace:architecture",
             "workspace:notes",
+            "workspace:dist-plan",
+            "workspace:dist-build",
             "workspace:slice-gate",
             "workspace:full-gate",
             "workspace:scenario",

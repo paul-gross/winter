@@ -7,7 +7,8 @@ repository root.
 
 `rust-toolchain.toml` pins one Rust release with rustfmt and Clippy; `rustup toolchain install` in the checkout installs
 it. The build also needs a C compiler, such as `gcc`, because the trace exporter's TLS stack builds `aws-lc-sys` from C
-and assembly sources. The gates need Git 2.45 or newer: some `env reset` tests use `--no-lazy-fetch` and reftable
+and assembly sources. A release build for a musl target, which `cargo dev dist build` runs on Linux, compiles that C code
+with `musl-gcc` instead (`musl-tools` on Debian and Ubuntu); the gates and `cargo dev dist check` do not need it. The gates need Git 2.45 or newer: some `env reset` tests use `--no-lazy-fetch` and reftable
 repositories.
 
 Fetch the dependencies once per checkout, and again whenever `Cargo.lock` changes:
@@ -42,7 +43,7 @@ steps in order, each as one Cargo process:
 Every step runs even when an earlier one failed, so one run reports everything that is wrong. A step that runs past 15
 minutes has its process group killed and fails. A gate changes no tracked file and uses no network. CI,
 `.github/workflows/check.yml`, runs the bootstrap, full gate and read-only [change note check](../../changes/README.md)
-on pushes and pull requests. A separate job runs the [notices check](#third-party-notices). A pull-request-only job runs
+on pushes and pull requests. A separate job runs the [notices check](#third-party-notices), and another the [release assets](#release-assets). A pull-request-only job runs
 `cargo dev notes owed "$BASE" "$HEAD"` over the full history; a push has no range, so it validates the tree alone. To
 check notes locally:
 
@@ -98,16 +99,18 @@ target: normal dependencies of the binary's default features, without workspace 
 tools. `about.toml` selects that graph and the license families it accepts; `about.hbs` is the template. The file is
 generated; never edit it by hand, and `dprint` and `rumdl` skip it.
 
-The renderer is a pinned `cargo-about`, which the gates never need. Install it once per checkout, and again whenever
-`dev-tools.env` changes:
+The renderer is a pinned `cargo-about`, which the gates never need. The release tools are this one and the pinned
+`cargo-dist`, installed as `.tools/bin/dist`; one bootstrap installs both, once per checkout, and again whenever
+`dev-tools.env` changes. It needs `curl`, `tar` and `xz`:
 
 ```bash
 ./scripts/bootstrap-tools.sh
 ```
 
-It downloads the prebuilt release for the host into `.tools/bin` and checks the archive against the SHA-256 digest
-`dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. To change
-the pin, update the version and every target's digest together.
+It downloads each prebuilt release for the host into `.tools/bin` and checks the archive against the SHA-256 digest
+`dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. It is the only step
+here that uses the network. To change a pin, update that tool's version and every target's digest together; for
+`cargo-dist`, also set `cargo-dist-version` in `dist-workspace.toml` to the same version.
 
 When a change touches `Cargo.lock`, `about.toml`, or `about.hbs`, rewrite the file and commit it:
 
@@ -211,10 +214,35 @@ and writes nothing when the instructions are already there. A failure is one lin
 | `instructions` | The page has neither a complete hint nor these instructions, as when a new cargo-dist words the hint differently. |
 | `write`        | GitHub refused the edit. Rerun the job.                                                                           |
 
+## Release assets
+
+`dist-workspace.toml` configures the pinned `cargo-dist` for the four release targets and the Homebrew formula. It sets
+no workflow, job or runner: the release workflow adds those with its generated file. `cargo-dist` warns that the Homebrew
+publish job is disabled; that is expected. The release build forces `MACOSX_DEPLOYMENT_TARGET` to 15.0 and compiles musl
+C code with `musl-gcc`, both through `.cargo/config.toml`; `crates/cli/build.rs` ad-hoc signs the x86_64 macOS
+executable, because `cargo-dist` sets `RUSTFLAGS`, which replaces any configured `rustflags`.
+
+```bash
+cargo dev dist check
+cargo dev dist build
+```
+
+`check` plans a candidate (`X.Y.Z-rc.1`) and a stable (`X.Y.Z`) version of the current version in a scratch copy of the
+manifests. It compiles nothing and leaves the checkout unchanged. It fails unless each plan lists exactly the four
+archives with their sidecars, `sha256.sum` and `winter-workspace.rb`, each archive lists its six files once, and the
+prerelease flag matches the tag. `build` builds the host's release target and leaves the archive, its sidecar,
+`sha256.sum`, the formula and `dist-manifest.json` in `target/distrib/`. It fails unless the archive has one root
+holding exactly the six regular files, an executable `winter-workspace`, and the other five byte-identical to the
+committed files. Each command ends with `<command>: ok` or `<command>: failed`, and fails with a pointer to the bootstrap
+when `cargo-dist` is missing or not the pinned one. CI's `dist` job installs `musl-tools`, bootstraps the tools and runs
+both commands, with read-only permissions and no secret.
+
 ## Running the built binary
 
 A build writes `target/debug/winter-workspace`, and a release build `target/release/winter-workspace`. Where and how it
-may be started is a standing rule of [AGENTS.md](../../AGENTS.md).
+may be started is a standing rule of [AGENTS.md](../../AGENTS.md). The packaged binary of `cargo dev dist build` is
+the same binary: it runs only from a disposable directory outside any real workspace, and release tests install only
+into the isolated CI tap or temporary launcher homes.
 
 ## Markdown
 
