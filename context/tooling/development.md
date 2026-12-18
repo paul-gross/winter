@@ -134,8 +134,9 @@ cargo dev release check v0.1.0-rc.1
 This decides whether a pushed tag may be released from the repository that received it.
 `.github/workflows/release-check-plan.yml` and `.github/workflows/release-check.yml` run it before any build and again
 before publication. It reads the push event from the variables GitHub Actions sets, so it fails outside a workflow. It also
-asks GitHub for the repository's releases through `gh`, which needs `GH_TOKEN`. Each failure is a line
-`release-check: <check>: <detail>`:
+asks GitHub for the repository's releases, and for a stable tag its release runs, through `gh`, which needs `GH_TOKEN`
+with `actions: read`. A stable tag also needs every tag and its history in the checkout, hence the workflows'
+`fetch-depth: 0`. Each failure is a line `release-check: <check>: <detail>`:
 
 | Check            | Requires                                                                                                                    |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -143,9 +144,20 @@ asks GitHub for the repository's releases through `gh`, which needs `GH_TOKEN`. 
 | `repository`     | `c5xlabs/winter-workspace` as a non-fork, or a candidate on a public fork; the package's repository URL names the same one. |
 | `version-agrees` | The workspace and every package have the tag's version.                                                                     |
 | `notes-present`  | `CHANGELOG.md` has a filled `## X.Y.Z` section and `changes/unreleased/` holds nothing.                                     |
-| `promotion`      | A candidate tag. Every stable tag fails until the check can prove which candidate it promotes.                              |
+| `promotion`      | Nothing of a candidate. A stable tag promotes its latest candidate, as below.                                               |
 | `not-published`  | The repository has no release of the tag, and GitHub answered the lookup.                                                   |
 | `required-jobs`  | `dist-workspace.toml` lists every release job and no `homebrew` job, which would write the live tap.                        |
+
+The latest candidate of `vX.Y.Z` is the `vX.Y.Z-rc.N` with the highest N among the official repository's tags and
+releases, even when it failed. `promotion` requires:
+
+- its release to be a published prerelease;
+- at least one `release.yml` run for its tag, and every such run to be a success at the commit the tag peels to;
+- the stable tree to equal its tree, modes included, except `[workspace.package]` `version` in `Cargo.toml` and the
+  versions of the workspace's own packages in `Cargo.lock`.
+
+When any of these fails, cut a new candidate. Only a failed lookup, or a candidate run still in progress, is worth a
+rerun.
 
 ## Running the built binary
 

@@ -34,9 +34,16 @@ with read-only permissions and no publishing credentials, and that only the pull
 `workspace:architecture` runs the release tag check, as each of the two release check workflows calls it, on scratch
 checkouts with fixture push events and a stand-in `gh` that records its calls. Candidates of the official non-fork and
 of a public fork pass, and only that repository's releases are read. The pre-transfer upstream, a private fork, a stable
-tag, a mismatched package URL and a missing or non-boolean repository flag each fail, and no rejected repository is
-asked for its releases. A malformed tag, mismatched version, pending or missing notes, existing release, failed lookup,
-missing job and live tap job each fail under their own name. No test reaches GitHub or runs the workflows there.
+tag on a fork, a mismatched package URL and a missing or non-boolean repository flag each fail, and no rejected
+repository is asked for its releases. A malformed tag, mismatched version, pending or missing notes, existing release,
+failed lookup, missing job and live tap job each fail under their own name. No test reaches GitHub or runs the workflows
+there.
+
+Stable tags run on tagged scratch git histories with fake release and run records. A version-only promotion of the
+highest verified candidate passes, with rc.10 above rc.9. An older candidate's success, or another run's, does not cover
+a failure of the latest. Missing, unfinished, failed or mismatched evidence fails, including a fork's success for the
+same tag and commit, and so does a failed run lookup. A changed dependency, note, file mode, manifest comment or source
+file, and a stale lockfile, each fail.
 
 `workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
 `winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
