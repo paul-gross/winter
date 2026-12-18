@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the distribution configuration against the tool pin and the notices targets. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the distribution configuration against the tool pin and the notices targets. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:dist-plan`         | `cargo dev dist check`                           | The pinned cargo-dist plans exactly the expected assets for a candidate and a stable version of the current version. |
 | `workspace:dist-build`        | `cargo dev dist build`                           | The host's native archive holds exactly the expected files, and the global assets exist in `target/distrib/`.    |
@@ -74,6 +74,16 @@ not write. A failed read or write, an unusable answer, a page with neither the h
 repository that may not publish each fail. The rendered shell blocks are then run, as written, with a recording stand-in
 `winter` of each generation, whose upstream also has the candidate. A failed install or one that reports another
 repository never launches, and a missing rehearsal entry fails with no fetch. No test edits a real release.
+
+`workspace:architecture` runs `scripts/release-formula.sh`, the formula check, against staged archives of the test's own
+and a recording stand-in `brew` that, like the real one, checks an archive's digest before unpacking it. A run outside
+GitHub Actions, a package already installed, a malformed tag, a formula of another tag, an upstream URL on a fork, a
+digest other than any target's staged file, and a missing, repeated or extra download are each refused before Homebrew is
+changed. An official and a fork candidate pass through install of the committed fixture, upgrade, help, version,
+uninstall and untap in that order, with only the formula's URLs rewritten and Homebrew's caches in the check's own homes.
+A failure of any step, a wrong version, and a version cache marker that is removed or joined by another file each fail
+under the step's name. The workflow reads the repository only, holds no credentials and runs each target on its native
+runner. No test runs Homebrew; only the release workflow does.
 
 `workspace:architecture` also runs `scripts/bootstrap-tools.sh` against local archives for both tools: for each, a wrong
 digest is rejected before unpacking or running, a pinned digest installs, and a rerun reuses it. The dist commands run

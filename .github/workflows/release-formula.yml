@@ -1,0 +1,53 @@
+name: release-formula
+# The generated release.yml calls this as a publish job, before the announcement. It proves this run's own formula and
+# archives in a throwaway Homebrew tap on each target's native runner. It reads the repository only and holds no tap
+# credentials.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release-formula:
+    name: release-formula (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Every target's archive, since the formula names them all and each digest is checked.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-build-*
+          path: ${{ runner.temp }}/staged
+          merge-multiple: true
+      # macOS runners ship Homebrew. Linux runners get it from its installer at a pinned commit.
+      - name: Install Homebrew
+        if: runner.os == 'Linux'
+        env:
+          NONINTERACTIVE: "1"
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/homebrew-install.sh" https://raw.githubusercontent.com/Homebrew/install/e09ddecb4d4f4a3e776c00c62e010276133d1eed/install.sh
+          /bin/bash "$RUNNER_TEMP/homebrew-install.sh"
+          echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - run: ./scripts/release-formula.sh "$RUNNER_TEMP/staged" "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
