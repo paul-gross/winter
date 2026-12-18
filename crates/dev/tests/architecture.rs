@@ -374,6 +374,7 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
             "workspace:notes",
             "workspace:dist-plan",
             "workspace:dist-build",
+            "workspace:dist-smoke",
             "workspace:slice-gate",
             "workspace:full-gate",
             "workspace:scenario",

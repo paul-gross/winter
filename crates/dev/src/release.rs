@@ -148,7 +148,7 @@ fn variable(env: Env, key: &str) -> Result<String, String> {
 }
 
 /// The version of a `vX.Y.Z` or `vX.Y.Z-rc.N` tag, N counting from 1.
-fn parse_tag(tag: &str) -> Option<Version> {
+pub(crate) fn parse_tag(tag: &str) -> Option<Version> {
     let version = Version::parse(tag.strip_prefix('v')?).ok()?;
     let candidate = version
         .pre

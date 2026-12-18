@@ -1,10 +1,10 @@
 //! Steps: the child processes a driver command runs, each in its own process group and bounded by a deadline.
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -72,34 +72,131 @@ pub(crate) fn run_step(step: &Step, deadline: Duration, err: &mut dyn Write) -> 
         }
     };
 
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Outcome::Passed,
-            Ok(Some(_)) => return Outcome::Failed,
-            Ok(None) => {}
-            Err(error) => {
-                let _ = writeln!(err, "{}: cannot wait for the step: {error}", step.name);
-                kill_group(&mut child);
-                return Outcome::Failed;
-            }
-        }
-        if INTERRUPTED.load(Ordering::SeqCst) {
-            kill_group(&mut child);
-            return Outcome::Interrupted;
-        }
-        if started.elapsed() >= deadline {
-            kill_group(&mut child);
+    match wait(&mut child, deadline) {
+        Waited::Exited(status) if status.success() => Outcome::Passed,
+        Waited::Exited(_) => Outcome::Failed,
+        Waited::Interrupted => Outcome::Interrupted,
+        Waited::TimedOut => {
             let _ = writeln!(
                 err,
                 "{}: killed after running for {} seconds",
                 step.name,
                 deadline.as_secs()
             );
-            return Outcome::Failed;
+            Outcome::Failed
+        }
+        Waited::Failed(error) => {
+            let _ = writeln!(err, "{}: cannot wait for the step: {error}", step.name);
+            Outcome::Failed
+        }
+    }
+}
+
+/// How waiting for a child ended. Every end but an exit has killed the child's process group.
+enum Waited {
+    Exited(ExitStatus),
+    TimedOut,
+    Interrupted,
+    Failed(std::io::Error),
+}
+
+/// Waits for `child`, the leader of its own process group, to exit, to `deadline`, or to an interrupt.
+fn wait(child: &mut Child, deadline: Duration) -> Waited {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Waited::Exited(status),
+            Ok(None) => {}
+            Err(error) => {
+                kill_group(child);
+                return Waited::Failed(error);
+            }
+        }
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            kill_group(child);
+            return Waited::Interrupted;
+        }
+        if started.elapsed() >= deadline {
+            kill_group(child);
+            return Waited::TimedOut;
         }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// What a finished captured child left.
+#[derive(Debug)]
+pub(crate) struct Captured {
+    pub success: bool,
+    /// How it ended, for a failure line: `exit status: 1`, for one.
+    pub status: String,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The most of each output stream [`run_captured`] keeps.
+const CAPTURE_LIMIT: u64 = 1 << 20;
+
+/// Runs `program` with `args` to its end, to `deadline`, or to an interrupt, in its own process group, with its
+/// output captured. The child reads no input. `env` of `Some` is the child's whole environment; `None` leaves it
+/// the driver's. `cwd` of `Some` is its working directory. The error says why it did not finish: it could not
+/// start, outran the deadline, or was interrupted.
+pub(crate) fn run_captured(
+    program: &Path,
+    args: &[OsString],
+    env: Option<&[(OsString, OsString)]>,
+    cwd: Option<&Path>,
+    deadline: Duration,
+) -> Result<Captured, String> {
+    let name = program.display();
+    let sink =
+        || tempfile::tempfile().map_err(|e| format!("cannot capture the output of {name}: {e}"));
+    let (out, err) = (sink()?, sink()?);
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(
+            out.try_clone()
+                .map_err(|e| format!("cannot capture {name}: {e}"))?,
+        )
+        .stderr(
+            err.try_clone()
+                .map_err(|e| format!("cannot capture {name}: {e}"))?,
+        )
+        .process_group(0);
+    if let Some(env) = env {
+        command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    }
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start {name}: {e}"))?;
+    let status = match wait(&mut child, deadline) {
+        Waited::Exited(status) => status,
+        Waited::TimedOut => {
+            return Err(format!(
+                "{name} was killed after running for {} seconds",
+                deadline.as_secs()
+            ));
+        }
+        Waited::Interrupted => return Err(format!("{name} was interrupted")),
+        Waited::Failed(e) => return Err(format!("cannot wait for {name}: {e}")),
+    };
+    let read = |mut file: std::fs::File| {
+        let mut bytes = Vec::new();
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = file.take(CAPTURE_LIMIT).read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok(Captured {
+        success: status.success(),
+        status: status.to_string(),
+        stdout: read(out),
+        stderr: read(err),
+    })
 }
 
 /// Kills every process of the group `child` leads, then reaps `child`.
@@ -266,5 +363,41 @@ mod tests {
             std::thread::sleep(POLL_INTERVAL);
         }
         assert!(!group_is_alive(group));
+    }
+
+    #[test]
+    fn a_captured_child_keeps_its_output_and_only_the_environment_it_is_given() {
+        let scratch = Scratch::new("captured");
+        let env = [(OsString::from("ONLY"), OsString::from("this"))];
+
+        let done = run_captured(
+            Path::new("/bin/sh"),
+            &["-c".into(), "echo \"$ONLY:$HOME\"; pwd >&2; exit 3".into()],
+            Some(&env),
+            Some(scratch.path()),
+            STEP_DEADLINE,
+        )
+        .unwrap();
+
+        assert!(!done.success);
+        assert_eq!(done.stdout, "this:\n");
+        assert_eq!(done.stderr.trim(), scratch.path().to_str().unwrap());
+    }
+
+    #[test]
+    fn a_captured_child_past_its_deadline_is_an_error() {
+        let error = run_captured(
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 60".into()],
+            None,
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+
+        assert!(
+            error.contains("killed after running for 1 seconds"),
+            "{error}"
+        );
     }
 }

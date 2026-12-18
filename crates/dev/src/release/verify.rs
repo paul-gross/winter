@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Env, cargo_metadata, gh, parse_tag, release_repository, variable};
 use crate::architecture::CLI;
+use crate::dist::checksum_faults;
 
 /// The targets of `wctx:release-runtime-baseline`, each released as one archive with a checksum file.
 const TARGETS: [&str; 4] = [
@@ -397,31 +398,10 @@ fn checksums(digests: &BTreeMap<&str, String>, assets: &Assets, failures: &mut F
     let aggregate = text(CHECKSUMS);
     for (target, digest) in digests {
         let archive = archive(target);
-        let sidecar = format!("{archive}.sha256");
-        if let Some(recorded) = text(&sidecar) {
-            let recorded = recorded.get(..64).unwrap_or(&recorded);
-            if recorded != digest {
-                failures.add(
-                    "checksum",
-                    &archive,
-                    format!("its SHA-256 is {digest} but {sidecar} says `{recorded}`"),
-                );
-            }
-        }
-        if let Some(aggregate) = &aggregate {
-            let recorded: Vec<&str> = aggregate
-                .lines()
-                .filter_map(|line| line.split_once(char::is_whitespace))
-                .filter(|(_, name)| name.trim().trim_start_matches('*') == archive)
-                .map(|(recorded, _)| recorded)
-                .collect();
-            if recorded != [digest] {
-                failures.add(
-                    "checksum",
-                    &archive,
-                    format!("its SHA-256 is {digest} but {CHECKSUMS} says {recorded:?}"),
-                );
-            }
+        let sidecar = text(&format!("{archive}.sha256"));
+        let aggregate = aggregate.as_deref();
+        for detail in checksum_faults(&archive, digest, sidecar.as_deref(), aggregate) {
+            failures.add("checksum", &archive, detail);
         }
     }
 }

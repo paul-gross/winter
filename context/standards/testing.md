@@ -241,4 +241,4 @@ its tree. Those of `cargo dev release check`, `cargo dev release verify` and `ca
 through `invoke` in an isolated tree, with a stand-in `gh` and the toolchain's own Cargo. The first adds the host's git
 on a scratch history, the second a stand-in `curl`, and the third runs the shell blocks it renders through `invoke` with
 `/bin/sh` and a stand-in `winter`. Those of the release scripts run the script through `invoke` with `/bin/sh` on
-stand-ins in an isolated tree. The driver's step runner may kill the process group of a step it ends.
+stand-ins in an isolated tree. The driver's step runner may kill the process group of a step it ends. Those of `cargo dev release smoke` build their archives with the installer's reader crates in a scratch directory, with stand-ins for the packaged executable (which records its runs, environment and working directory), `readelf`, `docker`, `codesign` and `otool`, and a host target given as a parameter so the macOS rules run on Linux; a rejected package is shown by the executable never having run and the scratch parent staying empty.

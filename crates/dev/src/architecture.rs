@@ -172,8 +172,8 @@ const TOPIC_FILE_EXTRA_NAMES: [&str; 2] = ["std::fs", "std::env"];
 /// The values of the workflow's `run:` lines, in order: the gate job, which needs no release tool, then the
 /// notices job, which bootstraps the pinned renderer and checks the notices with it, then the pull-request job
 /// that judges the range, then the dist job, which bootstraps the pinned distribution tool, plans the assets and
-/// builds the native archive.
-const WORKFLOW_RUNS: [&str; 17] = [
+/// builds the native archive, and runs it.
+const WORKFLOW_RUNS: [&str; 18] = [
     "rustup toolchain install",
     "cargo fetch --locked",
     "cargo dev gate full",
@@ -191,6 +191,7 @@ const WORKFLOW_RUNS: [&str; 17] = [
     "./scripts/bootstrap-tools.sh",
     "cargo dev dist check",
     "cargo dev dist build",
+    "cargo dev dist smoke",
 ];
 
 /// The values of the workflow's `uses:` lines, in order: the checkout action of each job, at a full commit id.
@@ -215,7 +216,7 @@ const INDEX: &str = "index.md";
 
 /// The commands a contributor document may tell a reader to run, beside a `cargo test -p` call on a workspace
 /// package. `cargo scenarios` also takes one filter, and `cargo dev bless` is named without its arguments.
-const DOCUMENTED_COMMANDS: [&str; 12] = [
+const DOCUMENTED_COMMANDS: [&str; 13] = [
     "cargo dev gate slice",
     "cargo dev gate full",
     "cargo dev notes check",
@@ -224,6 +225,7 @@ const DOCUMENTED_COMMANDS: [&str; 12] = [
     "cargo dev notices check",
     "cargo dev dist check",
     "cargo dev dist build",
+    "cargo dev dist smoke",
     "./scripts/bootstrap-tools.sh",
     "cargo dev bless",
     "cargo scenarios",
@@ -554,6 +556,16 @@ pub fn unpublished(packages: &[Package]) -> Vec<Violation> {
         .collect()
 }
 
+/// Whether `component` is the static launcher handoff: only handoff 1 and the workspace executable.
+pub fn component_declaration(component: &str) -> bool {
+    let declaration = toml::from_str::<toml::Table>(component).ok();
+    declaration.is_some_and(|t| {
+        t.len() == 2
+            && t.get("handoff").and_then(toml::Value::as_integer) == Some(1)
+            && t.get("executable").and_then(toml::Value::as_str) == Some(CLI)
+    })
+}
+
 /// Checks the source manifests of the release packages and the static launcher handoff.
 pub fn release_declaration(root: &str, manifests: &[(&str, &str)], component: &str) -> Vec<String> {
     let mut errors = Vec::new();
@@ -615,13 +627,7 @@ pub fn release_declaration(root: &str, manifests: &[(&str, &str)], component: &s
             errors.push(format!("{name}: incorrect distribution eligibility"));
         }
     }
-    let declaration = parse(component);
-    let table = declaration.as_ref().and_then(toml::Value::as_table);
-    if !table.is_some_and(|t| {
-        t.len() == 2
-            && t.get("handoff").and_then(toml::Value::as_integer) == Some(1)
-            && t.get("executable").and_then(toml::Value::as_str) == Some(CLI)
-    }) {
+    if !component_declaration(component) {
         errors
             .push("component.toml must contain only handoff 1 and the workspace executable".into());
     }
@@ -1181,7 +1187,7 @@ pub fn matrix_manual_methods(text: &str) -> Vec<(String, String)> {
 }
 
 /// Whether `command` is one a contributor document may tell a reader to run: a gate command, the bless command
-/// without arguments, the release check, verification or body of one tag, `cargo scenarios` with or without one filter,
+/// without arguments, the release check, verification or body of one tag, the release smoke of one directory, target and tag, `cargo scenarios` with or without one filter,
 /// or a `cargo test -p` call that names a workspace package.
 fn is_documented_command(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -1189,6 +1195,7 @@ fn is_documented_command(command: &str) -> bool {
         || matches!(
             words.as_slice(),
             ["cargo", "dev", "release", "check" | "verify" | "body", _]
+                | ["cargo", "dev", "release", "smoke", _, _, _]
         )
         || matches!(words.as_slice(), ["cargo", "scenarios", filter] if !filter.starts_with('-'))
         || matches!(words.as_slice(), ["cargo", "test", "-p", package, ..] if MEMBERS.contains(package))
@@ -1397,6 +1404,7 @@ jobs:
       - run: ./scripts/bootstrap-tools.sh
       - run: cargo dev dist check
       - run: cargo dev dist build
+      - run: cargo dev dist smoke
 ";
 
     #[test]
@@ -2270,14 +2278,14 @@ fn run(cx: &mut Context<'_>) -> Termination {
             violations,
             [Violation::WorkflowLine {
                 key: "run:",
-                line: 48,
+                line: 49,
                 found: "cargo publish".to_owned(),
                 expected: None,
             }]
         );
         assert_eq!(
             rendered(&violations),
-            ["workflow line 48: `run: cargo publish` where no further `run:` line is expected"]
+            ["workflow line 49: `run: cargo publish` where no further `run:` line is expected"]
         );
     }
 
@@ -2285,7 +2293,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
     fn a_changed_and_a_missing_run_line_are_named() {
         let text = WORKFLOW
             .replace("cargo dev gate full", "cargo dev gate slice")
-            .replace("      - run: cargo dev dist build\n", "");
+            .replace("      - run: cargo dev dist smoke\n", "");
 
         assert_eq!(
             workflow_lines(&text, "run:", &WORKFLOW_RUNS),
@@ -2298,7 +2306,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
                 },
                 Violation::MissingWorkflowLine {
                     key: "run:",
-                    expected: "cargo dev dist build",
+                    expected: "cargo dev dist smoke",
                 },
             ]
         );
@@ -2334,7 +2342,7 @@ fn run(cx: &mut Context<'_>) -> Termination {
             workflow(&text),
             [Violation::WorkflowLine {
                 key: "uses:",
-                line: 48,
+                line: 49,
                 found: "actions/cache@v5".to_owned(),
                 expected: None,
             }]

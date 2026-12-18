@@ -14,10 +14,15 @@ dist = false
 [dependencies]
 cargo_metadata = "0.23"
 libc = "0.2"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
 serde_json = "1"
 sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 toml = "1.2"
 winter-workspace-test-support = { workspace = true }
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"] }
