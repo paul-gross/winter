@@ -403,6 +403,43 @@ fn check_sections(root: &Path, released: &[Entry], report: &mut Report) {
     }
 }
 
+/// Why the notes of the stable `version` are not cut: pending notes, or no `## X.Y.Z` changelog section that says
+/// anything. An empty cut still writes its section.
+pub(super) fn uncut(root: &Path, version: &str) -> Vec<String> {
+    let mut report = Report::default();
+    let pending = format!("{NOTES}/{UNRELEASED}");
+    if !matches!(fs::symlink_metadata(root.join(&pending)), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        for note in entries(root, &pending, &mut report) {
+            report.add(&note.path, "still pending");
+        }
+    }
+    let heading = format!("## {version}");
+    match fs::read_to_string(root.join(CHANGELOG)) {
+        Err(e) => report.add(CHANGELOG, format!("cannot read the changelog: {e}")),
+        Ok(changelog) => {
+            let (_, sections) = outline(&changelog);
+            let mut section = sections
+                .iter()
+                .skip_while(|s| s.nested || s.heading != heading);
+            match section.next() {
+                None => report.add(CHANGELOG, format!("no `{heading}` section")),
+                Some(first) => {
+                    // Its subsections belong to it; the next release's section does not.
+                    let filled = first.content
+                        || section
+                            .take_while(|s| s.heading.starts_with("###"))
+                            .any(|s| s.content);
+                    if !filled {
+                        report.add(CHANGELOG, format!("empty `{heading}` section"));
+                    }
+                }
+            }
+        }
+    }
+    report.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

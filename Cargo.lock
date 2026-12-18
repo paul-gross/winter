@@ -2627,6 +2627,7 @@ dependencies = [
  "libc",
  "pulldown-cmark",
  "semver",
+ "serde_json",
  "tempfile",
  "toml",
  "winter-workspace-test-support",

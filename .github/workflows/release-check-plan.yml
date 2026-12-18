@@ -1,0 +1,23 @@
+name: release-check-plan
+# The generated release.yml calls this as its plan job, before any build. release-check.yml repeats the check.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  release-check-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install          # reads rust-toolchain.toml
+      - run: cargo fetch --locked
+      - run: cargo dev release check "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}

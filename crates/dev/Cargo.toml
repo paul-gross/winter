@@ -16,6 +16,7 @@ cargo_metadata = "0.23"
 libc = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 semver = "1"
+serde_json = "1"
 tempfile = "3"
 toml = "1.2"
 winter-workspace-test-support = { workspace = true }

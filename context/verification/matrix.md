@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices commands and tool bootstrap against stand-in renderers and local archives; the release tag check and the two workflows that call it. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
@@ -30,6 +30,13 @@ It also drives `notes owed` on scratch git histories: a missing note names the o
 released body passes while deleting, moving or reclassifying the note fails.
 The workflow check requires both the full gate and note validation on pushes and pull requests
 with read-only permissions and no publishing credentials, and that only the pull-request job supplies the range.
+
+`workspace:architecture` runs the release tag check, as each of the two release check workflows calls it, on scratch
+checkouts with fixture push events and a stand-in `gh` that records its calls. Candidates of the official non-fork and
+of a public fork pass, and only that repository's releases are read. The pre-transfer upstream, a private fork, a stable
+tag, a mismatched package URL and a missing or non-boolean repository flag each fail, and no rejected repository is
+asked for its releases. A malformed tag, mismatched version, pending or missing notes, existing release, failed lookup,
+missing job and live tap job each fail under their own name. No test reaches GitHub or runs the workflows there.
 
 `workspace:architecture` runs `scripts/release-install.sh`, the clean install probe, against stand-ins only: a recording
 `winter` launcher of each generation (one taking `--offline`, one dispatching `winter workspace`) and a local archive
