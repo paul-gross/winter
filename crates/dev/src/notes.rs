@@ -917,15 +917,23 @@ fn prerequisite_condition<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]>
     let condition = &words[marker + 1..];
     // In a passive prerequisite the affected interface precedes the
     // auxiliary. A stated software agent still owns its own work.
-    if let Some(aux) = condition
-        .iter()
-        .position(|word| matches!(*word, "is" | "are" | "was" | "were" | "been" | "being"))
-    {
+    if let Some(aux) = condition.iter().position(|word| {
+        moult::verb_readings(word).any(|reading| matches!(reading.lemma, "be" | "get"))
+    }) {
         let predicate = &condition[aux + 1..];
-        let agent = predicate.iter().position(|word| *word == "by");
-        if predicate.contains(&"automatically")
-            || agent.is_some_and(|i| !migration_subject(&predicate[i + 1..]))
-        {
+        // "By hand" and "by editing ..." describe a method, not an
+        // agent. Check any remaining by-phrases for the actual actor.
+        let non_consumer = predicate.iter().enumerate().any(|(i, word)| {
+            let Some(head) = predicate.get(i + 1) else {
+                return false;
+            };
+            *word == "by"
+                && *head != "hand"
+                && !moult::verb_readings(head)
+                    .any(|reading| reading.forms.contains(VerbForm::PresentParticiple))
+                && !migration_subject(&predicate[i + 1..])
+        });
+        if predicate.contains(&"automatically") || non_consumer {
             return Some(&[]);
         }
         if predicate.iter().any(|word| {
@@ -2174,6 +2182,18 @@ mod tests {
                     false,
                 ),
                 ("Existing installations must use `--new`.", true),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically once `config.toml` is edited by hand.",
+                    true,
+                ),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically once `config.toml` gets edited.",
+                    true,
+                ),
+                (
+                    "Existing installations must update `config.toml`. The upgrade runs automatically once `config.toml` gets edited by the application.",
+                    false,
+                ),
                 (
                     "Existing installations must update `config.toml`. The upgrade runs automatically once `config.toml` has been edited.",
                     true,
