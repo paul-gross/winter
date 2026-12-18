@@ -26,3 +26,4 @@ winter-workspace-test-support = { workspace = true }
 
 [dev-dependencies]
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"] }
+yaml-rust2 = { version = "0.13", default-features = false }

@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use winter_workspace_dev::dist::{PLAN_BLOCKED, PLAN_CLEARED, PLAN_MARKER};
 use winter_workspace_test_support::{CommitSpec, Exit, Git, TempTree, invoke, set_mode};
 
 /// The workflows that call the check: before any build, and before the announcement.
@@ -786,10 +787,25 @@ fn an_incomplete_workflow_or_a_live_tap_is_named() {
 
 #[test]
 fn both_workflows_are_the_same_read_only_job_on_the_callers_tag() {
+    // The plan job also leaves the marker that `release_workflow.rs` judges; every other line is the same.
+    let marker = |text: &str| {
+        format!(
+            "      - run: echo '{text}' > {PLAN_MARKER}\n      - uses: \
+             actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          \
+             name: artifacts-release-check-plan\n          path: {PLAN_MARKER}\n          overwrite: true\n"
+        )
+    };
     let job = |name: &str| {
         let text = workflow(name);
         let (_, job) = text.split_once("\npermissions:\n").expect("permissions");
-        job.replace(&format!("\n  {name}:\n"), "\n  JOB:\n")
+        let mut job = job.replace(&format!("\n  {name}:\n"), "\n  JOB:\n");
+        if name == "release-check-plan" {
+            for text in [PLAN_BLOCKED, PLAN_CLEARED] {
+                assert_eq!(job.matches(&marker(text)).count(), 1, "{text}");
+                job = job.replace(&marker(text), "");
+            }
+        }
+        job
     };
     for name in BOUNDARIES {
         assert_eq!(

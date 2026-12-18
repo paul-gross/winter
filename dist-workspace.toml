@@ -1,13 +1,15 @@
-# cargo-dist's distribution configuration for the Workspace release assets.
-# Workflow settings (`ci`, job lists, runners, prerelease publishing) are absent on purpose: the release workflow
-# owns them and adds them together with the generated `release.yml`. Until then `dist plan` and `dist build` run
-# locally, and the Homebrew publish job being disabled is expected.
+# cargo-dist's distribution configuration for the Workspace release assets and their release workflow.
+# `dist generate` writes `.github/workflows/release.yml` from this file: run it after any change here and never edit
+# the generated file. The custom jobs are the local workflows of the same names.
 
 [workspace]
 members = ["cargo:."]
 
 [dist]
 cargo-dist-version = "0.33.1"
+ci = "github"
+# Only a pushed tag enters the release workflow.
+pr-run-mode = "skip"
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
 installers = ["homebrew"]
 tap = "c5xlabs/homebrew-tap"
@@ -16,3 +18,27 @@ source-tarball = false
 # The Homebrew installer cannot be planned without a host for the assets.
 hosting = ["github"]
 include = ["component.toml", "THIRD-PARTY-NOTICES.md"]
+plan-jobs = ["./release-check-plan"]
+publish-jobs = ["./release-check", "./release-smoke", "./release-formula"]
+# Without this a candidate would skip every publish job and still be announced.
+publish-prereleases = true
+post-announce-jobs = ["./release-verify", "./release-body"]
+github-release = "announce"
+github-attestations = true
+github-attestations-phase = "announce"
+
+[dist.github-custom-runners]
+global = "ubuntu-24.04"
+x86_64-unknown-linux-musl = "ubuntu-24.04"
+aarch64-unknown-linux-musl = "ubuntu-24.04-arm"
+aarch64-apple-darwin = "macos-15"
+x86_64-apple-darwin = "macos-15-intel"
+
+# What each called workflow may ask for; a job gets the smaller of this and its workflow's own.
+[dist.github-custom-job-permissions]
+release-check-plan = { contents = "read", actions = "read" }
+release-check = { contents = "read", actions = "read" }
+release-smoke = { contents = "read" }
+release-formula = { contents = "read" }
+release-verify = { contents = "read", attestations = "read" }
+release-body = { contents = "write" }

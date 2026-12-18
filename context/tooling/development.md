@@ -7,9 +7,9 @@ repository root.
 
 `rust-toolchain.toml` pins one Rust release with rustfmt and Clippy; `rustup toolchain install` in the checkout installs
 it. The build also needs a C compiler, such as `gcc`, because the trace exporter's TLS stack builds `aws-lc-sys` from C
-and assembly sources. A release build for a musl target, which `cargo dev dist build` runs on Linux, compiles that C code
-with `musl-gcc` instead (`musl-tools` on Debian and Ubuntu); the gates and `cargo dev dist check` do not need it. The gates need Git 2.45 or newer: some `env reset` tests use `--no-lazy-fetch` and reftable
-repositories.
+and assembly sources. A release build for a musl target, which `cargo dev dist build` runs on Linux, compiles that C
+code with `musl-gcc` instead (`musl-tools` on Debian and Ubuntu); the gates and `cargo dev dist check` do not need it.
+The gates need Git 2.45 or newer: some `env reset` tests use `--no-lazy-fetch` and reftable repositories.
 
 Fetch the dependencies once per checkout, and again whenever `Cargo.lock` changes:
 
@@ -19,7 +19,7 @@ cargo fetch --locked
 
 Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices), the
 [release tag check](#release-tag-check), the [published release check](#published-release-check), the
-[package smoke](#package-smoke)'s image pulls and the
+[package smoke](#package-smoke)'s image pulls, the [clean install check](#clean-install-check) and the
 [release page edit](#release-page) use the network. The gates run offline.
 
 ## The gates
@@ -44,9 +44,9 @@ steps in order, each as one Cargo process:
 Every step runs even when an earlier one failed, so one run reports everything that is wrong. A step that runs past 15
 minutes has its process group killed and fails. A gate changes no tracked file and uses no network. CI,
 `.github/workflows/check.yml`, runs the bootstrap, full gate and read-only [change note check](../../changes/README.md)
-on pushes and pull requests. A separate job runs the [notices check](#third-party-notices), and another the [release assets](#release-assets). A pull-request-only job runs
-`cargo dev notes owed "$BASE" "$HEAD"` over the full history; a push has no range, so it validates the tree alone. To
-check notes locally:
+on pushes and pull requests. A separate job runs the [notices check](#third-party-notices), and another the
+[release assets](#release-assets). A pull-request-only job runs `cargo dev notes owed "$BASE" "$HEAD"` over the full
+history; a push has no range, so it validates the tree alone. To check notes locally:
 
 ```bash
 cargo dev notes check
@@ -111,7 +111,9 @@ The renderer is a pinned `cargo-about`, which the gates never need. The release 
 It downloads each prebuilt release for the host into `.tools/bin` and checks the archive against the SHA-256 digest
 `dev-tools.env` pins before unpacking or running anything; a mismatch fails with nothing installed. It is the only step
 here that uses the network. To change a pin, update that tool's version and every target's digest together; for
-`cargo-dist`, also set `cargo-dist-version` in `dist-workspace.toml` to the same version.
+`cargo-dist`, also set `cargo-dist-version` in `dist-workspace.toml` to the same version and
+[regenerate the release workflow](#release-workflow). The `WINTER_` pins name the launcher of the
+[clean install check](#clean-install-check); the bootstrap does not install it.
 
 When a change touches `Cargo.lock`, `about.toml`, or `about.hbs`, rewrite the file and commit it:
 
@@ -132,6 +134,36 @@ renders agree. It then fails when the committed file differs from a fresh render
 `notices check:`, and the last line is `notices check: ok` or `notices check: failed`. A renderer that is missing or not
 the pinned one fails both commands with a pointer to the bootstrap.
 
+## Release workflow
+
+`.github/workflows/release.yml` starts on a pushed release tag and on nothing else. `cargo-dist` generates it from
+`dist-workspace.toml`; never edit it by hand. After a change to that file, to the `cargo-dist` pin or to the package's
+repository URL, regenerate it and commit both:
+
+```bash
+.tools/bin/dist generate
+```
+
+The jobs run in this order. Each custom job is the local workflow of its name.
+
+| Stage         | Jobs                                                      | A failure                                                |
+| ------------- | --------------------------------------------------------- | -------------------------------------------------------- |
+| Plan          | `plan`, `release-check-plan`                              | Builds and publishes nothing.                            |
+| Build         | `build-local-artifacts`, `build-global-artifacts`         | Publishes nothing.                                       |
+| Host          | `host`                                                    | Publishes nothing.                                       |
+| Publish       | `release-check`, `release-smoke`, `release-formula`       | Publishes nothing.                                       |
+| Announce      | `announce`: attests every asset, then creates the release | Never move the tag; see the published state first.       |
+| Post-announce | `release-verify`, `release-body`                          | The release stays published and the run is unsuccessful. |
+
+GitHub skips every later job of a failed one unless the job's condition calls `always()`. `host` and `announce` do call
+it and accept skipped jobs, so a failed `release-check-plan` would skip `release-check` and still be announced. It
+therefore first uploads `release-check-plan-dist-manifest.json` with text that is not JSON, on which `dist host` fails,
+and replaces it with `{}` only after its checks passed. A runner that fails before that first upload is not covered.
+
+Before a maintainer tags a commit, the `dist` job of `check.yml` must have succeeded for that exact commit in the
+repository that will receive the tag, a fork included. Its `cargo dev dist check` compares the workflow with its inputs
+and plans the version to be tagged. A missing, skipped or failed run, or any later change to the commit, means no tag.
+
 ## Release tag check
 
 ```bash
@@ -140,9 +172,9 @@ cargo dev release check v0.1.0-rc.1
 
 This decides whether a pushed tag may be released from the repository that received it.
 `.github/workflows/release-check-plan.yml` and `.github/workflows/release-check.yml` run it before any build and again
-before publication. It reads the push event from the variables GitHub Actions sets, so it fails outside a workflow. It also
-asks GitHub for the repository's releases, and for a stable tag its release runs, through `gh`, which needs `GH_TOKEN`
-with `actions: read`. A stable tag also needs every tag and its history in the checkout, hence the workflows'
+before publication. It reads the push event from the variables GitHub Actions sets, so it fails outside a workflow. It
+also asks GitHub for the repository's releases, and for a stable tag its release runs, through `gh`, which needs
+`GH_TOKEN` with `actions: read`. A stable tag also needs every tag and its history in the checkout, hence the workflows'
 `fetch-depth: 0`. Each failure is a line `release-check: <check>: <detail>`:
 
 | Check            | Requires                                                                                                                    |
@@ -195,6 +227,19 @@ the command could not write its temporary files or its digests.
 
 It only reads. A release that fails stays as published: never overwrite its assets or move its tag; cut a new candidate.
 
+## Clean install check
+
+`scripts/release-verify-install.sh <target> <tag> <archive-sha256>` installs one target of a published release as a user
+would. Only `.github/workflows/release-verify.yml` runs it, on one native runner per target, with the digest the
+[published release check](#published-release-check) gave for that target; when that check fails, no target installs. It
+downloads the `winter` launcher that `dev-tools.env` pins and the target's archive, and fails unless the first has its
+pinned digest and the second the verified one, before it unpacks or runs either. Then it runs
+`scripts/release-install.sh`, as a rehearsal for any repository but the official one, and adds the record or the failure
+to the run summary. Its own failures are one line, `release-verify: install: <repository> <tag>: <target>: <detail>`.
+
+To change the launcher, set `WINTER_VERSION` and all four `WINTER_SHA256_` digests together, to a released `winter` that
+installs exact versions from a fork. Compare each digest with the `.sha256` file of that release.
+
 ## Release page
 
 ```bash
@@ -219,8 +264,8 @@ and writes nothing when the instructions are already there. A failure is one lin
 
 `scripts/release-formula.sh <assets-directory> <tag>` proves the generated Homebrew formula before anything is
 published. Only `.github/workflows/release-formula.yml` runs it, on one native runner per target. It changes the
-Homebrew installation on `PATH`, so it refuses to run outside GitHub Actions or where `winter-workspace` is
-already installed. The directory holds the staged `winter-workspace.rb` and all four archives. The formula is judged as
+Homebrew installation on `PATH`, so it refuses to run outside GitHub Actions or where `winter-workspace` is already
+installed. The directory holds the staged `winter-workspace.rb` and all four archives. The formula is judged as
 generated, then copied into a throwaway tap with its URLs pointed at those files and its checksums unchanged. The last
 line of a failure on stderr is `release-formula: <repository> <tag>: <step>: <detail>`:
 
@@ -243,26 +288,28 @@ line of a failure on stderr is `release-formula: <repository> <tag>: <step>: <de
 
 ## Release assets
 
-`dist-workspace.toml` configures the pinned `cargo-dist` for the four release targets and the Homebrew formula. It sets
-no workflow, job or runner: the release workflow adds those with its generated file. `cargo-dist` warns that the Homebrew
-publish job is disabled; that is expected. The release build forces `MACOSX_DEPLOYMENT_TARGET` to 15.0 and compiles musl
-C code with `musl-gcc`, both through `.cargo/config.toml`; `crates/cli/build.rs` ad-hoc signs the x86_64 macOS
-executable, because `cargo-dist` sets `RUSTFLAGS`, which replaces any configured `rustflags`.
+`dist-workspace.toml` configures the pinned `cargo-dist` for the four release targets, the Homebrew formula and the
+[release workflow](#release-workflow). `cargo-dist` warns that the Homebrew publish job is disabled; that is expected.
+The release build forces `MACOSX_DEPLOYMENT_TARGET` to 15.0 and compiles musl C code with `musl-gcc`, both through
+`.cargo/config.toml`; `crates/cli/build.rs` ad-hoc signs the x86_64 macOS executable, because `cargo-dist` sets
+`RUSTFLAGS`, which replaces any configured `rustflags`.
 
 ```bash
 cargo dev dist check
 cargo dev dist build
 ```
 
-`check` plans a candidate (`X.Y.Z-rc.1`) and a stable (`X.Y.Z`) version of the current version in a scratch copy of the
-manifests. It compiles nothing and leaves the checkout unchanged. It fails unless each plan lists exactly the four
-archives with their sidecars, `sha256.sum` and `winter-workspace.rb`, each archive lists its six files once, and the
-prerelease flag matches the tag. `build` builds the host's release target and leaves the archive, its sidecar,
-`sha256.sum`, the formula and `dist-manifest.json` in `target/distrib/`. It fails unless the archive has one root
-holding exactly the six regular files, an executable `winter-workspace`, and the other five byte-identical to the
-committed files. Each command ends with `<command>: ok` or `<command>: failed`, and fails with a pointer to the bootstrap
-when `cargo-dist` is missing or not the pinned one. CI's `dist` job installs `musl-tools`, bootstraps the tools and runs
-both commands and then `cargo dev dist smoke`, with read-only permissions and no secret.
+`check` first fails when `.github/workflows/release.yml` is not what the tool generates. It then plans the current
+version, and a candidate (`X.Y.Z-rc.1`) and a stable (`X.Y.Z`) version of it, in a scratch copy of the manifests. It
+compiles nothing and leaves the checkout unchanged. It fails unless each plan publishes prereleases and lists exactly
+the four archives with their sidecars, `sha256.sum` and `winter-workspace.rb`, each archive lists its six files once,
+and the prerelease flag matches the tag. Last, it requires `dist host` to fail on the marker of a failed plan check and
+to pass on a cleared one. `build` builds the host's release target and leaves the archive, its sidecar, `sha256.sum`,
+the formula and `dist-manifest.json` in `target/distrib/`. It fails unless the archive has one root holding exactly the
+six regular files, an executable `winter-workspace`, and the other five byte-identical to the committed files. Each
+command ends with `<command>: ok` or `<command>: failed`, and fails with a pointer to the bootstrap when `cargo-dist` is
+missing or not the pinned one. CI's `dist` job installs `musl-tools`, bootstraps the tools and runs both commands and
+then `cargo dev dist smoke`, with read-only permissions and no secret.
 
 ## Package smoke
 
@@ -274,31 +321,31 @@ cargo dev dist smoke
 Judges one target's staged package as the launcher's installer would, then runs it natively. `<dir>` holds the target's
 archive and its `.sha256`, and `sha256.sum`; the host must be that target, since an emulated run would show nothing
 about it. `dist smoke` is the same check on `target/distrib`, the host's target and `v<workspace version>`, and needs a
-finished `dist build`. `.github/workflows/release-smoke.yml` runs the first on the four release targets, each on a native
-runner, for the generated release workflow to call as a publish job. Each failure is one line,
-`release-smoke: <target>: <check>: <detail>`, and the command exits 1.
+finished `dist build`. `.github/workflows/release-smoke.yml` runs the first on the four release targets, each on a
+native runner, as a publish job of the release workflow. Each failure is one line, `release-smoke: <target>: <check>:
+<detail>`, and the command exits 1.
 
-| Check      | Fails when                                                                                                                                |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `input`    | The tag is not a release tag, the target is not a release target or not the host's own, or one of the three staged files is missing.      |
-| `checksum` | The archive's digest differs from the sidecar or from the target's one line in `sha256.sum`; no line and two lines both fail.            |
+| Check      | Fails when                                                                                                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`    | The tag is not a release tag, the target is not a release target or not the host's own, or one of the three staged files is missing.                                             |
+| `checksum` | The archive's digest differs from the sidecar or from the target's one line in `sha256.sum`; no line and two lines both fail.                                                    |
 | `archive`  | An installer bound (512 MiB compressed, 1 GiB decoded, 256 MiB decoder memory, 4 KiB sidecar, 1 MiB declaration), an entry kind, path, member, mode or the declaration is wrong. |
-| `run`      | `--help` fails or does not list `context`, or `--version` does not print exactly `winter-workspace <version>`.                            |
-| `linux`    | `readelf` shows a `NEEDED` entry or an `INTERP` header, or help or version fails in either pinned container.                              |
-| `macos`    | `codesign -v` fails, or the minimum OS is absent or not 15.0.                                                                             |
+| `run`      | `--help` fails or does not list `context`, or `--version` does not print exactly `winter-workspace <version>`.                                                                   |
+| `linux`    | `readelf` shows a `NEEDED` entry or an `INTERP` header, or help or version fails in either pinned container.                                                                     |
+| `macos`    | `codesign -v` fails, or the minimum OS is absent or not 15.0.                                                                                                                    |
 
-The stages stop in order: `input` and `checksum`, then `archive`, read to the end with nothing written, and only then the
-extraction and the runs. A stage reports all its own failures. The executable runs in a cleared environment with
+The stages stop in order: `input` and `checksum`, then `archive`, read to the end with nothing written, and only then
+the extraction and the runs. A stage reports all its own failures. The executable runs in a cleared environment with
 disposable homes under a temporary directory that is removed on every exit; containers get a read-only mount and no
-network. Docker pulls the two pinned images on first use, the only network use of the command. The tools are `readelf` and
-Docker on Linux and `codesign` and `otool` on macOS, found through `PATH`.
+network. Docker pulls the two pinned images on first use, the only network use of the command. The tools are `readelf`
+and Docker on Linux and `codesign` and `otool` on macOS, found through `PATH`.
 
 ## Running the built binary
 
 A build writes `target/debug/winter-workspace`, and a release build `target/release/winter-workspace`. Where and how it
-may be started is a standing rule of [AGENTS.md](../../AGENTS.md). The packaged binary of `cargo dev dist build` is
-the same binary: it runs only from a disposable directory outside any real workspace, and release tests install only
-into the isolated CI tap or temporary launcher homes.
+may be started is a standing rule of [AGENTS.md](../../AGENTS.md). The packaged binary of `cargo dev dist build` is the
+same binary: it runs only from a disposable directory outside any real workspace, and release tests install only into
+the isolated CI tap or temporary launcher homes.
 
 ## Markdown
 

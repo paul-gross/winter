@@ -1,5 +1,11 @@
 name: release-check-plan
 # The generated release.yml calls this as its plan job, before any build. release-check.yml repeats the check.
+#
+# A failure here skips the builds and, with them, every publish job, release-check included, while the generated host
+# and announce jobs accept skipped jobs and would still publish. So the first steps leave a file that stops the host
+# job: `dist host` reads every `*-dist-manifest.json` of the run's `artifacts-*` and fails on one that is not JSON, and
+# announce needs a successful host job. Only the last steps, after every check passed, replace it with an empty
+# manifest, which `dist host` ignores and announce deletes. `cargo dev dist check` shows the pinned tool does both.
 on:
   workflow_call:
 
@@ -12,6 +18,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - run: echo 'release-check-plan has not passed' > release-check-plan-dist-manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-release-check-plan
+          path: release-check-plan-dist-manifest.json
+          overwrite: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0                      # the promotion check compares candidate tags
@@ -22,3 +34,9 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
+      - run: echo '{}' > release-check-plan-dist-manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifacts-release-check-plan
+          path: release-check-plan-dist-manifest.json
+          overwrite: true

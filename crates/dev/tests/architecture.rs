@@ -246,23 +246,43 @@ fn the_distribution_configuration_matches_the_pin_the_targets_and_the_build_sett
     let about: toml::Table = read("about.toml").parse().unwrap();
     assert_eq!(list(&dist["targets"]), list(&about["targets"]));
     assert_eq!(dist["source-tarball"].as_bool(), Some(false));
-    for key in ["ci", "pr-run-mode", "publish-prereleases", "publish-jobs"] {
-        assert!(
-            !dist.contains_key(key),
-            "{key} belongs to the release workflow"
-        );
+    // What the release workflow is generated from. `allow-dirty` would let a hand-edited workflow pass.
+    assert!(!dist.contains_key("allow-dirty"));
+    for (key, value) in [
+        ("ci", "github"),
+        ("pr-run-mode", "skip"),
+        ("github-release", "announce"),
+        ("github-attestations-phase", "announce"),
+    ] {
+        assert_eq!(dist[key].as_str(), Some(value), "{key}");
+    }
+    for key in ["publish-prereleases", "github-attestations"] {
+        assert_eq!(dist[key].as_bool(), Some(true), "{key}");
+    }
+    for (key, jobs) in [
+        ("plan-jobs", &["./release-check-plan"][..]),
+        (
+            "publish-jobs",
+            &["./release-check", "./release-formula", "./release-smoke"],
+        ),
+        (
+            "post-announce-jobs",
+            &["./release-body", "./release-verify"],
+        ),
+    ] {
+        assert_eq!(list(&dist[key]), jobs, "{key}");
     }
 
     for target in list(&dist["targets"]) {
-        let key = format!(
-            "CARGO_DIST_SHA256_{}",
-            target.to_uppercase().replace('-', "_")
-        );
-        let digest = pins().into_iter().find(|(k, _)| *k == key).map(|(_, v)| v);
-        assert!(
-            digest.is_some_and(|d| d.len() == 64),
-            "dev-tools.env pins no digest for {target}"
-        );
+        // The distribution tool, and the launcher that installs the published release.
+        for tool in ["CARGO_DIST", "WINTER"] {
+            let key = format!("{tool}_SHA256_{}", target.to_uppercase().replace('-', "_"));
+            let digest = pins().into_iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+            assert!(
+                digest.is_some_and(|d| d.len() == 64),
+                "dev-tools.env pins no {key}"
+            );
+        }
     }
 
     let cargo: toml::Table = read(".cargo/config.toml").parse().unwrap();
