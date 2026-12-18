@@ -14,7 +14,7 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the package smoke on fixture packages with stand-in tools and its workflow; the distribution configuration against the tool pin and the notices targets; the generated release workflow, its called workflows and the verification handoff. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the package smoke on fixture packages with stand-in tools and its workflow; the distribution configuration against the tool pin and the notices targets; the generated release workflow, its called workflows and the verification handoff; that the maintainer procedure `releasing.md` is reachable, its links resolve, and its commands are the documented ones, which exclude a tag push or any publishing command. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:dist-plan`         | `cargo dev dist check`                           | The generated release workflow matches its inputs; the pinned cargo-dist plans exactly the expected assets, with prereleases published, for the current version and a candidate and a stable version of it; a failed plan check stops its host step. |
 | `workspace:dist-build`        | `cargo dev dist build`                           | The host's native archive holds exactly the expected files, and the global assets exist in `target/distrib/`.    |
@@ -125,8 +125,8 @@ what no test can reach: watching the binary run against real programs and a real
 
 ## Manual testing
 
-Every manual method but `workspace:manual-gates`, which runs the gates in a scratch copy of the checkout, drives the
-built or packaged binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
+Every manual method but `workspace:manual-gates` and `workspace:manual-release-preparation`, which run in a scratch copy
+of the checkout, drives the built or packaged binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
 run; the setup of `workspace:manual` is the baseline the others build on.
 
 ### `workspace:manual`
@@ -330,6 +330,31 @@ exit 1 from `cargo dev gate slice`, naming only `fmt`, `clippy`, `clippy` and `t
 `scenarios/x-y/z/` makes `cargo scenarios` exit 1 naming the directory and `cargo dev gate full` exit 1 naming
 `scenarios`; the slice gate still passes. Later steps run after failures. Git status shows only the injected edit
 (nothing for the empty directory). Remove the copy when done.
+
+### `workspace:manual-release-preparation`
+
+Follow [releasing.md](../tooling/releasing.md) by hand and watch each stop case end before a tag. Use it when changing the
+release procedure, the release checks it names, or the version and note rules it relies on.
+
+**Setup.** A scratch copy of the checkout in a fresh directory under the system temporary directory, cloned from the
+committed revision, with no git remote so nothing can be pushed, and the release tools bootstrapped. `gh` is logged in,
+for reading only.
+
+**Success.**
+
+1. After a committed pending breaking note, the procedure reaches a candidate: `cargo dev notes check`, the cut,
+   `cargo dev gate full` and `cargo dev dist check` pass.
+2. The new changelog section opens with the upgrade steps and links to the Installation section of the README.
+3. Each stop case ends before a tag. With prerelease publishing disabled, the workflow regenerated and the gate passing,
+   `cargo dev dist check` fails and names `publish_prereleases`. For the unpushed scratch commit the lookup finds no run.
+   Neither the successful run of its parent nor the same SHA asked of another repository is accepted. A saved answer with
+   `dist` changed to `skipped`, then to `failure`, is not accepted either.
+4. From `releasing.md` alone, the reader names the recovery for a failure before `announce` and for one after it, for a
+   candidate and for a stable release.
+5. The copy still has no tag and no remote. Remove it.
+
+Disabling prerelease publishing takes two edits in the copy: the setting, and the expected value in the driver's own
+test, which pins `publish-prereleases = true`. Keep the pinned assertion in the repository.
 
 ## Tools
 

@@ -160,9 +160,8 @@ it and accept skipped jobs, so a failed `release-check-plan` would skip `release
 therefore first uploads `release-check-plan-dist-manifest.json` with text that is not JSON, on which `dist host` fails,
 and replaces it with `{}` only after its checks passed. A runner that fails before that first upload is not covered.
 
-Before a maintainer tags a commit, the `dist` job of `check.yml` must have succeeded for that exact commit in the
-repository that will receive the tag, a fork included. Its `cargo dev dist check` compares the workflow with its inputs
-and plans the version to be tagged. A missing, skipped or failed run, or any later change to the commit, means no tag.
+What must pass before a maintainer tags a commit, and how to look it up, is in [releasing.md](./releasing.md#check-before-the-tag).
+`cargo dev dist check` compares the workflow with its inputs and plans the version to be tagged.
 
 ## Release tag check
 
@@ -345,7 +344,7 @@ and Docker on Linux and `codesign` and `otool` on macOS, found through `PATH`.
 A build writes `target/debug/winter-workspace`, and a release build `target/release/winter-workspace`. Where and how it
 may be started is a standing rule of [AGENTS.md](../../AGENTS.md). The packaged binary of `cargo dev dist build` is the
 same binary: it runs only from a disposable directory outside any real workspace, and release tests install only into
-the isolated CI tap or temporary launcher homes.
+the isolated CI tap or temporary launcher homes. A local build is never what `winter` installs or runs.
 
 ## Markdown
 

@@ -305,6 +305,9 @@ fn the_cargo_configuration_defines_the_two_aliases() {
 /// The document of the context tree whose fenced blocks hold commands.
 const DEVELOPMENT: &str = "context/tooling/development.md";
 
+/// The maintainer procedure whose fenced blocks hold commands.
+const RELEASING: &str = "context/tooling/releasing.md";
+
 /// The verifiability matrix.
 const MATRIX: &str = "context/verification/matrix.md";
 
@@ -372,7 +375,11 @@ fn the_documented_commands_are_gate_commands_or_tests_of_a_workspace_package() {
     assert!(!development.is_empty(), "{DEVELOPMENT} holds no command");
     assert!(!matrix.is_empty(), "{MATRIX} holds no command");
 
+    let releasing = architecture::fenced_lines(&read(RELEASING));
+    assert!(!releasing.is_empty(), "{RELEASING} holds no command");
+
     let mut violations = architecture::documented_commands(DEVELOPMENT, &development);
+    violations.extend(architecture::documented_commands(RELEASING, &releasing));
     violations.extend(architecture::documented_commands(MATRIX, &matrix));
 
     assert_none("documented commands", &violations);
@@ -407,18 +414,31 @@ fn the_matrix_declares_its_command_methods_and_its_tools() {
 }
 
 #[test]
-fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() {
+fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_where_it_runs() {
     let methods = architecture::matrix_manual_methods(&read(MATRIX));
     assert!(!methods.is_empty(), "{MATRIX} declares no manual method");
 
-    assert!(methods.iter().any(|(id, _)| id == "workspace:manual-gates"));
+    let ids: Vec<&str> = methods.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "workspace:manual",
+            "workspace:manual-interrupt",
+            "workspace:manual-dashboard",
+            "workspace:manual-tmux",
+            "workspace:manual-process-compose",
+            "workspace:manual-dist",
+            "workspace:manual-gates",
+            "workspace:manual-release-preparation",
+        ]
+    );
     for (id, text) in &methods {
         for stated in ["**Setup.**", "**Success.**"] {
             assert!(text.contains(stated), "{id} does not state {stated}");
         }
         let place = match id.as_str() {
             "workspace:manual" => "fresh directory under the system temporary directory",
-            "workspace:manual-gates" => {
+            "workspace:manual-gates" | "workspace:manual-release-preparation" => {
                 "scratch copy of the checkout in a fresh directory under the system temporary directory"
             }
             _ => "scratch workspace of `workspace:manual`",
@@ -428,4 +448,14 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_and_its_success() 
             "{id} does not name where it runs: {place}"
         );
     }
+}
+
+#[test]
+fn the_readme_has_the_installation_heading_that_the_release_notes_link_to() {
+    assert!(
+        read("README.md")
+            .lines()
+            .any(|line| line == "## 🚀 Installation"),
+        "README.md lacks the Installation heading the changelog and release notes link to"
+    );
 }

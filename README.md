@@ -45,19 +45,39 @@ workspace at once.
 
 ## 🚀 Installation
 
-Install [winter](https://github.com/c5xlabs/winter#-installation), select a `winter-workspace` version as your default
-in `~/.config/winter/config.toml`, and install it:
+Install [winter](https://github.com/c5xlabs/winter#-installation) 0.2.0 or newer, then install an exact Workspace
+version:
+
+```sh
+winter install workspace <version>
+```
+
+This fetches that release and leaves every selection as it was. To choose what `winter` runs, select a version as your
+default in `~/.config/winter/config.toml`:
 
 ```toml
 [versions]
-workspace = "0.1.0"
+workspace = "<version>"
 ```
 
-```sh
-winter install
-```
+A workspace pins its own version in `.winter/config.toml`, and that pin wins over your default inside that workspace.
+Bare `winter install` fetches the selected versions.
 
-Run it as `winter workspace …`. A workspace pins its own version in `.winter/config.toml`, and `winter` runs that one.
+Run it as `winter workspace …`; `winter` routes the call to the selected version. The installed `winter-workspace` binary
+in the version cache is the same version and runs directly.
+
+| Release target                | Notes                    |
+| ----------------------------- | ------------------------ |
+| `aarch64-apple-darwin`        | macOS 15 or newer        |
+| `x86_64-apple-darwin`         | macOS 15 or newer        |
+| `aarch64-unknown-linux-musl`  | Statically linked        |
+| `x86_64-unknown-linux-musl`   | Statically linked        |
+
+It needs Git at run time, and 2.45 or newer for `env reset`. Service providers need their own programs, as
+`winter-workspace context guide/service-orchestration` explains; which provider and platform combinations are supported
+is not settled, and a release target does not imply one.
+
+`winter` installs released packages only. It never installs or runs a local build.
 
 ## 🏔️ Quick start
 
