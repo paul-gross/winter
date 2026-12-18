@@ -18,7 +18,7 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev bless <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev release body <tag> | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
 pub(crate) const SCENARIOS: &str = "scenarios";
@@ -36,6 +36,7 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 /// `release check <tag>` returns 1 for a tag that may not be released and 0 otherwise.
 /// `release verify <tag>` returns 1 for a published release that fails a check; otherwise it returns 0 and writes
 /// the SHA-256 digest of each target's archive to stdout.
+/// `release body <tag>` puts the install instructions on the page of a published release and returns 1 when it cannot.
 /// Arguments that name no command the driver has are unknown and answer 2.
 pub fn main_with(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>, root: &Path) -> u8 {
     main_to(args, env, root, &mut std::io::stderr())
@@ -89,6 +90,7 @@ fn main_to(
         [Some("notices"), Some("check")] => Command::NoticesCheck,
         [Some("release"), Some("check"), Some(tag)] => Command::ReleaseCheck(tag),
         [Some("release"), Some("verify"), Some(tag)] => Command::ReleaseVerify(tag),
+        [Some("release"), Some("body"), Some(tag)] => Command::ReleaseBody(tag),
         _ => {
             let _ = writeln!(err, "{USAGE}");
             return 2;
@@ -142,6 +144,7 @@ fn main_to(
         Command::ReleaseVerify(tag) => {
             release::verify(tag, &cargo, env, root, &mut std::io::stdout(), err)
         }
+        Command::ReleaseBody(tag) => release::body(tag, &cargo, env, root, err),
     }
 }
 
@@ -152,6 +155,7 @@ enum Command<'a> {
     NoticesCheck,
     ReleaseCheck(&'a str),
     ReleaseVerify(&'a str),
+    ReleaseBody(&'a str),
 }
 
 /// Scratch directories for the driver's unit tests.
@@ -218,6 +222,8 @@ mod tests {
             &["release", "check", "v0.1.0", "more"],
             &["release", "verify"],
             &["release", "verify", "v0.1.0", "more"],
+            &["release", "body"],
+            &["release", "body", "v0.1.0", "more"],
             &["blessed"],
         ] {
             let mut err = Vec::new();
@@ -241,6 +247,7 @@ mod tests {
             &["notices", "check"],
             &["release", "check", "v0.1.0"],
             &["release", "verify", "v0.1.0"],
+            &["release", "body", "v0.1.0"],
         ] {
             let mut err = Vec::new();
 

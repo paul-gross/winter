@@ -5,8 +5,9 @@
 //! <detail>`, and what cannot be read or asked is a failure. It reads the checkout and its tags, the push event, and
 //! the event repository's releases and release runs, and writes nothing.
 //!
-//! [`verify`] judges the release once it is published.
+//! [`verify`] judges the release once it is published, and [`body()`] puts the install instructions on its page.
 
+mod body;
 mod promotion;
 mod verify;
 
@@ -19,6 +20,8 @@ use std::process::{Command, Stdio};
 use cargo_metadata::{Metadata, MetadataCommand};
 use semver::Version;
 use serde_json::Value;
+
+pub(super) use body::body;
 
 use crate::{architecture::CLI, notes};
 

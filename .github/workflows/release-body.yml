@@ -1,0 +1,27 @@
+name: release-body
+# The generated release.yml calls this after the announcement. It edits the body of the published release, and is the
+# only custom release job that writes.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-body:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install          # reads rust-toolchain.toml
+      - run: cargo fetch --locked
+      - run: cargo dev release body "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}

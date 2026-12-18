@@ -17,8 +17,8 @@ cargo fetch --locked
 ```
 
 Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices), the
-[release tag check](#release-tag-check) and [published release check](#published-release-check) use the network. The
-gates run offline.
+[release tag check](#release-tag-check), the [published release check](#published-release-check) and the
+[release page edit](#release-page) use the network. The gates run offline.
 
 ## The gates
 
@@ -190,6 +190,26 @@ the command could not write its temporary files or its digests.
 | `attestation`  | Every asset, the manifest included, has a verified attestation by `release.yml` for this repository, tag, commit and run.                                      |
 
 It only reads. A release that fails stays as published: never overwrite its assets or move its tag; cut a new candidate.
+
+## Release page
+
+```bash
+cargo dev release body v0.1.0-rc.1
+```
+
+This edits a published release, so only `.github/workflows/release-body.yml` runs it, after the announcement. cargo-dist
+puts a Homebrew hint for an unpublished tap on the page. The command replaces that hint with `winter install workspace
+<version>`, or on a fork with the steps that rehearse the candidate from that fork, and changes nothing else. It accepts
+the tags and repositories that `release check` accepts, edits only the release in the repository that received the tag,
+and writes nothing when the instructions are already there. A failure is one line, `release-body: <step>: <detail>`:
+
+| Step           | Failed because                                                                                                    |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `tag-format`   | The tag is not `vX.Y.Z` or `vX.Y.Z-rc.N`.                                                                         |
+| `repository`   | The repository may not publish this tag.                                                                          |
+| `read`         | GitHub did not answer with the release. Rerun the job.                                                            |
+| `instructions` | The page has neither a complete hint nor these instructions, as when a new cargo-dist words the hint differently. |
+| `write`        | GitHub refused the edit. Rerun the job.                                                                           |
 
 ## Running the built binary
 
