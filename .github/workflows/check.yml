@@ -46,7 +46,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
 
   # The distribution job: the pinned cargo-dist plans the release assets of a candidate and a stable version,
-  # then builds the native archive and checks its files. musl-tools supplies the C compiler of the musl build.
+  # then builds the native archive, checks its files, and runs the package as the release's smoke job does. musl-tools supplies the C compiler of the musl build.
   # It writes nothing back and holds no secret.
   dist:
     runs-on: ubuntu-24.04
@@ -61,3 +61,4 @@ jobs:
       - run: ./scripts/bootstrap-tools.sh       # checksum-verified against dev-tools.env
       - run: cargo dev dist check
       - run: cargo dev dist build
+      - run: cargo dev dist smoke

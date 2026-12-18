@@ -9,6 +9,7 @@ mod git;
 mod notes;
 pub mod notices;
 mod release;
+pub mod smoke;
 mod step;
 
 use std::ffi::OsString;
@@ -19,7 +20,7 @@ pub use fmt::format_files;
 pub use gate::{Gate, plan};
 pub use step::{STEP_DEADLINE, Step, run_steps};
 
-const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev release body <tag> | cargo dev dist check | cargo dev dist build | cargo dev bless <scenario id>...";
+const USAGE: &str = "usage: cargo dev gate slice | cargo dev gate full | cargo dev fmt | cargo dev notes check | cargo dev notes cut <X.Y.Z> | cargo dev notes owed <base> <head> | cargo dev notices | cargo dev notices check | cargo dev release check <tag> | cargo dev release verify <tag> | cargo dev release body <tag> | cargo dev release smoke <dir> <target> <tag> | cargo dev dist check | cargo dev dist build | cargo dev dist smoke | cargo dev bless <scenario id>...";
 
 /// The directory of the recorded scenarios, under the repository root.
 pub(crate) const SCENARIOS: &str = "scenarios";
@@ -38,6 +39,9 @@ pub(crate) const SCENARIOS: &str = "scenarios";
 /// `release verify <tag>` returns 1 for a published release that fails a check; otherwise it returns 0 and writes
 /// the SHA-256 digest of each target's archive to stdout.
 /// `release body <tag>` puts the install instructions on the page of a published release and returns 1 when it cannot.
+/// `release smoke <dir> <target> <tag>` judges the staged package of `target` in `<dir>` as the installer would and
+/// runs its executable natively, returning 1 for any failure; `dist smoke` does the same for the package `dist build`
+/// left, the host's target, and the tag of the workspace version.
 /// Arguments that name no command the driver has are unknown and answer 2.
 pub fn main_with(args: &[OsString], env: &dyn Fn(&str) -> Option<OsString>, root: &Path) -> u8 {
     main_to(args, env, root, &mut std::io::stderr())
@@ -92,6 +96,16 @@ fn main_to(
         [Some("release"), Some("check"), Some(tag)] => Command::ReleaseCheck(tag),
         [Some("release"), Some("verify"), Some(tag)] => Command::ReleaseVerify(tag),
         [Some("release"), Some("body"), Some(tag)] => Command::ReleaseBody(tag),
+        [
+            Some("release"),
+            Some("smoke"),
+            Some(dir),
+            Some(target),
+            Some(tag),
+        ] => {
+            return smoke::release(Path::new(dir), target, tag, env, err);
+        }
+        [Some("dist"), Some("smoke")] => return smoke::dist(root, env, err),
         [Some("dist"), Some("check")] => Command::DistCheck,
         [Some("dist"), Some("build")] => Command::DistBuild,
         _ => {
@@ -258,6 +272,10 @@ mod tests {
             &["dist"],
             &["dist", "check", "more"],
             &["dist", "publish"],
+            &["dist", "smoke", "more"],
+            &["release", "smoke"],
+            &["release", "smoke", "dir", "target"],
+            &["release", "smoke", "dir", "target", "v0.1.0", "more"],
             &["blessed"],
         ] {
             let mut err = Vec::new();

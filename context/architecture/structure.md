@@ -12,7 +12,7 @@ is in [extensions.md](./extensions.md).
 | `winter-workspace`              | `crates/cli/`          | The binary and composition root: binds streams, environment, and exit.            |
 | `winter-workspace-core`         | `crates/core/`         | The library: parsing, commands, domain, adapters. Returns values.                 |
 | `winter-workspace-test-support` | `crates/test-support/` | Isolated trees, fixtures, the process runner, the trace collector, scenarios.     |
-| `winter-workspace-dev`          | `crates/dev/`          | The development driver: gates, formatting, architecture rules, change notes, notices, release asset plan and build checks, scenario recorder. |
+| `winter-workspace-dev`          | `crates/dev/`          | The development driver: gates, formatting, architecture rules, change notes, notices, release asset plan and build checks, package smoke, scenario recorder. |
 
 The allowed edges between them:
 
@@ -65,7 +65,9 @@ private. The other two libraries have the same shape: `crates/test-support/src/l
 `crates/dev/src/main.rs` only calls `main_with` with the process arguments, environment lookup, and repository root, so
 the driver is tested through its library. Its `step.rs` alone runs processes, with their deadline and interrupts;
 `dist.rs` and `notices.rs` build their release-tool steps on it, and share the rule that tells the pinned installed tool
-from a stale one.
+from a stale one. `smoke.rs` beside them judges a staged package by the installer's rules and runs it through the same
+runner with its output captured; it reads the archive with the installer's own reader crates, and takes the target, archive
+name, member and checksum rules from `dist.rs` and the declaration rule from the architecture module.
 
 A module declared ahead of the change that fills it is an empty file; [rust.md](../standards/rust.md) owns how module
 files are spelled.

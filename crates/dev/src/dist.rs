@@ -26,7 +26,7 @@ const TOOL_DIGEST: &str = ".tools/bin/dist.sha256";
 const PIN_PREFIX: &str = "CARGO_DIST_SHA256_";
 
 /// The package and executable that are released.
-const APP: &str = "winter-workspace";
+pub(crate) const APP: &str = "winter-workspace";
 
 /// The release targets, as `dist-workspace.toml` lists them.
 pub const TARGETS: [&str; 4] = [
@@ -37,7 +37,7 @@ pub const TARGETS: [&str; 4] = [
 ];
 
 /// The executable inside an archive.
-const EXECUTABLE: &str = "winter-workspace";
+pub(crate) const EXECUTABLE: &str = "winter-workspace";
 
 /// The files of an archive besides the executable; each is the committed file of that name, verbatim.
 const COMMITTED: [&str; 5] = [
@@ -78,12 +78,12 @@ fn expected_artifacts() -> Vec<String> {
     names
 }
 
-fn archive_name(target: &str) -> String {
+pub(crate) fn archive_name(target: &str) -> String {
     format!("{APP}-{target}.tar.xz")
 }
 
 /// The files an archive holds, each once, sorted.
-fn expected_members() -> Vec<String> {
+pub(crate) fn expected_members() -> Vec<String> {
     let mut members: Vec<String> = COMMITTED.iter().map(|name| (*name).to_owned()).collect();
     members.push(EXECUTABLE.to_owned());
     members.sort();
@@ -148,6 +148,40 @@ pub fn plan_faults(manifest: &str, tag: &str, prerelease: bool) -> Vec<String> {
             faults.push(format!(
                 "the archive {name} of the plan for {tag} lists {members:?}, expected {:?}",
                 expected_members()
+            ));
+        }
+    }
+    faults
+}
+
+/// The faults of one archive's digest: `digest` is the SHA-256 of its compressed bytes, `sidecar` the text of its
+/// `<archive>.sha256` and `aggregate` the text of `sha256.sum`, each when there is one to judge. The digest is the
+/// one the sidecar starts with and the one on the aggregate's single line for the archive.
+pub fn checksum_faults(
+    archive: &str,
+    digest: &str,
+    sidecar: Option<&str>,
+    aggregate: Option<&str>,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    if let Some(recorded) = sidecar {
+        let recorded = recorded.get(..64).unwrap_or(recorded);
+        if recorded != digest {
+            faults.push(format!(
+                "its SHA-256 is {digest} but {archive}.sha256 says `{recorded}`"
+            ));
+        }
+    }
+    if let Some(aggregate) = aggregate {
+        let recorded: Vec<&str> = aggregate
+            .lines()
+            .filter_map(|line| line.split_once(char::is_whitespace))
+            .filter(|(_, name)| name.trim().trim_start_matches('*') == archive)
+            .map(|(recorded, _)| recorded)
+            .collect();
+        if recorded != [digest] {
+            faults.push(format!(
+                "its SHA-256 is {digest} but sha256.sum says {recorded:?}"
             ));
         }
     }
@@ -395,7 +429,8 @@ pub fn check(root: &Path, deadline: Duration, err: &mut dyn std::io::Write) -> V
     faults
 }
 
-fn workspace_version(manifest: &str) -> Option<String> {
+/// The version of the workspace package, as `Cargo.toml` spells it.
+pub(crate) fn workspace_version(manifest: &str) -> Option<String> {
     let table: toml::Table = toml::from_str(manifest).ok()?;
     table
         .get("workspace")?

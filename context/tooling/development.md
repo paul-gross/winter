@@ -18,7 +18,8 @@ cargo fetch --locked
 ```
 
 Only the toolchain install, this fetch, the [release tool bootstrap](#third-party-notices), the
-[release tag check](#release-tag-check), the [published release check](#published-release-check) and the
+[release tag check](#release-tag-check), the [published release check](#published-release-check), the
+[package smoke](#package-smoke)'s image pulls and the
 [release page edit](#release-page) use the network. The gates run offline.
 
 ## The gates
@@ -261,7 +262,36 @@ prerelease flag matches the tag. `build` builds the host's release target and le
 holding exactly the six regular files, an executable `winter-workspace`, and the other five byte-identical to the
 committed files. Each command ends with `<command>: ok` or `<command>: failed`, and fails with a pointer to the bootstrap
 when `cargo-dist` is missing or not the pinned one. CI's `dist` job installs `musl-tools`, bootstraps the tools and runs
-both commands, with read-only permissions and no secret.
+both commands and then `cargo dev dist smoke`, with read-only permissions and no secret.
+
+## Package smoke
+
+```bash
+cargo dev release smoke <dir> <target> <tag>
+cargo dev dist smoke
+```
+
+Judges one target's staged package as the launcher's installer would, then runs it natively. `<dir>` holds the target's
+archive and its `.sha256`, and `sha256.sum`; the host must be that target, since an emulated run would show nothing
+about it. `dist smoke` is the same check on `target/distrib`, the host's target and `v<workspace version>`, and needs a
+finished `dist build`. `.github/workflows/release-smoke.yml` runs the first on the four release targets, each on a native
+runner, for the generated release workflow to call as a publish job. Each failure is one line,
+`release-smoke: <target>: <check>: <detail>`, and the command exits 1.
+
+| Check      | Fails when                                                                                                                                |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`    | The tag is not a release tag, the target is not a release target or not the host's own, or one of the three staged files is missing.      |
+| `checksum` | The archive's digest differs from the sidecar or from the target's one line in `sha256.sum`; no line and two lines both fail.            |
+| `archive`  | An installer bound (512 MiB compressed, 1 GiB decoded, 256 MiB decoder memory, 4 KiB sidecar, 1 MiB declaration), an entry kind, path, member, mode or the declaration is wrong. |
+| `run`      | `--help` fails or does not list `context`, or `--version` does not print exactly `winter-workspace <version>`.                            |
+| `linux`    | `readelf` shows a `NEEDED` entry or an `INTERP` header, or help or version fails in either pinned container.                              |
+| `macos`    | `codesign -v` fails, or the minimum OS is absent or not 15.0.                                                                             |
+
+The stages stop in order: `input` and `checksum`, then `archive`, read to the end with nothing written, and only then the
+extraction and the runs. A stage reports all its own failures. The executable runs in a cleared environment with
+disposable homes under a temporary directory that is removed on every exit; containers get a read-only mount and no
+network. Docker pulls the two pinned images on first use, the only network use of the command. The tools are `readelf` and
+Docker on Linux and `codesign` and `otool` on macOS, found through `PATH`.
 
 ## Running the built binary
 

@@ -14,10 +14,11 @@ Run from the repository root, after the [bootstrap](../tooling/development.md).
 | `workspace:unit-test-support` | `cargo test -p winter-workspace-test-support`    | The support package: its unit tests in `src/` and its tests in `tests/`.                                         |
 | `workspace:component-test`    | `cargo test -p winter-workspace-core --test '*'` | Library behaviour against fixture workspaces, git, and the adapters.                                             |
 | `workspace:executable-test`   | `cargo test -p winter-workspace --tests`         | The process contract of the built binary: streams, exit code, environment. It also runs the binary's unit tests. |
-| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the distribution configuration against the tool pin and the notices targets. |
+| `workspace:architecture`      | `cargo test -p winter-workspace-dev`             | Package set, edges, private publication, inherited metadata, distribution eligibility and static component declaration; library rules, context tree, workflow, aliases, and the clean install probe; the notices and dist commands and the tool bootstrap against stand-in tools and local archives; change note validation and the release cut in scratch repositories; the release tag check and the two workflows that call it; the published release check; the release page edit, its workflow and the instructions it renders; the formula check and its workflow; the package smoke on fixture packages with stand-in tools and its workflow; the distribution configuration against the tool pin and the notices targets. |
 | `workspace:notes`             | `cargo dev notes check`                          | Structure of the committed change notes and their released changelog sections.                                    |
 | `workspace:dist-plan`         | `cargo dev dist check`                           | The pinned cargo-dist plans exactly the expected assets for a candidate and a stable version of the current version. |
 | `workspace:dist-build`        | `cargo dev dist build`                           | The host's native archive holds exactly the expected files, and the global assets exist in `target/distrib/`.    |
+| `workspace:dist-smoke`        | `cargo dev dist smoke`                           | The host's real package passes the installer's rules and runs natively, with the real tools and both pinned containers. |
 | `workspace:slice-gate`        | `cargo dev gate slice`                           | Formatting, lints, and every test but the golden scenarios.                                                      |
 | `workspace:full-gate`         | `cargo dev gate full`                            | The slice gate plus every golden scenario.                                                                       |
 | `workspace:scenario`          | `cargo scenarios`                                | The binary still does what each recorded scenario pins.                                                          |
@@ -93,11 +94,16 @@ tool or compiler) rejects its fault, and the checkout is left unchanged. The con
 version to the pin, the targets to `about.toml`, the forced `15.0` deployment target, and the signing argument to
 x86_64 macOS alone.
 
+`workspace:dist-smoke` runs the package `dist-build` left in `target/distrib/` through the same rules as the release's smoke job: the installer's
+limits and entry rules, the checksums, `--help` and `--version` in a cleared environment, and on Linux `readelf` and both pinned
+container images. It needs a finished `dist-build`, and on Linux `readelf` and Docker, whose first run pulls the images. The ARM64 Linux and both macOS jobs of
+`release-smoke.yml` run on their own runners; here their rules are shown by stand-ins only, as is the driver building on macOS.
+
 `workspace:dist-plan` and `workspace:dist-build` need the bootstrapped tools and are not gate steps. `dist-build` also
 needs `musl-gcc` on Linux; where it is absent, run the command in an `ubuntu:24.04` container with `musl-tools`,
 `ca-certificates` and `xz-utils` installed, the checkout mounted writable, and the host's Rust toolchain and Cargo home
 mounted read-only. The ARM64 Linux and both macOS builds run only on their own hosts; the plan and configuration checks
-cover them until the release workflow's package smoke runs each archive on its own runner.
+cover them until `release-smoke.yml`, which nothing calls until the generated release workflow does, runs each archive on its own runner.
 
 A check that passes or fails belongs here, as a test or a gate step, so CI runs it. The manual methods below are for
 what no test can reach: watching the binary run against real programs and a real terminal.
@@ -270,13 +276,20 @@ after `down`.
 ### `workspace:manual-dist`
 
 Use the packaged executable by hand. Use it when changing what the release archive holds or how `cargo dev dist build`
-checks it. No test runs a packaged binary.
+checks it. `workspace:dist-smoke` runs the packaged binary under its own checks; this method is the by-hand look.
 
 **Setup.** Run `cargo dev dist build`, then extract the archive from `target/distrib/` into the scratch workspace of `workspace:manual`.
 Run the extracted binary by its path from there, never installed and never on `PATH`.
 
 **Success.** `winter-workspace --version` prints the package version, `--help` lists `context`, and `context --json`
 returns the root topic; the extracted tree holds no provider or context files. Remove the scratch directory when done.
+On the host, `cargo dev dist smoke` passes.
+
+In a scratch copy of the built `target/distrib`, run `cargo dev release smoke <copy> <target> <tag>` for one fault at a
+time, restoring between cases: tag `v9.9.9` fails `run`; an altered sidecar digest fails `checksum`; `sha256.sum`
+without the host's line, then no `sha256.sum`, fail before any run; the archive repacked with the dynamically linked
+`target/debug/winter-workspace` and both checksums recomputed fails `linux` under the real `readelf`; another release
+target fails `input`. Afterwards no temporary directory or container of the run remains.
 
 ### `workspace:manual-gates`
 
