@@ -214,6 +214,32 @@ and writes nothing when the instructions are already there. A failure is one lin
 | `instructions` | The page has neither a complete hint nor these instructions, as when a new cargo-dist words the hint differently. |
 | `write`        | GitHub refused the edit. Rerun the job.                                                                           |
 
+## Formula check
+
+`scripts/release-formula.sh <assets-directory> <tag>` proves the generated Homebrew formula before anything is
+published. Only `.github/workflows/release-formula.yml` runs it, on one native runner per target. It changes the
+Homebrew installation on `PATH`, so it refuses to run outside GitHub Actions or where `winter-workspace` is
+already installed. The directory holds the staged `winter-workspace.rb` and all four archives. The formula is judged as
+generated, then copied into a throwaway tap with its URLs pointed at those files and its checksums unchanged. The last
+line of a failure on stderr is `release-formula: <repository> <tag>: <step>: <detail>`:
+
+| Step        | Failed because                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `refused`   | This is not a disposable runner, or the package is already installed.                                                  |
+| `arguments` | The tag, `GITHUB_REPOSITORY` or the directory is not usable.                                                           |
+| `scratch`   | The temporary homes cannot be made.                                                                                    |
+| `staged`    | The formula or a target's archive is missing.                                                                          |
+| `formula`   | It does not name each archive of this repository and tag once, with the digest of the staged file, or it names others. |
+| `homebrew`  | `brew` is missing or does not answer.                                                                                  |
+| `tap`       | The throwaway tap cannot be made.                                                                                      |
+| `install`   | The fixture 0.0.1 in `scripts/release-formula-fixture/` does not install or run.                                       |
+| `upgrade`   | Homebrew does not upgrade the fixture to the release.                                                                  |
+| `help`      | `--help` fails or lists no `context`.                                                                                  |
+| `version`   | `--version` is not the tag's version.                                                                                  |
+| `uninstall` | Homebrew fails to uninstall, or the executable remains.                                                                |
+| `marker`    | The launcher's version cache, which Homebrew must not touch, lost its marker or gained a file.                         |
+| `untap`     | The throwaway tap cannot be removed.                                                                                   |
+
 ## Release assets
 
 `dist-workspace.toml` configures the pinned `cargo-dist` for the four release targets and the Homebrew formula. It sets
