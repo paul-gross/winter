@@ -1,7 +1,10 @@
 # ❄️ Winter
 
-> **This is the final Python version of Winter.** No further framework updates are coming. Winter is moving to a Rust
-> CLI, which will live at <https://github.com/c5xlabs/winter-workspace>.
+> **Deprecated: this is the final version of Winter that uses the forking strategy.** No further framework updates are
+> coming. Winter is moving to a Rust CLI, which will live at <https://github.com/c5xlabs/winter-workspace>.
+>
+> In the future, you will manage your own workspace repository, which isn't a fork of Winter. We recommend creating a
+> new repository, or starting a fresh git history, rather than continuing your fork.
 
 Winter is a reusable workspace framework for AI-assisted development on both local and cloud-based environments. Run
 many agents in parallel across isolated, fully-running feature environments — spanning many repos at once, with zero
