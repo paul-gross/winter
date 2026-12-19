@@ -1,5 +1,8 @@
 # ❄️ Winter
 
+> **This is the final Python version of Winter.** No further framework updates are coming. Winter is moving to a Rust
+> CLI, which will live at <https://github.com/c5xlabs/winter-workspace>.
+
 Winter is a reusable workspace framework for AI-assisted development on both local and cloud-based environments. Run
 many agents in parallel across isolated, fully-running feature environments — spanning many repos at once, with zero
 collisions.
@@ -42,7 +45,7 @@ can each go wrong.
   humans, `--json` everywhere, and editor integration.
 - **[Guided setup & updates](https://paul-gross.github.io/winter-docs/getting-started/quick-start/)** — `/ws-setup`
   stands the workspace up and teaches you winter as it goes, researching your applications to discover their services,
-  ports, databases, and seed data; `/ws-update` integrates framework updates later.
+  ports, databases, and seed data.
 
 ## 🚀 Quick Start
 
@@ -68,8 +71,7 @@ your applications to discover their services and dependencies, authors the servi
 orchestrator, and leaves you with a running feature environment. Idempotent: re-run it any time to reconfigure.
 
 As part of setup, `/ws-setup` re-points the remotes for you: the original origin becomes `winter` (your upstream for
-framework updates) and `origin` connects to your own repository. Later, `/ws-update` brings subsequent framework updates
-down from `winter` (see [Forking](#-forking)).
+framework updates) and `origin` connects to your own repository. See [Forking](#-forking).
 
 ## 🧩 How it works
 
@@ -164,9 +166,6 @@ scripts, integration config) live in your fork.
 
 Winter isn't embedded into your application repos — a winter fork *is* the integration of winter and your application.
 The framework lives upstream; the customizations you build on top of it live in your fork.
-
-To take framework updates after the initial fork, run `/ws-update`: it fetches the `winter` remote and integrates the
-upstream branch into your workspace branch by rebase or merge — detecting which your workspace uses, or asking.
 
 ## ⌨️ Winter CLI
 

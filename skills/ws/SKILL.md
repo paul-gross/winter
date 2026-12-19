@@ -18,7 +18,7 @@ This workspace manages feature development through git worktrees. Here are the a
 - `/ws-fetch [name]` — Fetch refs from origin
 - `/ws-pull [name]` — Pull remote commits into the local checkout
 - `/ws-push [name]` — Push local commits to the recorded upstream
-- `/ws-update` — Integrate framework updates from the `winter` remote into the workspace branch
+- `/ws-update` — Explains that framework updates have ended and where the Rust version will be
 - `/ws-init [target]` — Non-interactive: apply declared config to the workspace, a feature environment, or a project repo
 - `/ws-setup` — Interactive configuration: clone repos, create environments, set git identity, wire up project rules
 
@@ -55,8 +55,8 @@ Respond with a brief explanation and the exact command to run. For example:
 - "pull alpha down" → "To pull remote commits into the alpha environment, run: `/ws-pull alpha`"
 - "push alpha up" → "To push alpha's local commits to its feature branch, run: `/ws-push alpha`"
 - "fetch alpha" → "To refresh refs for the alpha environment, run: `/ws-fetch alpha`"
-- "pull in the latest framework updates" / "update from winter" → "To integrate upstream framework updates into the
-  workspace branch, run: `/ws-update`"
+- "pull in the latest framework updates" / "update from winter" → "Framework updates have ended. To see what replaces
+  them, run: `/ws-update`"
 - "what's going on" → "For an overview, run: `winter dashboard` (or `winter ws list` for a quick list)."
 - "I just cloned this, get it working" → "To apply your declared config across the workspace, run: `/ws-init`"
 - "bring up alpha after clone" → "To reconcile the alpha environment against your declared config, run:
