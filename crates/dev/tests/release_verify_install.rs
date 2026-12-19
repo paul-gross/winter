@@ -262,3 +262,21 @@ fn a_failed_probe_fails_the_target_and_names_the_release() {
         assert!(summary.lines().any(|l| l == line), "{line}: {summary}");
     }
 }
+
+/// The other tests start the scripts through a shell or copy them, and neither needs the committed mode.
+#[test]
+fn every_script_is_executable_as_the_workflows_and_the_other_scripts_start_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(scripts).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "sh") {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "{} is not executable", path.display());
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "scripts/ holds no script");
+}
