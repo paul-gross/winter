@@ -17,9 +17,9 @@ for tool in curl tar xz; do
 	command -v "$tool" >/dev/null 2>&1 || die "missing prerequisite '$tool'"
 done
 if command -v sha256sum >/dev/null 2>&1; then
-	sha_check=(sha256sum -c --status)
+	sha256=(sha256sum)
 elif command -v shasum >/dev/null 2>&1; then
-	sha_check=(shasum -a 256 -c --status)
+	sha256=(shasum -a 256)
 else
 	die "missing prerequisite 'sha256sum' or 'shasum'"
 fi
@@ -77,7 +77,8 @@ install_tool() {
 	rm -rf "$work"
 	work="$(mktemp -d)"
 	curl -fsSL -o "$work/$archive" "$url"
-	(cd "$work" && printf '%s  %s\n' "$digest" "$archive" | "${sha_check[@]}") ||
+	# Compared here, since the sha256sum of macOS has no --status.
+	[[ "$("${sha256[@]}" <"$work/$archive" | cut -c1-64)" == "$digest" ]] ||
 		die "checksum mismatch for $archive: expected $digest from dev-tools.env"
 	tar -xf "$work/$archive" -C "$work" "$member"
 
