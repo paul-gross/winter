@@ -8,11 +8,12 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use socket2::{Domain, Socket, Type};
 
 /// One export request, read as a single resource: the attributes of its first resource, the scope of its
 /// first scope entry, and the spans of every entry.
@@ -483,65 +484,29 @@ impl Drop for Collector {
 /// dropped value frees the port, which may then be given to anyone: a test keeps the value until every child
 /// it handed the endpoint to has ended.
 ///
-/// The socket is made through `libc` and not through the standard library, which offers no TCP socket that is
-/// bound and does not listen. It carries no option but close-on-exec, which keeps it out of every child:
-/// `SO_REUSEADDR` is not set. Nothing is sent or received on it. That the socket is close-on-exec and bound
-/// to 127.0.0.1 alone is held by no test; it is checked in review.
+/// The socket is made through `socket2` and not through the standard library, which offers no TCP socket that
+/// is bound and does not listen. `socket2` makes it close-on-exec on every platform, which keeps it out of
+/// every child. `SO_REUSEADDR` is not set. Nothing is sent or received on it. That the socket is close-on-exec
+/// and bound to 127.0.0.1 alone is held by no test; it is checked in review.
 pub struct RefusedEndpoint {
     /// Held for the port it is bound to, and closed by the drop.
-    _socket: OwnedFd,
+    _socket: Socket,
     port: u16,
 }
 
 impl RefusedEndpoint {
     /// Binds a socket to a port of 127.0.0.1 that the system chooses, and does not listen on it.
     pub fn hold() -> std::io::Result<Self> {
-        // SAFETY: `socket` takes three integers and touches no memory.
-        let descriptor =
-            unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        if descriptor < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: `descriptor` is an open descriptor that `socket` returned just now, and nothing else owns
-        // or closes it.
-        let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
-        let mut address = libc::sockaddr_in {
-            sin_family: libc::AF_INET as libc::sa_family_t,
-            sin_port: 0,
-            sin_addr: libc::in_addr {
-                s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
-            },
-            sin_zero: [0; 8],
-        };
-        let mut length = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        // SAFETY: `socket` is an open socket of the address family of `address`, and the pointer is to a
-        // live `sockaddr_in` of `length` bytes, which `bind` only reads.
-        let bound = unsafe {
-            libc::bind(
-                socket.as_raw_fd(),
-                std::ptr::from_ref(&address).cast::<libc::sockaddr>(),
-                length,
-            )
-        };
-        if bound != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: `socket` is an open socket; `address` and `length` are live and exclusively borrowed, and
-        // `getsockname` writes at most `length` bytes, the size of `address`, to the first and the count to
-        // the second.
-        let named = unsafe {
-            libc::getsockname(
-                socket.as_raw_fd(),
-                std::ptr::from_mut(&mut address).cast::<libc::sockaddr>(),
-                &raw mut length,
-            )
-        };
-        if named != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+        socket.bind(&SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into())?;
+        let port = socket
+            .local_addr()?
+            .as_socket_ipv4()
+            .ok_or_else(|| std::io::Error::other("the socket is bound to no IPv4 address"))?
+            .port();
         Ok(Self {
             _socket: socket,
-            port: u16::from_be(address.sin_port),
+            port,
         })
     }
 
