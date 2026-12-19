@@ -84,7 +84,8 @@ repository URL to the fork and regenerate the workflow:
 .tools/bin/dist generate
 ```
 
-Run the same pre-tag check against the fork. A fork's run never counts for promotion.
+Run the same pre-tag check against the fork. A fork's run never counts for promotion. What the rehearsal must show is
+`workspace:manual-release-rehearsal` in the [verification matrix](../verification/matrix.md).
 
 ## Evidence and limits
 

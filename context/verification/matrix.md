@@ -125,8 +125,9 @@ what no test can reach: watching the binary run against real programs and a real
 
 ## Manual testing
 
-Every manual method but `workspace:manual-gates` and `workspace:manual-release-preparation`, which run in a scratch copy
-of the checkout, drives the built or packaged binary by hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
+`workspace:manual-gates` and `workspace:manual-release-preparation` run in a scratch copy of the checkout, and
+`workspace:manual-release-rehearsal` on a public fork. Every other manual method drives the built or packaged binary by
+hand in a scratch workspace. The built-binary rule of [AGENTS.md](../../AGENTS.md) decides where it may
 run; the setup of `workspace:manual` is the baseline the others build on.
 
 ### `workspace:manual`
@@ -355,6 +356,31 @@ for reading only.
 
 Disabling prerelease publishing takes two edits in the copy: the setting, and the expected value in the driver's own
 test, which pins `publish-prereleases = true`. Keep the pinned assertion in the repository.
+
+### `workspace:manual-release-rehearsal`
+
+Publish a real candidate on a fork and install it as a user would. Use it before the first official release, and when
+changing the release workflow or what it calls in a way its stand-in tests cannot show.
+
+**Setup.** A public fork with Actions enabled, under an owner that is not to receive the official repository: GitHub
+refuses a transfer to an account that holds a fork of it. Prepare the candidate in a scratch clone whose only remote is
+that fork, following [releasing.md](../tooling/releasing.md#prepare-a-fork). The maintainer pushes the tag. Nothing made
+for the fork, its tag included, reaches the official repository. For the install, make a disposable project with its own
+`HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` in a fresh directory under the system temporary directory, and use the
+launcher that `dev-tools.env` pins.
+
+**Success.**
+
+1. Before the tag, the `dist` job of every `check.yml` push run in the fork succeeded at the commit the tag peels to.
+2. The fork alone has the release, as a prerelease. In its run, every native smoke job and every Homebrew job, which
+   installs, upgrades, runs and uninstalls, passed before `announce`. `release-verify` then passed, so the downloads,
+   formula links and attestations belong to that fork, tag and run.
+3. The release page names the fork and the exact version. The run summary has one record per target with the verified
+   archive digest, the launcher, and matching direct and routed results, context and provider checks included.
+4. The page's instructions, followed as written in the disposable project, install from the fork and run the candidate.
+   The ordinary cache and the selections there are unchanged.
+5. With the fork's cache entry removed from the disposable homes, the documented run fails and fetches nothing.
+6. The release URL and the results are kept in the summary of the tagged run.
 
 ## Tools
 

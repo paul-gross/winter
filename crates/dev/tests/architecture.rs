@@ -430,6 +430,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-dist",
             "workspace:manual-gates",
             "workspace:manual-release-preparation",
+            "workspace:manual-release-rehearsal",
         ]
     );
     for (id, text) in &methods {
@@ -441,6 +442,7 @@ fn the_matrix_declares_its_manual_methods_each_with_its_setup_its_success_and_wh
             "workspace:manual-gates" | "workspace:manual-release-preparation" => {
                 "scratch copy of the checkout in a fresh directory under the system temporary directory"
             }
+            "workspace:manual-release-rehearsal" => "public fork with Actions enabled",
             _ => "scratch workspace of `workspace:manual`",
         };
         assert!(
